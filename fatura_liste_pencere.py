@@ -113,7 +113,9 @@ def fatura_listesi_ac(kart, *, document_type: str) -> None:
     win = FaturaListePencere(kart, document_type=document_type)
     kart._bagli_fatura_liste_pencere = win
 
-    def _kart_kapaninca(_e=None):
+    def _kart_kapaninca(event=None):
+        if event is not None and getattr(event, "widget", None) is not kart:
+            return
         try:
             if win.winfo_exists():
                 win.destroy()
@@ -317,31 +319,81 @@ class FaturaListePencere(tk.Toplevel):
         if bas is None and bit is None:
             bit = date.today()
             bas = bit - timedelta(days=30)
+        token = getattr(self, "_yenile_token", 0) + 1
+        self._yenile_token = token
         try:
-            if self.document_type == DOC_SATIS:
+            self.ozet.configure(text="Liste yükleniyor…")
+        except tk.TclError:
+            pass
+
+        doc = self.document_type
+
+        def _yukle():
+            if doc == DOC_SATIS:
                 from database.satis_faturasi_service import SatisFaturasiService
 
-                self._ham = list(SatisFaturasiService.listele_ozet(tarih_bas=bas, tarih_bit=bit))
-                for r in self._ham:
+                ham = list(SatisFaturasiService.listele_ozet(tarih_bas=bas, tarih_bit=bit))
+                for r in ham:
                     r["document_type"] = DOC_SATIS
             else:
                 from database.alis_faturasi_service import AlisFaturasiService
 
-                self._ham = list(AlisFaturasiService.listele_ozet(tarih_bas=bas, tarih_bit=bit))
-                for r in self._ham:
+                ham = list(AlisFaturasiService.listele_ozet(tarih_bas=bas, tarih_bit=bit))
+                for r in ham:
                     r["document_type"] = DOC_ALIS
-        except Exception as hata:
-            messagebox.showerror("Liste", str(hata), parent=self)
-            self._ham = []
-        from muhasebe_durum_ui import toplu_durum
+            from muhasebe_durum_ui import toplu_durum
 
-        evrak = "satis_faturasi" if self.document_type == DOC_SATIS else "alis_faturasi"
-        muhasebe = toplu_durum(evrak, [r.get("id") for r in self._ham])
-        for r in self._ham:
-            r["muhasebe_durumu"] = muhasebe.get(r.get("id"), "")
-        self._satir_deger_cache = {}
-        self._sayfa = 0
-        self._filtre_uygula()
+            evrak = "satis_faturasi" if doc == DOC_SATIS else "alis_faturasi"
+            muhasebe = toplu_durum(evrak, [r.get("id") for r in ham])
+            for r in ham:
+                r["muhasebe_durumu"] = muhasebe.get(r.get("id"), "")
+            return ham
+
+        def _ok(ham):
+            if getattr(self, "_yenile_token", 0) != token:
+                return
+            self._ham = ham or []
+            self._satir_deger_cache = {}
+            self._sayfa = 0
+            self._filtre_uygula()
+            if not self._ham:
+                try:
+                    self.ozet.configure(text="Seçilen filtrelere uygun fatura bulunamadı")
+                except tk.TclError:
+                    pass
+
+        def _err(exc):
+            if getattr(self, "_yenile_token", 0) != token:
+                return
+            self._ham = []
+            self._satir_deger_cache = {}
+            self._sayfa = 0
+            self._filtre_uygula()
+            messagebox.showerror("Liste", str(exc), parent=self)
+
+        def _timeout():
+            if getattr(self, "_yenile_token", 0) != token:
+                return
+            try:
+                self.ozet.configure(text="Liste zaman aşımı — Yenile")
+            except tk.TclError:
+                pass
+            messagebox.showerror(
+                "Liste",
+                "Liste 25 sn içinde yüklenemedi. Yenile ile tekrar deneyin.",
+                parent=self,
+            )
+
+        from ui_bg import arka_planda
+
+        arka_planda(
+            self,
+            _yukle,
+            on_ok=_ok,
+            on_err=_err,
+            timeout_s=25,
+            on_timeout=_timeout,
+        )
 
     def _filtre_temizle(self):
         self.no_ara.delete(0, "end")
@@ -685,7 +737,7 @@ class FaturaListePencere(tk.Toplevel):
             messagebox.showerror("Açma", "Fatura ekranı liste açmayı desteklemiyor.", parent=self)
             return
         try:
+            # Açılışta tam liste yenileme geciktirir; kayıt sonrası kart Destroy/yenile yeterlidir.
             ac(fatura_id, document_type=self.document_type)
-            self.yenile()
         except Exception as hata:
             messagebox.showerror("Açma", str(hata), parent=self)

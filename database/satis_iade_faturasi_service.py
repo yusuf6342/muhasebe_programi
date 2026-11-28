@@ -675,8 +675,10 @@ class SatisIadeFaturasiService:
                 fat = session.get(SatisFaturasi, int(ks.fatura_id))
             if fat is not None and (fat.fatura_no or "").strip():
                 kaynak_nolari.add(fat.fatura_no.strip())
+        # Kaynak satış yoksa otomatik FIFO ile toplu kapatma yok — alacak avansta kalır;
+        # kullanıcı «Fatura ile Kapat» ile seçerek mahsup eder (ortak perakende cariler dahil).
         if not kaynak_nolari:
-            return None, "FIFO"
+            return None, "AVANS"
 
         kalan = Decimal(str(toplam))
         dagitim: list[tuple[int, Decimal]] = []
@@ -698,7 +700,8 @@ class SatisIadeFaturasiService:
             pay = min(acik, kalan)
             dagitim.append((int(h.id), pay))
             kalan -= pay
-        return (dagitim or None), "FIFO"
+        # Kaynak satıra öncelik; kalan kullanıcı mahsupu için avansta (otomatik FIFO yok)
+        return (dagitim or None), "AVANS"
 
     @staticmethod
     def ek_fon_bedeli_toplami(iade) -> Decimal:

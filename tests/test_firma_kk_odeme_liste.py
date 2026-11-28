@@ -52,8 +52,10 @@ class FirmaKkOdemeListeTest(unittest.TestCase):
         self.assertEqual(FinansService.odeme_hesaplari(SIRKET_KARTI_SEKLI), [])
         for h in FinansService.odeme_hesaplari(ODEME_NAKIT_SEKLI):
             self.assertEqual((h.hesap_turu or "").upper(), "KASA")
+        from database.models.finans import mevduat_kmh_turu_mu
+
         for h in FinansService.odeme_hesaplari(ODEME_HAVALE_SEKLI):
-            self.assertIn((h.alt_hesap_turu or "").upper(), ("MEVDUAT", "KMH"))
+            self.assertTrue(mevduat_kmh_turu_mu(h.alt_hesap_turu))
 
 
 if __name__ == "__main__":

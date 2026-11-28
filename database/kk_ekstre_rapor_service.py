@@ -9,8 +9,20 @@ from typing import Any
 
 from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 from database.finans_service import FinansService
+from database.kk_cari_cozucu import bos_cari_alanlari
 
 SIFIR = Decimal("0.00")
+
+
+def _cari_bos(*, uygulanmaz: bool = True) -> dict[str, Any]:
+    """Devir / ekstre ödemesi / açılış satırları — karşı cari yok."""
+    a = bos_cari_alanlari(uygulanmaz=uygulanmaz)
+    return {
+        "cari_kodu": a["cari_kodu"],
+        "cari_adi": a["cari_adi"],
+        "cari_durum": a["cari_durum"],
+        "cari_id": a["cari_id"],
+    }
 
 
 def _d(val) -> Decimal:
@@ -31,21 +43,101 @@ def _dosya_ad_parca(kart, donem_etiket: str) -> str:
     return f"KK_Ekstre_{maske}_{guvenli}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
 
+def _odeme_aciklama_temiz(aciklama: str | None) -> str:
+    """Kullanıcıya teknik köprü etiketlerini sadeleştir."""
+    metin = (aciklama or "").strip()
+    if not metin:
+        return ""
+    for ham, sade in (
+        ("KK_ODEME_KOPRU_FIFO_V1 dilim", "Kart ödemesi mahsup payı"),
+        ("KK_ODEME_KOPRU_FIFO_V1", "Kart ödemesi (banka virmanından)"),
+        ("KK_ODEME_SAHTE_EKSTRE_BAG_V1", "Mahsup bağlantısı düzeltildi"),
+        ("Evo kart ödemesi (plan köprüsü)", "banka ekstresinden aktarılan ödeme"),
+        ("dilim ", "pay "),
+    ):
+        metin = metin.replace(ham, sade)
+    while "  " in metin:
+        metin = metin.replace("  ", " ")
+    return metin.strip(" |")
+
+
 def _odeme_detay_satiri(o: dict, *, ekstre_kesim: date | None, mahsup: Decimal) -> dict[str, Any]:
+    finans_belge = (o.get("finans_belge_no") or "").strip()
+    belge = (o.get("belge_no") or "").strip()
     return {
         "id": o.get("id"),
         "tarih": o.get("tarih"),
-        "belge_no": o.get("belge_no") or "",
+        "belge_no": belge,
+        "finans_belge_no": finans_belge,
+        "asıl_odeme_belgesi": finans_belge or belge,
         "tutar": _d(o.get("tutar")),
+        "toplu_odeme_tutari": _d(o.get("tutar")),  # gruplamada güncellenir
         "mahsup": _d(mahsup),
         "ekstre_kesim_tarihi": ekstre_kesim,
         "dekont_no": o.get("dekont_no") or "",
-        "aciklama": o.get("aciklama") or "",
+        "aciklama": _odeme_aciklama_temiz(o.get("aciklama")),
+        "aciklama_ham": o.get("aciklama") or "",
         "kaynak": o.get("kaynak") or "",
         "iptal": bool(o.get("iptal")),
         "iptal_tarihi": o.get("iptal_tarihi"),
         "finans_hesap_id": o.get("finans_hesap_id"),
+        "fazla_odeme": _d(o.get("fazla_odeme") or 0),
+        "odeme_yontemi": o.get("odeme_yontemi") or "",
     }
+
+
+def _odeme_grupla(
+    satirlar: list[dict],
+    *,
+    toplu_tutar_map: dict[str, Decimal] | None = None,
+) -> list[dict]:
+    """Aynı banka ödemesini tek ana satır + mahsup payları olarak gruplar.
+
+    ``toplu_tutar_map``: finans_belge_no → asıl banka ödeme tutarı (tüm mahsup
+    dilimlerinin toplamı). Verilmezse görünür pay toplamı kullanılır.
+    """
+    from collections import OrderedDict
+
+    gruplar: "OrderedDict[str, dict]" = OrderedDict()
+    for s in satirlar:
+        anahtar = (s.get("finans_belge_no") or s.get("belge_no") or f"id:{s.get('id')}").strip()
+        g = gruplar.get(anahtar)
+        if g is None:
+            g = {
+                "grup_anahtar": anahtar,
+                "tarih": s.get("tarih"),
+                "belge_no": s.get("asıl_odeme_belgesi") or s.get("belge_no") or "",
+                "finans_belge_no": s.get("finans_belge_no") or "",
+                "asıl_odeme_belgesi": s.get("asıl_odeme_belgesi") or s.get("belge_no") or "",
+                "toplu_odeme_tutari": SIFIR,
+                "mahsup_toplam": SIFIR,
+                "dagitilmamis": SIFIR,
+                "finans_hesap_id": s.get("finans_hesap_id"),
+                "aciklama": s.get("aciklama") or "",
+                "kaynak": s.get("kaynak") or "",
+                "paylar": [],
+            }
+            gruplar[anahtar] = g
+        pay = _d(s.get("mahsup") if s.get("mahsup") is not None else s.get("tutar"))
+        g["mahsup_toplam"] = _d(g["mahsup_toplam"] + pay)
+        g["paylar"].append(s)
+        if s.get("tarih") and (g["tarih"] is None or s["tarih"] < g["tarih"]):
+            g["tarih"] = s["tarih"]
+    for g in gruplar.values():
+        fb = (g.get("finans_belge_no") or g.get("grup_anahtar") or "").strip()
+        asil = None
+        if toplu_tutar_map and fb in toplu_tutar_map:
+            asil = _d(toplu_tutar_map[fb])
+        elif toplu_tutar_map and g.get("asıl_odeme_belgesi") in toplu_tutar_map:
+            asil = _d(toplu_tutar_map[g["asıl_odeme_belgesi"]])
+        g["toplu_odeme_tutari"] = asil if asil is not None else _d(g["mahsup_toplam"])
+        # Mahsup toplamı asıl ödemeyi aşmasın (görüntü)
+        if g["mahsup_toplam"] > g["toplu_odeme_tutari"] > 0:
+            g["mahsup_toplam"] = g["toplu_odeme_tutari"]
+        g["dagitilmamis"] = max(SIFIR, _d(g["toplu_odeme_tutari"] - g["mahsup_toplam"]))
+        for p in g["paylar"]:
+            p["toplu_odeme_tutari"] = g["toplu_odeme_tutari"]
+    return list(gruplar.values())
 
 
 def _satirdan_hareket(s: dict, *, satir_turu: str = "TAKSIT") -> dict[str, Any]:
@@ -58,6 +150,10 @@ def _satirdan_hareket(s: dict, *, satir_turu: str = "TAKSIT") -> dict[str, Any]:
         "vade_tarihi": s.get("taksit_vade_tarihi") or yansima,
         "belge": s.get("kaynak_evrak") or s.get("belge_no") or "",
         "aciklama": s.get("aciklama") or "",
+        "cari_kodu": s.get("cari_kodu") or "",
+        "cari_adi": s.get("cari_adi") or "",
+        "cari_durum": s.get("cari_durum") or "",
+        "cari_id": s.get("cari_id"),
         "taksit_no": s.get("tek_cekim_taksit") or (
             f"{s.get('taksit_no')}/{s.get('taksit_sayisi')}"
             if s.get("taksit_no")
@@ -138,29 +234,40 @@ def _onceki_devir(
 
 
 def _donem_dagilimi(kredi_karti_id: int, *, bugun: date) -> list[dict]:
-    """Kesilmiş / açık / gelecek — kesim, ödenen, kalan ayrı."""
+    """Her gerçek ekstre dönemi için tek özet satırı (kesim / ödenen / kalan)."""
     satirlar: list[dict] = []
+    gorulen: set[date] = set()
     for d in KrediKartiEkstreService.ekstreleri_hesapla(
         bugun=bugun, kredi_karti_id=int(kredi_karti_id), odenenleri_dahil=True
     ):
         kesim = d.get("kesim_tarihi")
         if not isinstance(kesim, date):
             continue
+        if kesim in gorulen:
+            continue
+        gorulen.add(kesim)
         kesin = bool(d.get("kesin"))
         kalan = _d(d.get("kalan"))
-        if kesin and kalan <= 0 and kesim < bugun:
-            durum = "Kapandı"
-        elif kesin:
-            durum = "Kesilmiş / açık"
+        harcama = _d(d.get("tl_tutar"))
+        # Harcaması olmayan boş dönemleri «ödendi» diye gösterme
+        if harcama <= 0 and kalan <= 0 and kesin:
+            continue
+        if not kesin:
+            durum = "Henüz kesinleşmedi (planlanan taksitler)"
+        elif kalan <= 0:
+            durum = "Ödendi / kapandı"
+        elif _d(d.get("odenen")) > 0:
+            durum = "Kısmen ödendi"
         else:
-            durum = "Gelecek"
+            durum = "Ödenmedi"
         satirlar.append({
             "kesim_tarihi": kesim,
             "donem_baslangic": d.get("donem_baslangic"),
             "donem_bitis": d.get("donem_bitis") or kesim,
             "son_odeme_tarihi": d.get("son_odeme_tarihi"),
             "taksit_sayisi": len(d.get("detay_satirlari") or []),
-            "kesim_tutari": _d(d.get("tl_tutar")),
+            "kesim_tutari": harcama,
+            "donem_harcamalari": harcama,
             "odenen": _d(d.get("odenen")),
             "kalan": kalan,
             "planli_borc": kalan,  # geriye uyum
@@ -287,7 +394,18 @@ def rapor_verisi(
     else:
         devir_rapor = devir_kesimde
 
-    # Bu dönem ödemeleri (çift mahsup yok — yalnız bu ekstreye bağlı)
+    # Asıl banka ödeme tutarları (tüm dönemlerdeki mahsup dilimleri toplamı)
+    toplu_tutar_map: dict[str, Decimal] = {}
+    for d in tum_donemler:
+        for o in d.get("odemeler") or []:
+            if o.get("iptal"):
+                continue
+            fb = (o.get("finans_belge_no") or o.get("belge_no") or "").strip()
+            if not fb:
+                continue
+            toplu_tutar_map[fb] = _d(toplu_tutar_map.get(fb, SIFIR) + _d(o.get("tutar")))
+
+    # Bu dönem ödemeleri: yalnız bu ekstreye gerçekten mahsup edilenler
     odeme_satirlari: list[dict] = []
     donem_odenen = SIFIR
     for o in detay.get("odemeler") or []:
@@ -298,7 +416,8 @@ def rapor_verisi(
         odeme_satirlari.append(
             _odeme_detay_satiri(o, ekstre_kesim=kesim if isinstance(kesim, date) else None, mahsup=tut)
         )
-    # Önceki dönem mahsupları (devir hesabında kullanıldı — satırda ikinci kez borç düşülmez)
+    odeme_gruplari = _odeme_grupla(odeme_satirlari, toplu_tutar_map=toplu_tutar_map)
+    # Önceki dönem mahsupları (seçili ekstreyi kapatmaz; bilgilendirme)
     onceki_odeme_mahsup: list[dict] = []
     if isinstance(kesim, date):
         for d in tum_donemler:
@@ -311,11 +430,11 @@ def rapor_verisi(
                 ot = o.get("tarih")
                 if not isinstance(ot, date):
                     continue
-                # Devir kesiminde sayılan önceki ödemeler
                 if ot <= (kesim if isinstance(kesim, date) else rapor_tarihi):
                     onceki_odeme_mahsup.append(
                         _odeme_detay_satiri(o, ekstre_kesim=k, mahsup=_d(o.get("tutar")))
                     )
+    onceki_odeme_gruplari = _odeme_grupla(onceki_odeme_mahsup, toplu_tutar_map=toplu_tutar_map)
 
     hareketler: list[dict] = []
     if devir_kesimde > 0:
@@ -340,6 +459,7 @@ def rapor_verisi(
             "kalan": SIFIR,
             "odeme_id": None,
             "taksit_id": None,
+            **_cari_bos(uygulanmaz=True),
         })
     for s in detay.get("detay_satirlari") or []:
         hareketler.append(_satirdan_hareket(s))
@@ -367,6 +487,7 @@ def rapor_verisi(
             "kalan": SIFIR,
             "odeme_id": o.get("id"),
             "taksit_id": None,
+            **_cari_bos(uygulanmaz=True),
         })
 
     # Kesimden sonra / rapor tarihine kadar önceki borç ödemeleri → yürüyen bakiyede
@@ -398,6 +519,7 @@ def rapor_verisi(
                     "kalan": SIFIR,
                     "odeme_id": o.get("id"),
                     "taksit_id": None,
+                    **_cari_bos(uygulanmaz=True),
                 })
 
     hareketler.sort(
@@ -435,12 +557,14 @@ def rapor_verisi(
     hesap_borc = ozet.get("hesap_borc")
     hesap_bakiyesi = None if hesap_borc is None else _d(-_d(hesap_borc))  # eksi borç
 
+    donem_dagilimi = _donem_dagilimi(int(kredi_karti_id), bugun=rapor_tarihi)
     return {
         "mod": "ekstre",
         "kapsam": (
-            "Kesilmiş ekstre: dönem harcamaları + önceki dönemden devir; "
-            "ödemeler ilgili ekstre mahsubunda bir kez sayılır. "
-            "Kullanılan limit = kart ekranı ile aynı (ledger + plan-only)."
+            "Seçili ekstre: dönem harcamaları + önceki dönemden kalan bakiye. "
+            "«Ödenen» yalnızca bu ekstreye mahsup edilen gerçek ödemelerdir; "
+            "dönem tarihine denk gelen ama başka borcu kapatan ödemeler buraya yazılmaz. "
+            "Kullanılan limit kart ekranı ile aynıdır."
         ),
         "rapor_tarihi": rapor_tarihi,
         "banka_adi": banka_adi,
@@ -455,6 +579,7 @@ def rapor_verisi(
         "son_odeme_tarihi": detay.get("son_odeme_tarihi"),
         "donem_borc": kesim_tutari,
         "kesim_tutari": kesim_tutari,
+        "donem_harcamalari": kesim_tutari,
         "onceki_devir": devir_kesimde,
         "onceki_devir_rapor": devir_rapor,
         "onceki_devir_detay": onceki_detay,
@@ -477,10 +602,12 @@ def rapor_verisi(
         "kullanilabilir": ozet.get("kullanilabilir"),
         "hareketler": hareketler,
         "odemeler": odeme_satirlari,
+        "odeme_gruplari": odeme_gruplari,
         "onceki_odeme_mahsuplari": onceki_odeme_mahsup,
+        "onceki_odeme_gruplari": onceki_odeme_gruplari,
         "gelecek_taksitler": [],
-        "gelecek_donemler": _donem_dagilimi(int(kredi_karti_id), bugun=rapor_tarihi),
-        "donem_dagilimi": _donem_dagilimi(int(kredi_karti_id), bugun=rapor_tarihi),
+        "gelecek_donemler": donem_dagilimi,
+        "donem_dagilimi": donem_dagilimi,
         "dosya_kok": (
             f"KK_Ekstre_{maskeli_no.replace('*', '')}_{donem_etiket}_"
             f"{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -551,6 +678,7 @@ def _rapor_tarih_araligi(
                     "kalan": SIFIR,
                     "odeme_id": o.get("id"),
                     "taksit_id": None,
+                    **_cari_bos(uygulanmaz=True),
                 })
 
     acilis_net = _d(-(acilis_borc - acilis_odeme))  # eksi = borç
@@ -582,6 +710,7 @@ def _rapor_tarih_araligi(
         "kalan": SIFIR,
         "odeme_id": None,
         "taksit_id": None,
+        **_cari_bos(uygulanmaz=True),
     }]
     # Açılış satırı bakiyeyi kursun: acilis 0'dan başla, açılış satırı borç/ödeme taşır
     tum = _yuruyen_bakiye(baslangic_satir + hareketler, acilis=SIFIR)
@@ -690,13 +819,16 @@ def excel_kaydet(rapor: dict, yol: str | Path) -> Path:
 
     wh = wb.create_sheet("Hareketler")
     wh.append([
-        "Kaynak tarihi", "Yansıma", "Vade", "Belge", "Açıklama", "Taksit",
+        "Kaynak tarihi", "Yansıma", "Vade", "Belge",
+        "Cari Hesap Kodu", "Cari Hesap Adı", "Açıklama", "Taksit",
         "Ekstre kesim", "Son ödeme", "Borç", "Ödeme/İade", "Bakiye",
     ])
     for h in rapor["hareketler"]:
         wh.append([
             h.get("kaynak_tarihi"), h.get("yansima_tarihi") or h.get("tarih"),
-            h.get("vade_tarihi"), h.get("belge"), h.get("aciklama"), h.get("taksit_no"),
+            h.get("vade_tarihi"), h.get("belge"),
+            h.get("cari_kodu") or "", h.get("cari_adi") or "",
+            h.get("aciklama"), h.get("taksit_no"),
             h.get("ekstre_kesim_tarihi"), h.get("son_odeme_tarihi"),
             float(h["borc"]), float(h["odeme"]), float(h.get("bakiye") if h.get("bakiye") is not None else h.get("kalan") or 0),
         ])
@@ -704,13 +836,28 @@ def excel_kaydet(rapor: dict, yol: str | Path) -> Path:
     wh.freeze_panes = "A2"
 
     wo = wb.create_sheet("Ödemeler")
-    wo.append(["Tarih", "Belge", "Tutar", "Mahsup", "Ekstre kesim", "Kaynak", "Açıklama", "İptal"])
-    for o in list(rapor.get("odemeler") or []) + list(rapor.get("onceki_odeme_mahsuplari") or []):
+    wo.append([
+        "Ödeme tarihi", "Asıl ödeme belgesi", "Toplu ödeme tutarı",
+        "Bu borca mahsup", "Mahsup edilen ekstre", "Kaynak", "Açıklama", "İptal",
+    ])
+    for g in list(rapor.get("odeme_gruplari") or []) + list(rapor.get("onceki_odeme_gruplari") or []):
         wo.append([
-            o.get("tarih"), o.get("belge_no"), float(o.get("tutar") or 0),
-            float(o.get("mahsup") or 0), o.get("ekstre_kesim_tarihi"),
-            o.get("kaynak"), o.get("aciklama"), bool(o.get("iptal")),
+            g.get("tarih"),
+            g.get("asıl_odeme_belgesi") or g.get("belge_no"),
+            float(g.get("toplu_odeme_tutari") or 0),
+            float(g.get("mahsup_toplam") or 0),
+            "",
+            g.get("kaynak"),
+            g.get("aciklama"),
+            False,
         ])
+        for o in g.get("paylar") or []:
+            wo.append([
+                o.get("tarih"), o.get("belge_no"),
+                float(o.get("toplu_odeme_tutari") or 0),
+                float(o.get("mahsup") or 0), o.get("ekstre_kesim_tarihi"),
+                o.get("kaynak"), o.get("aciklama"), bool(o.get("iptal")),
+            ])
     wo.freeze_panes = "A2"
 
     wd = wb.create_sheet("Dönem Dağılımı")
@@ -796,9 +943,9 @@ def pdf_kaydet(rapor: dict, yol: str | Path) -> Path:
     )
     y -= 2 * mm
     satir("Hareketler", boyut=11)
-    headers = ("Yansıma", "Kaynak", "Belge", "Tk", "Borç", "Ödeme", "Bakiye")
-    x0 = 12 * mm
-    col_w = [24 * mm, 24 * mm, 40 * mm, 28 * mm, 28 * mm, 28 * mm, 28 * mm]
+    headers = ("Yansıma", "Belge", "Cari kod", "Cari ad", "Tk", "Borç", "Ödeme", "Bakiye")
+    x0 = 8 * mm
+    col_w = [22 * mm, 32 * mm, 22 * mm, 48 * mm, 20 * mm, 24 * mm, 24 * mm, 24 * mm]
     c.setFillColor(colors.Color(0.05, 0.15, 0.35))
     c.rect(x0, y - 2 * mm, sum(col_w), 7 * mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
@@ -831,9 +978,10 @@ def pdf_kaydet(rapor: dict, yol: str | Path) -> Path:
         bak = h.get("bakiye") if h.get("bakiye") is not None else h.get("kalan")
         degerler = [
             _fmt_t(h.get("yansima_tarihi") or h.get("tarih")),
-            _fmt_t(h.get("kaynak_tarihi")),
-            str(h.get("belge") or "")[:22],
-            str(h.get("taksit_no") or "")[:16],
+            str(h.get("belge") or "")[:18],
+            str(h.get("cari_kodu") or "")[:12],
+            str(h.get("cari_adi") or "")[:26],
+            str(h.get("taksit_no") or "")[:12],
             f"{h['borc']:,.2f}",
             f"{h['odeme']:,.2f}",
             f"{_d(bak):,.2f}",

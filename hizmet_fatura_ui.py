@@ -191,6 +191,24 @@ class HizmetOdemeDialog(tk.Toplevel):
                 w.bind("<<ComboboxSelected>>", lambda _e: self._sekil_degisti(), add="+")
             elif alan == "hesap":
                 w = ttk.Combobox(frame, values=(), width=28)
+            elif alan == "tarih":
+                tarih_fr = ttk.Frame(frame)
+                w = ttk.Entry(tarih_fr, width=30)
+                if kayit and kayit.get(alan) is not None:
+                    deger = kayit[alan]
+                    w.insert(
+                        0,
+                        deger.strftime("%d.%m.%Y") if hasattr(deger, "strftime") else str(deger),
+                    )
+                else:
+                    w.insert(0, date.today().strftime("%d.%m.%Y"))
+                from ui_takvim import takvim_butonu
+
+                w.pack(side="left")
+                takvim_butonu(tarih_fr, w)
+                tarih_fr.grid(row=sira, column=1, padx=6, pady=4, sticky="w")
+                self.girdiler[alan] = w
+                continue
             else:
                 w = ttk.Entry(frame, width=30)
                 if kayit and kayit.get(alan) is not None:
@@ -199,8 +217,6 @@ class HizmetOdemeDialog(tk.Toplevel):
                         0,
                         deger.strftime("%d.%m.%Y") if hasattr(deger, "strftime") else str(deger),
                     )
-                elif alan == "tarih":
-                    w.insert(0, date.today().strftime("%d.%m.%Y"))
                 elif alan == "tutar" and self.max_tutar is not None and not (kayit or {}).get("tutar"):
                     w.insert(0, f"{self.max_tutar:.2f}".replace(".", ","))
             w.grid(row=sira, column=1, padx=6, pady=4)
@@ -213,6 +229,12 @@ class HizmetOdemeDialog(tk.Toplevel):
         alt.grid(row=6, column=0, columnspan=2, sticky="e", pady=10)
         ttk.Button(alt, text="İptal", command=self.destroy).pack(side="right")
         ttk.Button(alt, text="Tamam", command=self.tamam).pack(side="right", padx=8)
+        if not self.gelir_mi:
+            ttk.Button(
+                alt,
+                text="Kredi Kartıyla Ödeme…",
+                command=self._kartla_odeme_formu,
+            ).pack(side="left", padx=4)
 
     def _sekil_degisti(self, ilk: bool = False):
         from database.hizmet_faturasi_service import odeme_sekli_hesap_uygun_mu
@@ -276,6 +298,81 @@ class HizmetOdemeDialog(tk.Toplevel):
             self._uyari_lbl.configure(text=msg)
         else:
             self._uyari_lbl.configure(text="")
+
+    def _kartla_odeme_formu(self):
+        """Ortak Kredi Kartıyla Ödeme formunu aç (cari borç ↓, kart borcu ↑)."""
+        if self.gelir_mi:
+            return
+        parent = self.master
+        cari_id = getattr(parent, "_secili_cari_id", None)
+        if not cari_id:
+            messagebox.showwarning(
+                "Kredi Kartıyla Ödeme",
+                "Önce faturada tedarikçi / kurum seçin.",
+                parent=self,
+            )
+            return
+        tutar = None
+        if self.max_tutar is not None:
+            tutar = self.max_tutar
+        else:
+            try:
+                ham = (self.girdiler["tutar"].get() or "").strip()
+                if ham:
+                    tutar = decimal(ham, "Tutar", Decimal("0.01"))
+            except Exception:
+                tutar = None
+        from finans_ui import KrediKartiOdemeDialog
+
+        banka_id = None
+        try:
+            hesaplar = FinansService.odeme_hesaplari("KREDİ KARTIYLA ÖDEME")
+            for h in hesaplar:
+                bid = getattr(h, "banka_karti_id", None)
+                if bid:
+                    banka_id = int(bid)
+                    break
+        except Exception:
+            banka_id = None
+        kaynak_id = getattr(parent, "fatura", None)
+        kaynak_id = getattr(kaynak_id, "id", None) if kaynak_id is not None else None
+        kaynak_no = ""
+        try:
+            kaynak_no = (getattr(parent, "girdiler", {}) or {}).get("fatura_no")
+            if kaynak_no is not None and hasattr(kaynak_no, "get"):
+                kaynak_no = (kaynak_no.get() or "").strip()
+            else:
+                kaynak_no = ""
+        except Exception:
+            kaynak_no = ""
+        dlg = KrediKartiOdemeDialog(
+            self,
+            banka_id,
+            cari_id=int(cari_id),
+            tutar=tutar,
+            aciklama="Hizmet alış faturası ödemesi",
+            kaynak_tur="HIZMET_FATURA",
+            kaynak_id=int(kaynak_id) if kaynak_id else None,
+            kaynak_belge_no=kaynak_no or None,
+        )
+        self.wait_window(dlg)
+        if getattr(dlg, "result", None):
+            # Çift kayıt olmasın: yerel ödeme satırı eklenmez; cari/kart fişi oluştu
+            self.result = None
+            self.destroy()
+            yenile = getattr(parent, "_odeme_yenile", None) or getattr(
+                parent, "listeyi_yenile", None
+            )
+            if callable(yenile):
+                try:
+                    yenile()
+                except Exception:
+                    pass
+            messagebox.showinfo(
+                "Kredi Kartıyla Ödeme",
+                "Kart ödeme fişi kaydedildi. Fatura kapanışını cari hareketlerinden doğrulayın.",
+                parent=parent if parent else self,
+            )
 
     def tamam(self):
         from database.hizmet_faturasi_service import odeme_sekli_hesap_uygun_mu
@@ -386,6 +483,9 @@ class HizmetFaturaDialog(tk.Toplevel):
         )
         self._odeme_yap_menu_kur(ust_btn)
         ttk.Button(ust_btn, text="İptal Et", command=self.iptal_et).pack(side="right", padx=4)
+        ttk.Button(ust_btn, text="Faturayı Kalıcı Sil", command=self.kalici_sil).pack(
+            side="right", padx=4
+        )
         if self.hizmet_turu == "GIDER":
             ttk.Button(ust_btn, text="Bağlı Alış Faturaları", command=self._masraf_dagitimlari).pack(
                 side="right", padx=4
@@ -404,15 +504,144 @@ class HizmetFaturaDialog(tk.Toplevel):
         mb = ttk.Menubutton(parent, text=etiket)
         menu = tk.Menu(mb, tearoff=0)
         for baslik, sekil in (_TAHSILAT_MENU if self.gelir_mi else _ODEME_MENU):
-            menu.add_command(
-                label=baslik,
-                command=lambda s=sekil: self.odeme_ekle(varsayilan_sekil=s),
-            )
+            if (not self.gelir_mi) and sekil == "KREDİ KARTIYLA ÖDEME":
+                menu.add_command(
+                    label=baslik,
+                    command=self._kartla_odeme_ac,
+                )
+            else:
+                menu.add_command(
+                    label=baslik,
+                    command=lambda s=sekil: self.odeme_ekle(varsayilan_sekil=s),
+                )
         menu.add_separator()
         menu.add_command(label="Diğer…", command=lambda: self.odeme_ekle())
         mb.configure(menu=menu)
         mb.pack(side="right", padx=4)
         self._odeme_yap_mb = mb
+        ttk.Button(parent, text="Fatura ile Kapat", command=self._fatura_ile_kapat_ac).pack(
+            side="right", padx=4
+        )
+
+    def _fatura_ile_kapat_ac(self):
+        from fatura_mahsup_ui import fatura_mahsup_ac
+
+        if not self.fatura or not getattr(self.fatura, "id", None):
+            messagebox.showwarning(
+                "Fatura ile Kapat", "Önce faturayı kaydedin.", parent=self
+            )
+            return
+        if (getattr(self.fatura, "durum", None) or "") in ("TASLAK", "İPTAL", ""):
+            messagebox.showwarning(
+                "Fatura ile Kapat",
+                "Mahsup yalnız cari hareketi oluşmuş belgelerde yapılabilir.",
+                parent=self,
+            )
+            return
+        cari_id = getattr(self.fatura, "cari_id", None) or self._secili_cari_id
+        if not cari_id:
+            messagebox.showwarning("Fatura ile Kapat", "Cari seçili değil.", parent=self)
+            return
+        if getattr(self, "iade_mi", False):
+            belge_turu = "HIZMET_GELIR_IADE" if self.gelir_mi else "HIZMET_GIDER_IADE"
+        else:
+            belge_turu = "HIZMET_GELIR" if self.gelir_mi else "HIZMET_GIDER"
+
+        def _yenile():
+            try:
+                self._odeme_yenile()
+            except Exception:
+                pass
+
+        fatura_mahsup_ac(
+            self,
+            cari_id=int(cari_id),
+            belge_no=self.fatura.fatura_no or "",
+            belge_turu=belge_turu,
+            para_birimi=getattr(self.fatura, "para_birimi", None) or "TRY",
+            cari_adi="",
+            yenile_callback=_yenile,
+        )
+
+    def _kartla_odeme_ac(self):
+        """Ödeme Yap → Kredi Kartı: önce fatura kaydı, sonra ortak KK formu."""
+        if self.gelir_mi:
+            self.odeme_ekle(varsayilan_sekil="KREDİ KARTIYLA TAHSİLAT")
+            return
+        if not self._secili_cari_id:
+            messagebox.showwarning(
+                "Kredi Kartıyla Ödeme",
+                "Önce tedarikçi / kurum seçin.",
+                parent=self,
+            )
+            return
+        try:
+            self._bekleyen_satir_formunu_isle()
+        except ValueError as hata:
+            messagebox.showerror("Satır", str(hata), parent=self)
+            return
+        if not self.satirlar:
+            messagebox.showwarning(self.title(), "En az bir satır ekleyin.", parent=self)
+            return
+        # Kayıtlı fatura + boş editör: satırları yeniden doğrulamadan KK formuna geç
+        if not self._fatura_id():
+            if not self.kaydet(sessiz=True):
+                return
+        else:
+            # Değişmiş olabilir; sessiz kaydet — boş yeni satır artık engel değil
+            if not self.kaydet(sessiz=True):
+                return
+        t = HizmetFaturasiService.toplam(self.satirlar)
+        fid = self._fatura_id()
+        kalan = t["genel_toplam"]
+        if fid:
+            try:
+                bil = HizmetFaturasiService.kapatan_odemeleri(fid)
+                kalan = Decimal(str(bil.get("kalan") or 0)).quantize(Decimal("0.01"))
+            except Exception:
+                kalan = t["genel_toplam"]
+        if kalan <= 0:
+            messagebox.showwarning(
+                self.title(),
+                "Fatura kalanı yok; ek ödeme yapılamaz.",
+                parent=self,
+            )
+            return
+        from finans_ui import KrediKartiOdemeDialog
+
+        banka_id = None
+        try:
+            for h in FinansService.odeme_hesaplari("KREDİ KARTIYLA ÖDEME"):
+                bid = getattr(h, "banka_karti_id", None)
+                if bid:
+                    banka_id = int(bid)
+                    break
+        except Exception:
+            pass
+        fno = ""
+        try:
+            fno = (self.girdiler.get("fatura_no").get() or "").strip()
+        except Exception:
+            fno = ""
+        dlg = KrediKartiOdemeDialog(
+            self,
+            banka_id,
+            cari_id=int(self._secili_cari_id),
+            tutar=kalan,
+            aciklama=f"Hizmet alış {fno}".strip(),
+            kaynak_tur="HIZMET_FATURA",
+            kaynak_id=int(fid) if fid else None,
+            kaynak_belge_no=fno or None,
+        )
+        self.wait_window(dlg)
+        if getattr(dlg, "result", None):
+            try:
+                if fid:
+                    HizmetFaturasiService.odeme_durumunu_senkronla(int(fid))
+                    self.fatura = HizmetFaturasiService.getir(int(fid)) or self.fatura
+                    self._faturayi_doldur()
+            except Exception:
+                self._odeme_yenile()
 
     def _entry(self, parent, satir, etiket, alan, deger="", sutun=0, genislik=28, readonly=False):
         ttk.Label(parent, text=etiket).grid(row=satir, column=sutun, sticky="w", padx=6, pady=3)
@@ -476,7 +705,7 @@ class HizmetFaturaDialog(tk.Toplevel):
         self.girdiler["vade_tarihi"].bind("<FocusOut>", self.vade_tarih_degisti)
         self.girdiler["vade_gunu"].bind("<KeyRelease>", self.vade_gun_degisti)
 
-        self.cari_etiket = "Hizmet alan" if self.gelir_mi else "Tedarikçi"
+        self.cari_etiket = "Hizmet alan" if self.gelir_mi else "Tedarikçi / Kurum"
         ttk.Label(genel, text=self.cari_etiket).grid(row=3, column=0, sticky="w", padx=6, pady=3)
         cari_satir = ttk.Frame(genel)
         cari_satir.grid(row=3, column=1, columnspan=3, sticky="ew", padx=6, pady=3)
@@ -490,7 +719,7 @@ class HizmetFaturaDialog(tk.Toplevel):
         ipucu = (
             "Ad veya cari kodu yazarak ara (↑↓, Enter, Esc)"
             if self.gelir_mi
-            else "Tedarikçi unvanı veya cari kodu yazarak ara (↑↓, Enter, Esc)"
+            else "Tedarikçi / kurum (SGK, vergi dairesi…) · kod veya unvan ara"
         )
         self._cari_kod_lbl = ttk.Label(genel, text=ipucu, foreground="#555")
         self._cari_kod_lbl.grid(row=4, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 3))
@@ -499,11 +728,12 @@ class HizmetFaturaDialog(tk.Toplevel):
         self._cari_arama = CariAramaAlani(
             self,
             self.cari_entry,
-            cari_turu="EVRAK" if self.gelir_mi else "Tedarikçi",
+            cari_turu="EVRAK" if self.gelir_mi else "Tedarikçi/Kurum",
             on_secim=self._cari_secildi,
             on_temizle=self._cari_temizle,
             secili_ad=lambda: self._secili_cari_ad,
-            kayit_adi="Cari" if self.gelir_mi else "Tedarikçi",
+            kayit_adi="Cari" if self.gelir_mi else "Tedarikçi / Kurum",
+            min_harf=1,
         )
 
         ttk.Label(genel, text="Durum").grid(row=2, column=2, sticky="w", padx=6, pady=3)
@@ -536,7 +766,7 @@ class HizmetFaturaDialog(tk.Toplevel):
                 widget.set("Adet")
             elif alan == "kdv_orani":
                 widget = ttk.Combobox(giris, values=list(KDV_ORANLARI), width=w)
-                widget.set("20")
+                widget.set("0")
             else:
                 widget = ttk.Entry(giris, width=w)
             widget.grid(row=1, column=i, padx=2, pady=2)
@@ -740,7 +970,7 @@ class HizmetFaturaDialog(tk.Toplevel):
         self.satir_girdileri["birim_fiyat"].insert(0, f"{Decimal(str(fiyat or 0)):g}")
         self.satir_girdileri["miktar"].insert(0, "1")
         self.satir_girdileri["iskonto_orani"].insert(0, "0")
-        self.satir_girdileri["kdv_orani"].set(f"{float(hizmet.kdv_orani or 0):g}")
+        # KDV: kullanıcı/form seçimini koru; hizmet kartı oranı otomatik yazılmaz
         self.satir_girdileri["miktar"].focus_set()
 
     def _hizmet_satir_ekle(self, hizmet_id):
@@ -781,7 +1011,7 @@ class HizmetFaturaDialog(tk.Toplevel):
                 self.satir_girdileri["iskonto_orani"].get() or 0, "İskonto", Decimal("0")
             ),
             "kdv_orani": decimal(
-                self.satir_girdileri["kdv_orani"].get() or 20, "KDV", Decimal("0")
+                self.satir_girdileri["kdv_orani"].get() or 0, "KDV", Decimal("0")
             ),
             "aciklama": self.satir_girdileri["aciklama"].get().strip(),
         }
@@ -828,11 +1058,42 @@ class HizmetFaturaDialog(tk.Toplevel):
             if alan == "birim":
                 w.set("Adet")
             elif alan == "kdv_orani":
-                w.set("20")
+                w.set("0")
             else:
                 w.delete(0, "end")
         self.satir_girdileri["miktar"].insert(0, "1")
         self.satir_girdileri["iskonto_orani"].insert(0, "0")
+
+    def _satir_form_durumu(self) -> str:
+        """Boş yeni satır editörü / yarım satır / dolu satır.
+
+        Varsayılan miktar=1 ve iskonto=0 tek başına satır sayılmaz.
+        """
+        kod = (self.satir_girdileri["hizmet_kodu"].get() or "").strip()
+        ad = (self.satir_girdileri["hizmet_adi"].get() or "").strip()
+        fiyat = (self.satir_girdileri["birim_fiyat"].get() or "").strip()
+        aciklama = (self.satir_girdileri["aciklama"].get() or "").strip()
+        if not kod and not ad and not fiyat and not aciklama and not getattr(self, "_form_hizmet_id", None):
+            return "bos"
+        if not kod or not ad:
+            return "yarim"
+        if not fiyat:
+            return "yarim"
+        return "dolu"
+
+    def _bekleyen_satir_formunu_isle(self) -> None:
+        """Kaydet/ödeme öncesi: boş editörü yok say; yarım satırı bildir; doluyu ekle."""
+        durum = self._satir_form_durumu()
+        if durum == "bos":
+            return
+        if durum == "yarim":
+            raise ValueError(
+                "Yarım bırakılmış satır var: hizmet kodu/adı ve birim fiyat zorunludur. "
+                "Satırı tamamlayın veya alanları temizleyin."
+            )
+        self.satirlar.append(doviz_satir_kaydet_oncesi(self, self._formdan_satir()))
+        self._satir_form_temizle()
+        self._satir_listesini_yenile()
 
     def _satir_listesini_yenile(self):
         for item in self.tablo.get_children():
@@ -892,8 +1153,16 @@ class HizmetFaturaDialog(tk.Toplevel):
         return int(f.id) if f and getattr(f, "id", None) else None
 
     def odeme_ekle(self, varsayilan_sekil=None):
+        """Ödeme formu Kaydet → fatura + ödeme birlikte kaydedilir (ekran açık kalır)."""
+        try:
+            self._bekleyen_satir_formunu_isle()
+        except ValueError as hata:
+            messagebox.showerror("Satır", str(hata), parent=self)
+            return
+        if not self.satirlar:
+            messagebox.showwarning(self.title(), "En az bir satır ekleyin.", parent=self)
+            return
         t = HizmetFaturasiService.toplam(self.satirlar)
-        # Kayıtlı faturada kalan = kapatma özeti; taslakta yerel ödemeler
         fid = self._fatura_id()
         if fid:
             try:
@@ -919,9 +1188,18 @@ class HizmetFaturaDialog(tk.Toplevel):
             max_tutar=kalan,
         )
         self.wait_window(dlg)
-        if dlg.result:
-            self.odemeler.append(dlg.result)
+        if not dlg.result:
+            return
+        self.odemeler.append(dlg.result)
+        if not self.kaydet(sessiz=True):
+            self.odemeler.pop()
             self._odeme_yenile()
+            return
+        messagebox.showinfo(
+            "Ödeme kaydedildi",
+            "Fatura ve ödeme birlikte kaydedildi.",
+            parent=self,
+        )
 
     def _secili_kapatan(self) -> dict | None:
         secim = self.odeme_tablo.selection()
@@ -962,7 +1240,8 @@ class HizmetFaturaDialog(tk.Toplevel):
         if sat.get("kaynak") == "BILINMIYOR":
             messagebox.showinfo(
                 "Evrak",
-                "Bu pay kayıtlı bir kaynak evraka bağlanamıyor (varsayımsal ödeme üretilmez).",
+                "Kaynak ödeme belgesi doğrulanamadı.\n"
+                "Bu satır açıklayıcıdır; varsayımsal ödeme üretilmez ve evrak açılamaz.",
                 parent=self,
             )
             return
@@ -972,7 +1251,20 @@ class HizmetFaturaDialog(tk.Toplevel):
         cari_islem_id = sat.get("cari_islem_id")
         acildi = False
         try:
-            if makbuz_id:
+            if sat.get("kaynak") == "FATURA_ICI" and self.fatura is not None:
+                # Fatura içi ödeme/tahsilat — kaynak bu faturanın kendisidir
+                messagebox.showinfo(
+                    "Evrak",
+                    f"Fatura içi kayıt: {self.fatura.fatura_no}\n"
+                    f"Hesap: {sat.get('hesap') or '—'}\n"
+                    f"Ödeme şekli: {sat.get('odeme_sekli') or '—'}\n"
+                    f"Tutar: {_para(sat.get('pay'))}\n\n"
+                    "Ayrı bir ödeme makbuzu / KKO belgesi yok; mali hareket fatura "
+                    "belge numarasıyla yazılmıştır.",
+                    parent=self,
+                )
+                acildi = True
+            if not acildi and makbuz_id:
                 from kasa_makbuz_ui import KasaMakbuzDialog
                 from database.finans_service import FinansService as FS
 
@@ -996,7 +1288,8 @@ class HizmetFaturaDialog(tk.Toplevel):
                 "Evrak",
                 f"{belge or '—'} için açılabilir kayıt bulunamadı "
                 f"(tür={ac_tur or '—'}, kapatma id={sat.get('kayit_id')}, "
-                f"makbuz={makbuz_id}, cari_islem={cari_islem_id}).",
+                f"makbuz={makbuz_id}, cari_islem={cari_islem_id}).\n"
+                "Kaynak ödeme belgesi doğrulanamadı.",
                 parent=self,
             )
         fid = self._fatura_id()
@@ -1022,7 +1315,19 @@ class HizmetFaturaDialog(tk.Toplevel):
                 messagebox.showinfo("Düzenle", "Satır seçin.", parent=self)
             return
         if sat.get("kaynak") == "BILINMIYOR":
-            messagebox.showinfo("Düzenle", "Bağlantısız pay düzenlenemez.", parent=self)
+            messagebox.showinfo(
+                "Düzenle",
+                "Kaynak ödeme belgesi doğrulanamadı; bu satır düzenlenemez.",
+                parent=self,
+            )
+            return
+        if sat.get("kaynak") == "FATURA_ICI":
+            messagebox.showinfo(
+                "Düzenle",
+                "Fatura içi ödeme/tahsilat, fatura kaydıyla birlikte yönetilir.\n"
+                "Ayrı bir ödeme evrakı yoktur; tutarı değiştirmek için faturayı düzenleyin.",
+                parent=self,
+            )
             return
         # Aç = düzenleme akışı (makbuz / cari işlem önizlemede Düzenle)
         self.odeme_evraki_ac()
@@ -1054,7 +1359,15 @@ class HizmetFaturaDialog(tk.Toplevel):
         if sat.get("kaynak") == "BILINMIYOR":
             messagebox.showinfo(
                 "Sil",
-                "Bağlantısız pay silinemez; önce doğrulanabilir kapatma kaydı gerekir.",
+                "Kaynak ödeme belgesi doğrulanamadı; bu satır silinemez.",
+                parent=self,
+            )
+            return
+        if sat.get("kaynak") == "FATURA_ICI":
+            messagebox.showinfo(
+                "Sil",
+                "Fatura içi ödeme satırı buradan silinmez.\n"
+                "Fatura düzenleme veya faturanın kalıcı silinmesi gerekir.",
                 parent=self,
             )
             return
@@ -1156,13 +1469,33 @@ class HizmetFaturaDialog(tk.Toplevel):
                             s.get("durum") or ("Geçerli" if s.get("kaynak") == "KAYIT" else s.get("kaynak") or ""),
                         ),
                     )
-                # Özet: kapatma tutarları
+                # Özet: SH kalanına göre kapanan + doğrulanmış kaynak payı ayrımı
                 odenen = Decimal(str(bil.get("kapanan") or 0))
                 kalan = Decimal(str(bil.get("kalan") or 0))
-                odenen_etiket = "Tahsil edilen" if self.gelir_mi else "Ödenen"
-                self.odeme_ozet.configure(
-                    text=f"{odenen_etiket}: {_para(odenen)} | Kalan: {_para(kalan)}"
+                dogrulanan = sum(
+                    (
+                        Decimal(str(s.get("pay") or 0))
+                        for s in (bil.get("satirlar") or [])
+                        if s.get("kaynak") not in (None, "", "BILINMIYOR")
+                    ),
+                    Decimal("0"),
                 )
+                bilinmeyen = sum(
+                    (
+                        Decimal(str(s.get("pay") or 0))
+                        for s in (bil.get("satirlar") or [])
+                        if s.get("kaynak") == "BILINMIYOR"
+                    ),
+                    Decimal("0"),
+                )
+                odenen_etiket = "Tahsil edilen" if self.gelir_mi else "Ödenen"
+                ozet = f"{odenen_etiket}: {_para(odenen)} | Kalan: {_para(kalan)}"
+                if bilinmeyen > 0:
+                    ozet += (
+                        f" | Doğrulanan kaynak: {_para(dogrulanan)}"
+                        f" | Kaynak doğrulanamayan: {_para(bilinmeyen)}"
+                    )
+                self.odeme_ozet.configure(text=ozet)
                 self._ozet_lbls["odenen"].configure(text=_para(odenen))
                 self._ozet_lbls["kalan"].configure(text=_para(kalan))
             except Exception as hata:
@@ -1209,7 +1542,7 @@ class HizmetFaturaDialog(tk.Toplevel):
         ipucu = (
             "Ad veya cari kodu yazarak ara (↑↓, Enter, Esc)"
             if self.gelir_mi
-            else "Tedarikçi unvanı veya cari kodu yazarak ara (↑↓, Enter, Esc)"
+            else "Tedarikçi / kurum (SGK, vergi dairesi…) · kod veya unvan ara"
         )
         self._cari_kod_lbl.configure(text=ipucu, foreground="#555")
 
@@ -1248,6 +1581,13 @@ class HizmetFaturaDialog(tk.Toplevel):
         f = self.fatura
         if f.cari:
             self._cari_secildi(f.cari)
+        try:
+            self.girdiler["fatura_no"].configure(state="normal")
+            self.girdiler["fatura_no"].delete(0, "end")
+            self.girdiler["fatura_no"].insert(0, f.fatura_no or "")
+            self.girdiler["fatura_no"].configure(state="readonly")
+        except Exception:
+            pass
         self.girdiler["fatura_tarihi"].delete(0, "end")
         self.girdiler["fatura_tarihi"].insert(0, _tarih(f.fatura_tarihi))
         self.girdiler["islem_saati"].delete(0, "end")
@@ -1279,7 +1619,7 @@ class HizmetFaturaDialog(tk.Toplevel):
                     "miktar": s.miktar,
                     "birim": s.birim,
                     "birim_fiyat": bf,
-                    "birim_fiyat_doviz": bf_doviz or None,
+                    "birim_fiyat_doviz": bf_doviz or 0,
                     "iskonto_orani": s.iskonto_orani,
                     "kdv_orani": s.kdv_orani,
                     "aciklama": s.aciklama or "",
@@ -1293,13 +1633,17 @@ class HizmetFaturaDialog(tk.Toplevel):
         self._satir_listesini_yenile()
         self._odeme_yenile()
 
-    def kaydet(self):
+    def kaydet(self, *, sessiz: bool = False) -> bool:
+        """Kaydet / F1: ekran açık kalır; aynı kimlikle günceller."""
+        if getattr(self, "_kaydet_isleniyor", False):
+            return False
+        self._kaydet_isleniyor = True
         try:
             if not self._secili_cari_id:
                 raise ValueError(f"{self.cari_etiket} seçin.")
+            self._bekleyen_satir_formunu_isle()
             if not self.satirlar:
                 raise ValueError("En az bir fatura satırı ekleyin.")
-            # Satırların hizmet kartı olduğunu doğrula
             for s in self.satirlar:
                 kod = (s.get("hizmet_kodu") or "").strip().upper()
                 bulundu = None
@@ -1320,13 +1664,11 @@ class HizmetFaturaDialog(tk.Toplevel):
                 self.girdiler["vade_tarihi"].get(), "%d.%m.%Y"
             ).date()
             islem_saati = saat_dogrula(self.girdiler["islem_saati"].get())
-            # Yeni/taslak ödemeler + mevcut kapatma senkronu
             yeni_odeme = sum(
                 (decimal(o["tutar"], "Tutar") for o in self.odemeler), Decimal("0")
             )
             ilk = self.odemeler[0] if self.odemeler else {}
             if self.fatura and yeni_odeme <= 0:
-                # Satır/KDV kaydı; mevcut kapatma tutarını koru (ikinci ödeme üretme)
                 odeme_tutari = Decimal(str(self.fatura.odeme_tutari or 0))
                 odeme_sekli = self.fatura.odeme_sekli
                 odeme_hesabi = self.fatura.odeme_hesabi
@@ -1334,7 +1676,6 @@ class HizmetFaturaDialog(tk.Toplevel):
                 odeme_tutari = yeni_odeme
                 odeme_sekli = ilk.get("odeme_sekli") or None
                 odeme_hesabi = ilk.get("hesap") or None
-            # Model tek ödeme satırı tutar; farklı şekil/hesap birleştirilmez
             if len(self.odemeler) > 1:
                 sekiller = {(o.get("odeme_sekli") or "").strip() for o in self.odemeler}
                 hesaplar = {(o.get("hesap") or "").strip() for o in self.odemeler}
@@ -1362,15 +1703,21 @@ class HizmetFaturaDialog(tk.Toplevel):
                 self.satirlar,
                 self.fatura.id if self.fatura else None,
             )
+            self.fatura = HizmetFaturasiService.getir(self.result.id) or self.result
+            self.odemeler.clear()
+            self._faturayi_doldur()
+            if not sessiz:
+                messagebox.showinfo(
+                    "Kaydedildi",
+                    f"{self.result.fatura_no} kaydedildi.",
+                    parent=self,
+                )
+            return True
         except ValueError as hata:
             messagebox.showerror("Fatura kaydedilemedi", str(hata), parent=self)
-            return
-        messagebox.showinfo(
-            "Kaydedildi",
-            f"{self.result.fatura_no} kaydedildi.",
-            parent=self,
-        )
-        self.destroy()
+            return False
+        finally:
+            self._kaydet_isleniyor = False
 
     def _masraf_dagitimlari(self):
         if not self.fatura:
@@ -1393,3 +1740,24 @@ class HizmetFaturaDialog(tk.Toplevel):
             return
         self.result = True
         self.destroy()
+
+    def kalici_sil(self):
+        """Ortak kalıcı silme — Onayla/Vazgeç; satır silmeden ayrı."""
+        from fatura_kalici_sil_ui import fatura_kalici_sil_ac
+
+        if not self.fatura or not getattr(self.fatura, "id", None):
+            messagebox.showinfo(
+                "Faturayı Kalıcı Sil", "Önce kaydedilmiş bir fatura açın.", parent=self
+            )
+            return
+
+        def _kapat():
+            self.result = True
+            self.destroy()
+
+        fatura_kalici_sil_ac(
+            self,
+            tur="HIZMET",
+            fatura_id=int(self.fatura.id),
+            kapat_callback=_kapat,
+        )

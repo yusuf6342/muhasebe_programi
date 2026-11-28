@@ -147,6 +147,7 @@ CIKIS_HAREKETLERI = (
     "BANKADAN NAKİT ÇEKİLEN",
     "BANKA VİRMAN ÇIKIŞ",
     "BANKA VİRMAN MASRAF",
+    "BANKA DÖVİZ MASRAF",
     "POS KOMİSYON",
     "POS → KMH AKTARIM (POS)",  # eski etiket
     "POS VALÖR AKTARIM (POS)",
@@ -172,13 +173,33 @@ MEVDUAT_EVRAK_TURLERI = (
 )
 
 # Kasadan bankaya yatırılabilecek banka alt hesap türleri
-KBY_HEDEF_ALT_TURLER = ("MEVDUAT", "KMH", "KREDI_KARTI", "VADELI")
+# MEVDUAT_KMH + eski MEVDUAT/KMH varyantları (mevduat_kmh_turu_mu) ayrıca kabul edilir
+KBY_HEDEF_ALT_TURLER = (
+    "MEVDUAT",
+    "KMH",
+    "MEVDUAT_KMH",
+    "KMH-MEVDUAT",
+    "KMH/MEVDUAT",
+    "KMH_MEVDUAT",
+    "KREDI_KARTI",
+    "VADELI",
+)
+
+# Banka transfer / virman (mevduat fişi + bankalar arası): yalnız bu alt türler
+VIRMAN_HESAP_ALT_TURLER = (
+    "MEVDUAT",
+    "KMH",
+    "MEVDUAT_KMH",
+    "KMH-MEVDUAT",
+    "KMH/MEVDUAT",
+    "KMH_MEVDUAT",
+)
 
 # Eski sabit; yeni kayıtlarda boş bırakılır (vade yalnız iş/takvim gününe bakar)
 POS_VALOR_SAATI = ""
 # Kredi kartı tek çekimde sözleşmede özel oran yoksa kullanılan yedek
 POS_KK_TEK_CEKIM_YEDEK_ORAN = Decimal("1.99")
-POS_HEDEF_HESAP_TURLERI = ("MEVDUAT", "KMH")
+POS_HEDEF_HESAP_TURLERI = ("MEVDUAT", "KMH", "MEVDUAT_KMH", "KMH/MEVDUAT", "KMH_MEVDUAT", "KMH-MEVDUAT")
 
 
 def is_is_gunu(gun: date) -> bool:
@@ -335,14 +356,17 @@ class FinansService:
         """
         from database.hesap_siralama import hesaplari_sirala
 
+        from database.models.finans import mevduat_kmh_turu_mu
+
         tum = FinansService.hesaplar(hareketler=False)
         tur = FinansService.odeme_sekil_turu(odeme_sekli, gelir_mi=True)
         if tur == "HAVALE":
+            # Mevduat/KMH birleşmesi sonrası kanonik tür MEVDUAT_KMH; eski MEVDUAT/KMH de kabul
             return hesaplari_sirala(
                 h
                 for h in tum
                 if getattr(h, "aktif", True)
-                and (getattr(h, "alt_hesap_turu", None) or "").upper() in ("MEVDUAT", "KMH")
+                and mevduat_kmh_turu_mu(getattr(h, "alt_hesap_turu", None))
             )
         if tur == "KART":
             # Firma kredi kartları (ödeme) hariç; sadece POS tahsilat hesapları
@@ -372,6 +396,8 @@ class FinansService:
         """
         from database.hesap_siralama import hesaplari_sirala
 
+        from database.models.finans import mevduat_kmh_turu_mu
+
         tum = FinansService.hesaplar(hareketler=False)
         tur = FinansService.odeme_sekil_turu(odeme_sekli, gelir_mi=False)
         if tur == "KART":
@@ -386,7 +412,7 @@ class FinansService:
                 h
                 for h in tum
                 if getattr(h, "aktif", True)
-                and (getattr(h, "alt_hesap_turu", None) or "").upper() in ("MEVDUAT", "KMH")
+                and mevduat_kmh_turu_mu(getattr(h, "alt_hesap_turu", None))
             )
         if tur == "KASA":
             return hesaplari_sirala(
@@ -435,44 +461,65 @@ class FinansService:
         return toplam
 
     @staticmethod
+    def hareket_tl_defter(hareket, *, hesap_pb: str | None = None) -> Decimal:
+        """Hareketin TL defter tutarı (işaretsiz, mutlak kayıt değeri).
+
+        TRY satırlarda ``tutar`` esastır; hatalı/stale ``tl_karsiligi`` (ör. 100.000
+        TRY işlemde 900 yazılması) native bakiye ile TL defteri ayırmaz.
+        Dövizde bilinen ``tl_karsiligi`` / kur×tutar kullanılır.
+        """
+        tutar = Decimal(str(getattr(hareket, "tutar", None) or 0))
+        pb = (
+            (getattr(hareket, "para_birimi", None) or hesap_pb or "TRY") or "TRY"
+        ).strip().upper()
+        if pb in {"TL", "YTL"}:
+            pb = "TRY"
+        if pb == "TRY":
+            return tutar
+        tl = getattr(hareket, "tl_karsiligi", None)
+        if tl is not None:
+            return Decimal(str(tl))
+        kur = getattr(hareket, "kur", None)
+        if kur is None:
+            return Decimal("0")
+        return (tutar * Decimal(str(kur))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+    @staticmethod
     def tl_kayit_bakiyesi(hesap) -> Decimal:
-        """Açılış + hareketlerin kayıt anındaki TL karşılıkları (rapor kurundan bağımsız)."""
-        acilis_tl = getattr(hesap, "acilis_tl_karsiligi", None)
-        if acilis_tl is None:
-            pb = FinansService.hesap_pb(hesap)
-            acilis = Decimal(str(hesap.acilis_bakiyesi or 0))
-            if pb == "TRY":
-                acilis_tl = acilis
-            else:
-                kur = getattr(hesap, "acilis_kuru", None)
-                if kur is None:
-                    acilis_tl = Decimal("0")
-                else:
-                    acilis_tl = (acilis * Decimal(str(kur))).quantize(
-                        Decimal("0.01"), rounding=ROUND_HALF_UP
-                    )
-        else:
-            acilis_tl = Decimal(str(acilis_tl))
-        toplam = acilis_tl
-        for h in hesap.hareketler or []:
-            isaret = FinansService.hareket_isareti(h.hareket_turu)
-            tl = getattr(h, "tl_karsiligi", None)
-            if tl is None:
-                pb = (getattr(h, "para_birimi", None) or FinansService.hesap_pb(hesap)).upper()
-                tutar = Decimal(str(h.tutar or 0))
-                if pb == "TRY":
-                    tl = tutar
-                else:
-                    kur = getattr(h, "kur", None)
-                    tl = (
-                        (tutar * Decimal(str(kur))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                        if kur is not None
-                        else Decimal("0")
-                    )
-            else:
-                tl = Decimal(str(tl))
-            toplam += tl * isaret
-        return toplam
+        """Açılış + hareketlerin kayıt anındaki TL karşılıkları (rapor kurundan bağımsız).
+
+        Hesap Session'a bağlı değilse veya ``hareketler`` yüklenmemişse toplu
+        SQL yoluna düşer (DetachedInstanceError önlenir).
+        """
+        if hesap is None or getattr(hesap, "id", None) is None:
+            return Decimal("0")
+        try:
+            from sqlalchemy import inspect as sa_inspect
+
+            insp = sa_inspect(hesap)
+            if insp.detached or "hareketler" in getattr(insp, "unloaded", set()):
+                return FinansService.hesap_tl_bakiyeleri_toplu([hesap]).get(
+                    int(hesap.id), Decimal("0")
+                )
+        except Exception:
+            # inspect başarısızsa ORM yola devam; hata olursa toplu yola düş
+            pass
+        try:
+            acilis_tl = FinansService._acilis_tl_hesapla(hesap)
+            toplam = acilis_tl
+            hesap_pb = FinansService.hesap_pb(hesap)
+            for h in hesap.hareketler or []:
+                isaret = FinansService.hareket_isareti(h.hareket_turu)
+                tl = FinansService.hareket_tl_defter(h, hesap_pb=hesap_pb)
+                toplam += tl * isaret
+            return toplam
+        except Exception:
+            # Lazy-load / detached: toplu SQL (liste ekranı güvenliği)
+            return FinansService.hesap_tl_bakiyeleri_toplu([hesap]).get(
+                int(hesap.id), Decimal("0")
+            )
 
     @staticmethod
     def _kayit_kuru_coz(
@@ -691,7 +738,8 @@ class FinansService:
             return
         if not hesap_adi:
             raise ValueError("Kasa/banka hesabı seçin.")
-        from database.banka_pos_birlestir import pos_hesap_adi_coz
+        # Hafif yönlendirme (migration paketinden bağımsız)
+        from database.pos_hesap_adi import pos_hesap_adi_coz
 
         hesap_adi = pos_hesap_adi_coz(hesap_adi)
         hesap = session.scalar(select(FinansHesabi).where(FinansHesabi.hesap_adi == hesap_adi))
@@ -830,6 +878,16 @@ class FinansService:
         return ozet
 
     @staticmethod
+    def fatura_odeme_cari_belge_no(belge_no: str) -> str:
+        """Alış/hizmet fatura-içi ödemenin cari defter belgesi (FZO-{fatura_no})."""
+        no = (belge_no or "").strip()
+        if not no:
+            return ""
+        if no.startswith("FZO-"):
+            return no
+        return f"FZO-{no}"
+
+    @staticmethod
     def fatura_odemesini_geri_al(session, belge_no):
         session.execute(
             delete(FinansHareketi).where(
@@ -837,10 +895,38 @@ class FinansService:
                 FinansHareketi.hareket_turu.in_(("FATURA ÖDEMESİ", "CARİ ÖDEME")),
             )
         )
+        # Tedarikçi cari yansıması (FZO-*) — finans satırından ayrı tutulur
+        fzo = FinansService.fatura_odeme_cari_belge_no(belge_no)
+        if fzo and fzo != (belge_no or "").strip():
+            FinansService._havale_cari_geri_al(session, fzo)
 
     @staticmethod
-    def fatura_odemesi(session, belge_no, tarih, tutar, odeme_sekli, hesap_adi):
+    def fatura_odemesi(session, belge_no, tarih, tutar, odeme_sekli, hesap_adi, *, cari_id=None):
+        """Fatura belge no ile kasa/banka çıkışı yazar.
+
+        ``cari_id`` verilirse tedarikçi defterine FZO-{belge_no} ile ödeme + kapatma yazar
+        (SatisHareketi kalanı CariKapatma ile düşer; sessiz borc kullanılmaz).
+        """
         FinansService.hareket_ekle(session, belge_no, tarih, tutar, "FATURA ÖDEMESİ", hesap_adi, odeme_sekli)
+        if cari_id is None:
+            return
+        tutar_q = Decimal(str(tutar or 0))
+        if tutar_q <= 0:
+            return
+        fzo = FinansService.fatura_odeme_cari_belge_no(belge_no)
+        if not fzo:
+            return
+        # Yeniden kayıtta mükerrer FZO olmasın
+        FinansService._havale_cari_geri_al(session, fzo)
+        FinansService._cari_odeme_satiri(
+            session,
+            int(cari_id),
+            tarih,
+            tutar_q,
+            fzo,
+            hesap_adi,
+            (odeme_sekli or "").strip() or "Fatura ödeme",
+        )
 
     @staticmethod
     def hareket_ekle(
@@ -867,6 +953,10 @@ class FinansService:
             return
         if not hesap_adi:
             raise ValueError("Kasa/banka hesabı seçin.")
+        # Ortak yazma katmanı: eski POS adlarını güncel ada çevir (migration paketinden bağımsız)
+        from database.pos_hesap_adi import pos_hesap_adi_coz
+
+        hesap_adi = pos_hesap_adi_coz(hesap_adi)
         hesap = session.scalar(select(FinansHesabi).where(FinansHesabi.hesap_adi == hesap_adi))
         if not hesap:
             raise ValueError("Geçerli bir kasa/banka hesabı seçin.")
@@ -955,6 +1045,76 @@ class FinansService:
         return bak, turler
 
     @staticmethod
+    def _acilis_tl_hesapla(hesap) -> Decimal:
+        """Açılış TL defter değeri — ilişki yüklemez (yalnız hesap kolonları).
+
+        TRY hesaplarda ``acilis_bakiyesi`` esas alınır. Eski aktarımlarda
+        ``acilis_tl_karsiligi=0`` yazılı kaldığı için (NULL değil) o sütuna
+        güvenmek Bankalar listesini native bakiyenin altında bırakır.
+        Döviz hesaplarda bilinen TL karşılığı / kur kullanılır.
+        """
+        pb = FinansService.hesap_pb(hesap)
+        acilis = Decimal(str(hesap.acilis_bakiyesi or 0))
+        if pb == "TRY":
+            return acilis
+        acilis_tl = getattr(hesap, "acilis_tl_karsiligi", None)
+        if acilis_tl is not None:
+            return Decimal(str(acilis_tl))
+        kur = getattr(hesap, "acilis_kuru", None)
+        if kur is None:
+            return Decimal("0")
+        return (acilis * Decimal(str(kur))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+    @staticmethod
+    def hesap_tl_bakiyeleri_toplu(hesaplar) -> dict[int, Decimal]:
+        """Hesap id → TL kayıt bakiyesi. ``hareketler`` lazy-load etmez (DetachedInstance yok).
+
+        ``tl_kayit_bakiyesi`` ile aynı kurallar: açılış TL + hareket tl_karsiligi
+        (yoksa tutar×kur / TRY tutar) × hareket işareti.
+        """
+        hesaplar = [h for h in (hesaplar or []) if getattr(h, "id", None) is not None]
+        if not hesaplar:
+            return {}
+        ids = [int(h.id) for h in hesaplar]
+        pb_map = {int(h.id): FinansService.hesap_pb(h) for h in hesaplar}
+        bak = {int(h.id): FinansService._acilis_tl_hesapla(h) for h in hesaplar}
+        with get_session() as session:
+            rows = session.execute(
+                select(
+                    FinansHareketi.hesap_id,
+                    FinansHareketi.tutar,
+                    FinansHareketi.hareket_turu,
+                    FinansHareketi.tl_karsiligi,
+                    FinansHareketi.para_birimi,
+                    FinansHareketi.kur,
+                ).where(FinansHareketi.hesap_id.in_(ids))
+            ).all()
+        isaret: dict[str, int] = {}
+        for hid, tutar, tur, tl_k, har_pb, kur in rows:
+            hid_i = int(hid)
+            if tur not in isaret:
+                isaret[tur] = FinansService.hareket_isareti(tur)
+            pb = ((har_pb or pb_map.get(hid_i) or "TRY") or "TRY").strip().upper()
+            if pb in {"TL", "YTL"}:
+                pb = "TRY"
+            miktar = Decimal(str(tutar or 0))
+            # TRY: tutar = TL (stale/yanlış tl_karsiligi yok sayılır)
+            if pb == "TRY":
+                tl = miktar
+            elif tl_k is not None:
+                tl = Decimal(str(tl_k))
+            elif kur is not None:
+                tl = (miktar * Decimal(str(kur))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+            else:
+                tl = Decimal("0")
+            bak[hid_i] = bak.get(hid_i, Decimal("0")) + tl * isaret[tur]
+        return bak
+
+    @staticmethod
     def bankalar_liste_satirlari(*, aktif_only: bool = False) -> dict:
         """Bankalar ekranı: tek seferde kart + ledger bakiyeleri + POS özeti.
 
@@ -962,10 +1122,14 @@ class FinansService:
         POS kolonu ``pos_aktif_alacak_ozeti`` neti (ledger değil).
         Krediler kolonu: banka kredisi kalan anapara borcu (negatif); kredi
         kaydı yoksa KREDILER ledger işletme bakiyesine düşer.
+
+        ``hareketlerle=False`` ile yüklenen hesaplarda ``hareketler`` lazy-load
+        edilmez; native ve TL bakiyeler toplu SQL ile alınır.
         """
         kartlar = FinansService.banka_kartlari(aktif_only=False, hareketlerle=False)
         tum_hesaplar = [h for k in kartlar for h in (k.alt_hesaplar or [])]
         ledger, hareket_turlari = FinansService.hesap_bakiyeleri_toplu(tum_hesaplar)
+        tl_ledger = FinansService.hesap_tl_bakiyeleri_toplu(tum_hesaplar)
         pos_harita = FinansService.pos_aktif_alacak_haritalari()
         pos_by_banka = pos_harita["by_banka"]
         kalan_harita, kredi_olan = FinansService.banka_kredi_kalan_anapara_haritasi()
@@ -977,18 +1141,40 @@ class FinansService:
                 pasif += 1
                 continue
             aktif += 1
+            # Liste kolonları TL defter; MEVDUAT+KMH → tek MEVDUAT_KMH
+            from database.models.finans import mevduat_kmh_turu_mu
+
             bak = {kod: Decimal("0") for kod, _ in BANKA_ALT_HESAP_TURLERI}
+            pb_kirilim: dict[str, dict[str, Decimal]] = {}
             for hesap in kart.alt_hesaplar or []:
                 kod = (hesap.alt_hesap_turu or "").strip().upper()
-                if kod not in bak or kod == "POS":
+                if kod == "POS":
+                    continue
+                if mevduat_kmh_turu_mu(kod):
+                    hedef_kod = "MEVDUAT_KMH"
+                elif kod in bak:
+                    hedef_kod = kod
+                else:
                     continue
                 hid = int(hesap.id)
+                ham_tl = tl_ledger.get(hid, Decimal("0"))
+                bak[hedef_kod] = bak.get(hedef_kod, Decimal("0")) + FinansService.varlik_bakiyesi(
+                    ham_tl,
+                    alt_tur=kod,
+                    hesap=hesap,
+                    hareket_turlari=hareket_turlari.get(hid),
+                )
+                pb = FinansService.hesap_pb(hesap)
                 ham = ledger.get(hid, Decimal("0"))
-                bak[kod] += FinansService.varlik_bakiyesi(
+                native = FinansService.varlik_bakiyesi(
                     ham,
                     alt_tur=kod,
                     hesap=hesap,
                     hareket_turlari=hareket_turlari.get(hid),
+                )
+                pb_kirilim.setdefault(hedef_kod, {})
+                pb_kirilim[hedef_kod][pb] = FinansService._para_sifirla(
+                    pb_kirilim[hedef_kod].get(pb, Decimal("0")) + native
                 )
             for kod in bak:
                 bak[kod] = FinansService._para_sifirla(bak[kod])
@@ -998,6 +1184,7 @@ class FinansService:
             kredi_borc = FinansService.banka_kredi_borc_gosterim(
                 int(kart.id), kalan_harita=kalan_harita, kredi_olan=kredi_olan
             )
+            mevduat_kmh = bak.get("MEVDUAT_KMH", bos_pos)
             satirlar.append(
                 {
                     "id": int(kart.id),
@@ -1005,13 +1192,17 @@ class FinansService:
                     "sube": kart.sube or "",
                     "hesap_no": kart.hesap_no or "",
                     "iban": kart.iban or "",
-                    "MEVDUAT": bak.get("MEVDUAT", bos_pos),
-                    "KMH": bak.get("KMH", bos_pos),
+                    "MEVDUAT_KMH": mevduat_kmh,
+                    # Geriye uyum: eski sütunlar aynı birleşik değeri gösterir
+                    "MEVDUAT": mevduat_kmh,
+                    "KMH": Decimal("0.00"),
                     "POS": pos_net,
                     "KREDI_KARTI": bak.get("KREDI_KARTI", bos_pos),
                     "KREDILER": (
                         kredi_borc if kredi_borc is not None else bak.get("KREDILER", bos_pos)
                     ),
+                    "pb_kirilim": pb_kirilim,
+                    "bakiye_birimi": "TRY_DEFTER",
                 }
             )
         return {"satirlar": satirlar, "aktif": aktif, "pasif": pasif}
@@ -1046,15 +1237,38 @@ class FinansService:
 
     @staticmethod
     def banka_alt_hesap(kart, alt_tur: str):
-        """İlk eşleşen alt hesap. KK/Kredilerde boş yer tutucu yerine gerçek hesabı tercih eder."""
+        """Varsayılan / TRY tercihli alt hesap. KK/Kredilerde gerçek hesabı tercih eder."""
+        from database.models.finans import mevduat_kmh_turu_mu
+
         tur = (alt_tur or "").upper()
-        adaylar = [
-            h
-            for h in (kart.alt_hesaplar or [])
-            if (h.alt_hesap_turu or "").upper() == tur
-        ]
+        if mevduat_kmh_turu_mu(tur) or tur in {"MEVDUAT", "KMH", "MEVDUAT_KMH"}:
+            adaylar = [
+                h
+                for h in (kart.alt_hesaplar or [])
+                if mevduat_kmh_turu_mu(h.alt_hesap_turu)
+            ]
+        else:
+            adaylar = [
+                h
+                for h in (kart.alt_hesaplar or [])
+                if (h.alt_hesap_turu or "").upper() == tur
+            ]
         if not adaylar:
             return None
+        if (mevduat_kmh_turu_mu(tur) or tur in {"MEVDUAT", "KMH", "MEVDUAT_KMH"}) and len(
+            adaylar
+        ) > 1:
+            # 1) varsayılan  2) TRY  3) aktif  4) id
+            def _mevduat_oncelik(h) -> tuple:
+                pb = FinansService.hesap_pb(h)
+                return (
+                    1 if getattr(h, "varsayilan", False) else 0,
+                    1 if pb == "TRY" else 0,
+                    1 if h.aktif else 0,
+                    -int(h.id or 0),
+                )
+
+            return max(adaylar, key=_mevduat_oncelik)
         if tur not in {"KREDI_KARTI", "KREDILER"} or len(adaylar) == 1:
             return adaylar[0]
 
@@ -1247,10 +1461,12 @@ class FinansService:
     def asgari_bakiye(hesap, kart=None) -> Decimal:
         """
         Hesabın düşebileceği en düşük bakiye.
-        KMH: -kredi_limiti; diğer hesaplar: 0.
+        Mevduat/KMH birleşik hesap: -KMH_limiti (limit 0 ise 0); diğer: 0.
         """
-        alt = (getattr(hesap, "alt_hesap_turu", None) or "").upper()
-        if alt == "KMH":
+        from database.models.finans import mevduat_kmh_turu_mu
+
+        alt = getattr(hesap, "alt_hesap_turu", None)
+        if mevduat_kmh_turu_mu(alt):
             return -FinansService.kmh_limiti(kart if kart is not None else hesap)
         return Decimal("0")
 
@@ -1406,20 +1622,31 @@ class FinansService:
 
     @staticmethod
     def banka_bakiyeler_varlik(kart) -> dict[str, Decimal]:
-        """UI / varlık özeti: hesap bazında işletme yönü; POS = operasyonel açık alacak.
+        """UI / varlık özeti: tür bazında **TL defter** işletme toplamı.
 
-        POS satırı tarihî hareket (ledger) toplamı değildir; ``pos_aktif_alacak_ozeti``
-        netini kullanır. Ham ledger için ``banka_bakiyeler`` / ``bakiye(POS)``.
+        Farklı para birimli alt hesap miktarları toplanmaz; her hesabın
+        ``tl_kayit_bakiyesi`` (işletme yönü) kullanılır. Native PB kırılımı için
+        ``banka_pb_kirilim``. POS = operasyonel açık alacak (TRY).
 
         ``KREDILER``: bankada kredi kaydı varsa plan kalan anapara borcu (negatif);
-        Ana Kart / Bankalar listesi ile aynı kaynak. Kredi kaydı yoksa ledger.
+        Ana Kart / Bankalar listesi ile aynı kaynak. Kredi kaydı yoksa TL defter.
         """
+        from database.models.finans import mevduat_kmh_turu_mu
+
         sonuc = {kod: Decimal("0") for kod, _etiket in BANKA_ALT_HESAP_TURLERI}
         for hesap in kart.alt_hesaplar or []:
             kod = (hesap.alt_hesap_turu or "").strip().upper()
-            if kod not in sonuc or kod == "POS":
+            if kod == "POS":
                 continue
-            sonuc[kod] += FinansService.isletme_bakiyesi(hesap)
+            if mevduat_kmh_turu_mu(kod):
+                hedef = "MEVDUAT_KMH"
+            elif kod in sonuc:
+                hedef = kod
+            else:
+                continue
+            sonuc[hedef] = sonuc.get(hedef, Decimal("0")) + FinansService.isletme_tl_kayit_bakiyesi(
+                hesap
+            )
         for kod in sonuc:
             sonuc[kod] = FinansService._para_sifirla(sonuc[kod])
         if getattr(kart, "id", None) is not None:
@@ -1430,16 +1657,24 @@ class FinansService:
             kredi_borc = FinansService.banka_kredi_borc_gosterim(int(kart.id))
             if kredi_borc is not None:
                 sonuc["KREDILER"] = kredi_borc
+        # Eski UI etiketleri için uyum
+        sonuc["MEVDUAT"] = sonuc.get("MEVDUAT_KMH", Decimal("0"))
+        sonuc["KMH"] = Decimal("0")
         return sonuc
 
     @staticmethod
     def banka_varlik_borc_ozeti(kart) -> dict[str, Decimal]:
-        """Ana kart özeti: varlık (+), borç büyüklüğü, borç gösterim (−), net."""
+        """Ana kart özeti: varlık (+), borç büyüklüğü, borç gösterim (−), net (TL defter).
+
+        Yalnız kanonik ``BANKA_ALT_HESAP_TURLERI`` anahtarları toplanır; geriye
+        uyum alias'ları (MEVDUAT=MEVDUAT_KMH) varlıkta iki kez sayılmaz.
+        """
         bakiyeler = FinansService.banka_bakiyeler_varlik(kart)
         varlik = Decimal("0")
         borc_buyukluk = Decimal("0")
-        for v in bakiyeler.values():
-            d = Decimal(str(v or 0))
+        kanonik = {kod for kod, _ in BANKA_ALT_HESAP_TURLERI}
+        for kod in kanonik:
+            d = Decimal(str(bakiyeler.get(kod) or 0))
             if d > 0:
                 varlik += d
             elif d < 0:
@@ -1447,7 +1682,7 @@ class FinansService:
         # Yatırım (VADELI) hesapları ana 5 sınıfta yok; varlık toplamına eklenir.
         yatirim_toplam = Decimal("0")
         for h in FinansService.yatirim_alt_hesaplari(kart, aktif_only=True):
-            yatirim_toplam += FinansService.isletme_bakiyesi(h)
+            yatirim_toplam += FinansService.isletme_tl_kayit_bakiyesi(h)
         yatirim_toplam = FinansService._para_sifirla(yatirim_toplam)
         if yatirim_toplam > 0:
             varlik += yatirim_toplam
@@ -1466,6 +1701,8 @@ class FinansService:
             else Decimal("0"),
             "net": net,
             "bakiyeler": bakiyeler,
+            "pb_kirilim": FinansService.banka_pb_kirilim(kart),
+            "bakiye_birimi": "TRY_DEFTER",
         }
 
     @staticmethod
@@ -1570,13 +1807,19 @@ class FinansService:
                     aktarim_hid = int(aktarim_hid)
                 except (TypeError, ValueError) as hata:
                     raise ValueError("Aktarımın yatacağı hesap geçersiz.") from hata
+            from database.models.finans import mevduat_kmh_turu_mu, mevduat_kmh_tur_normalize
+
+            def _pos_hedef_tur_uygun(alt_tur: str | None) -> bool:
+                t = (alt_tur or "").upper()
+                return t in POS_HEDEF_HESAP_TURLERI or mevduat_kmh_turu_mu(t)
+
             if aktarim_hid is not None:
                 alt = next(
                     (
                         h
                         for h in (kart.alt_hesaplar or [])
                         if int(h.id) == aktarim_hid
-                        and (h.alt_hesap_turu or "").upper() in POS_HEDEF_HESAP_TURLERI
+                        and _pos_hedef_tur_uygun(h.alt_hesap_turu)
                     ),
                     None,
                 )
@@ -1589,23 +1832,29 @@ class FinansService:
                             FinansHesabi.banka_karti_id == kart.id,
                         )
                     )
-                    if alt is None or (alt.alt_hesap_turu or "").upper() not in POS_HEDEF_HESAP_TURLERI:
+                    if alt is None or not _pos_hedef_tur_uygun(alt.alt_hesap_turu):
                         raise ValueError(
-                            "Aktarımın yatacağı hesap bu bankanın mevduat veya KMH hesabı olmalıdır."
+                            "Aktarımın yatacağı hesap bu bankanın mevduat/KMH hesabı olmalıdır."
                         )
                 kart.pos_aktarim_hesap_id = int(alt.id)
-                kart.pos_hedef_hesap_turu = (alt.alt_hesap_turu or "MEVDUAT").upper()
+                kart.pos_hedef_hesap_turu = mevduat_kmh_tur_normalize(
+                    alt.alt_hesap_turu or "MEVDUAT_KMH"
+                )
             else:
-                hedef_tur = (veriler.get("pos_hedef_hesap_turu") or "MEVDUAT").strip().upper()
-                if hedef_tur not in POS_HEDEF_HESAP_TURLERI:
-                    raise ValueError("POS hedef hesabı Mevduat veya KMH olmalıdır.")
-                kart.pos_hedef_hesap_turu = hedef_tur
+                hedef_tur = (veriler.get("pos_hedef_hesap_turu") or "MEVDUAT_KMH").strip().upper()
+                if not _pos_hedef_tur_uygun(hedef_tur):
+                    raise ValueError("POS hedef hesabı Mevduat/KMH olmalıdır.")
+                kart.pos_hedef_hesap_turu = mevduat_kmh_tur_normalize(hedef_tur)
                 # Tür seçildiyse eşleşen alt hesabı id olarak da yaz (varsa)
                 eslesen = next(
                     (
                         h
                         for h in (kart.alt_hesaplar or [])
                         if (h.alt_hesap_turu or "").upper() == hedef_tur
+                        or (
+                            mevduat_kmh_turu_mu(hedef_tur)
+                            and mevduat_kmh_turu_mu(h.alt_hesap_turu)
+                        )
                     ),
                     None,
                 )
@@ -1723,7 +1972,7 @@ class FinansService:
                         banka_karti_id=kart.id,
                         alt_hesap_turu=kod,
                         aktif=True,
-                        varsayilan=(kod == "MEVDUAT"),
+                        varsayilan=(kod == "MEVDUAT_KMH"),
                     )
                 )
             session.flush()
@@ -1863,34 +2112,161 @@ class FinansService:
     @staticmethod
     def yatirim_hesabi_olustur(banka_karti_id, hesap_adi: str) -> FinansHesabi:
         """Bankaya yeni yatırım hesabı (VADELI) ekler."""
+        return FinansService.alt_hesap_ekle(
+            banka_karti_id,
+            alt_hesap_turu="VADELI",
+            hesap_adi=hesap_adi,
+            para_birimi="TRY",
+        )
+
+    @staticmethod
+    def alt_hesap_ekle(
+        banka_karti_id,
+        *,
+        alt_hesap_turu: str,
+        hesap_adi: str | None = None,
+        para_birimi: str = "TRY",
+        acilis_bakiyesi=0,
+        acilis_tarihi=None,
+        acilis_kuru=None,
+        sube=None,
+        sube_kodu=None,
+        hesap_no=None,
+        iban=None,
+        aciklama=None,
+        varsayilan: bool = False,
+        kmh_limit_onayi: bool = False,
+    ) -> FinansHesabi:
+        """Mevcut banka kartına yeni alt hesap ekler (çoklu MEVDUAT/KMH/USD/EUR).
+
+        Döviz mevduat açmak otomatik KMH yetkisi vermez. KMH türü için
+        ``kmh_limit_onayi`` veya kartta tanımlı limit beklenir.
+        """
         yazma_zorunlu("finans_duzenleme")
-        ad = (hesap_adi or "").strip()
-        if not ad:
-            raise ValueError("Yatırım hesabı adı zorunludur.")
+        from database.models.finans import mevduat_kmh_tur_normalize, mevduat_kmh_turu_mu
+
+        tur = (alt_hesap_turu or "").strip().upper()
+        if mevduat_kmh_turu_mu(tur):
+            tur = mevduat_kmh_tur_normalize(tur)
+        izinli = {kod for kod, _ in BANKA_ALT_HESAP_TURLERI} | {"VADELI", "MEVDUAT", "KMH"}
+        if tur not in izinli and not mevduat_kmh_turu_mu(tur):
+            raise ValueError(f"Geçersiz alt hesap türü: {tur}")
+        pb = (para_birimi or "TRY").strip().upper() or "TRY"
+        if pb in {"TL", "YTL"}:
+            pb = "TRY"
+        if pb not in ("TRY", "USD", "EUR"):
+            raise ValueError("Para birimi TRY, USD veya EUR olmalıdır.")
+        acilis = _decimal(acilis_bakiyesi or 0, "Açılış bakiyesi", Decimal("0"))
         with get_session() as session:
             kart = session.scalar(
                 select(BankaKarti).where(BankaKarti.id == int(banka_karti_id))
             )
             if not kart:
                 raise ValueError("Banka kartı bulunamadı.")
-            cakisma = session.scalar(
-                select(FinansHesabi).where(FinansHesabi.hesap_adi == ad)
+            if tur == "KMH" and pb != "TRY":
+                # Döviz KMH yalnız ürün/limit bilinciyle; aksi halde mevduat öner
+                limit = Decimal(str(kart.kmh_limiti or 0))
+                if limit <= 0 and not kmh_limit_onayi:
+                    raise ValueError(
+                        "Döviz KMH için kartta KMH limiti tanımlı olmalı veya "
+                        "açık onay (kmh_limit_onayi) verilmelidir. "
+                        "Limit yoksa döviz mevduatı (MEVDUAT) açın."
+                    )
+            etiket = dict(BANKA_ALT_HESAP_TURLERI).get(tur) or (
+                "Yatırım" if tur == "VADELI" else tur
             )
-            if cakisma:
-                raise ValueError("Bu hesap adı zaten kayıtlı.")
+            pb_etiket = "TL" if pb == "TRY" else pb
+            ad = (hesap_adi or "").strip()
+            if not ad:
+                ad = f"{kart.banka_adi} {pb_etiket} {etiket.replace(' Hesabı', '').strip()}"
+            baz = ad
+            sira = 2
+            while session.scalar(select(FinansHesabi).where(FinansHesabi.hesap_adi == ad)):
+                ad = f"{baz} ({sira})"
+                sira += 1
+            finans_turu = "KREDİ KARTI" if tur == "KREDI_KARTI" else "BANKA"
+            acilis_t = None
+            if acilis_tarihi is not None and acilis_tarihi != "":
+                if isinstance(acilis_tarihi, date):
+                    acilis_t = acilis_tarihi
+                else:
+                    try:
+                        acilis_t = datetime.strptime(
+                            str(acilis_tarihi).strip(), "%d.%m.%Y"
+                        ).date()
+                    except ValueError as hata:
+                        raise ValueError(
+                            "Açılış tarihi GG.AA.YYYY biçiminde olmalıdır."
+                        ) from hata
+            kur_tarihi = acilis_t or date.today()
+            if acilis_kuru is not None and str(acilis_kuru).strip() != "":
+                kur, _kt = FinansService._kayit_kuru_coz(
+                    pb, kur_tarihi, kur=_decimal(acilis_kuru, "Açılış kuru")
+                )
+            else:
+                kur, _kt = FinansService._kayit_kuru_coz(pb, kur_tarihi)
+            tl_acilis = (acilis * kur).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if varsayilan:
+                for diger in session.scalars(
+                    select(FinansHesabi).where(
+                        FinansHesabi.banka_karti_id == int(kart.id),
+                        FinansHesabi.alt_hesap_turu == tur,
+                    )
+                ).all():
+                    diger.varsayilan = False
             hesap = FinansHesabi(
                 hesap_adi=ad,
-                hesap_turu="BANKA",
-                alt_hesap_turu="VADELI",
+                hesap_turu=finans_turu,
+                alt_hesap_turu=tur,
                 banka_karti_id=int(kart.id),
                 banka_adi=kart.banka_adi,
+                para_birimi=pb,
+                acilis_bakiyesi=acilis,
+                acilis_tarihi=acilis_t,
+                acilis_kuru=kur,
+                acilis_tl_karsiligi=tl_acilis,
+                sube=(sube or "").strip() or None,
+                sube_kodu=(sube_kodu or "").strip() or None,
+                hesap_no=(hesap_no or "").strip() or None,
+                iban=iban_dogrula(iban) if iban else None,
+                aciklama=(aciklama or "").strip() or None,
                 aktif=True,
-                acilis_bakiyesi=Decimal("0"),
+                varsayilan=bool(varsayilan),
             )
             session.add(hesap)
             session.flush()
             hid = int(hesap.id)
         return FinansService.hesap_getir(hid)
+
+    @staticmethod
+    def isletme_tl_kayit_bakiyesi(hesap) -> Decimal:
+        """İşletme yönünde TL defter bakiyesi (karışık PB toplamı için)."""
+        if hesap is None:
+            return Decimal("0")
+        alt = (getattr(hesap, "alt_hesap_turu", None) or "").strip().upper()
+        if alt == "POS":
+            # POS ekranı operasyonel TRY net; TL defter ≈ aynı
+            return FinansService._para_sifirla(
+                FinansService.pos_hesap_gosterim_bakiyesi(hesap)
+            )
+        ham_tl = FinansService.tl_kayit_bakiyesi(hesap)
+        return FinansService.varlik_bakiyesi(ham_tl, alt_tur=alt, hesap=hesap)
+
+    @staticmethod
+    def banka_pb_kirilim(kart) -> dict[str, dict[str, Decimal]]:
+        """Tür → {PB → native işletme bakiyesi}. Farklı PB'ler toplanmaz."""
+        sonuc: dict[str, dict[str, Decimal]] = {}
+        for hesap in kart.alt_hesaplar or []:
+            kod = (hesap.alt_hesap_turu or "").strip().upper()
+            if not kod or kod == "POS":
+                continue
+            pb = FinansService.hesap_pb(hesap)
+            bak = FinansService.isletme_bakiyesi(hesap)
+            sonuc.setdefault(kod, {})
+            sonuc[kod][pb] = FinansService._para_sifirla(
+                sonuc[kod].get(pb, Decimal("0")) + bak
+            )
+        return sonuc
 
     @staticmethod
     def pos_ayar_karti(hesap_veya_kart, banka_karti_id=None) -> BankaKarti | None:
@@ -2226,7 +2602,8 @@ class FinansService:
                 if cari_id:
                     cari = session.get(Cari, cari_id)
                     if cari:
-                        cari_etiket = f"{cari.cari_kodu} - {cari.unvan}"
+                        # Havale formunda yalnız unvan gösterilir; kimlik cari_id ile taşınır
+                        cari_etiket = (cari.unvan or "").strip()
                 # EFT/HAVALE önekini açıklamadan ayır (virman değil ama tutarlılık)
                 for onek in ("EFT | ", "HAVALE | ", "EFT: ", "HAVALE: "):
                     if acik.upper().startswith(onek.upper()[:3]) and acik.startswith(onek[:1]):
@@ -2477,7 +2854,7 @@ class FinansService:
 
     @staticmethod
     def _kby_hedef_uygun_mu(hesap: FinansHesabi) -> bool:
-        """Mevduat / KMH / kredi kartı / vadeli (ve klasik BANKA) hesaplara yatırma."""
+        """Mevduat/KMH (birleşik dahil) / kredi kartı / vadeli (ve klasik BANKA) yatırma."""
         tur = (hesap.hesap_turu or "").upper()
         if tur not in ("BANKA", "KREDİ KARTI"):
             return False
@@ -2485,9 +2862,29 @@ class FinansService:
         if not alt:
             # Eski bağımsız banka hesabı
             return True
-        if alt in KBY_HEDEF_ALT_TURLER:
+        from database.models.finans import mevduat_kmh_turu_mu
+
+        if mevduat_kmh_turu_mu(alt) or alt in KBY_HEDEF_ALT_TURLER:
             return True
         return alt.startswith("VADELI")
+
+    @staticmethod
+    def _virman_hesap_uygun_mu(hesap: FinansHesabi) -> bool:
+        """Banka transfer/virman: yalnız mevduat/KMH (birleşik dahil; adına bakılmaz)."""
+        tur = (hesap.hesap_turu or "").upper()
+        if tur != "BANKA":
+            return False
+        from database.models.finans import mevduat_kmh_turu_mu
+
+        ham = (hesap.alt_hesap_turu or "").strip().upper()
+        if mevduat_kmh_turu_mu(ham) or ham in VIRMAN_HESAP_ALT_TURLER:
+            return True
+        # Normalize slash/underscore varyantları
+        norm = ham.replace(" ", "").replace("_", "-").replace("/", "-")
+        return mevduat_kmh_turu_mu(norm) or norm in {
+            "MEVDUAT-KMH",
+            "KMH-MEVDUAT",
+        }
 
     @staticmethod
     def banka_yatirim_hesaplari(banka_karti_id=None):
@@ -2512,17 +2909,48 @@ class FinansService:
             )
 
     @staticmethod
+    def banka_virman_hesaplari(banka_karti_id=None, haric_hesap_id=None):
+        """Transfer/virman kaynak-hedef listesi: tüm bankaların MEVDUAT/KMH hesapları."""
+        from database.hesap_siralama import hesaplari_sirala
+
+        with get_session() as session:
+            q = (
+                select(FinansHesabi)
+                .options(
+                    selectinload(FinansHesabi.hareketler),
+                    selectinload(FinansHesabi.banka_karti),
+                )
+                .where(
+                    FinansHesabi.aktif.is_(True),
+                    FinansHesabi.hesap_turu == "BANKA",
+                )
+                .order_by(FinansHesabi.hesap_adi)
+            )
+            if banka_karti_id:
+                q = q.where(FinansHesabi.banka_karti_id == int(banka_karti_id))
+            if haric_hesap_id:
+                q = q.where(FinansHesabi.id != int(haric_hesap_id))
+            return hesaplari_sirala(
+                h for h in session.scalars(q).all()
+                if FinansService._virman_hesap_uygun_mu(h)
+            )
+
+    @staticmethod
     def alt_hesaplar_listele(
-        alt_turler=("MEVDUAT", "KMH", "VADELI"),
+        alt_turler=("MEVDUAT", "KMH", "MEVDUAT_KMH", "VADELI"),
         banka_karti_id=None,
         aktif_only=True,
     ):
-        """Tüm bankaların seçilen sınıf alt hesapları (Mevduat / KMH / Vadeli sınıf menüsü)."""
+        """Tüm bankaların seçilen sınıf alt hesapları (Mevduat/KMH / Vadeli sınıf menüsü)."""
         from database.hesap_siralama import hesaplari_sirala
+        from database.models.finans import MEVDUAT_KMH_ALT_TURLER, mevduat_kmh_turu_mu
 
         turler = tuple((t or "").strip().upper() for t in (alt_turler or ()) if (t or "").strip())
         if not turler:
-            turler = ("MEVDUAT", "KMH", "VADELI")
+            turler = ("MEVDUAT", "KMH", "MEVDUAT_KMH", "VADELI")
+        genis = set(turler)
+        if any(mevduat_kmh_turu_mu(t) for t in turler):
+            genis.update(MEVDUAT_KMH_ALT_TURLER)
         with get_session() as session:
             q = (
                 select(FinansHesabi)
@@ -2540,7 +2968,7 @@ class FinansService:
             sonuc = []
             for h in session.scalars(q).all():
                 alt = (h.alt_hesap_turu or "").strip().upper()
-                if alt in turler or (alt.startswith("VADELI") and "VADELI" in turler):
+                if alt in genis or (alt.startswith("VADELI") and "VADELI" in genis):
                     sonuc.append(h)
             return hesaplari_sirala(sonuc)
 
@@ -2852,14 +3280,14 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             belge_nos = {h.belge_no for h in satirlar}
             cari_map: dict[str, str] = {}
             rows = session.execute(
-                select(CariIslem.belge_no, Cari.cari_kodu, Cari.unvan)
+                select(CariIslem.belge_no, Cari.unvan)
                 .join(Cari, Cari.id == CariIslem.cari_id)
                 .where(CariIslem.belge_no.in_(belge_nos))
                 .order_by(CariIslem.id.desc())
             ).all()
-            for belge_no, kod, unvan in rows:
+            for belge_no, unvan in rows:
                 if belge_no not in cari_map:
-                    cari_map[belge_no] = f"{kod} - {unvan}"
+                    cari_map[belge_no] = (unvan or "").strip() or "—"
             sonuc = []
             for h in satirlar:
                 sonuc.append({
@@ -2940,21 +3368,25 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 raise ValueError("Gönderen hesap bulunamadı veya pasif.")
             if not hedef or not hedef.aktif:
                 raise ValueError("Alıcı hesap bulunamadı veya pasif.")
-            if not FinansService._kby_hedef_uygun_mu(kaynak):
+            if not FinansService._virman_hesap_uygun_mu(kaynak):
                 raise ValueError(
-                    "Gönderen hesap mevduat, KMH, kredi kartı veya vadeli olmalıdır."
+                    "Gönderen hesap yalnız mevduat, KMH veya KMH/MEVDUAT olabilir "
+                    "(POS, kredi kartı ve kredi hesapları bu fişte seçilemez)."
                 )
-            if not FinansService._kby_hedef_uygun_mu(hedef):
+            if not FinansService._virman_hesap_uygun_mu(hedef):
                 raise ValueError(
-                    "Alıcı hesap mevduat, KMH, kredi kartı veya vadeli olmalıdır."
+                    "Alıcı hesap yalnız mevduat, KMH veya KMH/MEVDUAT olabilir "
+                    "(POS, kredi kartı ve kredi hesapları bu fişte seçilemez)."
                 )
-            if (hedef.alt_hesap_turu or "").upper() == "KREDI_KARTI":
-                if masraf > 0:
-                    raise ValueError("Kart ekstre ödemesinde masraf bu ekrandan girilemez.")
-                return FinansService._karta_ekstre_odemesi(
-                    session, kaynak=kaynak, kart_hesap=hedef, ekstre_id=ekstre_id, tarih=tarih, tutar=tutar,
-                    aciklama=aciklama, dekont_no=dekont_no, belge_no=belge_no, istek_anahtari=istek_anahtari,
-                    giris="VIRMAN")
+
+            k_pb = FinansService.hesap_pb(kaynak)
+            h_pb = FinansService.hesap_pb(hedef)
+            if k_pb != h_pb:
+                raise ValueError(
+                    f"Para birimleri farklı ({k_pb} → {h_pb}). "
+                    "Aynı döviz virmanı için aynı PB seçin; döviz alım/satım için "
+                    "BankaDovizService.doviz_alim_satim kullanın."
+                )
 
             masraf_hesap = kaynak
             if masraf > 0:
@@ -2974,8 +3406,14 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     )
                     if not masraf_hesap or not masraf_hesap.aktif:
                         raise ValueError("Masraf hesabı bulunamadı veya pasif.")
-                    if not FinansService._kby_hedef_uygun_mu(masraf_hesap):
-                        raise ValueError("Masraf hesabı uygun bir banka hesabı olmalıdır.")
+                    if not FinansService._virman_hesap_uygun_mu(masraf_hesap):
+                        raise ValueError(
+                            "Masraf hesabı yalnız mevduat / KMH hesabı olabilir."
+                        )
+                    if FinansService.hesap_pb(masraf_hesap) != k_pb:
+                        raise ValueError(
+                            "Masraf hesabı transfer ile aynı para biriminde olmalıdır."
+                        )
 
             cikis_toplam = tutar + (masraf if masraf_hesap.id == kaynak.id else Decimal("0"))
             FinansService.cikis_kontrol(
@@ -2987,6 +3425,17 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     masraf,
                     kart=masraf_hesap.banka_karti,
                     hesap_etiket="Masraf hesabı",
+                )
+
+            # Aynı PB: döviz miktarı + taşınan TL defter değeri (yapay kur farkı yok)
+            if k_pb == "TRY":
+                tasinan_tl = tutar.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                tasinan_kur = Decimal("1")
+            else:
+                from database.banka_doviz_service import BankaDovizService
+
+                tasinan_tl, tasinan_kur = BankaDovizService.tasinan_tl_maliyet(
+                    kaynak, tutar
                 )
 
             belgeno = belge_no or FinansService._finans_belge_no(session, "BVR")
@@ -3003,6 +3452,10 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     hareket_turu="BANKA VİRMAN ÇIKIŞ",
                     belge_no=belgeno,
                     tutar=tutar,
+                    para_birimi=k_pb,
+                    kur=tasinan_kur,
+                    kur_tarihi=tarih,
+                    tl_karsiligi=tasinan_tl,
                     aciklama=acik,
                 )
             )
@@ -3013,10 +3466,19 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     hareket_turu="BANKA VİRMAN GİRİŞ",
                     belge_no=belgeno,
                     tutar=tutar,
+                    para_birimi=h_pb,
+                    kur=tasinan_kur,
+                    kur_tarihi=tarih,
+                    tl_karsiligi=tasinan_tl,
                     aciklama=acik,
                 )
             )
             if masraf > 0:
+                if k_pb == "TRY":
+                    m_tl, m_kur = masraf.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), Decimal("1")
+                else:
+                    m_kur, _ = FinansService._kayit_kuru_coz(k_pb, tarih)
+                    m_tl = (masraf * m_kur).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 session.add(
                     FinansHareketi(
                         hesap_id=masraf_hesap.id,
@@ -3024,6 +3486,10 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                         hareket_turu="BANKA VİRMAN MASRAF",
                         belge_no=belgeno,
                         tutar=masraf,
+                        para_birimi=k_pb,
+                        kur=m_kur,
+                        kur_tarihi=tarih,
+                        tl_karsiligi=m_tl,
                         aciklama=f"MASRAF | {acik}",
                     )
                 )
@@ -3093,19 +3559,8 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
 
     @staticmethod
     def banka_mevduat_hesaplari(haric_hesap_id=None):
-        """Virman hedefi için diğer banka/mevduat hesapları."""
-        with get_session() as session:
-            q = (
-                select(FinansHesabi)
-                .where(
-                    FinansHesabi.aktif.is_(True),
-                    FinansHesabi.hesap_turu.in_(("BANKA", "KREDİ KARTI")),
-                )
-                .order_by(FinansHesabi.hesap_adi)
-            )
-            if haric_hesap_id:
-                q = q.where(FinansHesabi.id != int(haric_hesap_id))
-            return list(session.scalars(q).all())
+        """Mevduat evrak virman hedefi: tüm bankaların MEVDUAT/KMH hesapları (POS/KK yok)."""
+        return FinansService.banka_virman_hesaplari(haric_hesap_id=haric_hesap_id)
 
     @staticmethod
     def bankadan_nakit_cekilen(
@@ -5245,10 +5700,13 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         alts = [h for h in list(kart.alt_hesaplar or []) if getattr(h, "aktif", True) is not False]
         kid = int(getattr(kart, "id", 0) or 0)
 
+        from database.models.finans import mevduat_kmh_turu_mu
+
         def _uygun(h) -> bool:
             if h is None:
                 return False
-            if (h.alt_hesap_turu or "").upper() not in POS_HEDEF_HESAP_TURLERI:
+            alt = (h.alt_hesap_turu or "").upper()
+            if alt not in POS_HEDEF_HESAP_TURLERI and not mevduat_kmh_turu_mu(alt):
                 return False
             if kid and int(getattr(h, "banka_karti_id", 0) or 0) not in (0, kid):
                 return False
@@ -5262,40 +5720,40 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             )
             if hedef is not None:
                 return hedef
-        tur = (getattr(kart, "pos_hedef_hesap_turu", None) or "MEVDUAT").strip().upper()
-        if tur not in POS_HEDEF_HESAP_TURLERI:
-            tur = "MEVDUAT"
+        tur = (getattr(kart, "pos_hedef_hesap_turu", None) or "MEVDUAT_KMH").strip().upper()
+        if tur not in POS_HEDEF_HESAP_TURLERI and not mevduat_kmh_turu_mu(tur):
+            tur = "MEVDUAT_KMH"
         hedef = next(
             (h for h in alts if (h.alt_hesap_turu or "").upper() == tur and _uygun(h)),
             None,
         )
         if hedef:
             return hedef
-        yedek = "KMH" if tur == "MEVDUAT" else "MEVDUAT"
-        return next(
-            (h for h in alts if (h.alt_hesap_turu or "").upper() == yedek and _uygun(h)),
-            None,
-        )
+        # Birleşik veya eski türlerden herhangi biri
+        return next((h for h in alts if _uygun(h)), None)
 
     @staticmethod
     def pos_aktarim_hedefleri(banka_karti_id) -> list[dict]:
-        """Kartın seçilebilir aktarım hesapları (MEVDUAT + KMH)."""
+        """Kartın seçilebilir aktarım hesapları (mevduat/KMH birleşik dahil)."""
+        from database.models.finans import mevduat_kmh_turu_mu
+
         kart = FinansService.banka_karti_getir(int(banka_karti_id))
         if not kart:
             return []
         sonuc = []
         for h in kart.alt_hesaplar or []:
             tur = (h.alt_hesap_turu or "").upper()
-            if tur not in POS_HEDEF_HESAP_TURLERI:
+            if tur not in POS_HEDEF_HESAP_TURLERI and not mevduat_kmh_turu_mu(tur):
                 continue
             if getattr(h, "aktif", True) is False:
                 continue
+            tip = "Mevduat/KMH" if mevduat_kmh_turu_mu(tur) else tur
             sonuc.append(
                 {
                     "id": int(h.id),
                     "hesap_adi": h.hesap_adi,
                     "alt_hesap_turu": tur,
-                    "etiket": f"{h.hesap_adi} ({tur})",
+                    "etiket": f"{h.hesap_adi} ({tip})",
                 }
             )
         return sonuc
@@ -5308,13 +5766,16 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         if is_g is None:
             is_g = True
         tip = "iş günü" if is_g else "takvim günü"
+        from database.models.finans import mevduat_kmh_turu_mu
+
         hedef = FinansService._pos_hedef_hesap(kart)
         if hedef is not None:
             tur = (hedef.alt_hesap_turu or "").upper()
-            hedef_etiket = f"{hedef.hesap_adi} ({'Mevduat' if tur == 'MEVDUAT' else 'KMH'})"
+            tip = "Mevduat/KMH" if mevduat_kmh_turu_mu(tur) else tur
+            hedef_etiket = f"{hedef.hesap_adi} ({tip})"
         else:
-            tur = (getattr(kart, "pos_hedef_hesap_turu", None) or "MEVDUAT").upper()
-            hedef_etiket = "Mevduat" if tur == "MEVDUAT" else "KMH"
+            tur = (getattr(kart, "pos_hedef_hesap_turu", None) or "MEVDUAT_KMH").upper()
+            hedef_etiket = "Mevduat/KMH" if mevduat_kmh_turu_mu(tur) else tur
         oto = bool(getattr(kart, "pos_otomatik_mahsup", False))
         mahsup = "otomatik mahsup açık" if oto else "manuel mahsup"
         return f"Valör {gun} {tip} → {hedef_etiket} · {mahsup}"
@@ -6864,6 +7325,11 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                         "son_odeme_tarihi": None,
                         "taksit_id": None,
                         "odeme_id": None,
+                        "cari_id": 0,
+                        "cari_kodu": "",
+                        "cari_adi": "",
+                        "cari_durum": "",
+                        "kaynak_turu": None,
                     }
                 )
             try:
@@ -6875,13 +7341,18 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
 
     @staticmethod
     def _kk_hareket_taksit_zenginlestir(session, sonuc: list[dict]) -> None:
-        """Hareket satırlarına taksit / ekstre kesim / son ödeme bilgisini ekler (salt okunur).
+        """Hareket satırlarına taksit / ekstre kesim / son ödeme / cari bilgisini ekler.
 
         Eşleşme: ``KrediKartiOdemeTaksit.kk_hareket_belge_no == belge_no`` veya
         belge ``{odeme.belge_no}-T{n}`` biçimindeyse (odeme, taksit_no) çifti.
+        Cari: ``KrediKartiOdeme.cari_id`` + ``kaynak_turu`` (açıklamadan tahmin yok).
         """
         if not sonuc:
             return
+        from database.kk_cari_cozucu import (
+            odeme_den_cari_ham,
+            satirlar_cari_coz,
+        )
         from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
         belge_set: set[str] = set()
@@ -6895,9 +7366,12 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             m = taban_re.match(b)
             if m:
                 taban_set.add(m.group(1))
+            else:
+                taban_set.add(b)
 
         by_belge: dict[str, KrediKartiOdemeTaksit] = {}
         by_taban: dict[tuple[str, int], KrediKartiOdemeTaksit] = {}
+        by_odeme_belge: dict[str, KrediKartiOdeme] = {}
 
         def _parcalar(degerler: list[str], n: int = 400):
             for i in range(0, len(degerler), n):
@@ -6914,6 +7388,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             o = t.odeme
             if o is not None and o.belge_no:
                 by_taban[(o.belge_no, int(t.taksit_no))] = t
+                by_odeme_belge[o.belge_no] = o
 
         opts = selectinload(KrediKartiOdemeTaksit.odeme).selectinload(KrediKartiOdeme.kredi_karti)
         for parca in _parcalar(sorted(belge_set)):
@@ -6931,6 +7406,13 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 .options(opts)
             ).all():
                 _topla(t)
+        # Ana belge (taksitsiz / tek çekim) eşlemesi
+        eksik_belge = sorted(taban_set - set(by_odeme_belge))
+        for parca in _parcalar(eksik_belge):
+            for o in session.scalars(
+                select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no.in_(parca))
+            ).all():
+                by_odeme_belge[(o.belge_no or "").strip()] = o
 
         nat_re = re.compile(r"taksit\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
         for r in sonuc:
@@ -6940,6 +7422,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 m = taban_re.match(b)
                 if m:
                     t = by_taban.get((m.group(1), int(m.group(2))))
+            o = None
             if t is not None:
                 o = t.odeme
                 r["taksit_id"] = int(t.id)
@@ -6961,6 +7444,16 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     kesim = getattr(t, "ekstre_kesim_tarihi", None)
                 r["ekstre_kesim_tarihi"] = kesim
                 r["son_odeme_tarihi"] = son
+            elif b:
+                m = taban_re.match(b)
+                taban = m.group(1) if m else b
+                o = by_odeme_belge.get(taban) or by_odeme_belge.get(b)
+                if o is not None:
+                    r["odeme_id"] = int(o.id)
+            if o is not None:
+                cid, kaynak = odeme_den_cari_ham(o)
+                r["cari_id"] = cid
+                r["kaynak_turu"] = kaynak
             # NAT: açıklamada "taksit N/M" varsa ve kayıt tek çekim görünüyorsa N/M tercih edilir
             m2 = nat_re.search(r.get("aciklama") or "")
             if m2:
@@ -6968,6 +7461,17 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 if m_p > 1 and (r.get("taksit_sayisi") in (None, 0, 1)):
                     r["taksit_no"] = n_p
                     r["taksit_sayisi"] = m_p
+
+        # Hareket türü ekstre ödemesi / banka yansıması → cari uygulanmaz
+        for r in sonuc:
+            tur = (r.get("hareket_turu") or "").casefold()
+            if r.get("odeme_id"):
+                continue
+            if any(k in tur for k in ("ekstre", "ödeme", "odeme", "virman", "havale")):
+                r["kaynak_turu"] = r.get("kaynak_turu") or "EKSTRE_ODEME"
+                r["cari_id"] = 0
+
+        satirlar_cari_coz(session, sonuc)
 
     @staticmethod
     def kredi_karti_birlesik_hareketler(
@@ -7063,6 +7567,15 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             birlesik = planlar
         else:
             birlesik = list(ledger) + planlar
+        # Plan satırlarında cari (ledger zaten zengin); satır çoğaltılmaz
+        if planlar:
+            try:
+                from database.kk_cari_cozucu import satirlar_cari_coz
+
+                with get_session() as session:
+                    satirlar_cari_coz(session, planlar)
+            except Exception:
+                pass
         birlesik.sort(
             key=lambda r: (
                 r.get("tarih") or date.min,
@@ -7128,7 +7641,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             ana_r = sonuc[ana_i]
             if ana_r.get("planli"):
                 continue
-            # Taksit / ekstre alanlarını ana (borç) satıra taşı
+            # Taksit / ekstre / cari alanlarını ana (borç) satıra taşı
             for k in (
                 "taksit_id",
                 "odeme_id",
@@ -7136,8 +7649,13 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 "taksit_sayisi",
                 "ekstre_kesim_tarihi",
                 "son_odeme_tarihi",
+                "cari_id",
+                "cari_kodu",
+                "cari_adi",
+                "cari_durum",
+                "kaynak_turu",
             ):
-                if det.get(k) is not None and ana_r.get(k) is None:
+                if det.get(k) is not None and ana_r.get(k) in (None, "", 0):
                     ana_r[k] = det.get(k)
             if ana_r.get("taksit_no") is None:
                 ana_r["taksit_no"] = 1
@@ -7797,6 +8315,9 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     # vade = taksit vadesi (karta yansıma)
                     "vade_tarihi": t.vade_tarihi,
                     "yansima_tarihi": t.vade_tarihi,
+                    "islem_tarihi": o.tarih if o else None,
+                    "tarih": o.tarih if o else None,
+                    "aciklama": (o.aciklama or "") if o else "",
                     "banka_vade_tarihi": getattr(t, "banka_vade_tarihi", None),
                     "ekstre_kesim_tarihi": kesim,
                     "son_odeme_tarihi": son_odeme,
@@ -7806,7 +8327,15 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     "durum": t.durum,
                     "durum_etiket": taksit_durum_etiket(t.durum),
                     "kaynak": getattr(o, "kaynak_turu", None) or "CARI",
+                    "kaynak_turu": getattr(o, "kaynak_turu", None) or "CARI",
+                    "cari_id": int(getattr(o, "cari_id", 0) or 0) if o else 0,
+                    "cari_kodu": "",
+                    "cari_adi": "",
+                    "cari_durum": "",
                 })
+            from database.kk_cari_cozucu import satirlar_cari_coz
+
+            satirlar_cari_coz(session, sonuc)
         # Planlanan nakit avans (henüz karta yansımamış) — aynı bekleyen listede
         try:
             from database.nakit_avans_service import NakitAvansService
@@ -8727,12 +9256,13 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 ).all()
             )
             sonuc = []
+            from database.models.finans import mevduat_kmh_turu_mu
+
             for h in hesaplar:
-                alt = (h.alt_hesap_turu or "").upper()
                 tur = (h.hesap_turu or "").upper()
                 if tur == "KASA":
                     sonuc.append(h)
-                elif tur == "BANKA" and alt in ("MEVDUAT", "KMH"):
+                elif tur == "BANKA" and mevduat_kmh_turu_mu(h.alt_hesap_turu):
                     sonuc.append(h)
             return hesaplari_sirala(sonuc)
 
@@ -10288,8 +10818,10 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
             )
         if sekil_turu == "KASA" and hesap_turu != "KASA":
             raise ValueError(f"Satır {no}: nakit satırı için kasa hesabı seçin.")
-        if sekil_turu == "HAVALE" and alt not in ("MEVDUAT", "KMH"):
-            raise ValueError(f"Satır {no}: havale satırı için mevduat veya KMH hesabı seçin.")
+        from database.models.finans import mevduat_kmh_turu_mu
+
+        if sekil_turu == "HAVALE" and not mevduat_kmh_turu_mu(alt):
+            raise ValueError(f"Satır {no}: havale satırı için mevduat/KMH hesabı seçin.")
         if sekil_turu == "HAVALE" and tur == "ODEME" and alt == "POS":
             raise ValueError(f"Satır {no}: gönderilen havale için POS hesabı seçilemez.")
         if sekil_turu == "KART" and tur == "TAHSILAT":

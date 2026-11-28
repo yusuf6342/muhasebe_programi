@@ -310,13 +310,20 @@ class KrediKartiEkstreService:
             calendar = KrediKartiEkstreService.taksit_donem_bilgisi(
                 odeme.tarih, taksit.taksit_no, kart
             )
-        # Banka ertelemesi: kayıtlı kesim kart gününe uyuyor ve takvimden sonra
+        # Banka ertelemesi: kayıtlı kesim takvimden sonra VE yansıma o ertelenmiş
+        # dönemin içinde. Yansıma ertelenmiş dönemden önceyse (yanlış/eski kesim
+        # damgası) takvim dönemi kullanılır — örn. 26.09 yansıma + kesim 10.11
+        # damgası 11.10–10.11 ekstresine sızmasın.
         if (
             kayitli is not None
+            and isinstance(yansima, date)
             and KrediKartiEkstreService.kesim_gecerli_mi(kayitli, kart)
             and kayitli > calendar["kesim_tarihi"]
         ):
-            return KrediKartiEkstreService.kesim_donemi(kayitli, kart)
+            ertelenmis = KrediKartiEkstreService.kesim_donemi(kayitli, kart)
+            bas = ertelenmis.get("donem_baslangic")
+            if isinstance(bas, date) and bas <= yansima <= kayitli:
+                return ertelenmis
         return calendar
 
     @staticmethod
@@ -344,6 +351,20 @@ class KrediKartiEkstreService:
         if kesim_gunu is None:
             return False
         return kesim_tarihi == ay_gunu(kesim_tarihi.year, kesim_tarihi.month, kesim_gunu)
+
+    @staticmethod
+    def odeme_aninda_kesim(odeme_tarihi: date, kart: KrediKartiTanimi | dict) -> date:
+        """Ödeme tarihinde kesilmiş en son ekstre (kesim ≤ ödeme tarihi).
+
+        Harcama yansımasından farklıdır: kesim gününden sonraki ödeme,
+        henüz kesilmemiş sonraki döneme yazılmaz.
+        """
+        kesim_gunu = KrediKartiEkstreService._kesim_gunu_zorunlu(kart)
+        kesim = ay_gunu(odeme_tarihi.year, odeme_tarihi.month, kesim_gunu)
+        if kesim > odeme_tarihi:
+            y, a = _ay_kaydir(odeme_tarihi.year, odeme_tarihi.month, -1)
+            kesim = ay_gunu(y, a, kesim_gunu)
+        return kesim
 
     @staticmethod
     def kesim_ay_sonra(kesim_tarihi: date, n: int, kart: KrediKartiTanimi | dict) -> date:
@@ -675,6 +696,11 @@ class KrediKartiEkstreService:
                 "taksit_durum_etiket": taksit_durum_etiket(t.durum),
                 "gider_kart_odeme_id": getattr(o, "gider_kart_odeme_id", None),
                 "kaynak_gider": "",
+                "cari_id": int(getattr(o, "cari_id", 0) or 0),
+                "kaynak_turu": getattr(o, "kaynak_turu", None) or "CARI",
+                "cari_kodu": "",
+                "cari_adi": "",
+                "cari_durum": "",
             }
             sonuc[kid]["harcama"] += tutar
             donem = KrediKartiEkstreService.taksit_kesimi(o, t, kart)
@@ -704,16 +730,39 @@ class KrediKartiEkstreService:
             g["toplam"] += tutar
             g["satirlar"].append(satir)
 
-        def _odeme_hedef_kesim(kid: int, ekstre_kesim: date, kart: KrediKartiTanimi) -> date:
+        def _odeme_hedef_kesim(
+            kid: int,
+            ekstre_kesim: date,
+            kart: KrediKartiTanimi,
+            *,
+            odeme_tarihi: date | None,
+        ) -> date:
+            """Geçersiz ekstreye bağlı ödemeyi gerçek aylık kesime mapler.
+
+            Henüz kesilmemiş (ödeme tarihinden sonraki) döneme asla yazılmaz —
+            aksi halde önceki ekstreyi kapatan köprü dilimi yeni dönemin
+            «Ödenen»ine sızar (ör. 26.10 ödemesinin S16 dilimi → 16.11).
+            """
             if (
                 KrediKartiEkstreService.kesim_gunu(kart) is None
                 or KrediKartiEkstreService.kesim_gecerli_mi(ekstre_kesim, kart)
             ):
                 return ekstre_kesim
-            adaylar = sahte_kesim_hedef.get((kid, ekstre_kesim))
+            adaylar = sahte_kesim_hedef.get((kid, ekstre_kesim)) or {}
+            if odeme_tarihi is not None:
+                adaylar = {k: v for k, v in adaylar.items() if k <= odeme_tarihi}
             if adaylar:
                 return max(adaylar.items(), key=lambda kv: kv[1])[0]
-            return KrediKartiEkstreService.sahte_kesimi_duzelt(ekstre_kesim, kart)
+            # Sahte günün içinde bulunduğu gerçek dönem (vade penceresi değil)
+            duzelt = KrediKartiEkstreService.donem_bilgisi(ekstre_kesim, kart)[
+                "kesim_tarihi"
+            ]
+            if odeme_tarihi is not None and duzelt > odeme_tarihi:
+                # Ödeme gününde kesilmiş en son ekstre (kesim ≤ ödeme tarihi).
+                # donem_bilgisi(ödeme) kullanılmaz: kesimden sonraki ödeme
+                # günü yanlışlıkla henüz kesilmemiş sonraki döneme düşer.
+                return KrediKartiEkstreService.odeme_aninda_kesim(odeme_tarihi, kart)
+            return duzelt
 
         eq = (select(KrediKartiEkstre, KrediKartiEkstreOdeme)
               .join(KrediKartiEkstreOdeme, KrediKartiEkstreOdeme.ekstre_id == KrediKartiEkstre.id)
@@ -725,7 +774,9 @@ class KrediKartiEkstreService:
             gecerli = KrediKartiEkstreService._odeme_gecerli(od, tarih)
             if tarih is not None and od.tarih and od.tarih > tarih:
                 continue
-            hedef = _odeme_hedef_kesim(kid, e.kesim_tarihi, kart)
+            hedef = _odeme_hedef_kesim(
+                kid, e.kesim_tarihi, kart, odeme_tarihi=od.tarih
+            )
             g = sonuc[kid]["donemler"].get(hedef)
             if g is None:
                 g = donem_al(kid, KrediKartiEkstreService.kesim_donemi(hedef, kart))
@@ -763,14 +814,21 @@ class KrediKartiEkstreService:
                     g["son_odeme_manuel"] = False
                     # Dönem sözlüğündeki kural tarihi korunur; geçersiz manuel uygulanmaz
 
-        gko_ids = {s["gider_kart_odeme_id"] for k in sonuc.values()
-                   for s in [x for g in k["donemler"].values() for x in g["satirlar"]] + k["belirsiz_satirlar"]
-                   if s["gider_kart_odeme_id"]}
+        tum_satirlar = [
+            s
+            for k in sonuc.values()
+            for s in [x for g in k["donemler"].values() for x in g["satirlar"]]
+            + k["belirsiz_satirlar"]
+        ]
+        gko_ids = {s["gider_kart_odeme_id"] for s in tum_satirlar if s["gider_kart_odeme_id"]}
         metin = {}
         if gko_ids:
             from database.gider_kart_odeme_service import kaynak_metinleri
 
             metin = kaynak_metinleri(session, gko_ids)
+        from database.kk_cari_cozucu import satirlar_cari_coz
+
+        satirlar_cari_coz(session, tum_satirlar)
         for k in sonuc.values():
             for g in k["donemler"].values():
                 g["toplam"] = _d(g["toplam"])
@@ -1124,6 +1182,9 @@ class KrediKartiEkstreService:
             "kaynak": o.kaynak or "EKSTRE", "iptal": bool(o.iptal),
             "iptal_tarihi": o.iptal_islem_tarihi, "iptal_nedeni": o.iptal_nedeni,
             "iptal_kullanici": o.iptal_kullanici,
+            "finans_belge_no": getattr(o, "finans_belge_no", None) or "",
+            "fazla_odeme": _d(getattr(o, "fazla_odeme", None) or 0),
+            "odeme_yontemi": getattr(o, "odeme_yontemi", None) or "",
         }
 
     @staticmethod
@@ -1323,14 +1384,23 @@ class KrediKartiEkstreService:
                 if kaynak_deger in (None, "", "EKSTRE"):
                     kaynak_deger = "BANKAMATIK"
             elif yontem == "BANKA":
-                if alt not in ("MEVDUAT", "KMH", "VADELI"):
+                from database.models.finans import mevduat_kmh_turu_mu
+
+                if not (mevduat_kmh_turu_mu(alt) or alt == "VADELI" or alt.startswith("VADELI")):
                     raise ValueError(
-                        "Ekstre ödemesi yalnız kasa veya vadesiz / KMH banka hesabından yapılır."
+                        "Ekstre ödemesi yalnız kasa veya mevduat/KMH / vadeli banka hesabından yapılır."
                     )
                 if kaynak_deger == "BANKAMATIK":
                     kaynak_deger = "EKSTRE"
-            elif tur != "KASA" and alt not in ("MEVDUAT", "KMH", "VADELI"):
-                raise ValueError("Ekstre ödemesi yalnız kasa veya vadesiz / KMH banka hesabından yapılır.")
+            else:
+                from database.models.finans import mevduat_kmh_turu_mu
+
+                if tur != "KASA" and not (
+                    mevduat_kmh_turu_mu(alt) or alt == "VADELI" or alt.startswith("VADELI")
+                ):
+                    raise ValueError(
+                        "Ekstre ödemesi yalnız kasa veya mevduat/KMH / vadeli banka hesabından yapılır."
+                    )
             kart_hesap = KrediKartiEkstreService.kart_hesabi(s, kart)
             if kart_hesap is None:
                 raise ValueError(f"{kart.kart_adi} bankasında kredi kartı hesabı bulunamadı.")
@@ -1416,7 +1486,10 @@ class KrediKartiEkstreService:
     @staticmethod
     def odeme_iptal(belge_no: str, neden: str | None = None, *, tarih: date | None = None) -> dict:
         """Ekstre ödemesini iptal eder: orijinal hareketler korunur, iptal tarihli ters hareketler eklenir
-        (ödeme hesabına giriş, kart hesabına borç), taksit durumları ve muhasebe fişi geri alınır."""
+        (ödeme hesabına giriş, kart hesabına borç), taksit durumları ve muhasebe fişi geri alınır.
+
+        Not: «Kalıcı Sil» için ``odeme_kalici_sil`` kullanın; bu yöntem ters hareket üretir.
+        """
         yazma_zorunlu("finans_duzenleme")
         neden = (neden or "").strip()
         if not neden:
@@ -1463,3 +1536,104 @@ class KrediKartiEkstreService:
             muhasebe_hook("kk_ekstre_odeme_iptal", kayit.id, neden, session=session)
             session.flush()
             return {"belge_no": kayit.belge_no, "tutar": _d(kayit.tutar), "iptal_tarihi": tarih}
+
+    @staticmethod
+    def odeme_kalici_sil(belge_no: str, neden: str | None = None) -> dict:
+        """KK ekstre ödemesini ve kendisine ait mali hareketleri kalıcı siler.
+
+        Ters hareket / IPTAL satırı üretmez. Daha önce iptal edilmiş ödemede asıl + iptal
+        hareketlerinin tamamı kaldırılır. Belge no rezervlenir; audit log korunur.
+        """
+        from sqlalchemy import delete
+
+        from database.deleted_record_service import safe_log_cancel_snapshot
+        from database.gider_kart_odeme_service import _belge_no_rezerve_et
+        from database.muhasebe_entegrasyon import muhasebe_hook
+
+        yazma_zorunlu("finans_duzenleme", "iptal")
+        neden = (neden or "").strip()
+        if not neden:
+            raise ValueError("Silme nedeni yazın.")
+        KrediKartiEkstreService.schema_hazirla()
+        with get_session() as session:
+            kayit = session.scalar(
+                select(KrediKartiEkstreOdeme).where(
+                    KrediKartiEkstreOdeme.belge_no == (belge_no or "").strip()
+                )
+            )
+            if not kayit:
+                raise ValueError("Ödeme kaydı bulunamadı (zaten silinmiş olabilir).")
+            odeme_id = int(kayit.id)
+            bn = kayit.belge_no
+            finans_bn = (kayit.finans_belge_no or kayit.belge_no or "").strip()
+            tutar = _d(kayit.tutar)
+            ekstre_id = int(kayit.ekstre_id)
+            onceki = {
+                "belge_no": bn,
+                "finans_belge_no": finans_bn,
+                "tutar": str(tutar),
+                "tarih": str(kayit.tarih),
+                "iptal": bool(kayit.iptal),
+                "ekstre_id": ekstre_id,
+                "hesap_turu": kayit.hesap_turu,
+                "finans_hesap_id": kayit.finans_hesap_id,
+                "aciklama": kayit.aciklama,
+            }
+            # Log önce — kayıt silindikten sonra entity yüklenemez
+            try:
+                safe_log_cancel_snapshot(
+                    "kk_ekstre_odeme",
+                    odeme_id,
+                    note=f"Kalıcı silindi {bn}",
+                    reason="Kalıcı silme",
+                    snapshot=onceki,
+                    record_code=bn,
+                    record_title=f"KK ekstre ödemesi {bn}",
+                    amount=tutar,
+                    module="finans",
+                )
+            except Exception:
+                pass
+            belge_nolar = {bn}
+            if finans_bn:
+                belge_nolar.add(finans_bn)
+            # Asıl ödeme + varsa önceki iptal ters hareketleri (aynı belge)
+            session.execute(
+                delete(FinansHareketi).where(
+                    FinansHareketi.belge_no.in_(sorted(belge_nolar)),
+                    FinansHareketi.hareket_turu.in_(
+                        (HAREKET_EKSTRE_ODEME, HAREKET_EKSTRE_ODEME_IPTAL)
+                    ),
+                )
+            )
+            session.execute(
+                delete(KrediKartiEkstreOdemeTaksit).where(
+                    KrediKartiEkstreOdemeTaksit.ekstre_odeme_id == odeme_id
+                )
+            )
+            try:
+                muhasebe_hook(
+                    "kk_ekstre_odeme_iptal",
+                    odeme_id,
+                    f"Kalıcı silindi {bn}",
+                    session=session,
+                )
+            except Exception:
+                pass
+            session.delete(kayit)
+            session.flush()
+            _belge_no_rezerve_et(session, bn, evrak_turu="KKE", neden=neden)
+            if finans_bn and finans_bn != bn:
+                _belge_no_rezerve_et(session, finans_bn, evrak_turu="KKE", neden=neden)
+            ekstre = session.get(KrediKartiEkstre, ekstre_id)
+            kart = session.get(KrediKartiTanimi, ekstre.kredi_karti_id) if ekstre else None
+            if ekstre and kart:
+                KrediKartiEkstreService._taksit_durumlarini_esitle(session, ekstre, kart)
+            session.flush()
+            return {
+                "belge_no": bn,
+                "tutar": tutar,
+                "kalici": True,
+                "neden": neden[:300],
+                "ekstre_id": ekstre_id,
+            }

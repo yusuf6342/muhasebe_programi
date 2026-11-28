@@ -15,6 +15,7 @@ from birim_hatasi_ui import birim_hatasi_goster
 from typing import Any
 
 from database.satis_siparisi_service import (
+    MALIYET_YONTEMLERI,
     PARA_BIRIMLERI,
     SatisSiparisiService,
     belge_toplamlari,
@@ -145,6 +146,9 @@ class SatisSiparisiKarti(tk.Toplevel):
         self._genel_islem_tutari = Decimal("0")
         self._siparis_ozet_refs: dict[str, Any] = {}
         self.siparis_toplam_degerleri: dict[str, Any] = {}
+        # Kâr Analizi diyaloğu (satış faturası ile aynı API)
+        self.yontem = tk.StringVar(value=MALIYET_YONTEMLERI[0])
+        self.hedef_kar_marji = tk.StringVar(value="0")
         self.title("Alınan Sipariş")
         stil_uygula(root=self)
         try:
@@ -255,6 +259,7 @@ class SatisSiparisiKarti(tk.Toplevel):
         ekle("irsaliye", "İrsaliyeye Aktar", self.irsaliyeye_aktar, "yeni")
         ekle("fatura", "Faturaya Aktar", self.faturaya_aktar, "yeni")
         ekle("bagli", "Bağlı Evraklar", self.bagli_evraklari_goster, "duzenle")
+        self._analiz_menu_kur(cubuk)
         ekle("onizleme", "Önizleme", self.onizleme, "yazdir")
         ekle("yazdir", "Yazdır", self.yazdir, "yazdir")
         ekle("pdf", "PDF Kaydet", self.pdf_kaydet, "yazdir")
@@ -262,6 +267,191 @@ class SatisSiparisiKarti(tk.Toplevel):
         ekle("iptal", "İptal Et", self.iptal_et, "iptal")
         ekle("sil", "Sil", self.sil, "iptal")
         ekle("kapat", "Kapat", self.kapat, "geri")
+
+    def _analiz_menu_kur(self, cubuk: tk.Misc) -> None:
+        """Satış faturasındaki Analiz ▾ menüsünün sipariş kopyası."""
+        from database.access import kar_izinli, maliyet_izinli
+
+        mb = tk.Menubutton(
+            cubuk,
+            text="Analiz ▾",
+            bg=SARI,
+            fg=KOYU_LACIVERT,
+            activebackground=ACIK_SARI,
+            activeforeground=KOYU_LACIVERT,
+            relief="flat",
+            bd=0,
+            padx=14,
+            pady=7,
+            font=font(11, "bold", self),
+            cursor="hand2",
+        )
+        menu = tk.Menu(mb, tearoff=0)
+        mb.configure(menu=menu)
+        if kar_izinli() or maliyet_izinli():
+            menu.add_command(label="Kâr Analizi", command=self.karlilik_analizi_ac)
+        else:
+            menu.add_command(label="Kâr Analizi (yetki yok)", state="disabled")
+        menu.add_separator()
+        menu.add_command(
+            label="Bu Müşteriye Satışlar…", command=self._urun_musteri_satislari_ac
+        )
+        menu.add_command(label="Genel Satışlar…", command=self._urun_genel_satislari_ac)
+        menu.add_command(label="Alışlar…", command=self._urun_alislari_ac)
+        cubuk.ekle(mb)
+        self.btn["analiz"] = mb
+        self._analiz_mb = mb
+        self._analiz_menu = menu
+
+    def karlilik_analizi_ac(self) -> None:
+        """Satış faturasıyla aynı Kârlılık Analizi diyaloğu — sipariş satırları üzerinde."""
+        from database.access import kar_izinli, maliyet_izinli
+
+        if not (kar_izinli() or maliyet_izinli()):
+            messagebox.showwarning(
+                "Yetki",
+                "Kâr / maliyet analizi için yetkiniz yok.",
+                parent=self,
+            )
+            return
+        if not self.satirlar:
+            messagebox.showinfo(
+                "Kâr Analizi",
+                "Analiz için önce siparişe ürün satırı ekleyin.",
+                parent=self,
+            )
+            return
+        self._karlilik_maliyetleri_yenile()
+        from app import KarlilikAnaliziDialog
+
+        # Gömülü eski EXE'de kademeli iskonto yoksa diyaloğu yerinde güçlendir
+        self._karlilik_dialog_iskonto_yama(KarlilikAnaliziDialog)
+        KarlilikAnaliziDialog(self)
+
+    @staticmethod
+    def _karlilik_dialog_iskonto_yama(dialog_cls) -> None:
+        """KarlilikAnaliziDialog._hesapla — kademeli iskonto (1/2/3) ile net tutar."""
+        if getattr(dialog_cls, "_cin_iskonto_yama", False):
+            return
+        from database.iskonto_hesap_service import satir_net_brut_indirim
+        from database.satis_siparisi_service import decimal as dec
+
+        def _hesapla(self, veri, yontem):
+            miktar = dec(veri.get("miktar", 0), "Miktar")
+            ham = veri.get("birim_satis_fiyati", None)
+            if ham in (None, ""):
+                ham = veri.get("birim_fiyat", 0)
+            fiyat = dec(ham, "Birim fiyat")
+            _, _, net = satir_net_brut_indirim(
+                miktar,
+                fiyat,
+                veri.get("iskonto_orani", 0) or 0,
+                veri.get("iskonto_orani_2", 0) or 0,
+                veri.get("iskonto_orani_3", 0) or 0,
+            )
+            alan = {
+                "FIFO": "fifo_birim_maliyeti",
+                "SON ALIŞ FİYATI": "son_alis_birim_maliyeti",
+                "ORTALAMA ALIŞ FİYATI": "ortalama_birim_maliyeti",
+                "AĞIRLIKLI ORTALAMA ALIŞ FİYATI": "agirlikli_ortalama_birim_maliyeti",
+            }[yontem]
+            maliyet = dec(veri.get(alan, 0), "Maliyet")
+            return miktar, fiyat, net, maliyet, miktar * maliyet, net - miktar * maliyet
+
+        dialog_cls._hesapla = _hesapla
+        dialog_cls._cin_iskonto_yama = True
+
+    def _karlilik_maliyetleri_yenile(self) -> None:
+        """Analiz öncesi güncel stok maliyetlerini satırlara yazar (kalıcı silme yok)."""
+        try:
+            from database.stok_service import StokService
+        except Exception:
+            return
+        depo = ""
+        try:
+            depo = (self.depo.get() or "").strip() or "ANA DEPO"
+        except (tk.TclError, AttributeError):
+            depo = "ANA DEPO"
+        for veri in self.satirlar:
+            if veri.get("is_manual_item") or not (veri.get("urun_kodu") or "").strip():
+                continue
+            try:
+                maliyetler = StokService.maliyetler(veri["urun_kodu"], depo)
+                for alan, anahtar in zip(
+                    MALIYET_ALANLARI, ("fifo", "son_alis", "ortalama", "agirlikli")
+                ):
+                    veri[alan] = maliyetler.get(anahtar, 0)
+            except Exception:
+                pass
+
+    def _secili_urun_kodu(self) -> str:
+        idx = self._secili_index()
+        if idx is None or not (0 <= idx < len(self.satirlar)):
+            return ""
+        return (self.satirlar[idx].get("urun_kodu") or "").strip()
+
+    def _urun_musteri_satislari_ac(self) -> None:
+        kod = self._secili_urun_kodu()
+        if not kod:
+            messagebox.showinfo(
+                "Ürün", "Önce sipariş satırında bir ürün seçin.", parent=self
+            )
+            return
+        if self.cari is None:
+            messagebox.showinfo("Müşteri", "Önce müşteri seçin.", parent=self)
+            return
+        from database.satis_faturasi_service import SatisFaturasiService
+        from app import UrunHareketGecmisiDialog
+
+        kayitlar = SatisFaturasiService.urun_satis_hareketleri(kod, cari_id=self.cari.id)
+        UrunHareketGecmisiDialog(
+            self,
+            "Bu Müşteriye Satışlar",
+            kod,
+            kayitlar,
+            ("tarih", "miktar", "net_fiyat", "belge_no"),
+            ("Tarih", "Adet", "Net Satış Fiyatı", "Fatura No"),
+        )
+
+    def _urun_genel_satislari_ac(self) -> None:
+        kod = self._secili_urun_kodu()
+        if not kod:
+            messagebox.showinfo(
+                "Ürün", "Önce sipariş satırında bir ürün seçin.", parent=self
+            )
+            return
+        from database.satis_faturasi_service import SatisFaturasiService
+        from app import UrunHareketGecmisiDialog
+
+        kayitlar = SatisFaturasiService.urun_satis_hareketleri(kod)
+        UrunHareketGecmisiDialog(
+            self,
+            "Genel Satışlar",
+            kod,
+            kayitlar,
+            ("tarih", "musteri", "miktar", "net_fiyat", "belge_no"),
+            ("Tarih", "Müşteri", "Adet", "Net Satış Fiyatı", "Fatura No"),
+        )
+
+    def _urun_alislari_ac(self) -> None:
+        kod = self._secili_urun_kodu()
+        if not kod:
+            messagebox.showinfo(
+                "Ürün", "Önce sipariş satırında bir ürün seçin.", parent=self
+            )
+            return
+        from database.alis_faturasi_service import AlisFaturasiService
+        from app import UrunHareketGecmisiDialog
+
+        kayitlar = AlisFaturasiService.urun_alis_hareketleri(kod)
+        UrunHareketGecmisiDialog(
+            self,
+            "Alışlar",
+            kod,
+            kayitlar,
+            ("tarih", "tedarikci", "miktar", "net_fiyat", "belge_no"),
+            ("Tarih", "Tedarikçi", "Adet", "Net Alış Fiyatı", "Fatura No"),
+        )
 
     def _govde_kur(self):
         """Kaydırılabilir sayfa yok: üst paneller + ürün tablosu (esnek) aynı gövdede."""

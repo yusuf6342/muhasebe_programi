@@ -41,6 +41,13 @@ class StokAramaAlani(CariAramaAlani):
             secili_ad=secili_ad,
             kayit_adi="Stok",
             arka_plan=arka_plan,
+            bakiye_goster=False,
+        )
+        # Üst sınıf cari kolonlarını kurar; stok listesi kendi başlıklarını kullanır.
+        self.KOLONLAR = (
+            ("kod", "Stok Kodu", 120, False),
+            ("ad", "Stok Adı", 340, True),
+            ("birim", "Birim", 70, False),
         )
 
     def _sorgu(self, metin: str) -> list[Any]:

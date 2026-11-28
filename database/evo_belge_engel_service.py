@@ -108,6 +108,12 @@ def evo_belge_engel_yaz(
             )
         ).all()
     }
+    # Aynı transaction'da önceki evo_belge_engel_yaz (BN + BNC) henüz flush
+    # edilmemiş kimlikleri de say — UniqueViolation önlenir.
+    for obj in session.new:
+        if isinstance(obj, EvoBelgeEngel) and obj.kaynak_sistem == KAYNAK_EVO:
+            if obj.kaynak_kimlik:
+                mevcutlar.add(obj.kaynak_kimlik)
     for kimlik in kimlikler:
         if kimlik in mevcutlar:
             continue

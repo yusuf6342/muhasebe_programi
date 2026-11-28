@@ -56,6 +56,130 @@ def _yon_etiket(bakiye: Decimal) -> tuple[str, str, str]:
     return "KAPALI", "YOK", "Kapalı"
 
 
+def _alis_fatura_onek_mi(belge_no: str | None) -> bool:
+    """Defter etiketiyle aynı güvenli önekler (EVB-AF, AFAT, ARAY…)."""
+    from database.cari_service import CariService
+
+    return CariService._defter_sh_turu(belge_no or "", {}) == "Alış"
+
+
+def _alis_fatura_belgesi_mi(
+    belge_no: str | None, *, alis_nolar: set[str] | None = None
+) -> bool:
+    """Gerçek alış faturası mı? Tablo + önek (müşteri kartındaki EVB-AF vb.)."""
+    no = (belge_no or "").strip()
+    if not no:
+        return False
+    if alis_nolar is not None and no in alis_nolar:
+        return True
+    return _alis_fatura_onek_mi(no)
+
+
+def _alis_fatura_nolarini_yukle(session, belge_nos: set[str] | list[str]) -> set[str]:
+    """Verilen belge no'larından AlisFaturasi'te olanları döndürür."""
+    nos = {(b or "").strip() for b in belge_nos if (b or "").strip()}
+    if not nos or session is None:
+        return set()
+    from database.models.alis_faturasi import AlisFaturasi
+
+    bulunan: set[str] = set()
+    liste = list(nos)
+    for bas in range(0, len(liste), 500):
+        parca = liste[bas : bas + 500]
+        for bn in session.scalars(
+            select(AlisFaturasi.fatura_no).where(AlisFaturasi.fatura_no.in_(parca))
+        ).all():
+            if bn:
+                bulunan.add(str(bn).strip())
+    return bulunan
+
+
+def _alacak_kalem_sinifi(
+    belge_no: str | None,
+    islem_turu: str | None = None,
+    *,
+    alis_nolar: set[str] | None = None,
+) -> tuple[str, bool]:
+    """Açık alacak dilimini sınıflar: (kalem_turu, valor_uygulanamaz).
+
+    Gerçek avans/fazla tahsilat → AVANS (valör yok).
+    Açılış/devir, cari alacak, satış iadesi, alış faturası → T−I valör uygulanır.
+    Kaynak doğrulanmadan avans demez.
+    """
+    if _alis_fatura_belgesi_mi(belge_no, alis_nolar=alis_nolar):
+        return "FATURA", False
+
+    tur = (islem_turu or "").strip().casefold()
+    no = (belge_no or "").strip().upper()
+
+    if (
+        tur in {"açılış", "acilis", "devir"}
+        or tur.startswith("açılış")
+        or tur.startswith("acilis")
+        or tur.startswith("devir")
+    ):
+        return "ACILIS", False
+    if no.startswith(("EVB-ACL-", "EVB-DEVIR")) or (
+        no.startswith("EVB-AK-") and "DEV" in no
+    ):
+        return "ACILIS", False
+
+    if "cari alacak" in tur or tur in {"cari_alacak", "carialacak"}:
+        return "CARI_ALACAK", False
+    if no.startswith("EVB-CA-"):
+        return "CARI_ALACAK", False
+
+    if "iade" in tur:
+        return "IADE", False
+    if no.startswith(("EVB-SI-", "IAD-")):
+        return "IADE", False
+
+    return "AVANS", True
+
+
+def _acik_alacak_dilimi(
+    *,
+    belge_no: str | None,
+    islem_t: date | None,
+    tutar: Decimal,
+    bugun: date,
+    islem_turu: str | None = None,
+    alis_nolar: set[str] | None = None,
+) -> dict[str, Any]:
+    """Ödeme/alacak fazlası için açık alacak dilimi (avans ≠ belge alacağı)."""
+    yas = (bugun - islem_t).days if islem_t else 0
+    kalem_turu, uygulanamaz = _alacak_kalem_sinifi(
+        belge_no, islem_turu, alis_nolar=alis_nolar
+    )
+    if uygulanamaz:
+        return {
+            "alacak_belge_no": belge_no,
+            "alacak_tarihi": islem_t,
+            "alacak_vadesi": None,
+            "vade_eksik": True,
+            "valor_uygulanamaz": True,
+            "kalem_turu": kalem_turu,
+            "tutar": tutar,
+            "gun": None,
+            "yas_gun": yas,
+            "vade_farki_gun": None,
+            "yon": "ALACAK",
+        }
+    return {
+        "alacak_belge_no": belge_no,
+        "alacak_tarihi": islem_t,
+        "alacak_vadesi": None,
+        "vade_eksik": True,
+        "valor_uygulanamaz": False,
+        "kalem_turu": kalem_turu,
+        "tutar": tutar,
+        "gun": yas if islem_t else None,
+        "yas_gun": yas if islem_t else 0,
+        "vade_farki_gun": yas if islem_t else None,
+        "yon": "ALACAK",
+    }
+
+
 def _valor_turu_etiket(valor_turu: str) -> str:
     if valor_turu == "BORC":
         return "Borç Valörü"
@@ -252,15 +376,19 @@ def fifo_valor_paketi_hesapla(
     vade_harita: dict[str, date] | None = None,
     referans: date | None = None,
     sadece_acik: bool = False,
+    alis_nolar: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """FIFO: (tam_kapanan_borç, açık_borç, kapanan_dilimler, açık_alacak).
 
     Sıra: işlem tarihi → belge_no → id (liste sıralamasından bağımsız).
+    Müşteri kartındaki gerçek alış faturaları (EVB-AF vb.) avans değil; açık alacak
+    fatura dilimi olarak T−I valöre girer.
     """
     from database.cari_service import CariService
 
     bugun = referans or date.today()
     vade_harita = vade_harita or {}
+    alis_nolar = alis_nolar or set()
 
     tedarikci = (cari_turu or "").casefold().startswith("tedarik")
     hareketler_sirali = sorted(hareketler, key=_fifo_anahtar_hareket)
@@ -272,17 +400,40 @@ def fifo_valor_paketi_hesapla(
     # [vade|None, belge_tarih, kalan, orijinal, belge_no, son_odeme, vade_eksik]
     ham_borclar: list[tuple] = []
     borc_belgeleri: set[str] = set()
+    # Aynı belgede CI alacağı olan pozitif SH, bakiyede CI üzerinden yansır; kuyruğa alma
+    # (çift sayım / TMK tahsilat SH+CI).
+    ci_alacak_belgeleri: set[str] = set()
+    if tedarikci:
+        for islem in islemler_sirali:
+            no_i = (islem.belge_no or "").strip()
+            if no_i and _kurus(getattr(islem, "alacak", None)) > 0:
+                ci_alacak_belgeleri.add(no_i)
+
     for h in hareketler_sirali:
         raw = _kurus(h.satis_tutari)
         if tedarikci:
-            # Alış faturası SatisHareketi'nde negatif tutar olarak durur
-            if raw >= 0:
+            # Alış: negatif SH. Pozitif SH bakiyede borç yaratır; aynı belgede CI alacağı
+            # varsa (tahsilat/devir) SH kuyruğa girmez — CI ödeme veya açılış olarak işlenir.
+            if raw < 0:
+                tutar = -raw
+            elif raw > 0:
+                no_h = (h.belge_no or "").strip()
+                if no_h and no_h in ci_alacak_belgeleri:
+                    continue
+                tutar = raw
+            else:
                 continue
-            tutar = -raw
         else:
-            if raw <= 0:
+            # Müşteri: pozitif = satış borcu. Negatif alış faturası (EVB-AF / AlisFaturasi)
+            # avans değil — açık alacak kuyruğuna (önce borç dilimi, sonra ALACAK taşıma).
+            if raw > 0:
+                tutar = raw
+            elif raw < 0 and _alis_fatura_belgesi_mi(
+                h.belge_no, alis_nolar=alis_nolar
+            ):
+                tutar = -raw
+            else:
                 continue
-            tutar = raw
         no = h.belge_no or ""
         if no.startswith(CariService._VALOR_BORC_HARIC_ONEK):
             continue
@@ -304,12 +455,22 @@ def fifo_valor_paketi_hesapla(
         if no:
             borc_belgeleri.add(no)
 
-    _TEDARIKCI_ODEME_TURLERI = ("Ödeme", "Virman Ödeme", "KK Çekimi")
+    _TEDARIKCI_ODEME_TURLERI = (
+        "Ödeme",
+        "Virman Ödeme",
+        "KK Çekimi",
+        "Tahsilat",
+        "Gelen Havale",
+        "Virman Tahsilat",
+    )
     for islem in islemler_sirali:
         no = (islem.belge_no or "").strip()
         if tedarikci:
-            # Açılış / alacak belgesi = tedarikçiye borç; ödeme (ve müşteriden tedarikçiye) kuyruğa alınmaz
+            # Açılış / alacak belgesi = tedarikçiye borç; ödeme/tahsilat kuyruğa alınmaz
+            # (FIFO'da _odeme_borc_dusurur_mu ile düşülür).
             if (islem.islem_turu or "") in _TEDARIKCI_ODEME_TURLERI:
+                continue
+            if CariService._odeme_borc_dusurur_mu(islem, True) > 0:
                 continue
             tutar = _kurus(getattr(islem, "alacak", None))
         else:
@@ -469,25 +630,17 @@ def fifo_valor_paketi_hesapla(
             while bas < len(kuyruk) and kuyruk[bas][2] <= 0:
                 bas += 1
 
-            # Ödeme fazlası → açık alacak / avans (sözleşmesel vade yok)
+            # Ödeme fazlası: avans / açılış-devir / cari alacak / iade / alış — kaynakla ayır
             if kalan_odeme > 0:
-                islem_t = islem.tarih
-                yas = (bugun - islem_t).days if islem_t else 0
                 acik_alacak.append(
-                    {
-                        "alacak_belge_no": islem.belge_no,
-                        "alacak_tarihi": islem_t,
-                        "alacak_vadesi": None,
-                        "vade_eksik": True,
-                        "valor_uygulanamaz": True,
-                        "kalem_turu": "AVANS",
-                        "tutar": kalan_odeme,
-                        # Valör uygulanamaz; bekleme yaşı ayrıca yas_gun
-                        "gun": None,
-                        "yas_gun": yas,
-                        "vade_farki_gun": None,
-                        "yon": "ALACAK",
-                    }
+                    _acik_alacak_dilimi(
+                        belge_no=islem.belge_no,
+                        islem_t=islem.tarih,
+                        tutar=kalan_odeme,
+                        bugun=bugun,
+                        islem_turu=getattr(islem, "islem_turu", None),
+                        alis_nolar=alis_nolar,
+                    )
                 )
 
     kapanan: list[dict[str, Any]] = []
@@ -556,6 +709,24 @@ def fifo_valor_paketi_hesapla(
             donusen.append(parca)
         acik_alacak = donusen + list(acik_alacak)
         acik_borc = []
+    elif not tedarikci and acik_borc:
+        # Müşteri/diğer: kuyruğa alınan alış faturalarını alacak tarafına taşı
+        # (satış borçları acik_borc'ta kalır).
+        kalan_borc: list[dict[str, Any]] = []
+        donusen_alis: list[dict[str, Any]] = []
+        for d in acik_borc:
+            if _alis_fatura_belgesi_mi(d.get("borc_belge_no"), alis_nolar=alis_nolar):
+                parca = dict(d)
+                parca["yon"] = "ALACAK"
+                parca["alacak_belge_no"] = d.get("borc_belge_no")
+                parca["alacak_tarihi"] = d.get("borc_tarihi")
+                parca["alacak_vadesi"] = d.get("borc_vadesi")
+                donusen_alis.append(parca)
+            else:
+                kalan_borc.append(d)
+        if donusen_alis:
+            acik_alacak = donusen_alis + list(acik_alacak)
+            acik_borc = kalan_borc
     return kapanan, acik_borc, kapanan_dilimler, acik_alacak
 
 
@@ -600,33 +771,112 @@ def _sonuc_olustur(
     if tur == "YOK":
         return _bos_sonuc(bakiye, sebep="Bakiye kapalı")
 
+    def _fatura_dilimleri(kaynak: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Valöre giren açık fatura/belge dilimleri (avans hariç)."""
+        out: list[dict[str, Any]] = []
+        for d in kaynak:
+            if _kurus(d.get("tutar")) <= 0:
+                continue
+            if d.get("valor_uygulanamaz") or d.get("kalem_turu") == "AVANS":
+                continue
+            out.append(d)
+        return out
+
+    def _toplam_uygun(dilimler: list[dict[str, Any]], hedef: Decimal) -> bool:
+        """Karşı taraf dilimlerini yalnız tutar ≈ |bakiye| ise kullan (uydurma yok)."""
+        if not dilimler:
+            return False
+        toplam = _kurus(sum((_kurus(d.get("tutar")) for d in dilimler), ZERO))
+        hedef_a = _kurus(abs(hedef))
+        if hedef_a <= 0:
+            return False
+        fark = abs(toplam - hedef_a)
+        return fark <= KURUS or fark / hedef_a <= Decimal("0.02")
+
     if tur == "BORC":
         ham = [d for d in acik_borc if _kurus(d.get("tutar")) > 0]
         kredi = sum((_kurus(d.get("tutar")) for d in acik_alacak), ZERO)
         dilimler = _kredi_ile_fifo_dus(ham, kredi)
         if not dilimler:
-            return _bos_sonuc(
-                bakiye,
-                sebep="Açık hareket yok",
-                uyari="Borç bakiyesi var ancak açık borç kalemi bulunamadı.",
-            )
+            # Tedarikçi paketleme alış açığını acik_alacak'a taşır; net BORC iken
+            # fatura dilimleri orada kalmış olabilir. Tutar |bakiye| ile uyuyorsa kullan.
+            karsit = _fatura_dilimleri(acik_alacak)
+            if _toplam_uygun(karsit, bakiye):
+                dilimler = [dict(d) for d in karsit]
+            else:
+                only_avans = bool(acik_alacak) and all(
+                    d.get("valor_uygulanamaz") or d.get("kalem_turu") == "AVANS"
+                    for d in acik_alacak
+                    if _kurus(d.get("tutar")) > 0
+                )
+                if only_avans and not ham:
+                    # Avans kalemi borç yönünde görünür; valör yok (yaş ayrı).
+                    belgeler = sorted(
+                        {
+                            str(d.get("alacak_belge_no") or "").strip()
+                            for d in acik_alacak
+                            if d.get("alacak_belge_no")
+                        }
+                    )
+                    belge_ozet = ", ".join(belgeler[:3]) + (
+                        "…" if len(belgeler) > 3 else ""
+                    )
+                    sebep = (
+                        f"Gerçek avans / fazla ödeme"
+                        f"{f' ({belge_ozet})' if belge_ozet else ''}: "
+                        "açık fatura kalemi yok; Açık Valör uygulanamaz."
+                    )
+                    return {
+                        "bakiye": _kurus(bakiye),
+                        "bakiye_yonu": yon,
+                        "bakiye_durumu": durum,
+                        "valor_turu": tur,
+                        "valor_turu_etiket": "Avans / fazla ödeme (fatura valörü yok)",
+                        "ortalama_valor_tarihi": None,
+                        "ortalama_valor_gun": None,
+                        "ortalama_yas_gun": None,
+                        "ortalama_yas_tarihi": None,
+                        "toplam_acik_tutar": _kurus(
+                            sum((_kurus(d.get("tutar")) for d in acik_alacak), ZERO)
+                        ),
+                        "valor_dahil_tutar": ZERO,
+                        "valor_haric_tutar": _kurus(
+                            sum((_kurus(d.get("tutar")) for d in acik_alacak), ZERO)
+                        ),
+                        "acik_kalemler": list(acik_alacak),
+                        "uyari": sebep,
+                        "hesaplama_sebep": sebep,
+                        "olcu": "avans_bekleme_yasi_T_eksi_I",
+                    }
+                return _bos_sonuc(
+                    bakiye,
+                    sebep="Açık hareket yok",
+                    uyari="Borç bakiyesi var ancak açık borç kalemi bulunamadı.",
+                )
     else:
         ham = [d for d in acik_alacak if _kurus(d.get("tutar")) > 0]
         borc_brut = sum((_kurus(d.get("tutar")) for d in acik_borc), ZERO)
         dilimler = _kredi_ile_fifo_dus(ham, borc_brut)
         if not dilimler:
-            return _bos_sonuc(
-                bakiye,
-                sebep="Açık hareket yok",
-                uyari="Alacak bakiyesi var ancak açık alacak kalemi bulunamadı.",
-            )
+            # Nadir asimetri: net alacak ama fatura dilimleri borç tarafında
+            karsit = _fatura_dilimleri(acik_borc)
+            if _toplam_uygun(karsit, bakiye):
+                dilimler = [dict(d) for d in karsit]
+            else:
+                return _bos_sonuc(
+                    bakiye,
+                    sebep="Açık hareket yok",
+                    uyari="Alacak bakiyesi var ancak açık alacak kalemi bulunamadı.",
+                )
 
     # Açık valör = belge yaşı T−I (talimat 13.11.2026); yaş ile aynı ölçü
     yas_tarih, yas_gun, yas_tutar, yas_haric, yas_uyari = _ortalama_tarih_ve_gun(
         dilimler, referans, valor=False
     )
 
-    # Salt avans / fazla ödeme: fatura borcu yaşı gibi gösterme
+    # Salt avans / fazla ödeme: sözleşmesel fatura valörü YOK.
+    # Bekleme yaşı (T−I) ayrı metrikte tutulur; ortalama_valor_gun'a kopyalanmaz
+    # (boşluğu doldurmak için yaş≠valör eşlemesi yapılmaz).
     hepsi_avans = tur == "ALACAK" and all(
         d.get("valor_uygulanamaz") or d.get("kalem_turu") == "AVANS" for d in dilimler
     )
@@ -638,6 +888,19 @@ def _sonuc_olustur(
             float(Decimal(str(yas_g)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
             if yas_tut > 0
             else None
+        )
+        belgeler = sorted(
+            {
+                str(d.get("alacak_belge_no") or d.get("borc_belge_no") or "").strip()
+                for d in dilimler
+                if (d.get("alacak_belge_no") or d.get("borc_belge_no"))
+            }
+        )
+        belge_ozet = ", ".join(belgeler[:3]) + ("…" if len(belgeler) > 3 else "")
+        sebep = (
+            f"Gerçek avans / fazla tahsilat veya ödeme"
+            f"{f' ({belge_ozet})' if belge_ozet else ''}: "
+            "açık fatura, açılış/devir veya cari alacak kalemi yok; Açık Valör uygulanamaz."
         )
         return {
             "bakiye": _kurus(bakiye),
@@ -653,11 +916,8 @@ def _sonuc_olustur(
             "valor_dahil_tutar": ZERO,
             "valor_haric_tutar": _kurus(sum((_kurus(d.get("tutar")) for d in dilimler), ZERO)),
             "acik_kalemler": dilimler,
-            "uyari": (
-                "Avans / fazla tahsilat veya ödeme: açık fatura kalemi yok; "
-                "Açık Valör «—». Bekleme yaşı (T−I) metrikte ayrıca tutulur."
-            ),
-            "hesaplama_sebep": None,
+            "uyari": sebep + " Bekleme yaşı (T−I) metrikte ayrıca tutulur.",
+            "hesaplama_sebep": sebep,
             "olcu": "avans_bekleme_yasi_T_eksi_I",
         }
 
@@ -852,47 +1112,72 @@ def fifo_valor_paketi_oturumdan(
     cari_turu: str | None = None,
     referans: date | None = None,
     sadece_acik: bool = False,
+    hareketler: list[SatisHareketi] | None = None,
+    islemler: list[CariIslem] | None = None,
+    alis_nolar: set[str] | None = None,
+    onaysiz_haric: set[str] | None = None,
+    vade_harita: dict[str, date] | None = None,
+    bagli_kapatmalar: list | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Oturumdan FIFO valör paketi: tarihsel kesim + MANUEL istisna + serbest FIFO.
 
     Hesap tarihinden sonraki fatura/ödeme/kapatma dahil edilmez.
     P = ödemenin mali işlem tarihi (kapatma kayıt zamanı değil).
+    Toplu çağrıda hareket/işlem/alış/vade/kapatma önceden verilebilir (tekrar sorgu yok).
     """
     from types import SimpleNamespace
 
     from database.cari_service import CariService
 
     bugun = referans or date.today()
-    hareketler = list(
-        session.scalars(
-            select(SatisHareketi).where(
-                SatisHareketi.cari_id == int(cari_id),
-                SatisHareketi.satis_tarihi <= bugun,
-            )
-        ).all()
-    )
-    islemler = list(
-        session.scalars(
-            select(CariIslem).where(
-                CariIslem.cari_id == int(cari_id),
-                CariIslem.tarih <= bugun,
-            )
-        ).all()
-    )
+    if hareketler is None:
+        hareketler = list(
+            session.scalars(
+                select(SatisHareketi).where(
+                    SatisHareketi.cari_id == int(cari_id),
+                    SatisHareketi.satis_tarihi <= bugun,
+                )
+            ).all()
+        )
+    else:
+        hareketler = [
+            h
+            for h in hareketler
+            if (getattr(h, "satis_tarihi", None) or date.min) <= bugun
+        ]
+    if islemler is None:
+        islemler = list(
+            session.scalars(
+                select(CariIslem).where(
+                    CariIslem.cari_id == int(cari_id),
+                    CariIslem.tarih <= bugun,
+                )
+            ).all()
+        )
+    else:
+        islemler = [
+            i for i in islemler if (getattr(i, "tarih", None) or date.min) <= bugun
+        ]
     from database.cari_bakiye_service import (
         _defterde_kapanan_toplamlari,
         _onaysiz_veya_kesim_sonrasi_onayli_belgeler,
         _satis_hareketi_borc_alacak,
     )
 
-    onaysiz_haric = _onaysiz_veya_kesim_sonrasi_onayli_belgeler(
-        session,
-        {(h.belge_no or "").strip() for h in hareketler},
-        as_of=bugun,
-    )
+    if onaysiz_haric is None:
+        onaysiz_haric = _onaysiz_veya_kesim_sonrasi_onayli_belgeler(
+            session,
+            {(h.belge_no or "").strip() for h in hareketler},
+            as_of=bugun,
+        )
     hareketler = [h for h in hareketler if (h.belge_no or "").strip() not in onaysiz_haric]
+    if alis_nolar is None:
+        alis_nolar = _alis_fatura_nolarini_yukle(
+            session, {(h.belge_no or "").strip() for h in hareketler}
+        )
     # Defterle aynı «sessiz» alacak: peşin/POS fatura kapaması CariIslem yazmaz
     # (RAY-00026 borç+alacak aynı satır). Valör ödemesine sentetik tahsilat eklenir.
+    # Negatif alış SH (EVB-AF vb.) buraya girmez — açık fatura alacağı olarak işlenir.
     islem_belge_set = {(i.belge_no or "").strip() for i in islemler if (i.belge_no or "").strip()}
     sh_sessiz_aday = [
         h
@@ -900,6 +1185,10 @@ def fifo_valor_paketi_oturumdan(
         if (h.belge_no or "").strip()
         and (h.belge_no or "").strip() not in islem_belge_set
         and not (h.belge_no or "").startswith(CariService._VALOR_BORC_HARIC_ONEK)
+        and not (
+            _kurus(h.satis_tutari) < 0
+            and _alis_fatura_belgesi_mi(h.belge_no, alis_nolar=alis_nolar)
+        )
     ]
     defterde_kap = _defterde_kapanan_toplamlari(
         session,
@@ -928,33 +1217,67 @@ def fifo_valor_paketi_oturumdan(
         )
     if sessiz_islemler:
         islemler = list(islemler) + sessiz_islemler
-    vade_harita = CariService._borc_vade_haritasi(
-        session, [h.belge_no for h in hareketler]
-    )
-    ekstra = [
-        (i.belge_no or "").strip()
-        for i in islemler
-        if _kurus(getattr(i, "borc", None)) > 0
-    ]
-    if ekstra:
-        vade_harita = {**vade_harita, **CariService._borc_vade_haritasi(session, ekstra)}
+    if vade_harita is None:
+        vade_harita = CariService._borc_vade_haritasi(
+            session, [h.belge_no for h in hareketler]
+        )
+        ekstra = [
+            (i.belge_no or "").strip()
+            for i in islemler
+            if _kurus(getattr(i, "borc", None)) > 0
+        ]
+        if ekstra:
+            vade_harita = {
+                **vade_harita,
+                **CariService._borc_vade_haritasi(session, ekstra),
+            }
+    else:
+        vade_harita = dict(vade_harita)
 
     tedarikci = (cari_turu or "").casefold().startswith("tedarik")
     # SH borç her zaman hedef; CI borç yalnız SH'de olmayan belgelerde (hesapla içinde).
+    # hedef_kalan: kalan mutlak tutar; hedef_isaret: tedarikçide alış=-1, borç belge=+1
+    ci_alacak_belgeleri = {
+        (i.belge_no or "").strip()
+        for i in islemler
+        if (i.belge_no or "").strip() and _kurus(getattr(i, "alacak", None)) > 0
+    }
     hedef_kalan: dict[int, Decimal] = {}
+    hedef_isaret: dict[int, int] = {}
     for h in hareketler:
         raw = _kurus(h.satis_tutari)
         if tedarikci:
-            if raw >= 0:
+            if raw < 0:
+                hedef_kalan[int(h.id)] = -raw
+                hedef_isaret[int(h.id)] = -1
+            elif raw > 0:
+                no = (h.belge_no or "").strip()
+                if no.startswith(CariService._VALOR_BORC_HARIC_ONEK):
+                    continue
+                if no and no in ci_alacak_belgeleri:
+                    continue
+                hedef_kalan[int(h.id)] = raw
+                hedef_isaret[int(h.id)] = 1
+            else:
                 continue
-            hedef_kalan[int(h.id)] = -raw
         else:
-            if raw <= 0:
+            # Müşteri: satış borcu + karttaki gerçek alış faturaları
+            if raw > 0:
+                no = (h.belge_no or "").strip()
+                if no.startswith(CariService._VALOR_BORC_HARIC_ONEK):
+                    continue
+                hedef_kalan[int(h.id)] = raw
+                hedef_isaret[int(h.id)] = 1
+            elif raw < 0 and _alis_fatura_belgesi_mi(
+                h.belge_no, alis_nolar=alis_nolar
+            ):
+                no = (h.belge_no or "").strip()
+                if no.startswith(CariService._VALOR_BORC_HARIC_ONEK):
+                    continue
+                hedef_kalan[int(h.id)] = -raw
+                hedef_isaret[int(h.id)] = -1
+            else:
                 continue
-            no = (h.belge_no or "").strip()
-            if no.startswith(CariService._VALOR_BORC_HARIC_ONEK):
-                continue
-            hedef_kalan[int(h.id)] = raw
     hedefler = {int(h.id): h for h in hareketler if int(h.id) in hedef_kalan}
     kaynak_kalan = {
         int(i.id): _kurus(CariService._odeme_borc_dusurur_mu(i, tedarikci))
@@ -966,7 +1289,9 @@ def fifo_valor_paketi_oturumdan(
     islem_harita = {int(i.id): i for i in islemler}
 
     bagli: list[dict[str, Any]] = []
-    for k in _bagli_kapatmalari_yukle(session, cari_id, bugun):
+    if bagli_kapatmalar is None:
+        bagli_kapatmalar = _bagli_kapatmalari_yukle(session, cari_id, bugun)
+    for k in bagli_kapatmalar:
         hid = int(k.hedef_hareket_id)
         tutar = _kurus(k.tutar)
         kaynak = next(
@@ -1018,8 +1343,9 @@ def fifo_valor_paketi_oturumdan(
         if hid not in hedef_kalan:
             continue
         kalan = hedef_kalan[hid]
-        # fifo_valor_paketi_hesapla tedarikçide negatif tutar bekler
-        tutar_yaz = (-kalan) if tedarikci else kalan
+        # Tedarikçi: alış negatif, borç belge pozitif (fifo_valor_paketi_hesapla)
+        isaret = hedef_isaret.get(hid, -1 if tedarikci else 1)
+        tutar_yaz = (-kalan) if isaret < 0 else kalan
         kopya_h.append(
             SimpleNamespace(
                 id=h.id,
@@ -1077,6 +1403,7 @@ def fifo_valor_paketi_oturumdan(
         vade_harita=vade_harita,
         referans=bugun,
         sadece_acik=sadece_acik,
+        alis_nolar=alis_nolar,
     )
     return tam, acik, bagli + dilimler, alacak
 
@@ -1152,15 +1479,26 @@ def calculate_accounts_average_value_date_bulk(
     islem_by: dict[int, list[CariIslem]] | None = None,
     bakiyeler: dict[int, Decimal] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """Liste için toplu ortalama açık valör (MANUEL + FIFO ortak motor)."""
-    from database.cari_bakiye_service import net_bakiye
+    """Liste için toplu ortalama açık valör (MANUEL + FIFO ortak motor).
 
-    _ = (hareket_by, islem_by)  # geriye dönük imza; oturumdan tam paket kullanır
+    Açık bakiyeli cariler için SH/CI/alış/vade/kapatma tek seferde yüklenir;
+    cari başına tekrarlayan sorgular azaltılır.
+    """
+    from datetime import datetime
+
+    from database.cari_bakiye_service import (
+        _onaysiz_veya_kesim_sonrasi_onayli_belgeler,
+        net_bakiye,
+    )
+    from database.cari_service import CariService
+    from sqlalchemy import or_
+
     if not cariler:
         return {}
     referans = rapor_tarihi or date.today()
 
     sonuclar: dict[int, dict[str, Any]] = {}
+    acik_cariler: list[Cari] = []
     for cari in cariler:
         cid = int(cari.id)
         if bakiyeler is not None and cid in bakiyeler:
@@ -1170,12 +1508,94 @@ def calculate_accounts_average_value_date_bulk(
         if bakiye == 0:
             sonuclar[cid] = _bos_sonuc(bakiye, sebep="Bakiye kapalı")
             continue
+        # Geçici: bakiye sonuca yazılmadan önce paket için saklanır
+        sonuclar[cid] = {"_bakiye": bakiye}  # type: ignore[assignment]
+        acik_cariler.append(cari)
+
+    if not acik_cariler:
+        return sonuclar
+
+    acik_ids = [int(c.id) for c in acik_cariler]
+
+    # --- Toplu SH / CI ---
+    if hareket_by is None:
+        hareket_by = {cid: [] for cid in acik_ids}
+        for h in session.scalars(
+            select(SatisHareketi).where(
+                SatisHareketi.cari_id.in_(acik_ids),
+                SatisHareketi.satis_tarihi <= referans,
+            )
+        ).all():
+            hareket_by.setdefault(int(h.cari_id), []).append(h)
+    if islem_by is None:
+        islem_by = {cid: [] for cid in acik_ids}
+        for i in session.scalars(
+            select(CariIslem).where(
+                CariIslem.cari_id.in_(acik_ids),
+                CariIslem.tarih <= referans,
+            )
+        ).all():
+            islem_by.setdefault(int(i.cari_id), []).append(i)
+
+    tum_belge: set[str] = set()
+    for cid in acik_ids:
+        for h in hareket_by.get(cid, []):
+            bn = (h.belge_no or "").strip()
+            if bn:
+                tum_belge.add(bn)
+        for i in islem_by.get(cid, []):
+            bn = (i.belge_no or "").strip()
+            if bn:
+                tum_belge.add(bn)
+
+    onaysiz_haric = _onaysiz_veya_kesim_sonrasi_onayli_belgeler(
+        session, tum_belge, as_of=referans
+    )
+    alis_nolar = _alis_fatura_nolarini_yukle(session, tum_belge)
+    vade_harita = CariService._borc_vade_haritasi(session, tum_belge)
+
+    # --- Toplu bağlı kapatmalar ---
+    bagli_by: dict[int, list] = {cid: [] for cid in acik_ids}
+    try:
+        from database.acik_kalem_service import AcikKalemService
+        from database.models.cari import CariKapatma
+
+        if AcikKalemService._tablo_var(session):
+            sinir = datetime.combine(referans, datetime.max.time())
+            for k in session.scalars(
+                select(CariKapatma)
+                .where(
+                    CariKapatma.cari_id.in_(acik_ids),
+                    CariKapatma.tarih <= referans,
+                    or_(
+                        CariKapatma.yontem == "MANUEL",
+                        CariKapatma.yontem.in_(
+                            ("BELGE", "IADE", "MAHSUP", "BAGLI", "VIRMAN")
+                        ),
+                    ),
+                    or_(CariKapatma.iptal.is_(False), CariKapatma.iptal_zamani > sinir),
+                )
+                .order_by(CariKapatma.tarih, CariKapatma.id)
+            ).all():
+                bagli_by.setdefault(int(k.cari_id), []).append(k)
+    except Exception:
+        logger.exception("toplu bağlı kapatma yüklenemedi; cari başına düşülür")
+
+    for cari in acik_cariler:
+        cid = int(cari.id)
+        bakiye = _kurus(sonuclar[cid]["_bakiye"])  # type: ignore[index]
         paket = fifo_valor_paketi_oturumdan(
             session,
             cid,
             cari_turu=cari.cari_turu,
             referans=referans,
             sadece_acik=True,
+            hareketler=hareket_by.get(cid, []),
+            islemler=islem_by.get(cid, []),
+            alis_nolar=alis_nolar,
+            onaysiz_haric=onaysiz_haric,
+            vade_harita=vade_harita,
+            bagli_kapatmalar=bagli_by.get(cid, []),
         )
         sonuclar[cid] = _sonuc_olustur(bakiye, paket[1], paket[3], referans)
     return sonuclar

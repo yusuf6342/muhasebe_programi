@@ -19,7 +19,13 @@ from database.lot_barkod_service import (
     DURUM_BEKLIYOR,
     LotBarkodService,
 )
-from stok_barkod_ui import code128_svg, _para
+from stok_barkod_ui import (
+    ETIKET_MEDYA_BOY_MM,
+    ETIKET_MEDYA_EN_MM,
+    _para,
+    code128_svg,
+    etiket_yerlesim,
+)
 
 
 def _adet_modu(satir: dict, mod: str) -> int:
@@ -35,28 +41,25 @@ def _adet_modu(satir: dict, mod: str) -> int:
 def lot_etiket_html(
     satirlar: list[dict],
     *,
-    genislik_mm: float = 60,
-    yukseklik_mm: float = 40,
+    genislik_mm: float = ETIKET_MEDYA_EN_MM,
+    yukseklik_mm: float = ETIKET_MEDYA_BOY_MM,
     lot_goster: bool = False,
 ) -> str:
-    """Varsayılan 60×40 mm: ad + fiyat/TRY/birim + barkod (+ isteğe lot).
+    """Stok etiketleriyle aynı 58×30 / 54×26 kuralları: tek etiket = tek sayfa.
 
-    Sabit yerleşim (1.1.8): ad üstte (ortalı, uzun ad satır kırar); fiyat satırında
-    tutar + TRY + birim aynı punto; KDV yok; barkod altta ortalı.
+    Üstte tek satır ad + birim/fiyat grubu; altta barkod (çubuk %50 + numara).
     """
-    # Çubuk yüksekliği — taranabilir; metin için dikey pay korunur
-    barkod_h = max(18, min(28, int(yukseklik_mm * 0.58)))
-    # Kullanılabilir genişlik (mm→px yaklaşık): kenar boşluğu + quiet zone SVG içinde
-    hedef_px = max(80, int((genislik_mm - 4) * 3.78))
-    # Barkod bloğu (çubuk + numara) etiket yüksekliğinin ~%34'ünü aşmasın
-    barkod_max_mm = round(max(11.0, min(14.0, yukseklik_mm * 0.34)), 1)
+    y = etiket_yerlesim(genislik_mm, yukseklik_mm)
+    genislik_mm, yukseklik_mm = y["en"], y["boy"]
     kartlar = []
     for s in satirlar:
         kod = (s.get("barkod") or "").strip()
         if not kod:
             continue
         adet = max(1, int(s.get("etiket_adedi") or 1))
-        svg = code128_svg(kod, yukseklik=barkod_h, hedef_genislik_px=hedef_px)
+        svg = code128_svg(
+            kod, yukseklik=y["barkod_h_px"], hedef_genislik_px=y["hedef_px"]
+        )
         ad = escape(s.get("stok_adi") or "")
         birim = escape(s.get("birim") or "Adet")
         fiyat = s.get("satis_fiyati")
@@ -68,88 +71,98 @@ def lot_etiket_html(
         for _ in range(adet):
             kartlar.append(
                 f"""
-                <div class="etiket">
-                  <div class="metin">
-                    <div class="ad">{ad}</div>
-                    <div class="fiyat">{fiyat_txt} {pb} <span class="birim">{birim}</span></div>
-                    {lot_satir}
+                <div class="etiket" data-sayfa="1">
+                  <div class="icerik">
+                    <div class="metin">
+                      <div class="ad" title="{ad}">{ad}</div>
+                      <div class="fiyat">{fiyat_txt} {pb} <span class="birim">{birim}</span></div>
+                      {lot_satir}
+                    </div>
+                    <div class="barkod" data-alan="cubuk-ve-numara">{svg}</div>
                   </div>
-                  <div class="barkod">{svg}</div>
                 </div>
                 """
             )
     govde = "\n".join(kartlar) or "<p>Basılacak etiket yok.</p>"
+    n_etiket = len(kartlar)
     return f"""<!DOCTYPE html>
 <html lang="tr"><head><meta charset="utf-8"/>
-<title>Lot Etiketleri</title>
+<title>Lot Etiketleri ({genislik_mm:g}×{yukseklik_mm:g} mm)</title>
+<meta name="cin-etiket-sablon" content="v2-58x30-icerik-54x26-lot"/>
+<meta name="cin-etiket-adet" content="{n_etiket}"/>
 <style>
-@page {{ size: {genislik_mm}mm {yukseklik_mm}mm; margin: 0; }}
+@page {{ size: {genislik_mm:g}mm {yukseklik_mm:g}mm; margin: 0; }}
 * {{ box-sizing: border-box; }}
 body {{ font-family: "Segoe UI", Arial, sans-serif; margin: 0; padding: 8px; background: #eee; }}
 .toolbar {{ background:#fff; padding:10px; margin-bottom:10px; border:1px solid #ccc; }}
 .etiket {{
-  width:{genislik_mm}mm; height:{yukseklik_mm}mm; background:#fff;
-  border:1px dashed #999; padding:1.5mm 2mm;
-  text-align:center;
-  page-break-after:always; overflow:hidden;
-  display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start;
-  gap:0;
+  width:{genislik_mm:g}mm; height:{yukseklik_mm:g}mm;
+  min-height:{yukseklik_mm:g}mm; max-height:{yukseklik_mm:g}mm;
+  background:#fff; border:1px dashed #999; padding:{y['kenar']:g}mm;
+  text-align:center; margin:0;
+  page-break-after:always; break-after:page;
+  page-break-inside:avoid; break-inside:avoid;
+  overflow:hidden;
+}}
+.etiket:last-of-type {{ page-break-after:auto; break-after:auto; }}
+.icerik {{
+  width:{y['ic_en']:g}mm; height:{y['ic_boy']:g}mm;
+  max-width:{y['ic_en']:g}mm; max-height:{y['ic_boy']:g}mm;
+  margin:0 auto; overflow:hidden;
+  display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
+  gap:0.4mm;
 }}
 .metin {{
-  flex:1 1 auto; width:100%;
-  display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
-  text-align:center;
-  gap:1.4mm;
+  width:{y['ic_en']}mm; flex:0 0 auto;
+  display:flex; flex-direction:column; align-items:center;
+  gap:0.3mm; overflow:hidden;
 }}
 .ad {{
-  font-size:9pt; font-weight:700; line-height:1.22;
-  width:100%; max-width:100%;
-  text-align:center;
-  overflow-wrap:anywhere; word-break:break-word; white-space:normal;
-  /* Küçültme yok — ad doğal yüksekliğini alır; fiyat altına kayar (üst üste binmez) */
-  flex:0 0 auto;
+  width:{y['ic_en']}mm; height:{y['ad_mm']}mm; max-height:{y['ad_mm']}mm;
+  font-size:{y['ad_pt']}pt; font-weight:700; line-height:{y['ad_mm']}mm;
+  text-align:center; white-space:nowrap; overflow:hidden; text-overflow:clip;
   margin:0; padding:0;
 }}
 .fiyat {{
-  font-size:11.5pt; font-weight:700;
-  margin:0; padding:0;
-  flex:0 0 auto; line-height:1.15;
-  text-align:center;
-  position:relative; z-index:1; background:#fff;
+  width:{y['ic_en']}mm; height:{y['alt_mm']}mm; max-height:{y['alt_mm']}mm;
+  font-size:{y['alt_pt']}pt; font-weight:700; line-height:{y['alt_mm']}mm;
+  margin:0; padding:0; text-align:center; white-space:nowrap; overflow:hidden;
 }}
-.fiyat .birim {{
-  font-size:inherit; font-weight:inherit; color:inherit;
-  margin-left:0.35em;
-}}
+.fiyat .birim {{ font-size:inherit; font-weight:inherit; color:inherit; margin-left:0.35em; }}
 .lot {{
-  font-size:7.5pt; color:#444;
-  margin:0; padding:0;
-  flex:0 0 auto; line-height:1.15;
-  text-align:center;
-  position:relative; z-index:1; background:#fff;
+  font-size:6.5pt; color:#444; margin:0; padding:0; line-height:1.1;
+  text-align:center; white-space:nowrap; overflow:hidden; max-width:100%;
 }}
 .barkod {{
-  flex:0 0 auto; width:100%;
-  max-height:{barkod_max_mm}mm;
-  margin-top:0.8mm;
-  display:flex; justify-content:center; align-items:flex-end;
-  overflow:hidden;
-  text-align:center;
+  width:{y['ic_en']}mm; height:{y['barkod_blok_mm']}mm; max-height:{y['barkod_blok_mm']}mm;
+  flex:0 0 {y['barkod_blok_mm']}mm;
+  display:flex; justify-content:center; align-items:flex-start; overflow:hidden;
 }}
 .barkod svg {{
-  width:100%; max-width:100%;
-  max-height:{barkod_max_mm}mm;
-  height:auto; display:block; margin:0 auto;
+  width:{y['ic_en']}mm !important; max-width:{y['ic_en']}mm !important;
+  height:{y['barkod_blok_mm']}mm !important; max-height:{y['barkod_blok_mm']}mm !important;
+  display:block; margin:0 auto;
 }}
 @media print {{
-  body {{ background:#fff; padding:0; }}
-  .toolbar {{ display:none; }}
-  .etiket {{ border:none; }}
+  html, body {{ background:#fff; padding:0; margin:0; width:{genislik_mm}mm; }}
+  .toolbar {{ display:none !important; }}
+  .etiket {{
+    border:none !important; margin:0;
+    width:{genislik_mm}mm; height:{yukseklik_mm}mm;
+    min-height:{yukseklik_mm}mm; max-height:{yukseklik_mm}mm;
+    padding:{y['kenar']}mm !important;
+    page-break-after:always; break-after:page;
+    page-break-inside:avoid !important; overflow:hidden !important;
+  }}
+  .etiket:last-of-type {{ page-break-after:auto; break-after:auto; }}
 }}
 </style></head><body>
 <div class="toolbar">
-  <button onclick="window.print()">Yazdır</button>
-  <span style="margin-left:12px">Önizleme — stok hareketi oluşmaz</span>
+  <button type="button" id="btn-yazdir" onclick="(function(b){{if(b._x)return;b._x=1;b.disabled=true;var n=document.querySelectorAll('.etiket').length;if(n!=={n_etiket}){{alert('Etiket sayisi tutarsiz');b._x=0;b.disabled=false;return;}}var g=function(){{try{{window.print()}}finally{{setTimeout(function(){{b._x=0;b.disabled=false}},1500)}}}};if(document.fonts&&document.fonts.ready)document.fonts.ready.then(g).catch(g);else g();}})(this)">Yazdır</button>
+  <span style="margin-left:12px">
+    Lot v2 — medya {genislik_mm:g}×{yukseklik_mm:g} · içerik {y['ic_en']:g}×{y['ic_boy']:g} ·
+    çubuk {y['cubuk_mm']:g} mm · beklenen dolu={n_etiket} · yazıcı kopyası=1
+  </span>
 </div>
 {govde}
 </body></html>"""
@@ -350,7 +363,20 @@ class LotEtiketYazdirDialog(tk.Toplevel):
                 return None
             messagebox.showinfo("Etiket", "En az bir satır seçin.", parent=self)
             return None
-        html = lot_etiket_html(satirlar, lot_goster=bool(self._lot_goster.get()))
+        from stok_barkod_ui import etiket_ayarlarini_yukle
+
+        ayar = etiket_ayarlarini_yukle()
+        try:
+            en = float(ayar.get("genislik_mm") or ETIKET_MEDYA_EN_MM)
+            boy = float(ayar.get("yukseklik_mm") or ETIKET_MEDYA_BOY_MM)
+        except (TypeError, ValueError):
+            en, boy = 60.0, 40.0
+        html = lot_etiket_html(
+            satirlar,
+            genislik_mm=en,
+            yukseklik_mm=boy,
+            lot_goster=bool(self._lot_goster.get()),
+        )
         yol = Path(tempfile.gettempdir()) / f"lot_etiket_{self._is['id']}.html"
         yol.write_text(html, encoding="utf-8")
         return yol

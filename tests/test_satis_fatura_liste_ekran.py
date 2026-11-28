@@ -20,7 +20,7 @@ D = Decimal
 RAPOR = Path("kurulum/dnm_d2_20260901/rapor/ekran")
 
 
-def _senkron(widget, is_fn, on_ok=None, on_err=None):
+def _senkron(widget, is_fn, on_ok=None, on_err=None, **_kwargs):
     try:
         sonuc = is_fn()
     except Exception as hata:  # noqa: BLE001
@@ -51,7 +51,9 @@ class SatisFaturaListeEkranTest(unittest.TestCase):
         self.root.icerik = tk.Frame(self.root)
         self.root.icerik.pack(fill="both", expand=True)
         self._bg = patch("ui_bg.arka_planda", _senkron)
+        self._bg_app = patch("app.arka_planda", _senkron)
         self._bg.start()
+        self._bg_app.start()
         self._bagla_app()
         self._fatura_hazirla()
 
@@ -64,6 +66,7 @@ class SatisFaturaListeEkranTest(unittest.TestCase):
             except tk.TclError:
                 pass
             takvim_mod._acik_takvim = None
+        self._bg_app.stop()
         self._bg.stop()
         try:
             self.root.destroy()
@@ -253,9 +256,10 @@ class SatisFaturaListeEkranTest(unittest.TestCase):
         self.app._fatura_tarih_filtre_temizle()
         self._pompala()
 
-        # Başlıklar dolu
+        # Başlıklar dolu (sütun-altı filtre Treeview show=() kullanır → sözlük/asıl başlık)
+        basliklar = getattr(self.app, "_fatura_liste_basliklar", {}) or {}
         for kolon in self.app._fatura_liste_kolonlar:
-            metin = tv.heading(kolon, "text")
+            metin = (tv.heading(kolon, "text") or "").strip() or (basliklar.get(kolon) or "")
             self.assertTrue(metin, msg=kolon)
 
         # Cari ünvan kısmi ara
@@ -315,8 +319,10 @@ class SatisFaturaListeEkranTest(unittest.TestCase):
         self.app.fatura_listesini_yenile()
         self._pompala()
         tv = self.app.fatura_tablosu
+        basliklar = getattr(self.app, "_fatura_liste_basliklar", {}) or {}
         for kolon in self.app._fatura_liste_kolonlar:
-            self.assertTrue(tv.heading(kolon, "text"))
+            metin = (tv.heading(kolon, "text") or "").strip() or (basliklar.get(kolon) or "")
+            self.assertTrue(metin, msg=kolon)
         self.assertEqual(len(tv.get_children()), once_adet)
 
         # Kanıt dosyası

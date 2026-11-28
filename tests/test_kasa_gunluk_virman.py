@@ -96,9 +96,17 @@ class KasaGunlukVirmanKabulTest(unittest.TestCase):
         self.assertEqual(y["bakiye"], D("700"))
 
         self.assertEqual(ozet["toplam_devir"], D("1400"))
+        self.assertEqual(ozet["toplam_tahsilat"], D("800"))  # 500 + 300
+        self.assertEqual(ozet["toplam_odeme"], D("600"))
         self.assertEqual(ozet["dis_giris"], D("500"))
         self.assertEqual(ozet["dis_cikis"], D("300"))  # 200 + 100; virman ayıklı
         self.assertEqual(ozet["toplam_bakiye"], D("1600"))
+        # UI TOPLAM satırı: listelenen satırların PB toplamı
+        try_t = ozet["pb_toplamlar"]["TRY"]
+        self.assertEqual(try_t["devir"], D("1400"))
+        self.assertEqual(try_t["tahsilat"], D("800"))
+        self.assertEqual(try_t["odeme"], D("600"))
+        self.assertEqual(try_t["bakiye"], D("1600"))
 
         # Banka: yalnızca 100 giriş
         mev = FinansService.hesap_getir(self.mev_id)

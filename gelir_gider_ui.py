@@ -22,6 +22,15 @@ def _para(tutar):
     return f"{float(tutar or 0):,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _tutar_sayi(tutar) -> str:
+    """Yalnız sayısal TR biçim — para birimi ayrı sütunda."""
+    try:
+        d = Decimal(str(tutar if tutar is not None else 0))
+    except Exception:
+        d = Decimal("0")
+    return f"{float(d):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 def _tarih(t):
     return t.strftime("%d.%m.%Y") if t else ""
 
@@ -175,7 +184,7 @@ def giderler_menusu_goster(app):
     for i, (baslik, komut) in enumerate((
         ("GİDER HİZMET KARTLARI", lambda: hizmet_kartlari_sayfasi(app, "GIDER")),
         (
-            "HİZMET ALIŞ (GİDER) FATURASI",
+            "HİZMET ALIŞ / GİDER EVRAKLARI",
             lambda: hizmet_faturalari_sayfasi(app, "GIDER"),
         ),
         ("GİDER FİŞİ", lambda: _gider_fisi_ac(app)),
@@ -271,8 +280,9 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
     tur = (fatura_turu or "").upper()
     gider_mi = tur in ("GIDER", "GIDER_IADE")
     iade_mi = tur in ("GIDER_IADE", "GELIR_IADE")
+    birlesik_gider = tur == "GIDER"
     baslik_map = {
-        "GIDER": "HİZMET ALIŞ (GİDER) FATURALARI",
+        "GIDER": "HİZMET ALIŞ / GİDER EVRAKLARI",
         "GIDER_IADE": "HİZMET ALIŞ (GİDER) İADE FATURALARI",
         "GELIR": "HİZMET SATIŞ (GELİR) FATURALARI",
         "GELIR_IADE": "HİZMET SATIŞ (GELİR) İADE FATURALARI",
@@ -287,10 +297,15 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         from satis_tema import ekran_ust_cubugu, stil_uygula, treeview_stil, tk_buton
 
         stil_uygula(root=app)
+        alt_baslik = (
+            "Hizmet alış faturaları ve karttan/kasa-bankadan oluşan gider fişleri"
+            if birlesik_gider
+            else "Hizmet satış / alış faturaları" + (" — iade" if iade_mi else "")
+        )
         govde = ekran_ust_cubugu(
             app,
             baslik,
-            alt_baslik="Hizmet satış / alış faturaları" + (" — iade" if iade_mi else ""),
+            alt_baslik=alt_baslik,
             geri_komut=lambda: geri(app),
             geri_metin="← Geri",
         )
@@ -304,10 +319,15 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         ttk.Button(ust, text="← Geri", command=lambda: geri(app)).pack(side="right")
 
     from liste_filtre_ui import (
+        TIP_METIN,
+        TIP_SAYI,
+        TIP_TARIH,
         basliklari_filtre_isaretle,
+        filtre_ozet_aciklama,
         filtre_ozet_metni,
         heading_kolon_bul,
         kolon_filtre_popup_ac,
+        satir_kolon_filtre_uygun,
         tarih_oku,
         tutar_aralik_ekle,
         tutar_aralik_uygun,
@@ -337,99 +357,338 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
 
     cerceve = ttk.Frame(govde)
     cerceve.pack(fill="both", expand=True, pady=10)
-    kolonlar = ("no", "tarih", "cari", "toplam", "odeme", "durum", "muhasebe")
-    tablo = ttk.Treeview(
-        cerceve,
-        columns=kolonlar,
-        show="headings",
-        selectmode="browse",
-    )
-    try:
-        treeview_stil(tablo)
-    except Exception:
-        pass
     odeme_baslik = "Ödeme/İade" if iade_mi else ("Ödeme" if gider_mi else "Tahsilat")
-    basliklar = {
-        "no": "Fatura No",
-        "tarih": "Tarih",
-        "cari": "Cari",
-        "toplam": "Genel Toplam",
-        "odeme": odeme_baslik,
-        "durum": "Durum",
-        "muhasebe": "Muhasebe",
-    }
-    for k, w in (
-        ("no", 110),
-        ("tarih", 90),
-        ("cari", 220),
-        ("toplam", 110),
-        ("odeme", 110),
-        ("durum", 80),
-        ("muhasebe", 130),
-    ):
-        tablo.heading(k, text=basliklar[k])
-        tablo.column(k, width=w, anchor="w")
-    kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview)
-    tablo.configure(yscrollcommand=kaydir.set)
-    tablo.pack(side="left", fill="both", expand=True)
-    kaydir.pack(side="right", fill="y")
+    filtre_satir = None  # birleşik ekranda Evo sütun-altı
 
-    _liste_filtre: dict = {}
-    _ham_satirlar: list[dict] = []
+    if birlesik_gider:
+        kolonlar = (
+            "no",
+            "tur",
+            "kaynak",
+            "tarih",
+            "cari",
+            "toplam",
+            "odeme",
+            "kalan",
+            "pb",
+            "durum",
+            "odeme_no",
+            "muhasebe",
+        )
+        basliklar = {
+            "no": "Belge No",
+            "tur": "Belge türü",
+            "kaynak": "Kaynak",
+            "tarih": "Tarih",
+            "cari": "Cari / Hizmet",
+            "toplam": "Tutar",
+            "odeme": "Ödenen",
+            "kalan": "Kalan",
+            "pb": "Para Birimi",
+            "durum": "Durum",
+            "odeme_no": "İlgili ödeme",
+            "muhasebe": "Muhasebe",
+        }
+        kolon_genislik = (
+            ("no", 110),
+            ("tur", 100),
+            ("kaynak", 70),
+            ("tarih", 90),
+            ("cari", 200),
+            ("toplam", 95),
+            ("odeme", 90),
+            ("kalan", 90),
+            ("pb", 70),
+            ("durum", 70),
+            ("odeme_no", 110),
+            ("muhasebe", 110),
+        )
+        kolon_tipleri = {
+            "no": TIP_METIN,
+            "tur": TIP_METIN,
+            "kaynak": TIP_METIN,
+            "tarih": TIP_TARIH,
+            "cari": TIP_METIN,
+            "toplam": TIP_SAYI,
+            "odeme": TIP_SAYI,
+            "kalan": TIP_SAYI,
+            "pb": TIP_METIN,
+            "durum": TIP_METIN,
+            "odeme_no": TIP_METIN,
+            "muhasebe": TIP_METIN,
+        }
+        cerceve.rowconfigure(1, weight=1)
+        cerceve.columnconfigure(0, weight=1)
+        tablo = ttk.Treeview(
+            cerceve, columns=kolonlar, show=(), selectmode="browse"
+        )
+        try:
+            treeview_stil(tablo)
+        except Exception:
+            pass
+        for k, w in kolon_genislik:
+            anchor = "e" if k in ("toplam", "odeme", "kalan") else "w"
+            tablo.column(k, width=w, minwidth=48, anchor=anchor, stretch=False)
+
+        from sutun_alti_filtre_ui import TreeviewSutunAltiFiltre
+
+        _liste_filtre: dict = {}
+        _liste_filtre.pop("cari_hesap", None)  # eski sütun filtresi kalmasın
+        _ham_satirlar: list[dict] = []
+        _siralama: list = [None]  # [(kolon, reverse)] mutable
+
+        def _siralama_tik(kolon: str):
+            sk = _siralama[0]
+            if sk and sk[0] == kolon:
+                _siralama[0] = (kolon, not sk[1])
+            else:
+                _siralama[0] = (kolon, False)
+            # Bileşen kendi yönünü çevirdiyse onu kullan
+            if filtre_satir is not None:
+                _siralama[0] = getattr(filtre_satir, "_siralama", None) or _siralama[0]
+            listeyi_yenile()
+
+        filtre_satir = TreeviewSutunAltiFiltre(
+            cerceve,
+            tablo,
+            kolonlar,
+            kolon_tipleri=kolon_tipleri,
+            basliklar=basliklar,
+            get_filtre=lambda: _liste_filtre,
+            set_filtre=lambda f: (_liste_filtre.clear(), _liste_filtre.update(f)),
+            yenile_cb=lambda: listeyi_yenile(),
+            siralama_cb=_siralama_tik,
+            baslik_goster=True,
+            secenekler={
+                "tur": ["Hizmet Alış", "Gider Fişi", "POS Komisyon", "POS Kesinti"],
+                "kaynak": ["Manuel", "Kart", "POS"],
+                "pb": ["TL", "USD", "EUR"],
+                "durum": ["AÇIK", "KAPALI"],
+            },
+        )
+        # set_filtre clear+update yanlış — düzelt
+        def _set_filtre(f: dict):
+            _liste_filtre.clear()
+            _liste_filtre.update(f or {})
+            _liste_filtre.pop("cari_hesap", None)  # kaldırılan sütun
+
+        filtre_satir._set_filtre = _set_filtre
+        filtre_satir.grid(row=0, column=0, sticky="ew")
+        y_kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview)
+        x_kaydir = ttk.Scrollbar(cerceve, orient="horizontal")
+        tablo.configure(yscrollcommand=y_kaydir.set)
+        tablo.grid(row=1, column=0, sticky="nsew")
+        y_kaydir.grid(row=1, column=1, sticky="ns")
+        x_kaydir.grid(row=2, column=0, sticky="ew")
+        filtre_satir.bagla_xscroll(x_kaydir)
+    else:
+        kolonlar = ("no", "tarih", "cari", "toplam", "odeme", "durum", "muhasebe")
+        basliklar = {
+            "no": "Fatura No",
+            "tarih": "Tarih",
+            "cari": "Cari",
+            "toplam": "Genel Toplam",
+            "odeme": odeme_baslik,
+            "durum": "Durum",
+            "muhasebe": "Muhasebe",
+        }
+        kolon_genislik = (
+            ("no", 110),
+            ("tarih", 90),
+            ("cari", 220),
+            ("toplam", 110),
+            ("odeme", 110),
+            ("durum", 80),
+            ("muhasebe", 130),
+        )
+        tablo = ttk.Treeview(
+            cerceve, columns=kolonlar, show="headings", selectmode="browse"
+        )
+        try:
+            treeview_stil(tablo)
+        except Exception:
+            pass
+        for k, w in kolon_genislik:
+            tablo.heading(k, text=basliklar[k])
+            tablo.column(k, width=w, anchor="w")
+        kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview)
+        tablo.configure(yscrollcommand=kaydir.set)
+        tablo.pack(side="left", fill="both", expand=True)
+        kaydir.pack(side="right", fill="y")
+        _liste_filtre = {}
+        _ham_satirlar = []
+        _siralama = [None]
 
     def listeyi_yenile():
+        from collections import defaultdict
         from muhasebe_durum_ui import toplu_durum
+        from database.finans_service import FinansService
 
         for item in tablo.get_children():
             tablo.delete(item)
-        kayitlar = HizmetFaturasiService.listele(fatura_turu)
-        muhasebe = toplu_durum("hizmet_faturasi", [k["fatura"].id for k in kayitlar])
         _ham_satirlar.clear()
+        _liste_filtre.pop("cari_hesap", None)
         bas = tarih_oku(bas_var)
         bit = tarih_oku(bit_var)
         tmin = tutar_oku(tutar_min_e)
         tmax = tutar_oku(tutar_max_e)
         gorunen = 0
-        for kayit in kayitlar:
-            f = kayit["fatura"]
-            if bas and f.fatura_tarihi and f.fatura_tarihi < bas:
-                continue
-            if bit and f.fatura_tarihi and f.fatura_tarihi > bit:
-                continue
-            genel = kayit["genel_toplam"]
-            if not tutar_aralik_uygun(genel, tmin, tmax):
-                continue
-            cari_ad = f"{f.cari.cari_kodu} - {f.cari.unvan}" if f.cari else "—"
-            values = (
-                f.fatura_no,
-                _tarih(f.fatura_tarihi),
-                cari_ad,
-                _para(genel),
-                _para(f.odeme_tutari),
-                f.durum,
-                muhasebe.get(f.id, ""),
-            )
-            _ham_satirlar.append({"id": f.id, "values": values})
-            atla = False
-            for ki, kolon in enumerate(kolonlar):
-                secim = _liste_filtre.get(kolon)
-                if secim is None:
+        pb_toplam: dict = defaultdict(lambda: Decimal("0.00"))
+
+        if birlesik_gider:
+            satirlar = FinansService.gider_evraklari_listele(limit=8000)
+            hf_ids = [s["kayit_id"] for s in satirlar if s["kayit_turu"] == "HIZMET_FATURA"]
+            gf_ids = [s["kayit_id"] for s in satirlar if s["kayit_turu"] == "GIDER_FISI"]
+            muh_hf = toplu_durum("hizmet_faturasi", hf_ids)
+            muh_gf = toplu_durum("gider_fisi", gf_ids)
+            uygun = []
+            for s in satirlar:
+                if bas and s.get("tarih") and s["tarih"] < bas:
                     continue
-                if isinstance(secim, set) and values[ki] not in secim:
-                    atla = True
-                    break
-            if atla:
-                continue
-            tablo.insert("", "end", iid=str(f.id), values=values)
-            gorunen += 1
-        basliklari_filtre_isaretle(tablo, basliklar, _liste_filtre)
-        ozet_lbl.configure(
-            text=filtre_ozet_metni(
+                if bit and s.get("tarih") and s["tarih"] > bit:
+                    continue
+                genel = s["toplam"]
+                if not tutar_aralik_uygun(genel, tmin, tmax):
+                    continue
+                if (s.get("durum") or "") == "IPTAL":
+                    continue
+                muh = (
+                    muh_hf.get(s["kayit_id"], "")
+                    if s["kayit_turu"] == "HIZMET_FATURA"
+                    else muh_gf.get(s["kayit_id"], "")
+                )
+                values = (
+                    s["belge_no"],
+                    s["belge_turu"],
+                    s.get("olusturma_kaynagi") or "",
+                    _tarih(s.get("tarih")),
+                    s.get("cari") or "—",
+                    _tutar_sayi(genel),
+                    _tutar_sayi(s.get("odenen")),
+                    _tutar_sayi(s.get("kalan")),
+                    s.get("para_birimi") or "TL",
+                    s.get("durum") or "",
+                    s.get("odeme_belge_no") or "",
+                    muh,
+                )
+                iid = f"{s['kayit_turu']}:{s['kayit_id']}"
+                ham = {"id": iid, "values": values, "satir": s, "_muhasebe": muh}
+                _ham_satirlar.append(ham)
+                if _liste_filtre and not satir_kolon_filtre_uygun(
+                    values, kolonlar, _liste_filtre
+                ):
+                    continue
+                uygun.append(ham)
+
+            sk = _siralama[0]
+            if sk:
+                kolon, reverse = sk
+
+                def _key(h):
+                    s = h["satir"]
+                    if kolon == "tarih":
+                        return s.get("tarih") or datetime.min.date()
+                    if kolon in ("toplam", "odeme", "kalan"):
+                        alan = {"toplam": "toplam", "odeme": "odenen", "kalan": "kalan"}[kolon]
+                        return Decimal(str(s.get(alan) or 0))
+                    idx = kolonlar.index(kolon)
+                    return str(h["values"][idx] or "").casefold()
+
+                try:
+                    uygun.sort(key=_key, reverse=bool(reverse))
+                except Exception:
+                    pass
+
+            for h in uygun:
+                tablo.insert("", "end", iid=h["id"], values=h["values"])
+                pb = h["satir"].get("para_birimi") or "TL"
+                pb_toplam[pb] += Decimal(str(h["satir"].get("toplam") or 0))
+                gorunen += 1
+
+            if filtre_satir is not None:
+                pb_set = sorted(
+                    {(x["satir"].get("para_birimi") or "TL") for x in _ham_satirlar}
+                )
+                tur_set = sorted({(x["satir"].get("belge_turu") or "") for x in _ham_satirlar})
+                kay_set = sorted(
+                    {
+                        (x["satir"].get("olusturma_kaynagi") or "")
+                        for x in _ham_satirlar
+                        if x["satir"].get("olusturma_kaynagi")
+                    }
+                )
+                dur_set = sorted(
+                    {(x["satir"].get("durum") or "") for x in _ham_satirlar if x["satir"].get("durum")}
+                )
+                muh_set = sorted(
+                    {str(x.get("_muhasebe") or "").strip() for x in _ham_satirlar if x.get("_muhasebe")}
+                )
+                filtre_satir.secenekleri_guncelle("pb", pb_set or ["TL"])
+                filtre_satir.secenekleri_guncelle("tur", tur_set)
+                filtre_satir.secenekleri_guncelle("kaynak", kay_set)
+                filtre_satir.secenekleri_guncelle("durum", dur_set or ["AÇIK", "KAPALI"])
+                filtre_satir.secenekleri_guncelle("muhasebe", muh_set)
+                filtre_satir.basliklari_guncelle(_siralama[0])
+                filtre_satir.genislikleri_senkronla()
+
+            pb_parca = ", ".join(
+                f"{_tutar_sayi(t)} {pb}" for pb, t in sorted(pb_toplam.items())
+            ) or "0,00"
+            ozet = filtre_ozet_metni(
                 gorunen=gorunen,
                 toplam=len(_ham_satirlar),
                 aktif_filtre=len(_liste_filtre),
             )
-        )
+            ozet = f"{ozet} · PB toplam: {pb_parca}"
+            if _liste_filtre:
+                ozet += " · " + (filtre_ozet_aciklama(_liste_filtre, basliklar) or "")
+            if gorunen == 0 and _ham_satirlar:
+                ozet = "Sonuç yok — filtrelere uyan evrak bulunamadı. · " + ozet
+            ozet_lbl.configure(text=ozet)
+        else:
+            kayitlar = HizmetFaturasiService.listele(fatura_turu)
+            muhasebe = toplu_durum("hizmet_faturasi", [k["fatura"].id for k in kayitlar])
+            for kayit in kayitlar:
+                f = kayit["fatura"]
+                if bas and f.fatura_tarihi and f.fatura_tarihi < bas:
+                    continue
+                if bit and f.fatura_tarihi and f.fatura_tarihi > bit:
+                    continue
+                genel = kayit["genel_toplam"]
+                if not tutar_aralik_uygun(genel, tmin, tmax):
+                    continue
+                cari_ad = f"{f.cari.cari_kodu} - {f.cari.unvan}" if f.cari else "—"
+                values = (
+                    f.fatura_no,
+                    _tarih(f.fatura_tarihi),
+                    cari_ad,
+                    _para(genel),
+                    _para(f.odeme_tutari),
+                    f.durum,
+                    muhasebe.get(f.id, ""),
+                )
+                _ham_satirlar.append({"id": f.id, "values": values})
+                atla = False
+                for ki, kolon in enumerate(kolonlar):
+                    secim = _liste_filtre.get(kolon)
+                    if secim is None:
+                        continue
+                    if isinstance(secim, set) and values[ki] not in secim:
+                        atla = True
+                        break
+                if atla:
+                    continue
+                tablo.insert("", "end", iid=str(f.id), values=values)
+                gorunen += 1
+
+            basliklari_filtre_isaretle(tablo, basliklar, _liste_filtre)
+            ozet_lbl.configure(
+                text=filtre_ozet_metni(
+                    gorunen=gorunen,
+                    toplam=len(_ham_satirlar),
+                    aktif_filtre=len(_liste_filtre),
+                )
+            )
 
     def _filtre_uygula(kolon, secilen):
         if not secilen:
@@ -442,23 +701,25 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         _liste_filtre.pop(kolon, None)
         listeyi_yenile()
 
-    def _baslik_tik(event):
-        kolon = heading_kolon_bul(tablo, event, kolonlar)
-        if not kolon:
-            return
-        kolon_filtre_popup_ac(
-            app,
-            tablo,
-            kolon,
-            kolonlar,
-            basliklar,
-            _liste_filtre,
-            _ham_satirlar,
-            uygula_cb=_filtre_uygula,
-            temizle_cb=_filtre_temizle,
-        )
+    if not birlesik_gider:
+        def _baslik_tik(event):
+            kolon = heading_kolon_bul(tablo, event, kolonlar)
+            if not kolon:
+                return
+            kolon_filtre_popup_ac(
+                app,
+                tablo,
+                kolon,
+                kolonlar,
+                basliklar,
+                _liste_filtre,
+                _ham_satirlar,
+                uygula_cb=_filtre_uygula,
+                temizle_cb=_filtre_temizle,
+            )
 
-    tablo.bind("<Button-1>", _baslik_tik)
+        tablo.bind("<Button-1>", _baslik_tik)
+
     ttk.Button(kriter, text="Uygula", command=listeyi_yenile).pack(side="left", padx=4)
 
     def _kriter_temizle():
@@ -466,10 +727,19 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         bit_var.set("")
         tutar_min_e.delete(0, "end")
         tutar_max_e.delete(0, "end")
-        _liste_filtre.clear()
-        listeyi_yenile()
+        if birlesik_gider and filtre_satir is not None:
+            filtre_satir.temizle_hepsi()
+        else:
+            _liste_filtre.clear()
+            listeyi_yenile()
 
     ttk.Button(kriter, text="Temizle", command=_kriter_temizle).pack(side="left", padx=4)
+    if birlesik_gider:
+        ttk.Button(
+            kriter,
+            text="Tablo Filtrelerini Temizle",
+            command=lambda: filtre_satir.temizle_hepsi() if filtre_satir else None,
+        ).pack(side="left", padx=8)
 
     def yeni():
         dlg = HizmetFaturaDialog(app, hizmet_turu=tur)
@@ -480,12 +750,63 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
     def ac():
         secim = tablo.selection()
         if not secim:
-            messagebox.showinfo("Seçim", "Bir fatura seçin.", parent=app)
+            messagebox.showinfo("Seçim", "Bir evrak seçin.", parent=app)
             return
-        dlg = HizmetFaturaDialog(app, hizmet_turu=tur, fatura_id=int(secim[0]))
+        iid = secim[0]
+        if birlesik_gider and ":" in str(iid):
+            tur_kod, kid = str(iid).split(":", 1)
+            if tur_kod == "GIDER_FISI":
+                from belge_onizleme_ui import gider_fisi_onizle
+                from database.finans_service import FinansService
+
+                fis = FinansService.gider_fisi_getir(int(kid))
+                if not fis:
+                    messagebox.showerror("Aç", "Gider fişi bulunamadı.", parent=app)
+                    return
+                gider_fisi_onizle(app, fis.belge_no)
+                listeyi_yenile()
+                return
+            if tur_kod == "HIZMET_FATURA":
+                dlg = HizmetFaturaDialog(app, hizmet_turu=tur, fatura_id=int(kid))
+                app.wait_window(dlg)
+                if dlg.result:
+                    listeyi_yenile()
+                return
+        dlg = HizmetFaturaDialog(app, hizmet_turu=tur, fatura_id=int(iid))
         app.wait_window(dlg)
         if dlg.result:
             listeyi_yenile()
+
+    def sil():
+        secim = tablo.selection()
+        if not secim:
+            messagebox.showinfo("Seçim", "Bir evrak seçin.", parent=app)
+            return
+        iid = str(secim[0])
+        if iid.startswith("GIDER_FISI:"):
+            from belge_onizleme_ui import gider_fisi_sil
+
+            kid = int(iid.split(":", 1)[1])
+            if gider_fisi_sil(app, gider_fisi_id=kid):
+                listeyi_yenile()
+            return
+        from fatura_kalici_sil_ui import fatura_kalici_sil_ac
+
+        if iid.startswith("HIZMET_FATURA:"):
+            kid = int(iid.split(":", 1)[1])
+            fatura_kalici_sil_ac(app, tur="HIZMET", fatura_id=kid, yenile_callback=listeyi_yenile)
+            return
+        # Gelir / iade listelerinde iid doğrudan hizmet fatura id
+        try:
+            kid = int(iid)
+        except (TypeError, ValueError):
+            messagebox.showinfo(
+                "Faturayı Kalıcı Sil",
+                "Bu satır için kalıcı silme desteklenmiyor.",
+                parent=app,
+            )
+            return
+        fatura_kalici_sil_ac(app, tur="HIZMET", fatura_id=kid, yenile_callback=listeyi_yenile)
 
     butonlar = ttk.Frame(govde)
     butonlar.pack(fill="x", pady=6)
@@ -493,10 +814,12 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
     try:
         tk_buton(butonlar, yeni_etiket, yeni, rol="yeni").pack(side="left", padx=(0, 6))
         tk_buton(butonlar, "Aç / Düzenle", ac, rol="duzenle").pack(side="left", padx=6)
+        tk_buton(butonlar, "Faturayı Kalıcı Sil", sil, rol="iptal").pack(side="left", padx=6)
         tk_buton(butonlar, "Yenile", listeyi_yenile, rol="ara").pack(side="left", padx=6)
     except Exception:
         ttk.Button(butonlar, text=yeni_etiket, command=yeni).pack(side="left", padx=(0, 6))
         ttk.Button(butonlar, text="Aç / Düzenle", command=ac).pack(side="left", padx=6)
+        ttk.Button(butonlar, text="Faturayı Kalıcı Sil", command=sil).pack(side="left", padx=6)
         ttk.Button(butonlar, text="Yenile", command=listeyi_yenile).pack(side="left", padx=6)
     tablo.bind("<Double-1>", lambda _e: ac())
     listeyi_yenile()

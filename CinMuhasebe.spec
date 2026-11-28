@@ -28,6 +28,27 @@ BANK_LOGOS = ROOT / "assets" / "bank_logos"
 if BANK_LOGOS.is_dir():
     datas.append((str(BANK_LOGOS), "assets/bank_logos"))
 
+# Europe/Istanbul — Windows'ta ZoneInfo tzdata paket dosyalarına ihtiyaç duyar.
+# hook-tzdata çoğu derlemede ekler; yarım güncellemede eksik kalmasın diye
+# kaynak ağacı da açıkça datas'a alınır (Istanbul dosyası zorunlu kontrol).
+def _tzdata_zoneinfo_kok() -> Path:
+    import importlib.util
+
+    spec = importlib.util.find_spec("tzdata")
+    if spec is None or not spec.origin:
+        raise SystemExit(
+            "tzdata paketi yok. Kurun: .venv\\Scripts\\python.exe -m pip install tzdata"
+        )
+    kok = Path(spec.origin).resolve().parent / "zoneinfo"
+    istanbul = kok / "Europe" / "Istanbul"
+    if not istanbul.is_file():
+        raise SystemExit(f"tzdata Europe/Istanbul eksik: {istanbul}")
+    return kok
+
+
+_TZDATA_ZONEINFO = _tzdata_zoneinfo_kok()
+datas.append((str(_TZDATA_ZONEINFO), "tzdata/zoneinfo"))
+
 a = Analysis(
     ["main.py"],
     pathex=[str(ROOT)],
@@ -38,6 +59,9 @@ a = Analysis(
         "firma_secim_theme",
         "branding",
         "bank_logo",
+        "tzdata",
+        "tzdata.zoneinfo",
+        "zoneinfo",
         "nakit_avans_ui",
         "kredi_gider_fisi_ui",
         "fiyat_gorunum_ui",
@@ -45,6 +69,7 @@ a = Analysis(
         "database.hesap_siralama",
         "database.fiyat_gorunum_service",
         "database.alis_stok_fiyat_service",
+        "database.kart_acilis",
         "sistem_ui",
         "silinen_kayitlar_ui",
         "servis_sistem_ui",
@@ -77,6 +102,9 @@ a = Analysis(
         "hizli_satis_urun_ekle_ui",
         "database.hizli_satis_service",
         "database.models.hizli_satis",
+        "database.pos_hesap_adi",
+        "database.banka_pos_birlestir",
+        "database.mevduat_kmh_birlestir_service",
         "satis_fatura_sevkiyat_ui",
         "konsinye_ui",
         "database.konsinye_service",
@@ -243,6 +271,8 @@ a = Analysis(
         "belge_onizleme_ui",
         "database.hizli_satis_service",
         "database.models.hizli_satis",
+        "database.pos_hesap_adi",
+        "database.banka_pos_birlestir",
         "database.user_switch",
         "database.user_audit",
         "kullanici_degistir_ui",

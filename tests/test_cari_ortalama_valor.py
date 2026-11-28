@@ -144,8 +144,105 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         self.assertEqual(acik2[0]["vade_farki_gun"], 6)
         self.assertEqual(acik2[0]["vade_kaynak"], "VADE")
 
+    def test_01b_musteri_alis_faturasi_valor_T_eksi_I(self):
+        """Müşteri kartındaki alış (EVB-AF) avans değil; açık valör = T−I."""
+        referans = date(2026, 11, 25)
+        hareketler = [
+            _mock_hareket(1, date(2026, 11, 6), "EVB-AF-15218", -2340.00),
+        ]
+        _tam, acik_b, _dil, acik_a = fifo_valor_paketi_hesapla(
+            hareketler,
+            [],
+            cari_turu="Müşteri",
+            referans=referans,
+            alis_nolar={"EVB-AF-15218"},
+        )
+        self.assertEqual(acik_b, [])
+        self.assertEqual(len(acik_a), 1)
+        self.assertEqual(acik_a[0]["kalem_turu"], "FATURA")
+        self.assertFalse(acik_a[0].get("valor_uygulanamaz"))
+        self.assertEqual(acik_a[0]["gun"], 19)
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        sonuc = _sonuc_olustur(Decimal("-2340.00"), acik_b, acik_a, referans)
+        self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
+        self.assertAlmostEqual(float(sonuc["ortalama_valor_gun"]), 19.0, places=2)
+        self.assertNotEqual(sonuc.get("olcu"), "avans_bekleme_yasi_T_eksi_I")
+
+    def test_01c_acilis_devir_valor_T_eksi_I(self):
+        """Açılış/devir (EVB-AK-*-DEV) avans değil; açık valör = T−I."""
+        referans = date(2026, 11, 26)
+        islemler = [
+            _mock_islem(
+                1,
+                date(2026, 9, 1),
+                "EVB-AK-8186-DEV",
+                alacak=350,
+                tur="Açılış",
+            ),
+        ]
+        _tam, acik_b, _dil, acik_a = fifo_valor_paketi_hesapla(
+            [], islemler, cari_turu="Müşteri", referans=referans
+        )
+        self.assertEqual(acik_b, [])
+        self.assertEqual(len(acik_a), 1)
+        self.assertEqual(acik_a[0]["kalem_turu"], "ACILIS")
+        self.assertFalse(acik_a[0].get("valor_uygulanamaz"))
+        self.assertEqual(acik_a[0]["gun"], 86)
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        sonuc = _sonuc_olustur(Decimal("-350"), acik_b, acik_a, referans)
+        self.assertAlmostEqual(float(sonuc["ortalama_valor_gun"]), 86.0, places=2)
+        self.assertNotEqual(sonuc.get("olcu"), "avans_bekleme_yasi_T_eksi_I")
+
+    def test_01d_cari_alacak_valor_T_eksi_I(self):
+        """Evo Cari Alacak (EVB-CA) avans değil; açık valör = T−I."""
+        referans = date(2026, 11, 26)
+        islemler = [
+            _mock_islem(
+                1,
+                date(2026, 9, 11),
+                "EVB-CA-4330",
+                alacak=2715,
+                tur="Cari Alacak",
+            ),
+        ]
+        _tam, acik_b, _dil, acik_a = fifo_valor_paketi_hesapla(
+            [], islemler, cari_turu="Müşteri", referans=referans
+        )
+        self.assertEqual(acik_a[0]["kalem_turu"], "CARI_ALACAK")
+        self.assertFalse(acik_a[0].get("valor_uygulanamaz"))
+        self.assertEqual(acik_a[0]["gun"], 76)
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        sonuc = _sonuc_olustur(Decimal("-2715"), acik_b, acik_a, referans)
+        self.assertAlmostEqual(float(sonuc["ortalama_valor_gun"]), 76.0, places=2)
+
+    def test_01e_satis_iade_valor_T_eksi_I(self):
+        """Satış iade fazlası avans değil; açık valör = T−I."""
+        referans = date(2026, 11, 26)
+        islemler = [
+            _mock_islem(
+                1,
+                date(2026, 9, 8),
+                "EVB-SI-12690",
+                alacak=100,
+                tur="Satış İade Faturası",
+            ),
+        ]
+        _tam, acik_b, _dil, acik_a = fifo_valor_paketi_hesapla(
+            [], islemler, cari_turu="Müşteri", referans=referans
+        )
+        self.assertEqual(acik_a[0]["kalem_turu"], "IADE")
+        self.assertFalse(acik_a[0].get("valor_uygulanamaz"))
+        self.assertEqual(acik_a[0]["gun"], 79)
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        sonuc = _sonuc_olustur(Decimal("-100"), acik_b, acik_a, referans)
+        self.assertAlmostEqual(float(sonuc["ortalama_valor_gun"]), 79.0, places=2)
+
     def test_01_avans_valor_uygulanamaz_bekleme_yasi(self):
-        """Müşteri avansı: sözleşmesel vade yok → valör None, bekleme yaşı T−I."""
+        """Müşteri avansı: sözleşmesel vade yok → valör None, bekleme yaşı T−I ayrı."""
         rapor = date(2026, 10, 13)
         islemler = [
             _mock_islem(1, date(2026, 10, 10), "THS-1", alacak=10000),
@@ -163,9 +260,11 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
         self.assertIsNone(sonuc["ortalama_valor_gun"])
         self.assertIsNone(sonuc["ortalama_valor_tarihi"])
-        # (10000×3 + 5000×(-7)) / 15000 = -0.333… → ağırlıklı yaş
+        # (10000×3 + 5000×(-7)) / 15000 = -0.333… → ağırlıklı yaş (valöre kopyalanmaz)
         self.assertAlmostEqual(sonuc["ortalama_yas_gun"], -0.3333, delta=0.01)
+        self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
         self.assertIn("avans", (sonuc.get("uyari") or "").casefold())
+        self.assertTrue(sonuc.get("hesaplama_sebep"))
 
     def test_02_borc_valor_belge_yasi(self):
         """Borçlu: açık valör T−I (belge yaşı)."""
@@ -540,12 +639,13 @@ class OrtalamaValorDbTest(unittest.TestCase):
             self.alacakli_id = int(m.id)
             self.tedarikci_id = int(t.id)
             self.borclu_id = int(m2.id)
+            # Saf fazla tahsilat (M00054 tipi) — açılış/devir değil; valör uygulanamaz
             s.add(
                 CariIslem(
                     cari_id=m.id,
                     tarih=date(2026, 10, 10),
-                    islem_turu="Açılış",
-                    belge_no="ACL-H1",
+                    islem_turu="Tahsilat",
+                    belge_no="TMK-H1",
                     borc=Decimal("0"),
                     alacak=Decimal("10000"),
                 )
@@ -598,6 +698,7 @@ class OrtalamaValorDbTest(unittest.TestCase):
             pass
 
     def test_08_hakan_avans_valor_yok_yas_var(self):
+        """Alacaklı avans: valör None; bekleme yaşı ayrı (yaş≠valör)."""
         rapor = date(2026, 10, 13)
         sonuc = calculate_account_average_value_date(
             self.alacakli_id, rapor_tarihi=rapor
@@ -606,6 +707,7 @@ class OrtalamaValorDbTest(unittest.TestCase):
         self.assertEqual(sonuc["valor_turu"], "ALACAK")
         self.assertIsNone(sonuc["ortalama_valor_gun"])
         self.assertIsNotNone(sonuc["ortalama_yas_gun"])
+        self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
         metrik = CariService.kart_ozet_metrikleri(self.alacakli_id, rapor_tarihi=rapor)
         self.assertEqual(metrik["valor_turu"], "ALACAK")
         self.assertIsNone(metrik["bakiye_ortalama_valor_gun"])
@@ -617,6 +719,7 @@ class OrtalamaValorDbTest(unittest.TestCase):
         self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
         self.assertIsNone(sonuc["ortalama_valor_gun"])
         self.assertIsNotNone(sonuc["ortalama_yas_gun"])
+        self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
 
     def test_10_borclu_kart_ozet_T_eksi_I(self):
         metrik = CariService.kart_ozet_metrikleri(
@@ -672,6 +775,36 @@ class OrtalamaValorDbTest(unittest.TestCase):
 
         sonuc = _sonuc_olustur(Decimal("2600"), acik, [], referans)
         self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 9.69, places=2)
+
+    def test_14b_tedarikci_pozitif_sh_tahsilat_borc_valor(self):
+        """Tedarikçi pozitif SH (borç) + tahsilat alacağı → açık valör T−I; avans değil.
+
+        T0104 tipi: bakiyeyi yaratan pozitif SH kuyruğa girer; aynı belgede CI alacağı
+        olan SH çift sayılmaz; Tahsilat ödemesi FIFO düşer.
+        """
+        referans = date(2026, 11, 25)
+        hareketler = [
+            _mock_hareket(1, date(2026, 10, 31), "SAF06732", 4450.10),
+            _mock_hareket(2, date(2026, 10, 31), "TMK-2026-0942", 3000.00),
+        ]
+        islemler = [
+            _mock_islem(
+                1, date(2026, 10, 31), "TMK-2026-0942", alacak=3000.00, tur="Tahsilat"
+            ),
+        ]
+        _tam, acik_b, _dil, acik_a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Tedarikçi", referans=referans
+        )
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        sonuc = _sonuc_olustur(Decimal("1450.10"), acik_b, acik_a, referans)
+        self.assertEqual(sonuc["bakiye_yonu"], "BORCLU")
+        self.assertIsNotNone(sonuc["ortalama_valor_gun"])
+        # SAF 4450 − tahsilat 3000 = 1450 açık; yaş = 25 gün
+        self.assertAlmostEqual(float(sonuc["ortalama_valor_gun"]), 25.0, places=2)
+        self.assertAlmostEqual(
+            float(sonuc["toplam_acik_tutar"]), 1450.10, places=2
+        )
 
     def test_15_tedarikci_negatif_alis_fifo(self):
         """Tedarikçi negatif SH + ödeme → açık alış belge yaşı."""

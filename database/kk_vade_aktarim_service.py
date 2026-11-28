@@ -202,6 +202,11 @@ class KkVadeAktarimService:
                 taksit_no = int(str(h.get("G.a_taksit_no") or "0").strip() or "0")
             except ValueError:
                 taksit_no = 0
+            try:
+                a_ref = int(str(h.get("G.a_ref_id") or "0").strip() or "0")
+            except ValueError:
+                a_ref = 0
+            mkb = str(h.get("MKB_KOD") or h.get("MKB.a_kod") or "").strip()
             satirlar.append(
                 {
                     "evo_a_id": aid,
@@ -215,6 +220,8 @@ class KkVadeAktarimService:
                     "kalan": _d(h.get("Kalan")),
                     "kapatilan": _d(h.get("Kapatilan")),
                     "tur": (h.get("FIN_TUR.a_adi") or ""),
+                    "a_ref_id": a_ref,
+                    "mkb_kod": mkb,
                 }
             )
         return satirlar
@@ -317,8 +324,15 @@ class KkVadeAktarimService:
         aciklama: str,
         kaynak_turu: str,
         referans_no: str | None,
+        a_ref_id: int | None = None,
+        mkb_kod: str | None = None,
+        cari_id: int | None = None,
     ) -> str:
-        """Mali hareket yazmadan KrediKartiOdeme + tek taksit satırı."""
+        """Mali hareket yazmadan KrediKartiOdeme + tek taksit satırı.
+
+        ``cari_id`` verilmezse EVB-BNC/OD ve (opsiyonel) Evo a_ref_id ile çözülür;
+        belirsizde 0 kalır (isim tahmin yok).
+        """
         mevcut = session.scalar(
             select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == belge_no)
         )
@@ -331,6 +345,26 @@ class KkVadeAktarimService:
         if vade is None:
             return "vade_dogrulanamadi"
 
+        cid = int(cari_id or 0)
+        if cid <= 0:
+            try:
+                from database.kk_evo_cari_bagla import cari_id_bn_od_ile, cari_id_evo_ref_ile, evo_ref_cari_haritasi
+
+                aid = (referans_no or "").strip()
+                c2, _ = cari_id_bn_od_ile(session, aid)
+                if c2:
+                    cid = int(c2)
+                elif a_ref_id and int(a_ref_id) > 0:
+                    c3, _ = cari_id_evo_ref_ile(
+                        int(a_ref_id),
+                        mkb_kod=mkb_kod,
+                        harita=evo_ref_cari_haritasi(session),
+                    )
+                    if c3:
+                        cid = int(c3)
+            except Exception:
+                cid = 0
+
         n = max(1, int(taksit_sayisi or 1))
         tur = "TEK_CEKIM" if n <= 1 else "TAKSITLI"
         odeme = KrediKartiOdeme(
@@ -339,7 +373,7 @@ class KkVadeAktarimService:
             vade_tarihi=vade,
             banka_karti_id=int(kart.banka_karti_id),
             kredi_karti_id=int(kart.id),
-            cari_id=0,
+            cari_id=cid,
             cekim_turu=tur,
             taksit_sayisi=n,
             tutar=tutar,
@@ -551,8 +585,13 @@ class KkVadeAktarimService:
                 continue
             if not gelecek_veya_donem and not acik_kalan:
                 continue
-            # Kalan doluysa onu kullan; gelecek taksitte Kalan=0 ise cikan
-            tutar = s["kalan"] if acik_kalan else s["cikan"]
+            # Taksitli satırda plan tutarı = Evo cikan (Excel taksit tutarı).
+            # Kalan/Kapatilan kısmi kapanmayı gösterir; taksit tutarını küçültmez.
+            # Tek çekimde Kalan doluysa onu kullan; gelecek/tek satırda Kalan=0 ise cikan.
+            if int(s.get("taksit") or 0) > 1:
+                tutar = s["cikan"]
+            else:
+                tutar = s["kalan"] if acik_kalan else s["cikan"]
             if tutar <= 0:
                 continue
             adaylar.append({**s, "plan_tutar": tutar})
@@ -885,6 +924,8 @@ class KkVadeAktarimService:
                                 aciklama=e.get("aciklama") or "",
                                 kaynak_turu=KAYNAK_EVO,
                                 referans_no=e.get("evo_a_id"),
+                                a_ref_id=e.get("a_ref_id"),
+                                mkb_kod=e.get("mkb_kod"),
                             )
                             if r.startswith("yazildi"):
                                 ozet["yazilan_harcama"] += 1
@@ -905,6 +946,8 @@ class KkVadeAktarimService:
                                 aciklama=e.get("aciklama") or "",
                                 kaynak_turu=KAYNAK_EVO_DEVIR,
                                 referans_no=e.get("evo_a_id"),
+                                a_ref_id=e.get("a_ref_id"),
+                                mkb_kod=e.get("mkb_kod"),
                             )
                             if r.startswith("yazildi"):
                                 ozet["yazilan_devir"] += 1

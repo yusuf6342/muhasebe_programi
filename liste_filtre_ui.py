@@ -87,16 +87,33 @@ class TreeviewKolonFiltrePopup(tk.Toplevel):
 
     BOS_ETIKET = "(Boş)"
 
-    def __init__(self, parent, baslik, degerler, secili=None, uygula_cb=None, temizle_cb=None):
+    def __init__(
+        self,
+        parent,
+        baslik,
+        degerler,
+        secili=None,
+        uygula_cb=None,
+        temizle_cb=None,
+        *,
+        kosul_cb=None,
+        mevcut_kosul=None,
+        tip: str = "metin",
+    ):
         super().__init__(parent)
         self.title(f"Filtre: {baslik}")
         self.transient(parent)
         self.resizable(False, True)
         self.uygula_cb = uygula_cb
         self.temizle_cb = temizle_cb
+        self.kosul_cb = kosul_cb
+        self._tip = tip or "metin"
         self._tum_degerler = sorted(degerler, key=lambda d: (d == "", str(d).casefold()))
         self._degiskenler = {}
         self._satirlar = []
+
+        if kosul_cb is not None:
+            self._kosul_paneli_kur(mevcut_kosul)
 
         ust = ttk.Frame(self, padding=8)
         ust.pack(fill="x")
@@ -142,6 +159,74 @@ class TreeviewKolonFiltrePopup(tk.Toplevel):
 
         self.bind("<Escape>", lambda _e: self.destroy())
         self.arama.focus_set()
+
+    def _kosul_paneli_kur(self, mevcut):
+        """Operatör menüsü: Başlar / Biter / İçerir / Eşit / Boş ... + değer."""
+        cerceve = ttk.LabelFrame(self, text="Koşul (operatör)", padding=8)
+        cerceve.pack(fill="x", padx=8, pady=(8, 0))
+        oplar = operator_listesi(self._tip)
+        self._op_etiketler = [e for _k, e in oplar]
+        self._op_kodlar = {e: k for k, e in oplar}
+        satir1 = ttk.Frame(cerceve)
+        satir1.pack(fill="x")
+        self.op_combo = ttk.Combobox(
+            satir1, values=self._op_etiketler, state="readonly", width=20
+        )
+        self.op_combo.pack(side="left")
+        self.deger1 = ttk.Entry(satir1, width=16)
+        self.deger1.pack(side="left", padx=(6, 0), fill="x", expand=True)
+        self.deger2 = ttk.Entry(satir1, width=12)
+        ipucu = {
+            TIP_SAYI: "Sayı: 1.250,75",
+            TIP_TARIH: "Tarih: gg.aa.yyyy",
+        }.get(self._tip, "Metin (büyük/küçük, Türkçe harf farkı yok sayılır)")
+        ttk.Label(cerceve, text=ipucu, foreground="#667085").pack(anchor="w", pady=(4, 0))
+        self.kosul_hata = ttk.Label(cerceve, text="", foreground="#b03a2e")
+        self.kosul_hata.pack(anchor="w")
+        ttk.Button(cerceve, text="Koşulu Uygula", command=self._kosul_uygula).pack(
+            anchor="w", pady=(2, 0)
+        )
+        if filtre_operatorlu_mu(mevcut):
+            etiket = operator_etiketi(str(mevcut.get("op")), self._tip)
+            if etiket in self._op_kodlar:
+                self.op_combo.set(etiket)
+            self.deger1.insert(0, str(mevcut.get("deger") or ""))
+            self.deger2.insert(0, str(mevcut.get("deger2") or ""))
+        else:
+            self.op_combo.set(self._op_etiketler[0] if self._tip == TIP_METIN else "Eşit")
+        self.op_combo.bind("<<ComboboxSelected>>", lambda _e: self._op_degisti())
+        self.deger1.bind("<Return>", lambda _e: self._kosul_uygula())
+        self.deger2.bind("<Return>", lambda _e: self._kosul_uygula())
+        self._op_degisti()
+
+    def _secili_op(self) -> str:
+        return self._op_kodlar.get(self.op_combo.get(), "")
+
+    def _op_degisti(self):
+        op = self._secili_op()
+        degersiz = op in _DEGERSIZ_OPLAR
+        self.deger1.configure(state="disabled" if degersiz else "normal")
+        if op == OP_ARASINDA:
+            self.deger2.pack(side="left", padx=(6, 0))
+        else:
+            self.deger2.pack_forget()
+        self.kosul_hata.configure(text="")
+
+    def _kosul_uygula(self):
+        op = self._secili_op()
+        filtre = operator_filtre_olustur(
+            op,
+            "" if op in _DEGERSIZ_OPLAR else self.deger1.get().strip(),
+            self.deger2.get().strip() if op == OP_ARASINDA else "",
+            self._tip,
+        )
+        tamam, hata = operator_filtre_gecerli_mu(filtre)
+        if not tamam:
+            self.kosul_hata.configure(text=hata)
+            return
+        if self.kosul_cb:
+            self.kosul_cb(filtre)
+        self.destroy()
 
     def _ara(self, _event=None):
         q = turkce_normalize(self.arama.get().strip())
@@ -209,16 +294,347 @@ class ListeFiltreDurumu:
         self.kolon.pop(kolon, None)
 
 
+# ---------------------------------------------------------------------------
+# Operatörlü kolon filtresi (Başlar / Biter / İçerir / Eşit / Boş / aralık ...)
+# ---------------------------------------------------------------------------
+#
+# Kolon filtresi değeri iki biçimde olabilir:
+#   * ``set`` / liste  → eski Excel benzeri çoklu seçim (değer kümede mi?)
+#   * ``dict`` + ``"op"`` anahtarı → operatör filtresi, ör.
+#       {"op": "icerir", "deger": "havale", "tip": "metin"}
+#       {"op": "arasinda", "deger": "100", "deger2": "500", "tip": "sayi"}
+
+TIP_METIN = "metin"
+TIP_SAYI = "sayi"
+TIP_TARIH = "tarih"
+TIP_SAAT = "saat"
+
+OP_BASLAR = "baslar"
+OP_BITER = "biter"
+OP_ICERIR = "icerir"
+OP_ICERMEZ = "icermez"
+OP_ESIT = "esit"
+OP_ESIT_DEGIL = "esit_degil"
+OP_BOS = "bos"
+OP_BOS_DEGIL = "bos_degil"
+OP_BUYUK = "buyuk"
+OP_BUYUK_ESIT = "buyuk_esit"
+OP_KUCUK = "kucuk"
+OP_KUCUK_ESIT = "kucuk_esit"
+OP_ARASINDA = "arasinda"
+
+_METIN_OPLARI = (OP_BASLAR, OP_BITER, OP_ICERIR, OP_ICERMEZ)
+_DEGERSIZ_OPLAR = (OP_BOS, OP_BOS_DEGIL)
+
+OPERATOR_METIN: tuple[tuple[str, str], ...] = (
+    (OP_BASLAR, "Başlar"),
+    (OP_BITER, "Biter"),
+    (OP_ICERIR, "İçerir"),
+    (OP_ICERMEZ, "İçermez"),
+    (OP_ESIT, "Eşit"),
+    (OP_ESIT_DEGIL, "Eşit Değil"),
+    (OP_BOS, "Boş"),
+    (OP_BOS_DEGIL, "Boş Değil"),
+)
+OPERATOR_SAYI: tuple[tuple[str, str], ...] = (
+    (OP_ESIT, "Eşit"),
+    (OP_ESIT_DEGIL, "Eşit Değil"),
+    (OP_BUYUK, "Büyük"),
+    (OP_BUYUK_ESIT, "Büyük Eşit"),
+    (OP_KUCUK, "Küçük"),
+    (OP_KUCUK_ESIT, "Küçük Eşit"),
+    (OP_ARASINDA, "Arasında"),
+    (OP_BOS, "Boş"),
+    (OP_BOS_DEGIL, "Boş Değil"),
+)
+OPERATOR_TARIH: tuple[tuple[str, str], ...] = (
+    (OP_ESIT, "Eşit"),
+    (OP_ESIT_DEGIL, "Eşit Değil"),
+    (OP_BUYUK, "Büyük"),
+    (OP_BUYUK_ESIT, "Büyük Eşit"),
+    (OP_KUCUK, "Küçük"),
+    (OP_KUCUK_ESIT, "Küçük Eşit"),
+    (OP_ARASINDA, "Arasında"),
+    (OP_BOS, "Boş"),
+    (OP_BOS_DEGIL, "Boş Değil"),
+)
+# Saat: sayısal karşılaştırmalarla aynı operatör seti (sıralanabilir)
+OPERATOR_SAAT = OPERATOR_SAYI
+
+
+def operator_listesi(tip: str = TIP_METIN) -> tuple[tuple[str, str], ...]:
+    if tip == TIP_SAYI:
+        return OPERATOR_SAYI
+    if tip == TIP_TARIH:
+        return OPERATOR_TARIH
+    if tip == TIP_SAAT:
+        return OPERATOR_SAAT
+    return OPERATOR_METIN
+
+
+def operator_etiketi(op: str, tip: str = TIP_METIN) -> str:
+    for kod, etiket in operator_listesi(tip) + OPERATOR_METIN:
+        if kod == op:
+            return etiket
+    return op
+
+
+_BOS_GOSTERIM = ("", "—", "–")
+
+
+def hucre_bos_mu(hucre) -> bool:
+    """Boş = None / '' / '—'. ``0`` ve ``0,00`` BOŞ DEĞİLDİR."""
+    if hucre is None:
+        return True
+    return str(hucre).strip() in _BOS_GOSTERIM
+
+
+_PB_SUFIX_RE = re.compile(r"\s*(TL|TRY|USD|EUR|GBP|CHF|JPY|₺|\$|€)\s*$", re.IGNORECASE)
+_BINLIK_RE = re.compile(r"^-?\d{1,3}(\.\d{3})+$")
+
+
+def sayi_oku_tr(hucre) -> Decimal | None:
+    """'1.250,75' / '-1.250,75 TL' / '1250.75' / 0 → Decimal; çözülemezse None.
+
+    ``0`` geçerli bir sayıdır (None değildir).
+    """
+    if hucre is None or isinstance(hucre, bool):
+        return None
+    if isinstance(hucre, Decimal):
+        return hucre
+    if isinstance(hucre, (int, float)):
+        return Decimal(str(hucre))
+    metin = str(hucre).strip()
+    if metin in _BOS_GOSTERIM:
+        return None
+    metin = _PB_SUFIX_RE.sub("", metin).replace(" ", "").replace("\u00a0", "")
+    if not metin:
+        return None
+    if metin.startswith("(") and metin.endswith(")"):
+        metin = "-" + metin[1:-1]
+    if "," in metin and "." in metin:
+        if metin.rfind(",") > metin.rfind("."):
+            metin = metin.replace(".", "").replace(",", ".")
+        else:
+            metin = metin.replace(",", "")
+    elif "," in metin:
+        metin = metin.replace(".", "").replace(",", ".")
+    elif "." in metin and _BINLIK_RE.match(metin):
+        metin = metin.replace(".", "")
+    try:
+        d = Decimal(metin)
+    except (InvalidOperation, ValueError):
+        return None
+    return d if d.is_finite() else None
+
+
+def tarih_oku_tr(hucre) -> date | None:
+    """gg.aa.yyyy / yyyy-aa-gg / date / datetime → date; çözülemezse None."""
+    if hucre is None:
+        return None
+    if isinstance(hucre, datetime):
+        return hucre.date()
+    if isinstance(hucre, date):
+        return hucre
+    metin = str(hucre).strip()
+    if metin in _BOS_GOSTERIM:
+        return None
+    for bicim, kesit in (("%d.%m.%Y", 10), ("%Y-%m-%d", 10), ("%d/%m/%Y", 10)):
+        try:
+            return datetime.strptime(metin[:kesit], bicim).date()
+        except ValueError:
+            continue
+    return None
+
+
+def saat_oku_tr(hucre):
+    """HH:MM / HH:MM:SS → (h,m,s) tuple sıralama için; çözülemezse None.
+
+    Karşılaştırmalar biçimli metin değil, gerçek saat bileşenlerinden yapılır.
+    """
+    if hucre is None:
+        return None
+    if isinstance(hucre, datetime):
+        return (hucre.hour, hucre.minute, hucre.second)
+    metin = str(hucre).strip()
+    if metin in _BOS_GOSTERIM:
+        return None
+    # "17:44:54" veya "17:44"
+    for bicim in ("%H:%M:%S", "%H:%M"):
+        try:
+            t = datetime.strptime(metin[:8] if bicim.endswith("S") else metin[:5], bicim).time()
+            return (t.hour, t.minute, t.second)
+        except ValueError:
+            continue
+    return None
+
+
+def _deger_oku(tip: str, hucre):
+    if tip == TIP_SAYI:
+        return sayi_oku_tr(hucre)
+    if tip == TIP_TARIH:
+        return tarih_oku_tr(hucre)
+    if tip == TIP_SAAT:
+        return saat_oku_tr(hucre)
+    return None
+
+
+def kolon_tipi_tahmin(degerler: Iterable) -> str:
+    """Kolondaki dolu hücrelerin hepsi tarih → tarih; hepsi sayı → sayı; aksi metin."""
+    dolu = [str(d).strip() for d in degerler if not hucre_bos_mu(d)]
+    if not dolu:
+        return TIP_METIN
+    if all(tarih_oku_tr(d) is not None for d in dolu):
+        return TIP_TARIH
+    if all(sayi_oku_tr(d) is not None for d in dolu):
+        return TIP_SAYI
+    return TIP_METIN
+
+
+def filtre_operatorlu_mu(deger) -> bool:
+    return isinstance(deger, Mapping) and bool(deger.get("op"))
+
+
+def operator_filtre_olustur(
+    op: str, deger: str = "", deger2: str = "", tip: str = TIP_METIN
+) -> dict[str, str]:
+    return {"op": op, "deger": deger or "", "deger2": deger2 or "", "tip": tip or TIP_METIN}
+
+
+def operator_filtre_gecerli_mu(filtre: Mapping) -> tuple[bool, str]:
+    """UI doğrulaması: (tamam, hata_metni)."""
+    op = filtre.get("op")
+    tip = filtre.get("tip") or TIP_METIN
+    if not op:
+        return False, "Operatör seçin."
+    if op in _DEGERSIZ_OPLAR:
+        return True, ""
+    d1 = str(filtre.get("deger") or "").strip()
+    d2 = str(filtre.get("deger2") or "").strip()
+    if op in _METIN_OPLARI or tip == TIP_METIN:
+        if op in (OP_ESIT, OP_ESIT_DEGIL):
+            return True, ""  # boş metne eşit/değil geçerli
+        return (True, "") if d1 else (False, "Değer girin.")
+    ornek = {
+        TIP_SAYI: "1.250,75",
+        TIP_TARIH: "gg.aa.yyyy",
+        TIP_SAAT: "SS:DD",
+    }.get(tip, "değer")
+    v1 = _deger_oku(tip, d1)
+    if v1 is None:
+        return False, f"Geçerli bir değer girin ({ornek})."
+    if op == OP_ARASINDA:
+        v2 = _deger_oku(tip, d2)
+        if v2 is None:
+            return False, f"İkinci değeri de girin ({ornek})."
+        if v1 > v2:
+            return False, "Alt sınır üst sınırdan büyük olamaz."
+    return True, ""
+
+
+def operator_filtre_eslesir(hucre, filtre: Mapping) -> bool:
+    """Tek hücrenin operatör filtresine uyup uymadığı."""
+    op = filtre.get("op")
+    tip = filtre.get("tip") or TIP_METIN
+    d1 = filtre.get("deger")
+    d2 = filtre.get("deger2")
+
+    if op == OP_BOS:
+        return hucre_bos_mu(hucre)
+    if op == OP_BOS_DEGIL:
+        return not hucre_bos_mu(hucre)
+
+    metin_modu = tip == TIP_METIN or op in _METIN_OPLARI
+    if metin_modu:
+        h = turkce_normalize("" if hucre is None else str(hucre)).strip()
+        v = turkce_normalize("" if d1 is None else str(d1)).strip()
+        if op == OP_BASLAR:
+            return h.startswith(v)
+        if op == OP_BITER:
+            return h.endswith(v)
+        if op == OP_ICERIR:
+            return v in h
+        if op == OP_ICERMEZ:
+            return v not in h
+        if op == OP_ESIT:
+            return h == v
+        if op == OP_ESIT_DEGIL:
+            return h != v
+        return False
+
+    h = _deger_oku(tip, hucre)
+    v1 = _deger_oku(tip, d1)
+    if op == OP_ESIT_DEGIL:
+        # Boş hücre bir değere "eşit değil"dir; geçersiz filtre değeri her şeyi eler
+        return v1 is not None and (h is None or h != v1)
+    if h is None or v1 is None:
+        return False
+    if op == OP_ESIT:
+        return h == v1
+    if op == OP_BUYUK:
+        return h > v1
+    if op == OP_BUYUK_ESIT:
+        return h >= v1
+    if op == OP_KUCUK:
+        return h < v1
+    if op == OP_KUCUK_ESIT:
+        return h <= v1
+    if op == OP_ARASINDA:
+        v2 = _deger_oku(tip, d2)
+        if v2 is None:
+            return False
+        alt, ust = (v1, v2) if v1 <= v2 else (v2, v1)
+        return alt <= h <= ust
+    return False
+
+
+def filtre_ozet_aciklama(
+    filtre: Mapping[str, Any] | None,
+    basliklar: Mapping[str, str] | None = None,
+) -> str:
+    """Aktif kolon filtrelerinin okunur özeti (Excel meta satırı için)."""
+    parcalar: list[str] = []
+    for kolon, f in (filtre or {}).items():
+        ad = (basliklar or {}).get(kolon, kolon)
+        if filtre_operatorlu_mu(f):
+            tip = f.get("tip") or TIP_METIN
+            etiket = operator_etiketi(str(f.get("op")), tip)
+            if f.get("op") in _DEGERSIZ_OPLAR:
+                parcalar.append(f"{ad}: {etiket}")
+            elif f.get("op") == OP_ARASINDA:
+                parcalar.append(f"{ad}: {etiket} {f.get('deger')} – {f.get('deger2')}")
+            else:
+                parcalar.append(f"{ad}: {etiket} «{f.get('deger')}»")
+        else:
+            try:
+                n = len(f)
+            except TypeError:
+                n = 0
+            parcalar.append(f"{ad}: {n} değer seçili")
+    return "; ".join(parcalar)
+
+
 def satir_kolon_filtre_uygun(
     values: Sequence[Any],
     kolonlar: Sequence[str],
-    filtre: dict[str, set[str]],
+    filtre: dict[str, Any],
 ) -> bool:
+    """Satır tüm kolon filtrelerine uyar mı?
+
+    * filtre değeri ``set``/liste → eski davranış (hücre metni kümede olmalı)
+    * filtre değeri ``dict`` ve ``op`` içeriyorsa → operatör eşleşmesi
+    """
     for i, kolon in enumerate(kolonlar):
         if kolon not in filtre:
             continue
-        deger = "" if i >= len(values) or values[i] is None else str(values[i])
-        if deger not in filtre[kolon]:
+        f = filtre[kolon]
+        hucre = None if i >= len(values) else values[i]
+        if filtre_operatorlu_mu(f):
+            if not operator_filtre_eslesir(hucre, f):
+                return False
+            continue
+        deger = "" if hucre is None else str(hucre)
+        if deger not in f:
             return False
     return True
 
@@ -304,8 +720,13 @@ def kolon_filtre_popup_ac(
     values_key: str | Callable = "values",
     popup_ref_attr: str | None = None,
     popup_owner=None,
+    kosul_cb: Callable[[str, dict], None] | None = None,
+    kolon_tipi: str | None = None,
 ):
-    """Ortak kolon hunisi açıcı. popup_owner + popup_ref_attr ile önceki popup kapatılır."""
+    """Ortak kolon hunisi açıcı. popup_owner + popup_ref_attr ile önceki popup kapatılır.
+
+    ``kosul_cb`` verilirse popup üstünde operatör menüsü (Başlar/Biter/İçerir/...) görünür.
+    """
     owner = popup_owner if popup_owner is not None else parent
     if popup_ref_attr:
         eski = getattr(owner, popup_ref_attr, None)
@@ -322,13 +743,22 @@ def kolon_filtre_popup_ac(
     degerler = kolon_benzersiz_degerler(aday_satirlar, idx, values_key=values_key)
     mevcut = filtre.get(kolon)
     baslik = basliklar.get(kolon, kolon)
+    pop_kw: dict[str, Any] = {}
+    if kosul_cb is not None:
+        pop_kw["kosul_cb"] = lambda f, c=kolon: kosul_cb(c, f)
+        pop_kw["tip"] = kolon_tipi or kolon_tipi_tahmin(degerler)
+        if filtre_operatorlu_mu(mevcut):
+            pop_kw["mevcut_kosul"] = mevcut
+    # Operatör filtresi aktifken onay kutuları "tümü seçili" başlar
+    secili = None if filtre_operatorlu_mu(mevcut) else mevcut
     pop = TreeviewKolonFiltrePopup(
         parent,
         baslik,
         degerler,
-        secili=mevcut,
+        secili=secili,
         uygula_cb=lambda secilen, c=kolon: uygula_cb(c, secilen),
         temizle_cb=lambda c=kolon: temizle_cb(c),
+        **pop_kw,
     )
     try:
         x = tablo.winfo_rootx() + 40
@@ -368,8 +798,16 @@ def treeview_filtre_bagla(
     sag_tik_filtre: bool | None = None,
     popup_ref_attr: str = "_kolon_filtre_popup",
     popup_owner=None,
+    operatorlu: bool = False,
+    kolon_tipleri: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Treeview başlığına kolon hunisi bağlar (Excel benzeri ▾/▼).
+
+    ``operatorlu=True``: popup'a Başlar/Biter/İçerir/İçermez/Eşit/Eşit Değil/Boş/Boş Değil
+    (sayı/tarih kolonlarında aralık ve karşılaştırma) operatör menüsü eklenir; filtre değeri
+    ``{"op": ..., "deger": ...}`` sözlüğü olur (satır eşleme: ``satir_kolon_filtre_uygun``).
+    ``kolon_tipleri``: {kolon: "metin"|"sayi"|"tarih"}; verilmezse değerlerden tahmin edilir.
+    Varsayılan ``False`` → eski davranış.
 
     - ``siralama_cb`` yoksa: sol tık başlık → filtre popup (gelir_gider tarzı).
     - ``siralama_cb`` varsa veya ``sag_tik_filtre=True``: sol tık sıralar,
@@ -448,6 +886,15 @@ def treeview_filtre_bagla(
         _yaz(f)
         yenile_cb()
 
+    def kosul_uygula(kolon: str, kosul: dict) -> None:
+        """Operatör filtresi yaz (checkbox seçimi bu kolonda geçersiz olur)."""
+        if kolon in haric or not filtre_operatorlu_mu(kosul):
+            return
+        f = dict(_filtre())
+        f[kolon] = dict(kosul)
+        _yaz(f)
+        yenile_cb()
+
     def temizle_hepsi() -> None:
         _yaz({})
         yenile_cb()
@@ -468,6 +915,8 @@ def treeview_filtre_bagla(
             values_key=values_key,
             popup_ref_attr=popup_ref_attr,
             popup_owner=sahibi,
+            kosul_cb=kosul_uygula if operatorlu else None,
+            kolon_tipi=(kolon_tipleri or {}).get(kolon),
         )
 
     def _baslik_tik(event):
@@ -504,6 +953,7 @@ def treeview_filtre_bagla(
         "guncelle_basliklar": guncelle_basliklar,
         "uygula": uygula,
         "temizle": temizle,
+        "kosul_uygula": kosul_uygula,
         "temizle_hepsi": temizle_hepsi,
         "filtre_aktif": lambda: len(_filtre()),
         "kolonlar": kolon_listesi,
@@ -760,9 +1210,11 @@ def _filtre_json_uyumlu(filtre: dict) -> dict:
 
 def _filtre_set_geri(filtre: dict) -> dict[str, set[str]]:
     """JSON listelerini kolon hunisi set'lerine çevirir."""
-    sonuc: dict[str, set[str]] = {}
+    sonuc: dict[str, Any] = {}
     for k, v in (filtre or {}).items():
-        if isinstance(v, set):
+        if filtre_operatorlu_mu(v):
+            sonuc[str(k)] = dict(v)  # operatör filtresi: set'e çevirme
+        elif isinstance(v, set):
             sonuc[str(k)] = {str(x) for x in v}
         elif isinstance(v, (list, tuple)):
             sonuc[str(k)] = {str(x) for x in v}

@@ -78,16 +78,33 @@ GIDER_TURU_ESLEME = {
     "gecikme_faizi": ("KREDI_GECIKME", "Kredi gecikme faizi", "GC"),
 }
 
-ODEME_TURLERI = ("TAKSIT", "KISMI", "ARA", "ERKEN_KAPAMA")
+ODEME_TURLERI = ("TAKSIT", "KISMI", "ARA", "ERKEN_KAPAMA", "MUTABAKAT")
 ACIK_TAKSIT_DURUMLARI = ("BEKLIYOR", "YAKLASIYOR", "VADESI_GECTI", "KISMEN_ODENDI")
 KAPALI_TAKSIT_DURUMLARI = ("ODENDI", "IPTAL", "YAPILANDIRILDI", "ERKEN_KAPATILDI")
+
+# Önceki sistemde (Evo) ayrı gider evrakıyla kapanan faiz/masraf mutabakatı
+ONCEKI_SISTEM_GIDER_MUTABAKAT_TX = "ONCEKI-SISTEM-GIDER-{taksit_id}"
+ONCEKI_SISTEM_GIDER_MUTABAKAT_NOTU = (
+    "Kullanıcı mutabakatı: faiz/masraf önceki sistemde (Evo Bulut) ayrı gider "
+    "evraklarıyla ödenip bankadan düşülmüş. Mevcut Cin gider fişleri korunur; "
+    "yeni banka/kasa/virman/gider yazılmaz; faiz ikinci kez bankadan düşülmez."
+)
 
 HAREKET_TAKSIT_ODEME = "KREDİ TAKSİT ÖDEME"
 HAREKET_ANAPARA_ODEME = "KREDİ ANAPARA ÖDEME"
 HAREKET_ODEME_IPTAL = "KREDİ ÖDEME İPTAL GİRİŞ"
 HAREKET_ANAPARA_IPTAL = "KREDİ ANAPARA İPTAL GİRİŞ"
 
-ODEME_HESAP_ALT_TURLERI = ("MEVDUAT", "KMH", "KREDI_KARTI")
+# MEVDUAT_KMH birleşmesi sonrası kanonik + eski türler + kredi kartı
+ODEME_HESAP_ALT_TURLERI = (
+    "MEVDUAT",
+    "KMH",
+    "MEVDUAT_KMH",
+    "KMH-MEVDUAT",
+    "KMH/MEVDUAT",
+    "KMH_MEVDUAT",
+    "KREDI_KARTI",
+)
 
 # Soft ALTER — modelde tanımlı yeni nullable kolonlar
 KREDI_YENI_KOLONLAR = {
@@ -339,10 +356,25 @@ class BankaKrediService:
         )
         if not kart:
             raise ValueError("Banka kartı bulunamadı.")
-        kredi_hesap = next(
-            (h for h in kart.alt_hesaplar if (h.alt_hesap_turu or "") == "KREDILER"),
-            None,
-        )
+        # Önce krediye bağlı KREDILER hesabı (aynı bankada birden fazla kredi hesabı olabilir)
+        bagli_id = getattr(kredi, "bagli_hesap_id", None)
+        kredi_hesap = None
+        if bagli_id:
+            kredi_hesap = session.get(FinansHesabi, int(bagli_id))
+            if kredi_hesap is not None and (
+                (kredi_hesap.alt_hesap_turu or "").upper() != "KREDILER"
+                or int(kredi_hesap.banka_karti_id or 0) != int(kredi.banka_karti_id)
+            ):
+                kredi_hesap = None
+        if kredi_hesap is None:
+            kredi_hesap = next(
+                (
+                    h
+                    for h in (kart.alt_hesaplar or [])
+                    if (h.alt_hesap_turu or "").upper() == "KREDILER"
+                ),
+                None,
+            )
         if not kredi_hesap:
             raise ValueError("Krediler hesabı eksik — banka kartını kaydedin.")
         if banka_hesap_id:
@@ -355,12 +387,29 @@ class BankaKrediService:
                 raise ValueError("Krediler hesabından ödeme yapılamaz.")
             alt = (odeme_hesap.alt_hesap_turu or "").upper()
             tur = (odeme_hesap.hesap_turu or "").upper()
-            if tur != "KASA" and alt and alt not in ODEME_HESAP_ALT_TURLERI:
-                raise ValueError("Ödeme hesabı kasa, mevduat, KMH veya kredi kartı olmalıdır.")
+            from database.models.finans import mevduat_kmh_turu_mu
+
+            if (
+                tur != "KASA"
+                and alt
+                and alt not in ODEME_HESAP_ALT_TURLERI
+                and not mevduat_kmh_turu_mu(alt)
+            ):
+                raise ValueError("Ödeme hesabı kasa, mevduat/KMH veya kredi kartı olmalıdır.")
         else:
-            odeme_tur = (kredi.odeme_hesap_turu or "MEVDUAT").upper()
+            from database.models.finans import mevduat_kmh_turu_mu
+
+            odeme_tur = (kredi.odeme_hesap_turu or "MEVDUAT_KMH").upper()
             odeme_hesap = next(
-                (h for h in kart.alt_hesaplar if (h.alt_hesap_turu or "") == odeme_tur),
+                (
+                    h
+                    for h in kart.alt_hesaplar
+                    if (h.alt_hesap_turu or "").upper() == odeme_tur
+                    or (
+                        mevduat_kmh_turu_mu(odeme_tur)
+                        and mevduat_kmh_turu_mu(h.alt_hesap_turu)
+                    )
+                ),
                 None,
             )
             if not odeme_hesap:
@@ -388,14 +437,19 @@ class BankaKrediService:
                 .where(FinansHesabi.aktif.is_(True))
                 .options(selectinload(FinansHesabi.hareketler), selectinload(FinansHesabi.banka_karti))
             ).all()
+            from database.models.finans import mevduat_kmh_turu_mu
+
             sonuc = []
             for h in hesaplar:
                 tur = (h.hesap_turu or "").upper()
                 alt = (h.alt_hesap_turu or "").upper()
-                if tur != "KASA" and alt not in ODEME_HESAP_ALT_TURLERI:
+                if tur == "KASA":
+                    pass
+                elif alt in ODEME_HESAP_ALT_TURLERI or mevduat_kmh_turu_mu(alt):
+                    pass
+                else:
                     continue
-                if h.id != varsayilan_id and FinansService.kullanilabilir_bakiye(h, kart=h.banka_karti) <= 0:
-                    continue
+                # Sıfır/negatif bakiye listeyi gizlemez — kullanıcı seçebilir
                 bakiye = FinansService.bakiye(h)
                 ad = h.banka_karti.banka_adi if h.banka_karti else h.hesap_adi
                 sonuc.append({
@@ -2047,6 +2101,227 @@ class BankaKrediService:
         )
 
     @staticmethod
+    def onceki_sistem_faiz_masraf_mutabakati_adaylari() -> list[dict]:
+        """Anaparası tam, faiz/masrafı açık KISMEN_ODENDI taksitler (toplu tarama)."""
+        with get_session() as session:
+            satirlar = session.scalars(
+                select(BankaKrediTaksit)
+                .join(BankaKredisi, BankaKrediTaksit.kredi_id == BankaKredisi.id)
+                .where(BankaKrediTaksit.durum == "KISMEN_ODENDI")
+                .options(selectinload(BankaKrediTaksit.kredi))
+                .order_by(BankaKredisi.belge_no, BankaKrediTaksit.taksit_no)
+            ).all()
+            sonuc = []
+            for t in satirlar:
+                plan = BankaKrediService.taksit_bilesenleri(t)
+                odenmis = BankaKrediService._odenen_bilesenler(session, t.id)
+                kalan = {
+                    alan: max(SIFIR, plan.get(alan, SIFIR) - odenmis[alan])
+                    for alan in BILESEN_ALANLARI
+                }
+                ana_tam = odenmis["anapara"] >= plan["anapara"] and plan["anapara"] > 0
+                gider_kalan = BankaKrediService.taksit_toplam(
+                    {a: kalan[a] for a in GIDER_ALANLARI}
+                )
+                uygun = bool(ana_tam and gider_kalan > 0 and kalan["anapara"] == SIFIR)
+                neden = None
+                if not ana_tam:
+                    neden = (
+                        f"Anapara eksik (ödönen {odenmis['anapara']} < plan {plan['anapara']})"
+                    )
+                elif kalan["anapara"] > 0:
+                    neden = "Kalan anapara var"
+                elif gider_kalan <= 0:
+                    neden = "Faiz/masraf kalanı yok"
+                kredi = t.kredi
+                sonuc.append({
+                    "uygun": uygun,
+                    "neden": neden,
+                    "kredi_id": t.kredi_id,
+                    "belge_no": kredi.belge_no if kredi else "",
+                    "kredi_adi": kredi.kredi_adi if kredi else "",
+                    "banka_karti_id": kredi.banka_karti_id if kredi else None,
+                    "taksit_id": t.id,
+                    "taksit_no": t.taksit_no,
+                    "durum": t.durum,
+                    "vade_tarihi": t.vade_tarihi,
+                    "plan_anapara": plan["anapara"],
+                    "odenen_anapara": odenmis["anapara"],
+                    "kalan_faiz": kalan["faiz"],
+                    "kalan_gider_toplam": gider_kalan,
+                    "odeme_belge_no": t.odeme_belge_no or "",
+                    "gider_belge_no": t.gider_belge_no or "",
+                    "transaction_id": ONCEKI_SISTEM_GIDER_MUTABAKAT_TX.format(
+                        taksit_id=t.id
+                    ),
+                })
+            return sonuc
+
+    @staticmethod
+    def onceki_sistem_faiz_masraf_mutabakati(taksit_id, *, gerekce=None) -> dict:
+        """Anaparası Cin'de ödenmiş; faiz/masraf önceki sistemde ayrı giderle kapanmış.
+
+        Yeni banka/kasa çıkışı, anapara hareketi veya gider tahakkuku yazmaz.
+        Bağlı Cin gider fişi varsa mevcut iptal yoluyla kapatır.
+        Idempotent: aynı ``ONCEKI-SISTEM-GIDER-{taksit_id}`` transaction_id.
+        """
+        BankaKrediService._izin("banka_kredi_odeme", "finans_duzenleme")
+        tx = ONCEKI_SISTEM_GIDER_MUTABAKAT_TX.format(taksit_id=int(taksit_id))
+        not_metin = (gerekce or "").strip() or ONCEKI_SISTEM_GIDER_MUTABAKAT_NOTU
+
+        with get_session() as session:
+            mevcut = session.scalar(
+                select(BankaKrediOdeme).where(BankaKrediOdeme.transaction_id == tx)
+            )
+            if mevcut is not None:
+                return BankaKrediService._odeme_sonuc(session, mevcut)
+
+            taksit = session.scalar(
+                select(BankaKrediTaksit)
+                .where(BankaKrediTaksit.id == int(taksit_id))
+                .options(selectinload(BankaKrediTaksit.kredi))
+            )
+            if taksit is None:
+                raise ValueError("Taksit bulunamadı.")
+            kredi = taksit.kredi
+            if kredi is None or (kredi.durum or "") != "KULLANDIRILDI":
+                raise ValueError("Kredi aktif değil.")
+            durum = (taksit.durum or "").upper()
+            if durum == "ODENDI":
+                raise ValueError("Bu taksit zaten ödenmiş.")
+            if durum in KAPALI_TAKSIT_DURUMLARI:
+                raise ValueError("Bu taksit ödemeye kapalı.")
+            if durum not in ACIK_TAKSIT_DURUMLARI:
+                raise ValueError(f"Taksit mutabakata uygun değil ({durum}).")
+
+            plan = BankaKrediService.taksit_bilesenleri(taksit)
+            odenmis = BankaKrediService._odenen_bilesenler(session, taksit.id)
+            kalan = {
+                alan: max(SIFIR, plan.get(alan, SIFIR) - odenmis[alan])
+                for alan in BILESEN_ALANLARI
+            }
+            if odenmis["anapara"] < plan["anapara"] or plan["anapara"] <= 0:
+                raise ValueError(
+                    "Anaparası tam ödenmemiş taksit mutabakata alınamaz "
+                    f"(ödönen {odenmis['anapara']} / plan {plan['anapara']})."
+                )
+            if kalan["anapara"] > 0:
+                raise ValueError("Kalan anapara varken faiz/masraf mutabakatı yapılamaz.")
+            hedef = {alan: SIFIR for alan in BILESEN_ALANLARI}
+            for alan in GIDER_ALANLARI:
+                hedef[alan] = kalan[alan]
+            toplam = BankaKrediService.taksit_toplam(hedef)
+            if toplam <= 0:
+                raise ValueError("Kapatılacak faiz/masraf kalanı yok.")
+
+            # Kaynak anapara ödemesi — tarih/hesap buradan (uydurma yok; ilk gerçek ödeme)
+            kaynak_odeme = session.scalars(
+                select(BankaKrediOdeme)
+                .where(
+                    BankaKrediOdeme.taksit_id == taksit.id,
+                    BankaKrediOdeme.durum == "AKTIF",
+                    BankaKrediOdeme.odeme_turu != "MUTABAKAT",
+                )
+                .order_by(BankaKrediOdeme.id.asc())
+            ).first()
+            if kaynak_odeme is None:
+                raise ValueError("Taksitte kaynak anapara ödeme kaydı yok.")
+            odeme_tarihi = kaynak_odeme.odeme_tarihi or taksit.odeme_tarihi
+            if odeme_tarihi is None:
+                raise ValueError("Kaynak ödeme tarihi yok; mutabakat tarihi uydurulmaz.")
+            banka_hesap_id = int(
+                kaynak_odeme.banka_hesap_id
+                or taksit.odeme_hesap_id
+                or 0
+            )
+            if banka_hesap_id <= 0:
+                raise ValueError("Kaynak ödeme hesabı yok.")
+
+            # Belge no: mevcut ödeme belgesine bağlı mutabakat soneki (yeni evrak uydurma değil)
+            kok = (kaynak_odeme.odeme_belge_no or f"T{taksit.id}").strip()
+            belge = f"{kok}-MUT-GDR"[:50]
+            if session.scalar(
+                select(BankaKrediOdeme).where(BankaKrediOdeme.odeme_belge_no == belge)
+            ):
+                # Belge çakışırsa taksit kimliğiyle deterministik alternatif
+                belge = f"KTM-{taksit.id}-MUT-GDR"[:50]
+                if session.scalar(
+                    select(BankaKrediOdeme).where(BankaKrediOdeme.odeme_belge_no == belge)
+                ):
+                    raise ValueError(f"Mutabakat belge no çakışması: {belge}")
+
+            # Mevcut Cin gider fişleri KORUNUR (Evo'da ödenmiş; iptal/yeniden tahakkuk yok)
+            iptal_edilen_giderler: list[dict] = []
+
+            odeme = BankaKrediOdeme(
+                transaction_id=tx,
+                kredi_id=kredi.id,
+                taksit_id=taksit.id,
+                odeme_turu="MUTABAKAT",
+                odeme_tarihi=odeme_tarihi,
+                odeme_belge_no=belge,
+                banka_hesap_id=banka_hesap_id,
+                banka_dekont_no=None,
+                banka_hareket_id=None,
+                toplam=toplam,
+                para_birimi=(kredi.para_birimi or "TRY"),
+                kur=kredi.kur,
+                kur_tarihi=kredi.kur_tarihi,
+                gider_belge_no=None,
+                aciklama=not_metin[:500],
+                durum="AKTIF",
+                created_by=BankaKrediService._kullanici(),
+                created_at=datetime.now(),
+            )
+            for alan in BILESEN_ALANLARI:
+                setattr(odeme, alan, hedef[alan])
+            session.add(odeme)
+            session.flush()
+
+            yeni_odenen = {alan: odenmis[alan] + hedef[alan] for alan in BILESEN_ALANLARI}
+            taksit.odenen_anapara = yeni_odenen["anapara"]
+            taksit.odenen_faiz = yeni_odenen["faiz"]
+            taksit.odenen_masraf = sum(
+                (yeni_odenen[a] for a in GIDER_ALANLARI if a != "faiz"), SIFIR
+            )
+            taksit.odenen_tutar = BankaKrediService.taksit_toplam(yeni_odenen)
+            # Mevcut gerçek ödeme belge/tarihini koru
+            taksit.odeme_tarihi = taksit.odeme_tarihi or odeme_tarihi
+            taksit.odeme_belge_no = taksit.odeme_belge_no or kaynak_odeme.odeme_belge_no
+            taksit.odeme_hesap_id = taksit.odeme_hesap_id or banka_hesap_id
+            taksit.transaction_id = tx
+            taksit.durum = BankaKrediService.taksit_durum_hesapla(
+                taksit.vade_tarihi,
+                taksit.odenen_tutar,
+                plan["toplam"],
+                None,
+            )
+            if taksit.durum != "ODENDI":
+                raise ValueError(
+                    f"Mutabakat sonrası beklenen ODENDI, gelen: {taksit.durum}"
+                )
+
+            BankaKrediService._gunluk(
+                session,
+                "ONCEKI_SISTEM_GIDER_MUT",
+                kredi_id=kredi.id,
+                taksit_id=taksit.id,
+                odeme_id=odeme.id,
+                transaction_id=tx,
+                detay=(
+                    f"{belge} faiz={hedef['faiz']} masraf_toplam={toplam - hedef['faiz']} "
+                    f"gider_fisi_korundu=1 | {not_metin}"
+                )[:2000],
+            )
+            session.flush()
+            sonuc = BankaKrediService._odeme_sonuc(session, odeme)
+            sonuc["iptal_edilen_giderler"] = iptal_edilen_giderler
+            sonuc["gider_fisleri_korundu"] = True
+            sonuc["mutabakat"] = True
+            sonuc["kalan_anapara"] = BankaKrediService._kalan_anapara(session, kredi)
+            return sonuc
+
+    @staticmethod
     def mevcut_hareketten_odeme_bagla(
         taksit_id=None,
         *,
@@ -2133,7 +2408,10 @@ class BankaKrediService:
             odeme_hesap = session.get(FinansHesabi, int(banka_hesap_id or kaynak.hesap_id))
             if odeme_hesap is None:
                 raise ValueError("Ödeme hesabı bulunamadı.")
-            if (odeme_hesap.alt_hesap_turu or "") not in ODEME_HESAP_ALT_TURLERI:
+            from database.models.finans import mevduat_kmh_turu_mu
+
+            alt_odeme = (odeme_hesap.alt_hesap_turu or "").strip().upper()
+            if alt_odeme not in ODEME_HESAP_ALT_TURLERI and not mevduat_kmh_turu_mu(alt_odeme):
                 raise ValueError("Ödeme hesabı mevduat/KMH/kart olmalı.")
 
             if not bilesenler:
@@ -2401,30 +2679,33 @@ class BankaKrediService:
             iptal_acik = f"İPTAL {odeme.odeme_belge_no} | {gerekce}"[:500]
             iptal_tarihi = date.today()
 
-            # Banka çıkışını ters kayıtla geri al
-            session.add(
-                FinansHareketi(
-                    hesap_id=odeme.banka_hesap_id,
-                    tarih=iptal_tarihi,
-                    hareket_turu=HAREKET_ODEME_IPTAL,
-                    belge_no=iptal_belge,
-                    tutar=toplam,
-                    aciklama=iptal_acik,
-                )
-            )
-            # Anaparayı krediler hesabına geri yükle
-            if anapara > 0:
+            # MUTABAKAT: banka/kasa hareketi yoktu — ters ledger yazma
+            tur_odeme = (odeme.odeme_turu or "").upper()
+            if tur_odeme != "MUTABAKAT":
+                # Banka çıkışını ters kayıtla geri al
                 session.add(
                     FinansHareketi(
-                        hesap_id=kredi_hesap.id,
+                        hesap_id=odeme.banka_hesap_id,
                         tarih=iptal_tarihi,
-                        hareket_turu=HAREKET_ANAPARA_IPTAL,
+                        hareket_turu=HAREKET_ODEME_IPTAL,
                         belge_no=iptal_belge,
-                        tutar=anapara,
+                        tutar=toplam,
                         aciklama=iptal_acik,
                     )
                 )
-            # Gider fişleri iptal
+                # Anaparayı krediler hesabına geri yükle
+                if anapara > 0:
+                    session.add(
+                        FinansHareketi(
+                            hesap_id=kredi_hesap.id,
+                            tarih=iptal_tarihi,
+                            hareket_turu=HAREKET_ANAPARA_IPTAL,
+                            belge_no=iptal_belge,
+                            tutar=anapara,
+                            aciklama=iptal_acik,
+                        )
+                    )
+            # Gider fişleri iptal (MUTABAKAT da bağlı Cin giderini geri alır)
             for fis in session.scalars(
                 select(GiderFisi).where(
                     GiderFisi.bagli_belge_no == odeme.odeme_belge_no

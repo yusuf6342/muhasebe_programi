@@ -107,6 +107,6 @@ def test_satir_deger_haritasi_tum_kolonlar():
     assert harita["musteri_alt_tur"] == "Bayi"
     assert harita["grup"] == "Grup Atanmamış"
     assert harita["acik_hesap_limit_uygula"] == "Evet"
-    assert harita["agirlikli"] == "12 gün"
+    assert harita["agirlikli"] == "12"
     assert harita["kapatilan_gun"] == ""
     assert "…" in harita["adres"] or len(harita["adres"]) <= 100

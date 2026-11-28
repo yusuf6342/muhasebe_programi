@@ -82,6 +82,19 @@ class SafKurallarTest(unittest.TestCase):
         self.assertEqual(_ara(r, ds.AKTIF)["Müşteriler ara toplam"], D("58000.00"))
         self.assertEqual(_ara(r, ds.PASIF)["Tedarikçiler ara toplam"], D("-138000.00"))
 
+    def test_sirket_bakisi_cari_ozet_tedarikci_ve_personel(self):
+        """cari_bakiyeleri şirket bakışı: tedarikçi/personel ikinci −1 almaz; sıfır hariç."""
+        # 1000 alış (alacak) → −1000; 300 ödeme (borc) → net −700; fazla 200 → +200
+        ted = [("A", D("-1000")), ("A2", D("-700")), ("B", D("200")), ("Sifir", D("0"))]
+        sat = ds.cari_ozet_satirlari(ted, "Tedarikçilerden Alacaklar", "Tedarikçilere Borçlar", once_arti=False)
+        self.assertEqual([(x["etiket"], x["tutar"]) for x in sat],
+                         [("Tedarikçilere Borçlar", D("-1700.00")), ("Tedarikçilerden Alacaklar", D("200.00"))])
+        # Personel: − maaş borcu, + avans alacağı
+        per = ds.cari_ozet_satirlari([("P", D("-1000")), ("P2", D("300"))],
+                                    "Personelden Alacaklar", "Personele Borçlar")
+        self.assertEqual([(x["etiket"], x["tutar"]) for x in per],
+                         [("Personelden Alacaklar", D("300.00")), ("Personele Borçlar", D("-1000.00"))])
+
     def test_kmh_arti_ve_eksi_hep_aktifte(self):
         """Kontrol 5: KMH +10.000 ve -25.000 iki durumda da aktifte, kendi satırında."""
         for bakiye in (D(10000), D(-25000)):
@@ -136,6 +149,37 @@ class SafKurallarTest(unittest.TestCase):
         self.assertTrue(ds.demirbas_mi({"ana_grup_id": 3, "kart_turu": "Demirbaş"}, gruplar, set()))
         self.assertEqual(ds.stok_kok_grubu({"ana_grup_id": 1, "tali_grup_id": 2}, gruplar), (1, True))
         self.assertEqual(ds.stok_kok_grubu({"ana_grup_id": 3, "tali_grup_id": 2}, gruplar), (3, False))
+
+    def test_muhasebe_stok_kodu_2_sinifi_haric(self):
+        """2… muhasebe_stok_kodu demirbaş sayılır; stok_kodu/barkod 2… sınıf sayılmaz."""
+        gruplar = {3: {"parent_id": None, "ad": "Ticari Mal"}}
+        self.assertEqual(ds._muhasebe_sinif("25.01"), "2")
+        self.assertEqual(ds._muhasebe_sinif("153"), "1")
+        self.assertEqual(ds._muhasebe_sinif(""), None)
+        self.assertTrue(ds.demirbas_mi(
+            {"ana_grup_id": 3, "muhasebe_stok_kodu": "253", "stok_kodu": "T-001"}, gruplar, set()))
+        self.assertTrue(ds.demirbas_mi(
+            {"ana_grup_id": 3, "muhasebe_maliyet_kodu": "2.01"}, gruplar, set()))
+        self.assertFalse(ds.demirbas_mi(
+            {"ana_grup_id": 3, "kod": "2-RAF", "stok_kodu": "2ABC", "muhasebe_stok_kodu": "153"},
+            gruplar, set()), "stok kodu 2… muhasebe sınıfı değildir")
+        self.assertFalse(ds.demirbas_mi(
+            {"ana_grup_id": 3, "muhasebe_stok_kodu": "153"}, gruplar, set()))
+
+    def test_isaret_sozlesmesi_1_eksi_3(self):
+        """1 sınıfı katkı − 3 sınıfı net borç = dönen sermaye; çift eksi yok."""
+        aktif_1 = D("1000.00")  # borç − alacak
+        pasif_isaretli = D("-400.00")  # 3 sınıfı şirket bakışı (borç −)
+        r = ds.rapor_olustur(
+            [ds.grup("a", "1 SINIFI", "1 ara", [ds.satir("Alacak", aktif_1)])],
+            [ds.grup("p", "3 SINIFI", "3 ara", [ds.satir("Borç", pasif_isaretli)])],
+        )
+        self.assertEqual(r["donen_sermaye"], aktif_1 + pasif_isaretli)
+        self.assertEqual(r["donen_sermaye"], D("600.00"))
+        # Ters bakiye (fazla ödeme) pasifte artı kalır; mutlak değere çevrilmez
+        r2 = ds.rapor_olustur([], [ds.grup("p", "3", "3a", [ds.satir("Kart fazla", D("50"))])])
+        self.assertEqual(r2["pasif_toplam"], D("50.00"))
+        self.assertEqual(r2["donen_sermaye"], D("50.00"))
 
 
 class DonenSermayeVeritabaniTest(unittest.TestCase):
@@ -232,9 +276,10 @@ class DonenSermayeVeritabaniTest(unittest.TestCase):
         ci("M001", borc=250000)
         ci("M002", borc=50000)
         ci("M003", alacak=15000)
-        ci("T002", borc=220000)
-        ci("T003", alacak=18000)
-        ci("P001", borc=30000)
+        # cari_bakiyeleri: alacak → şirket borcu (−); borc → şirket alacağı (+)
+        ci("T002", alacak=220000)  # ödenmemiş alış → tedarikçiye borç
+        ci("T003", borc=18000)  # tedarikçiden alacak
+        ci("P001", alacak=30000)  # ödenmemiş maaş → personele borç
         ci("D001", alacak=20000)
         self.cid = cid
 
@@ -352,6 +397,126 @@ class DonenSermayeVeritabaniTest(unittest.TestCase):
                                toplam_borc=D(999999), toplam_alacak=D(999999)))
         r2 = self._hesapla()
         self.assertEqual(r1["donen_sermaye"], r2["donen_sermaye"])
+
+    def test_kapali_kredi_taksit_yok_eksik_uretmez(self):
+        """KAPALI / plansız kredi (EVB-KR-H152 tipi) borç ve 'taksit planı yok' eksik uyarısı üretmez."""
+        from database.models.finans import BankaKredisi
+
+        once = self._hesapla()
+        with get_session() as s:
+            s.add(BankaKredisi(
+                belge_no="EVB-KR-H152", banka_karti_id=self.bk, kredi_adi="Kapalı plansız",
+                ana_para=D(0), kullandirim_tarihi=date(2026, 1, 1),
+                ilk_taksit_tarihi=date(2026, 2, 1), durum="KAPALI", aktif=False,
+            ))
+        sonra = self._hesapla()
+        self.assertEqual(once["donen_sermaye"], sonra["donen_sermaye"])
+        self.assertFalse(any("EVB-KR-H152" in e for e in sonra["eksikler"]))
+        self.assertFalse(any("taksit planı yok" in e and "EVB-KR-H152" in e for e in sonra["eksikler"]))
+
+    def test_kapali_kredi_bitis_rapordan_sonra_borc_korunur(self):
+        """Bugün KAPALI ama bitiş rapor tarihinden sonraysa o gündeki kalan ana para korunur."""
+        from database.models.finans import BankaKredisi, BankaKrediTaksit
+
+        once = self._hesapla()
+        with get_session() as s:
+            k = BankaKredisi(
+                belge_no="KRD-SONRA-KAPALI", banka_karti_id=self.bk, kredi_adi="Geç kapanan",
+                ana_para=D(50000), kullandirim_tarihi=date(2026, 9, 1),
+                ilk_taksit_tarihi=date(2026, 10, 15), durum="KAPALI", aktif=False,
+                bitis_tarihi=date(2026, 11, 1),  # rapor GUN=10.10'den sonra
+            )
+            s.add(k)
+            s.flush()
+            s.add(BankaKrediTaksit(
+                kredi_id=k.id, taksit_no=1, vade_tarihi=date(2026, 10, 15),
+                anapara=D(50000), faiz=D(0), masraf=D(0), durum="BEKLIYOR",
+            ))
+        r = self._hesapla()
+        self.assertEqual(
+            _kalemler(r, ds.PASIF).get("Kredi Ana Para — Banka C"),
+            _kalemler(once, ds.PASIF).get("Kredi Ana Para — Banka C", D(0)) + D("-50000.00"),
+        )
+        self.assertTrue(any("KRD-SONRA-KAPALI" in n and "rapor günündeki" in n for n in r["notlar"]))
+
+    def test_nakit_avans_karta_yansimayan_ana_para_pasifte(self):
+        """Bankaya giren avansın henüz karta yansımayan ana parası pasifte; rapor tarihinden önce yok."""
+        from database.models.finans import (
+            FinansHareketi,
+            FinansHesabi,
+            KrediKartiTanimi,
+            NakitAvans,
+            NakitAvansTaksit,
+        )
+
+        with get_session() as s:
+            for tablo in (NakitAvans.__table__, NakitAvansTaksit.__table__, KrediKartiTanimi.__table__):
+                tablo.create(s.get_bind(), checkfirst=True)
+            kk = KrediKartiTanimi(kart_adi="Test KK Avans", banka_karti_id=self.bk, aktif=True)
+            s.add(kk)
+            s.flush()
+            hedef = s.query(FinansHesabi).filter_by(hesap_adi="Banka A Mevduat TL").one()
+            av = NakitAvans(
+                belge_no="NAV-T-1", kredi_karti_id=kk.id, banka_karti_id=self.bk,
+                islem_tarihi=GUN, anapara=D(200000), kalan_anapara=D(200000), net_giris=D(200000),
+                hedef_hesap_id=hedef.id, taksit_sayisi=2, cekim_turu="TAKSITLI",
+                ilk_yansima_tarihi=GUN, durum="ACIK",
+            )
+            s.add(av)
+            s.flush()
+            s.add_all([
+                NakitAvansTaksit(
+                    avans_id=av.id, taksit_no=1, yansima_tarihi=GUN, anapara=D(50000),
+                    faiz=D(2000), toplam=D(52000), durum="KARTA_ISLENDI", aktif=True,
+                ),
+                NakitAvansTaksit(
+                    avans_id=av.id, taksit_no=2, yansima_tarihi=date(2026, 12, 10), anapara=D(150000),
+                    faiz=D(3000), toplam=D(153000), durum="KARTA_ISLENDI", aktif=True,
+                ),
+            ])
+            s.add(FinansHareketi(
+                hesap_id=hedef.id, tarih=GUN, hareket_turu="NAKİT AVANS GİRİŞ",
+                belge_no="NAV-T-1", tutar=D(200000),
+            ))
+        once = self._hesapla(date(2026, 10, 5))
+        self.assertNotIn("Nakit Avans Ana Para — Test KK Avans", _kalemler(once, ds.PASIF))
+        r = self._hesapla()
+        self.assertEqual(_kalemler(r, ds.PASIF)["Nakit Avans Ana Para — Test KK Avans"], D("-150000.00"))
+        self.assertTrue(any("karta henüz yansımayan" in n for n in r["notlar"]))
+        self.assertTrue(any("Karta yansıma ≠ ödeme" in n or "ödeme değil" in n for n in r["notlar"]))
+        ayr = next(
+            x["ayrinti"] for x in r["pasif"]
+            if x["seviye"] == ds.KALEM and x["etiket"] == "Nakit Avans Ana Para — Test KK Avans"
+        )
+        self.assertTrue(any("ödeme değil" in a[0] for a in ayr))
+
+    def test_muhasebe_2_kodu_stok_toplamini_degistirmez(self):
+        """muhasebe_stok_kodu 2… demirbaş: stok ara toplamı değişmez; ticari stok değişince değişir.
+
+        Alış faturası tedarikçi borcu da üretir; bu test yalnız stok değerinin 2 sınıfına sızmadığını ölçer.
+        """
+        from database.models.stok import StokKarti
+
+        ds.demirbas_gruplarini_kaydet({self.demirbas_grup})
+        with get_session() as s:
+            k = s.query(StokKarti).filter_by(stok_kodu="U002").one()
+            k.muhasebe_stok_kodu = "253"
+            k.tali_grup_id = None
+            k.ana_grup_id = None
+        # İşaretli grup olmadan da 2… kodu hariç tutar
+        ds.demirbas_gruplarini_kaydet(set())
+        r1 = self._hesapla()
+        self.assertNotIn("Demirbaş", _kalemler(r1, ds.AKTIF))
+        self.assertTrue(any("hariç tutulan" in n and "muhasebe_2" in n for n in r1["notlar"]))
+        stok1 = _ara(r1, ds.AKTIF)["Stoklar ara toplam"]
+        self.o.alis(700, 50, date(2026, 9, 20), kod="U002")
+        r2 = self._hesapla()
+        self.assertEqual(_ara(r2, ds.AKTIF)["Stoklar ara toplam"], stok1,
+                         "2 sınıfı demirbaş maliyet artışı stok ara toplamını değiştirmemeli")
+        # Ticari stok değişince stok ara toplamı artar (2500×10)
+        self.o.alis(2500, 10, date(2026, 9, 21), kod="U001")
+        r3 = self._hesapla()
+        self.assertEqual(_ara(r3, ds.AKTIF)["Stoklar ara toplam"] - stok1, D("25000.00"))
 
 
 if __name__ == "__main__":

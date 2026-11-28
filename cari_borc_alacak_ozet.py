@@ -97,7 +97,7 @@ def ozet_metinleri(metrik: dict[str, Any] | None, *, tedarikci_modu: bool = Fals
         return {b: ("—", LACIVERT) for b in OZET_SATIRLARI}
     bakiye = Decimal(str(metrik.get("bakiye") or 0))
     renk = bakiye_rengi(bakiye, tedarikci_modu=tedarikci_modu)
-    # Açık valör = T − I (belge yaşı, tutar-ağırlıklı). Avans → «—».
+    # Açık valör = T − I (açık fatura, tutar-ağırlıklı). Avans → «—» (yaş≠valör).
     sebep = (metrik.get("ortalama_valor_sebep") or "").strip()
     uyari = (metrik.get("ortalama_valor_uyari") or "").strip()
     gun_deger = metrik.get("bakiye_ortalama_valor_gun")

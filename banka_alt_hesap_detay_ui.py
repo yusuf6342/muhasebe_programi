@@ -51,18 +51,22 @@ class BankaAltHesapDetayDialog(tk.Toplevel):
         ).pack(anchor="w", pady=8)
         box = ttk.Frame(frame)
         box.pack(fill="both", expand=True)
-        cols = ("kind", "name", "branch", "account_no", "iban", "balance")
+        cols = ("kind", "name", "pb", "branch", "account_no", "iban", "balance", "tl_defter")
         self.table = ttk.Treeview(box, columns=cols, show="headings", height=10)
         for key, label, width in (
-            ("kind", "Tür", 100),
-            ("name", "Hesap adı", 280),
-            ("branch", "Şube", 120),
-            ("account_no", "Hesap no", 130),
-            ("iban", "IBAN", 220),
-            ("balance", "Bakiye", 140),
+            ("kind", "Tür", 90),
+            ("name", "Hesap adı", 240),
+            ("pb", "PB", 50),
+            ("branch", "Şube", 100),
+            ("account_no", "Hesap no", 120),
+            ("iban", "IBAN", 200),
+            ("balance", "Bakiye", 120),
+            ("tl_defter", "TL defter", 120),
         ):
             self.table.heading(key, text=label)
-            self.table.column(key, width=width, anchor="e" if key == "balance" else "w")
+            self.table.column(
+                key, width=width, anchor="e" if key in ("balance", "tl_defter") else "w"
+            )
         self.table.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(box, orient="vertical", command=self.table.yview)
         scroll.pack(side="right", fill="y")
@@ -108,7 +112,9 @@ class BankaAltHesapDetayDialog(tk.Toplevel):
         )
         alt = ttk.Frame(frame)
         alt.pack(fill="x")
-        ttk.Button(alt, text="Düzenle", command=self._duzenle).pack(side="left")
+        ttk.Button(alt, text="Döviz Hesabı Aç (USD/EUR)", command=self._ekle).pack(side="left")
+        ttk.Button(alt, text="Yeni Alt Hesap", command=self._ekle).pack(side="left", padx=8)
+        ttk.Button(alt, text="Düzenle", command=self._duzenle).pack(side="left", padx=8)
         ttk.Button(alt, text="Yenile", command=self._yenile).pack(side="left", padx=8)
         ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
         self._yenile()
@@ -128,7 +134,9 @@ class BankaAltHesapDetayDialog(tk.Toplevel):
         for item in self.table.get_children():
             self.table.delete(item)
         for h in hesaplari_sirala(self.accounts.values()):
+            pb = FinansService.hesap_pb(h)
             value = FinansService.isletme_bakiyesi(h)
+            tl = FinansService.isletme_tl_kayit_bakiyesi(h)
             sinif = hesap_sinif_gorunen_adi(h) or LABELS.get(h.alt_hesap_turu, h.alt_hesap_turu or "")
             self.table.insert(
                 "",
@@ -137,13 +145,15 @@ class BankaAltHesapDetayDialog(tk.Toplevel):
                 values=(
                     sinif,
                     h.hesap_adi,
+                    pb,
                     h.sube or "—",
                     getattr(h, "hesap_no", None) or "—",
                     h.iban or "—",
-                    money(value),
+                    FinansService.para_metni(value, pb, isaretli=True),
+                    FinansService.para_metni(tl, "TRY", isaretli=True),
                 ),
             )
-        self.info.set(f"{len(self.accounts)} ayrı hesap")
+        self.info.set(f"{len(self.accounts)} ayrı hesap · bakiyeler kendi PB + TL defter")
         if self.accounts:
             hedef = onceki if onceki and onceki in self.table.get_children() else self.table.get_children()[0]
             self.table.selection_set(hedef)
@@ -155,6 +165,7 @@ class BankaAltHesapDetayDialog(tk.Toplevel):
         if not selected:
             return
         h = self.accounts[int(selected[0])]
+        pb = FinansService.hesap_pb(h)
         for item in self.moves.get_children():
             self.moves.delete(item)
         for m in sorted(h.hareketler or [], key=lambda x: (str(x.tarih), x.id), reverse=True):
@@ -165,14 +176,28 @@ class BankaAltHesapDetayDialog(tk.Toplevel):
                     m.tarih.strftime("%d.%m.%Y") if m.tarih else "",
                     m.hareket_turu,
                     m.belge_no,
-                    money(m.tutar),
+                    FinansService.para_metni(m.tutar, getattr(m, "para_birimi", None) or pb),
                     m.aciklama or "",
                 ),
             )
         self.info.set(
-            f"{h.hesap_adi} · Açılış: {money(h.acilis_bakiyesi)} · "
+            f"{h.hesap_adi} · PB: {pb} · Açılış: "
+            f"{FinansService.para_metni(h.acilis_bakiyesi, pb)} · "
+            f"TL defter: {FinansService.para_metni(FinansService.tl_kayit_bakiyesi(h), 'TRY')} · "
             f"Hareket: {len(h.hareketler or [])}"
         )
+
+    def _ekle(self):
+        from finans_ui import AltHesapEkleDialog
+
+        dialog = AltHesapEkleDialog(self, self.kart.id)
+        self.wait_window(dialog)
+        if dialog.result:
+            self._yenile()
+            if hasattr(self.parent_dlg, "bakiyeleri_yenile"):
+                self.parent_dlg.bakiyeleri_yenile()
+            if hasattr(self.parent_dlg, "_hesaplari_yenile"):
+                self.parent_dlg._hesaplari_yenile()
 
     def _duzenle(self):
         selected = self.table.selection()

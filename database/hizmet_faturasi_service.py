@@ -270,6 +270,7 @@ class HizmetFaturasiService:
                 sube_id=getattr(fatura, "sube_id", None),
             )
         else:
+            # GIDER: finans + FZO cari ödeme/kapatma (cari kart bakiyesi netlensin)
             FinansService.fatura_odemesi(
                 session,
                 fatura.fatura_no,
@@ -277,6 +278,7 @@ class HizmetFaturasiService:
                 fatura.odeme_tutari,
                 fatura.odeme_sekli,
                 fatura.odeme_hesabi,
+                cari_id=getattr(fatura, "cari_id", None),
             )
 
     @staticmethod
@@ -402,24 +404,28 @@ class HizmetFaturasiService:
                         f"({hizmet.hizmet_turu})."
                     )
                 miktar = decimal(veri["miktar"], "Miktar", Decimal("0.0001"))
-                birim_fiyat_doviz = decimal(
-                    veri.get("birim_fiyat_doviz", veri.get("birim_fiyat", 0)),
-                    "Birim fiyat",
-                    Decimal("0"),
-                )
+                # birim_fiyat_doviz anahtarı None olabilir (_faturayi_doldur); get varsayılana düşmez
+                ham_doviz = veri.get("birim_fiyat_doviz", None)
+                if ham_doviz in (None, ""):
+                    ham_doviz = veri.get("birim_fiyat", 0)
+                birim_fiyat_doviz = decimal(ham_doviz if ham_doviz not in (None, "") else 0, "Birim fiyat", Decimal("0"))
                 if pb != "TRY" and birim_fiyat_doviz > 0:
                     birim_fiyat = DovizService.dovizden_tle(birim_fiyat_doviz, kur, Decimal("0.0001"))
                     doviz_ara += miktar * (
                         birim_fiyat_doviz
                         - birim_fiyat_doviz
-                        * decimal(veri.get("iskonto_orani", 0), "İskonto", Decimal("0"))
+                        * decimal(veri.get("iskonto_orani", 0) or 0, "İskonto", Decimal("0"))
                         / Decimal("100")
                     )
                 else:
-                    birim_fiyat = decimal(veri["birim_fiyat"], "Birim fiyat", Decimal("0"))
+                    birim_fiyat = decimal(
+                        veri["birim_fiyat"] if veri.get("birim_fiyat") not in (None, "") else 0,
+                        "Birim fiyat",
+                        Decimal("0"),
+                    )
                     birim_fiyat_doviz = Decimal("0")
                 iskonto_orani = decimal(veri.get("iskonto_orani", 0), "İskonto", Decimal("0"))
-                kdv_orani = decimal(veri.get("kdv_orani", 20), "KDV", Decimal("0"))
+                kdv_orani = decimal(veri.get("kdv_orani", 0), "KDV", Decimal("0"))
                 net = miktar * birim_fiyat - (
                     miktar * birim_fiyat * iskonto_orani / Decimal("100")
                 )
@@ -501,8 +507,15 @@ class HizmetFaturasiService:
                 hareket.cari_id = fatura.cari_id
                 hareket.satis_tarihi = tarih
                 # Alış (GIDER) negatif — tedarikçi alacak; gelir pozitif — müşteri borç.
-                # Yön cari sınıfından değil kaynak fatura_turu'ndan.
-                satis_t, kalan_t = _sh_tutar_ve_kalan(tur, toplam_q, odeme_q)
+                # GIDER + peşin ödeme: SH önce tam açık yazılır; FZO CariKapatma kalanı düşürür.
+                # Aksi halde kalan=0 iken FZO avans üretir, cari kartta borç kalır.
+                gider_pesin = (
+                    tur in ("GIDER", "GIDER_IADE")
+                    and odeme_q > 0
+                    and finans_yaz
+                )
+                odeme_icin = Decimal("0") if gider_pesin else odeme_q
+                satis_t, kalan_t = _sh_tutar_ve_kalan(tur, toplam_q, odeme_icin)
                 hareket.satis_tutari = satis_t
                 hareket.kalan_acik_tutar = kalan_t
                 hareket.para_birimi = pb
@@ -515,6 +528,19 @@ class HizmetFaturasiService:
 
             if finans_yaz:
                 HizmetFaturasiService._finans_yaz(session, fatura)
+                # FZO kapatmasından sonra durum/ödeme tutarını doğrula
+                if cari_etkisi and tur in ("GIDER", "GIDER_IADE") and odeme_q > 0:
+                    session.flush()
+                    hareket = session.scalar(
+                        select(SatisHareketi).where(SatisHareketi.belge_no == fatura.fatura_no)
+                    )
+                    if hareket is not None:
+                        kalan_abs = abs(Decimal(str(hareket.kalan_acik_tutar or 0)))
+                        kapanan_abs = (toplam_q - kalan_abs).quantize(Decimal("0.01"))
+                        if kapanan_abs < 0:
+                            kapanan_abs = Decimal("0")
+                        fatura.odeme_tutari = min(toplam_q, kapanan_abs)
+                        fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
             try:
                 session.flush()
             except IntegrityError as hata:
@@ -663,3 +689,92 @@ class HizmetFaturasiService:
         from database.deleted_record_service import ENTITY_HIZMET_FATURA, safe_log_cancel
 
         safe_log_cancel(ENTITY_HIZMET_FATURA, fatura_id, note="Hizmet faturası iptal")
+
+    @staticmethod
+    def kalici_sil(fatura_id: int, neden: str | None = None) -> dict:
+        """Hizmet faturasını ve kendisine ait mali kayıtları kalıcı siler (IPTAL bırakmaz).
+
+        Ortak/harici ödeme belgesi silinmez; yalnızca bu faturaya ait bağlantılar kaldırılır.
+        Fatura belge numarasıyla yazılmış FATURA ÖDEMESİ / TAHSİLATI hareketleri faturaya aittir.
+        """
+        from database.acik_kalem_service import AcikKalemService
+        from database.deleted_record_service import ENTITY_HIZMET_FATURA, safe_log_cancel_snapshot
+        from database.gider_kart_odeme_service import _belge_no_rezerve_et
+        from database.masraf_dagitim_service import MasrafDagitimService
+        from database.models.finans import FinansHareketi
+        from database.muhasebe_entegrasyon import muhasebe_hook
+
+        yazma_zorunlu("finans_duzenleme", "iptal")
+        neden = (neden or "").strip()
+        if not neden:
+            raise ValueError("Silme nedeni yazın.")
+        MasrafDagitimService.kilit_kontrol(kaynak_id=int(fatura_id))
+        with get_session() as session:
+            fatura = session.scalar(
+                select(HizmetFaturasi)
+                .options(selectinload(HizmetFaturasi.satirlar))
+                .where(HizmetFaturasi.id == int(fatura_id))
+            )
+            if not fatura:
+                raise ValueError("Fatura bulunamadı (zaten silinmiş olabilir).")
+            fid = int(fatura.id)
+            no = fatura.fatura_no
+            onceki = {
+                "fatura_no": no,
+                "fatura_turu": fatura.fatura_turu,
+                "durum": fatura.durum,
+                "cari_id": int(fatura.cari_id),
+                "fatura_tarihi": str(fatura.fatura_tarihi),
+                "odeme_tutari": str(fatura.odeme_tutari or 0),
+                "odeme_sekli": fatura.odeme_sekli,
+                "odeme_hesabi": fatura.odeme_hesabi,
+                "satir_sayisi": len(list(fatura.satirlar or [])),
+            }
+            try:
+                safe_log_cancel_snapshot(
+                    ENTITY_HIZMET_FATURA,
+                    fid,
+                    note=f"Kalıcı silindi {no}",
+                    reason="Kalıcı silme",
+                    snapshot=onceki,
+                    record_code=no,
+                    record_title=f"Hizmet faturası {no}",
+                    amount=Decimal(str(fatura.odeme_tutari or 0)),
+                    module="finans",
+                )
+            except Exception:
+                pass
+            # Harici kapatma paylarını geri al (kaynak ödeme belgesi silinmez)
+            AcikKalemService.belge_kalemlerini_sil(
+                session, no, fatura.cari_id, neden=f"Hizmet faturası kalıcı silindi {no}"
+            )
+            # Faturaya ait finans + hizmet hareketleri
+            HizmetFaturasiService._finans_geri_al(session, fatura)
+            session.execute(
+                delete(FinansHareketi).where(FinansHareketi.belge_no == no)
+            )
+            HizmetFaturasiService._hareketleri_sil(session, no)
+            session.execute(
+                delete(SatisHareketi).where(SatisHareketi.belge_no == no)
+            )
+            MasrafDagitimService.bagli_taslaklari_iptal(
+                session,
+                kaynak_id=fid,
+                neden=f"Kaynak hizmet faturası {no} kalıcı silindi.",
+            )
+            try:
+                muhasebe_hook(
+                    "iptal_kaynak",
+                    "hizmet_faturasi",
+                    fid,
+                    f"Hizmet fatura kalıcı silindi {no}",
+                    session=session,
+                )
+            except Exception:
+                pass
+            session.delete(fatura)
+            session.flush()
+            _belge_no_rezerve_et(session, no, evrak_turu="HAG", neden=neden)
+            session.flush()
+        MasrafDagitimService.sahipsiz_taslaklari_kapat()
+        return {"fatura_id": fid, "fatura_no": no, "kalici": True, "neden": neden[:300]}

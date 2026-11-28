@@ -165,8 +165,17 @@ def decimal(deger: object, alan: str, minimum: Decimal | None = None) -> Decimal
     try:
         if isinstance(deger, Decimal):
             sonuc = deger
+        elif deger is None:
+            raise ValueError(f"{alan} geçerli bir sayı olmalıdır.")
         else:
             metin = str(deger).strip()
+            # Görüntü ekleri (1.485,00 TL) kayıt ayrıştırmasını bozmasın
+            for ek in (" TL", " tl", "TL", "TRY", "USD", "EUR"):
+                if metin.endswith(ek):
+                    metin = metin[: -len(ek)].strip()
+                    break
+            if not metin or metin.lower() in {"none", "null"}:
+                raise ValueError(f"{alan} geçerli bir sayı olmalıdır.")
             if "," in metin:
                 metin = metin.replace(".", "").replace(",", ".")
             sonuc = Decimal(metin)

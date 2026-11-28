@@ -481,15 +481,18 @@ def get_session() -> Generator:
         with company_db.get_session() as session:
             yield session
         return
-    session = SessionLocal()
-    try:
-        yield session
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
+    from database.havuz_koruma import checkout_izle
+
+    with checkout_izle("SessionLocal"):
+        session = SessionLocal()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
 
 @contextmanager
@@ -829,6 +832,18 @@ def finans_hesap_schemasini_guncelle(hedef_engine=None) -> None:
                         "kur = 1, kur_tarihi = tarih, tl_karsiligi = tutar "
                         "WHERE upper(coalesce(para_birimi, 'TRY')) = 'TRY' "
                         "AND (kur IS NULL OR tl_karsiligi IS NULL)"
+                    )
+                )
+                # TRY satırlarda tutar≠tl_karsiligi (ör. nakit avans 100000/900) — TL=tutar
+                connection.execute(
+                    text(
+                        "UPDATE finans_hareketleri SET "
+                        "kur = 1, "
+                        "kur_tarihi = coalesce(kur_tarihi, tarih), "
+                        "tl_karsiligi = tutar "
+                        "WHERE upper(coalesce(para_birimi, 'TRY')) IN ('TRY', 'TL', 'YTL') "
+                        "AND tl_karsiligi IS NOT NULL "
+                        "AND abs(tutar - tl_karsiligi) > 0.001"
                     )
                 )
 
@@ -1613,6 +1628,12 @@ def cari_kart_schemasini_guncelle() -> None:
             from database.kredi_gider_fisi_service import KrediGiderFisiService
 
             KrediGiderFisiService.schema_hazirla()
+        except Exception:
+            pass
+        try:
+            from database.pos_komisyon_gider_service import PosKomisyonGiderService
+
+            PosKomisyonGiderService.schema_hazirla(engine)
         except Exception:
             pass
 

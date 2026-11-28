@@ -173,8 +173,17 @@ if ($usbKok -and -not $UsbYok) {
         }
     }
     New-Item -ItemType Directory -Force -Path $usbAktif, $usbSurum | Out-Null
-    robocopy $StageApp $usbAktif /E /R:2 /W:2 /NFL /NDL /NJH /NJS | Out-Null
-    robocopy $StageApp $usbSurum /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+    $rc1 = (Start-Process robocopy.exe -ArgumentList @("`"$StageApp`"", "`"$usbAktif`"", "/E", "/R:2", "/W:2", "/NFL", "/NDL", "/NJH", "/NJS") -Wait -PassThru -NoNewWindow).ExitCode
+    if ($rc1 -ge 8) { throw "USB SonGuncelleme robocopy exit $rc1" }
+    $rc2 = (Start-Process robocopy.exe -ArgumentList @("`"$StageApp`"", "`"$usbSurum`"", "/E", "/R:2", "/W:2", "/NFL", "/NDL", "/NJH", "/NJS") -Wait -PassThru -NoNewWindow).ExitCode
+    if ($rc2 -ge 8) { throw "USB Surumler robocopy exit $rc2" }
+    foreach ($hedef in @($usbAktif, $usbSurum)) {
+        $ps1Chk = Join-Path $hedef "kurulum\00_D2_GUNCELLE.ps1"
+        $exeChk = Join-Path $hedef "CinMuhasebe\CinMuhasebe.exe"
+        if (-not (Test-Path $ps1Chk)) { throw "USB paket eksik (kurulum): $ps1Chk" }
+        if (-not (Test-Path $exeChk)) { throw "USB paket eksik (EXE): $exeChk" }
+        Copy-Item -Force (Join-Path $PSScriptRoot "GUNCELLE_CALISTIR.bat") (Join-Path $hedef "GUNCELLE_CALISTIR.bat")
+    }
     $usbCmd = Join-Path $usbKok "GUNCELLE.cmd"
     Copy-Item -Force (Join-Path $PSScriptRoot "GUNCELLE.cmd") $usbCmd
     Copy-Item -Force (Join-Path $PSScriptRoot "GUNCELLE_PAKET_SEC.ps1") (Join-Path $usbKok "GUNCELLE_PAKET_SEC.ps1")

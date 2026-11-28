@@ -44,6 +44,7 @@ KAYNAK_TUR_ADLARI = {
     "KK_CEKIMI": "KK çekimi (mahsup)",
     "GELIR_KAPAMA": "Dekont (mahsup)",
     "GIDER": "Dekont (mahsup)",
+    "FATURA_MAHSUP": "Fatura ile kapat (mahsup)",
 }
 
 
@@ -376,6 +377,7 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
                 {
                     "kaynak": "KAYIT",
                     "kayit_id": int(k.id),
+                    "islem_kimligi": k.islem_kimligi or "",
                     "tarih": k.tarih,
                     "evrak_turu": bilgi["evrak_turu"] or _tur_adi(k),
                     "evrak_no": bilgi.get("evrak_no_goster") or k.kaynak_belge_no,
@@ -405,13 +407,24 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
             )
         if tur == "SATIS" and fatura is not None:
             kapatanlar.extend(_fatura_eski_paylari(session, fatura, belge_payi))
-        # Hizmet fatura: kayıtlı odeme_tutari ile kapatma payı farkı — varsayımsal ödeme üretilmez
+        # Hizmet fatura: fatura kaydıyla birlikte yazılan FATURA ÖDEMESİ / TAHSİLATI hareketleri.
+        # FZO CariKapatma zaten açıkladıysa aynı tutarı ikinci kez ekleme.
         if tur and str(tur).startswith("HIZMET_") and fatura is not None:
-            kayitli = sum((r["pay"] for r in kapatanlar), Decimal("0"))
-            fatura_odenen = _kurus(getattr(fatura, "odeme_tutari", 0) or 0)
-            if fatura_odenen > kayitli + TOLERANS and kapanan > kayitli + TOLERANS:
-                # Yalnız gerçek kapanan − kayıtlı pay kadar BILINMIYOR (yeni ödeme değil)
-                pass  # aşağıda bilinmeyen bloğu zaten ekler
+            aciklanan_once = sum((r["pay"] for r in kapatanlar), Decimal("0"))
+            kalan_acikla = _kurus(kapanan - aciklanan_once)
+            if kalan_acikla > TOLERANS:
+                for sat in _hizmet_fatura_ici_odemeleri(session, fatura):
+                    if kalan_acikla <= TOLERANS:
+                        break
+                    pay = _kurus(sat.get("pay") or 0)
+                    if pay <= TOLERANS:
+                        continue
+                    kullan = min(pay, kalan_acikla)
+                    if kullan + TOLERANS < pay:
+                        sat = dict(sat)
+                        sat["pay"] = kullan
+                    kapatanlar.append(sat)
+                    kalan_acikla = _kurus(kalan_acikla - kullan)
         aciklanan = sum((r["pay"] for r in kapatanlar), Decimal("0"))
         bilinmeyen = _kurus(kapanan - aciklanan)
         if bilinmeyen > TOLERANS:
@@ -427,12 +440,14 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
                     "evrak_toplami": None,
                     "para_birimi": sonuc["para_birimi"],
                     "hesap": "",
+                    "odeme_sekli": "",
+                    "aciklama": "Kaynak ödeme belgesi doğrulanamadı",
                     "tur": BILINMIYOR,
                     "yontem": "",
                     "kullanici": "",
                     "ac_tur": "",
                     "makbuz_id": None,
-                    "durum": "",
+                    "durum": "Kaynak ödeme belgesi doğrulanamadı",
                 }
             )
         elif bilinmeyen < -TOLERANS:
@@ -482,6 +497,72 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
     if belge_no.startswith(GECIS_DEVIR_ONEKI):
         sonuc["mesaj"] = gecis_devir_aciklamasi(session, belge_no)
     return sonuc
+
+
+def _hizmet_fatura_ici_odemeleri(session, fatura) -> list[dict[str, Any]]:
+    """Hizmet faturası kaydıyla yazılan FATURA ÖDEMESİ / FATURA TAHSİLATI hareketleri.
+
+    CariKapatma üretmeyen fatura-içi ödeme yolunu doğrulanabilir satır olarak gösterir;
+    yeni mali kayıt oluşturmaz.
+    """
+    from database.models.finans import FinansHareketi, FinansHesabi
+
+    satirlar: list[dict[str, Any]] = []
+    no = (getattr(fatura, "fatura_no", None) or "").strip()
+    if not no:
+        return satirlar
+    hareketler = list(
+        session.scalars(
+            select(FinansHareketi)
+            .where(
+                FinansHareketi.belge_no == no,
+                FinansHareketi.hareket_turu.in_(("FATURA ÖDEMESİ", "FATURA TAHSİLATI")),
+            )
+            .order_by(FinansHareketi.tarih, FinansHareketi.id)
+        ).all()
+    )
+    for h in hareketler:
+        tutar = _kurus(h.tutar)
+        if tutar <= TOLERANS:
+            continue
+        hesap = ""
+        try:
+            hesap_obj = session.get(FinansHesabi, int(h.hesap_id)) if h.hesap_id else None
+            hesap = (hesap_obj.hesap_adi if hesap_obj else "") or ""
+        except Exception:
+            hesap = ""
+        if not hesap:
+            hesap = (getattr(fatura, "odeme_hesabi", None) or "").strip()
+        odeme_sekli = (h.aciklama or "").strip() or (getattr(fatura, "odeme_sekli", None) or "").strip()
+        odeme_mi = (h.hareket_turu or "") == "FATURA ÖDEMESİ"
+        etiket = "ödeme" if odeme_mi else "tahsilat"
+        tur_metin = f"Fatura içi {etiket}"
+        if odeme_sekli:
+            tur_metin = f"{tur_metin} ({odeme_sekli})"
+        satirlar.append(
+            {
+                "kaynak": "FATURA_ICI",
+                "kayit_id": int(h.id),
+                "tarih": h.tarih,
+                "evrak_turu": tur_metin,
+                "evrak_no": no,
+                "belge_no": no,
+                "pay": tutar,
+                "evrak_toplami": tutar,
+                "para_birimi": "TRY",
+                "hesap": hesap,
+                "odeme_sekli": odeme_sekli,
+                "aciklama": h.aciklama or "",
+                "tur": "Ödeme" if odeme_mi else "Tahsilat",
+                "yontem": "Fatura içi",
+                "kullanici": "",
+                "ac_tur": "Hizmet Faturası",
+                "makbuz_id": None,
+                "finans_hareket_id": int(h.id),
+                "durum": "Geçerli",
+            }
+        )
+    return satirlar
 
 
 def _fatura_eski_paylari(session, fatura, belge_payi: dict[str, Decimal]) -> list[dict[str, Any]]:

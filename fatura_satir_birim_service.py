@@ -12,6 +12,21 @@ from typing import Any
 from database.stok_service import StokService, birim_anahtari
 
 
+def miktar_metninden_barkod_adayi(metin: str) -> str | None:
+    """Miktar hücresine düşmüş barkod adayı (yoksa None).
+
+    Ondalıksız ≥8 rakam → okutma yoluna yönlendirilir. Manuel ``2`` / ``2,5`` /
+    ``100`` etkilenmez; yalnız rakam uzunluğuna bakılmaz diye stok araması
+    zorunlu değildir — kısa miktarlar zaten 8 hanenin altındadır.
+    """
+    ham = (metin or "").strip().replace(" ", "")
+    if not ham or "," in ham or "." in ham:
+        return None
+    if ham.isdigit() and len(ham) >= 8:
+        return ham
+    return None
+
+
 def miktar_metnini_coz(metin: str) -> Decimal:
     """TR/EN ondalık: 1,5 / 1.5 / 10,25. Sıfır ve negatif reddedilir.
 
@@ -21,14 +36,7 @@ def miktar_metnini_coz(metin: str) -> Decimal:
     ham = (metin or "").strip()
     if not ham:
         raise ValueError("Miktar boş olamaz.")
-    # Barkod benzeri: ondalıksız ≥8 hane rakam (örn. 1031109304)
-    temiz_kontrol = ham.replace(" ", "")
-    if (
-        "," not in temiz_kontrol
-        and "." not in temiz_kontrol
-        and temiz_kontrol.isdigit()
-        and len(temiz_kontrol) >= 8
-    ):
+    if miktar_metninden_barkod_adayi(ham):
         raise ValueError(
             "Miktar alanına barkod yazılamaz. Geçerli bir miktar girin."
         )

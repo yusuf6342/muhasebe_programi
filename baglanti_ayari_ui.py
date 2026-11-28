@@ -155,8 +155,27 @@ class BaglantiAyariDialog(tk.Toplevel):
         except ValueError as exc:
             messagebox.showerror("Bağlantı", str(exc), parent=self)
             return
-        if ayar.ag_mi and self.parola.get().strip():
-            postgres_parola_kaydet(self.parola.get().strip())
+        if ayar.ag_mi:
+            girilen = self.parola.get().strip()
+            if girilen:
+                try:
+                    postgres_parola_kaydet(girilen)
+                except Exception as exc:
+                    messagebox.showerror(
+                        "Bağlantı",
+                        f"Parola güvenli depoya yazılamadı:\n{exc}",
+                        parent=self,
+                    )
+                    return
+            elif not postgres_parola_al():
+                messagebox.showerror(
+                    "Bağlantı",
+                    "Yerel ağ kipinde PostgreSQL parolası gerekli.\n"
+                    "Parola alanına girin; Windows güvenli deposuna kaydedilir "
+                    "(dosyaya/günlüğe yazılmaz).",
+                    parent=self,
+                )
+                return
         ayari_kaydet(ayar)
         self.result = ayar
         messagebox.showinfo(

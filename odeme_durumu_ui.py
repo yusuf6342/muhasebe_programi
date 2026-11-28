@@ -115,8 +115,22 @@ def finans_raporlar_menusu_goster(app):
         style="AltMenu.TButton",
         command=lambda: nav(lambda: odeme_durumu_sayfasi_goster(app)),
     ).grid(row=0, column=0, sticky="ew", pady=4)
+    ttk.Button(
+        alt,
+        text="POS KOMİSYON GİDERLERİ",
+        style="AltMenu.TButton",
+        command=lambda: nav(lambda: _pos_komisyon_raporu_ac(app)),
+    ).grid(row=1, column=0, sticky="ew", pady=4)
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: finans_raporlar_menusu_goster(app))
+
+
+def _pos_komisyon_raporu_ac(app):
+    from pos_komisyon_rapor_ui import pos_komisyon_giderleri_raporu_goster
+
+    pos_komisyon_giderleri_raporu_goster(
+        app, geri_fn=lambda: finans_raporlar_menusu_goster(app)
+    )
 
 
 def _kpi_serit(parent, rapor: dict):

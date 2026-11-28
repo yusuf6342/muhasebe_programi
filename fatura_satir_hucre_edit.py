@@ -635,6 +635,13 @@ def hucre_duzenle(
             iptal()
         except Exception:
             pass
+    # Mevcut Label overlay'leri kaldır; Entry ile birlikte kalırsa Tcl/çökme riski
+    temizle = getattr(dialog, "_fatura_satir_vurgulu_overlay_temizle", None)
+    if callable(temizle):
+        try:
+            temizle()
+        except Exception:
+            pass
     try:
         if kolon == "miktar":
             miktar_hucre_duzenle(dialog, idx=idx, event=event, on_done=on_done)

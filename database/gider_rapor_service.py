@@ -281,8 +281,23 @@ class GiderRaporService:
                         "sonuc_yeri": "F",
                         "siniflandirilmamis": False,
                     }
+                # POS komisyon / kesinti — POS grubu (ikinci kez FINANSMAN'a eklenmez)
+                if tur in ("POS_KOMISYON", "POS_KESINTI") and not (kart and kart.rapor_ana_grup):
+                    sinif = {
+                        **sinif,
+                        "ana_grup_kod": "POS",
+                        "ana_grup_ad": "POS ve banka hizmetleri",
+                        "sonuc_yeri": "O",
+                        "siniflandirilmamis": False,
+                    }
                 mh_durum = (getattr(fis, "muhasebe_durum", None) or "").strip().upper()
                 if tur in FINANSMAN_GIDER_TURLERI and not mh_durum:
+                    mh_durum = (
+                        "BEKLIYOR"
+                        if not getattr(fis, "muhasebe_hesap_kodu", None)
+                        else "HAZIR"
+                    )
+                if tur in ("POS_KOMISYON", "POS_KESINTI") and not mh_durum:
                     mh_durum = (
                         "BEKLIYOR"
                         if not getattr(fis, "muhasebe_hesap_kodu", None)
@@ -308,6 +323,8 @@ class GiderRaporService:
                         "muhasebe_hesap_kodu": getattr(fis, "muhasebe_hesap_kodu", None) or "",
                         "gider_turu": tur,
                         "bagli_belge_no": fis.bagli_belge_no or "",
+                        "kaynak_pos_valor_id": getattr(fis, "kaynak_pos_valor_id", None),
+                        "pos_gider_kesin": bool(getattr(fis, "pos_gider_kesin", 0) or 0),
                         **sinif,
                     }
                 )
@@ -370,57 +387,36 @@ class GiderRaporService:
 
     @staticmethod
     def satis_ozet(baslangic: date, bitis: date, maliyet_yontemi: str = "FIFO") -> dict[str, Decimal]:
-        """S/M/B/I — gelir_tablosu çağırmadan (özyineleme yok)."""
-        from sqlalchemy.orm import selectinload
+        """S/M/B/I — Satış Kâr Analizi motoru (GT ile aynı); stok denklemi bilgilendirme.
 
-        from database.database import get_session
-        from database.models.satis_faturasi import SatisFaturasi
-        from database.models.satis_iade_faturasi import SatisIadeFaturasi
-        from database.models.alis_faturasi import AlisFaturasi
-        from database.models.alis_iade_faturasi import AlisIadeFaturasi
-        from database.models.hizmet_faturasi import HizmetFaturasi
-        from database.satis_faturasi_service import SatisFaturasiService
-        from database.satis_iade_faturasi_service import SatisIadeFaturasiService
-        from database.alis_faturasi_service import AlisFaturasiService
-        from database.alis_iade_faturasi_service import AlisIadeFaturasiService
-        from database.hizmet_faturasi_service import HizmetFaturasiService
+        Onaysız/taslak satışlar dahil edilmez. Ay/yıl özel yama yok; dönem aralığı yeter.
+        """
+        from database.kar_maliyet_kurallari import donem_brut_kar_ozeti, _hizmet_gelir_net
         from database.rapor_service import RaporService
         from database.masraf_dagitim_service import MasrafDagitimService
+        from database.models.alis_faturasi import AlisFaturasi
+        from database.models.alis_iade_faturasi import AlisIadeFaturasi
+        from database.alis_faturasi_service import AlisFaturasiService
+        from database.alis_iade_faturasi_service import AlisIadeFaturasiService
+        from database.database import get_session
         from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
 
-        sifir = _SIFIR
-        brut_satis = satis_iskonto = sifir
-        satis_iade_brut = satis_iade_iskonto = sifir
-        alis_brut = alis_iskonto = sifir
-        alis_iade_brut = alis_iade_iskonto = sifir
-        hizmet_gelir = sifir
+        ka = donem_brut_kar_ozeti(baslangic, bitis, maliyet_yontemi=maliyet_yontemi)
+        S = _q(ka.get("net_satis"))
+        M = _q(ka.get("maliyet"))
+        B = _q(ka.get("brut_kar"))
+        I = _q(_hizmet_gelir_net(baslangic, bitis))
+
+        # Stok denklemi SMM — mutabakat / bilgilendirme (sonucu B'ye zorla eşitlemez)
+        alis_brut = alis_iskonto = alis_iade_brut = alis_iade_iskonto = _SIFIR
         with get_session() as session:
-            for fatura in session.scalars(
-                select(SatisFaturasi)
-                .where(SatisFaturasi.durum != "İPTAL")
-                .options(selectinload(SatisFaturasi.satirlar))
-            ).all():
-                if fatura.fatura_tarihi < baslangic or fatura.fatura_tarihi > bitis:
-                    continue
-                t = SatisFaturasiService.toplam(fatura.satirlar)
-                brut_satis += _d(t["ara_toplam"])
-                satis_iskonto += _d(t["iskonto"])
-            for iade in session.scalars(
-                select(SatisIadeFaturasi)
-                .where(SatisIadeFaturasi.durum != "İPTAL")
-                .options(selectinload(SatisIadeFaturasi.satirlar))
-            ).all():
-                if iade.iade_tarihi < baslangic or iade.iade_tarihi > bitis:
-                    continue
-                t = SatisIadeFaturasiService.toplam(iade.satirlar)
-                satis_iade_brut += _d(t["ara_toplam"])
-                satis_iade_iskonto += _d(t["iskonto"])
             for fatura in session.scalars(
                 select(AlisFaturasi)
                 .where(AlisFaturasi.durum != "İPTAL")
                 .options(selectinload(AlisFaturasi.satirlar))
             ).all():
-                if fatura.fatura_tarihi < baslangic or fatura.fatura_tarihi > bitis:
+                if fatura.fatura_tarihi is None or fatura.fatura_tarihi < baslangic or fatura.fatura_tarihi > bitis:
                     continue
                 t = AlisFaturasiService.toplam(fatura.satirlar)
                 alis_brut += _d(t["ara_toplam"])
@@ -430,38 +426,30 @@ class GiderRaporService:
                 .where(AlisIadeFaturasi.durum.not_in(("İPTAL", "TASLAK")))
                 .options(selectinload(AlisIadeFaturasi.satirlar))
             ).all():
-                if iade.iade_tarihi < baslangic or iade.iade_tarihi > bitis:
+                if iade.iade_tarihi is None or iade.iade_tarihi < baslangic or iade.iade_tarihi > bitis:
                     continue
                 t = AlisIadeFaturasiService.toplam(iade.satirlar)
                 alis_iade_brut += _d(t["ara_toplam"])
                 alis_iade_iskonto += _d(t["iskonto"])
-            for fatura in session.scalars(
-                select(HizmetFaturasi)
-                .where(HizmetFaturasi.durum != "İPTAL")
-                .options(selectinload(HizmetFaturasi.satirlar))
-            ).all():
-                if fatura.fatura_tarihi < baslangic or fatura.fatura_tarihi > bitis:
-                    continue
-                t = HizmetFaturasiService.toplam(fatura.satirlar)
-                net = _d(t["ara_toplam"]) - _d(t["iskonto"])
-                tur = (fatura.fatura_turu or "").upper()
-                if tur == "GELIR":
-                    hizmet_gelir += net
-                elif tur == "GELIR_IADE":
-                    hizmet_gelir -= net
-
         onceki = date.fromordinal(baslangic.toordinal() - 1)
         bas_env = RaporService.stok_envanter(tarih=onceki, maliyet_yontemi=maliyet_yontemi, sadece_pozitif=True)
         son_env = RaporService.stok_envanter(tarih=bitis, maliyet_yontemi=maliyet_yontemi, sadece_pozitif=True)
         maliyete = MasrafDagitimService.maliyete_aktarilan_toplam(baslangic, bitis)
-        satis_iade_net = satis_iade_brut - satis_iade_iskonto
-        S = _q(brut_satis - satis_iskonto - satis_iade_net)
         alis_iade_net = alis_iade_brut - alis_iade_iskonto
         net_alis = alis_brut - alis_iskonto - alis_iade_net + maliyete
-        M = _q(_d(bas_env.get("toplam_tutar")) + net_alis - _d(son_env.get("toplam_tutar")))
-        B = _q(S - M)
-        return {"S": S, "M": M, "B": B, "I": _q(hizmet_gelir), "J": _SIFIR}
-
+        M_denklem = _q(_d(bas_env.get("toplam_tutar")) + net_alis - _d(son_env.get("toplam_tutar")))
+        return {
+            "S": S,
+            "M": M,
+            "B": B,
+            "I": I,
+            "J": _SIFIR,
+            "M_stok_denklemi": M_denklem,
+            "maliyetli_net": _q(ka.get("maliyetli_net")),
+            "bulunamayan_net": _q(ka.get("bulunamayan_net")),
+            "kar_eksik": bool(ka.get("kar_eksik")),
+            "hesaplama_surum": ka.get("hesaplama_surum"),
+        }
     @staticmethod
     def donem_ozet(
         baslangic: date,
@@ -730,8 +718,9 @@ class GiderRaporService:
         faiz = masraf = pos = _SIFIR
         detay = []
         for s in ozet["satirlar"]:
+            tur0 = (s.get("gider_turu") or "").upper()
             if s["sonuc_yeri"] != "F" and s.get("ana_grup_kod") not in ("FINANSMAN", "POS"):
-                if s.get("gider_turu") not in (
+                if tur0 not in (
                     "KREDI_FAIZ",
                     "KREDI_MASRAF",
                     "KREDI_BSMV",
@@ -745,9 +734,11 @@ class GiderRaporService:
                     "NAKIT_AVANS_VERGI",
                     "NAKIT_AVANS_KUL_MASRAF",
                     "NAKIT_AVANS_KUL_VERGI",
+                    "POS_KOMISYON",
+                    "POS_KESINTI",
                 ):
                     continue
-            tur = (s.get("gider_turu") or "").upper()
+            tur = tur0
             if tur in ("KREDI_FAIZ", "KREDI_GECIKME", "NAKIT_AVANS_FAIZ") or "faiz" in (
                 s.get("ana_grup_ad") or ""
             ).lower():
@@ -765,19 +756,46 @@ class GiderRaporService:
                 "NAKIT_AVANS_KUL_VERGI",
             ):
                 masraf += s["net"]
-            elif s.get("ana_grup_kod") == "POS":
+            elif s.get("ana_grup_kod") == "POS" or tur in ("POS_KOMISYON", "POS_KESINTI"):
                 pos += s["net"]
             detay.append(s)
-        # POS efektif oran — hacim bilinmiyorsa hesaplanamaz
+        pos_hacim = _SIFIR
+        pos_efektif = None
+        pos_neden = "POS işlem hacmi kaynağı bu dönemde tanımlı değil"
+        try:
+            from database.models.finans import PosValorKaydi
+
+            with get_session() as session:
+                for k in session.scalars(
+                    select(PosValorKaydi).where(
+                        PosValorKaydi.tahsilat_tarihi >= baslangic,
+                        PosValorKaydi.tahsilat_tarihi <= bitis,
+                        ~PosValorKaydi.durum.in_(("IPTAL", "İPTAL")),
+                    )
+                ).all():
+                    pos_hacim += _d(k.brut_tutar)
+            if pos_hacim > 0 and pos > 0:
+                pos_efektif = _q(pos * _YUZ / pos_hacim)
+                pos_neden = ""
+            elif pos_hacim <= 0:
+                pos_neden = "Dönemde POS işlem hacmi yok"
+            else:
+                pos_neden = "POS komisyon gideri bu dönemde yok (veya henüz giderleştirilmedi)"
+        except Exception:
+            pos_neden = "POS işlem hacmi okunamadı"
         ozet["finansman"] = {
             "faiz": _q(faiz),
             "masraf": _q(masraf),
             "pos": _q(pos),
+            "pos_hacim": _q(pos_hacim),
             "toplam_f": ozet["F"],
-            "pos_efektif_oran": None,
-            "pos_efektif_neden": "POS işlem hacmi kaynağı bu dönemde tanımlı değil",
+            "pos_efektif_oran": pos_efektif,
+            "pos_efektif_neden": pos_neden,
             "detay": detay,
-            "not": "POS faaliyet giderindeyse F'ye ikinci kez eklenmez; inceleme görünümüdür.",
+            "not": (
+                "POS faaliyet giderindeyse F'ye ikinci kez eklenmez; inceleme görünümüdür. "
+                "Tahmini/kesinleşmiş komisyon aynı kaynak_pos_valor_id ile tek satırdır."
+            ),
         }
         return ozet
 

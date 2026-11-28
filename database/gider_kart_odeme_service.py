@@ -27,13 +27,14 @@ import weakref
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from sqlalchemy import inspect, select
+from sqlalchemy import delete, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from database.access import yazma_zorunlu
 from database.database import get_session
 from database.models.finans import (
     KK_MAX_TAKSIT,
+    FinansBelgeNoRezerv,
     FinansHareketi,
     FinansHesabi,
     GiderFisi,
@@ -43,6 +44,7 @@ from database.models.finans import (
     KrediKartiEkstre,
     KrediKartiEkstreOdeme,
     KrediKartiOdeme,
+    KrediKartiOdemePlanVersiyon,
     KrediKartiOdemeTaksit,
     KrediKartiTanimi,
 )
@@ -195,10 +197,34 @@ def _kart_bakiye_semasi(motor) -> None:
 
 # ----------------------------------------------------------------------------- bağlantı sorguları
 def fis_karta_bagli_mi(session, gider_fisi_id: int) -> bool:
+    """Açık kart bağlantısı var mı (kısmi mahsup dahil). Tam kapanış için ``gider_fisi_kalan`` kullanın."""
     if not inspect(session.connection()).has_table(GiderKartOdeme.__tablename__):
         return False
     return session.scalar(select(GiderKartOdeme.id).where(
         GiderKartOdeme.gider_fisi_id == int(gider_fisi_id), GiderKartOdeme.durum == "AÇIK").limit(1)) is not None
+
+
+def gider_fisi_mahsup_toplami(session, gider_fisi_id: int) -> Decimal:
+    """Açık kartla-ödeme kayıtlarının bu fişe mahsup ettiği tutar toplamı."""
+    if not inspect(session.connection()).has_table(GiderKartOdeme.__tablename__):
+        return SIFIR
+    toplam = SIFIR
+    for g in session.scalars(
+        select(GiderKartOdeme).where(
+            GiderKartOdeme.gider_fisi_id == int(gider_fisi_id),
+            GiderKartOdeme.durum == "AÇIK",
+        )
+    ).all():
+        toplam += _q2(g.gider_tutari)
+    return _q2(toplam)
+
+
+def gider_fisi_kalan(session, gider_fisi_id: int) -> Decimal:
+    fis = session.get(GiderFisi, int(gider_fisi_id))
+    if fis is None or (fis.durum or "") == "IPTAL":
+        return SIFIR
+    kalan = _q2(_q2(fis.tutar) - gider_fisi_mahsup_toplami(session, int(gider_fisi_id)))
+    return kalan if kalan > 0 else SIFIR
 
 
 def evrak_karta_bagli_mi(session, belge_no: str) -> bool:
@@ -237,6 +263,91 @@ def kaynak_metinleri(session, ids) -> dict[int, str]:
             parca.append("iptal")
         sonuc[int(g.id)] = " · ".join(parca)
     return sonuc
+
+
+def acik_gider_fisleri(*, limit: int = 200) -> list[dict]:
+    """Kalan borcu > 0 olan gider fişleri (Mevcut Gidere Bağla; kısmi mahsup destekli)."""
+    from database.models.hizmet import HizmetKarti
+
+    with get_session() as s:
+        if not inspect(s.connection()).has_table(GiderFisi.__tablename__):
+            return []
+        q = (
+            select(GiderFisi)
+            .where(GiderFisi.durum != "IPTAL")
+            .order_by(GiderFisi.tarih.desc(), GiderFisi.id.desc())
+            .limit(max(1, min(int(limit) * 3, 800)))
+        )
+        sonuc = []
+        for fis in s.scalars(q).all():
+            kalan = gider_fisi_kalan(s, int(fis.id))
+            if kalan <= 0:
+                continue
+            h = s.get(HizmetKarti, int(fis.hizmet_id)) if fis.hizmet_id else None
+            sonuc.append({
+                "id": int(fis.id),
+                "belge_no": fis.belge_no,
+                "tarih": fis.tarih,
+                "tutar": _q2(fis.tutar),
+                "kalan": kalan,
+                "hizmet": (h.hizmet_adi if h else "") or "",
+                "hizmet_id": int(fis.hizmet_id) if fis.hizmet_id else None,
+                "tur": fis.gider_turu or "HIZMET",
+                "aciklama": (fis.aciklama or "")[:120],
+            })
+            if len(sonuc) >= max(1, min(int(limit), 500)):
+                break
+        return sonuc
+
+
+def gider_baglanti_ozeti(*, gider_fisi_id: int | None = None, kk_odeme_belge_no: str | None = None) -> dict | None:
+    """Ödeme formunda gösterilecek bağlı gider özeti."""
+    with get_session() as s:
+        g = None
+        fis = None
+        if gider_fisi_id:
+            fis = s.get(GiderFisi, int(gider_fisi_id))
+            if fis is not None:
+                g = s.scalar(
+                    select(GiderKartOdeme).where(
+                        GiderKartOdeme.gider_fisi_id == int(fis.id),
+                        GiderKartOdeme.durum == "AÇIK",
+                    ).order_by(GiderKartOdeme.id.desc()).limit(1)
+                )
+        elif kk_odeme_belge_no:
+            bn = (kk_odeme_belge_no or "").strip()
+            try:
+                from database.finans_service import FinansService
+
+                bn = FinansService.kk_odeme_belge_coz(bn)
+            except ValueError:
+                pass
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == bn))
+            if ko is not None and ko.gider_kart_odeme_id:
+                g = s.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
+                if g is not None:
+                    fis = s.get(GiderFisi, int(g.gider_fisi_id))
+        if fis is None:
+            return None
+        mahsup = gider_fisi_mahsup_toplami(s, int(fis.id))
+        kalan = _q2(_q2(fis.tutar) - mahsup)
+        if kalan < 0:
+            kalan = SIFIR
+        return {
+            "gider_fisi_id": int(fis.id),
+            "belge_no": fis.belge_no,
+            "tarih": fis.tarih,
+            "tur": fis.gider_turu or "HIZMET",
+            "toplam": _q2(fis.tutar),
+            "mahsup": mahsup,
+            "kalan": kalan,
+            "durum": "KAPALI" if kalan == 0 and mahsup > 0 else ("AÇIK" if (fis.durum or "AÇIK") != "IPTAL" else "IPTAL"),
+            "gider_kart_odeme_id": int(g.id) if g is not None else None,
+            "hizmet_id": int(fis.hizmet_id) if fis.hizmet_id else None,
+            "kk_odeme_belge": (
+                (s.get(KrediKartiOdeme, int(g.kk_odeme_id)).belge_no if g and g.kk_odeme_id else None)
+            ),
+        }
 
 
 # ----------------------------------------------------------------------------- kart ve plan
@@ -374,47 +485,110 @@ def _limit_kontrol(session, kart: KrediKartiTanimi, ek: Decimal) -> None:
 
 
 def _kk_hesabi(session, kart: KrediKartiTanimi) -> FinansHesabi:
-    h = session.scalar(select(FinansHesabi).where(FinansHesabi.banka_karti_id == kart.banka_karti_id,
-                                                  FinansHesabi.alt_hesap_turu == "KREDI_KARTI"))
-    if h is None or not h.aktif:
-        raise ValueError(f"{kart.kart_adi}: bankanın kredi kartı hesabı yok veya pasif — banka kartını kaydedin.")
-    return h
+    """Kartın kalıcı ``bagli_hesap_id`` hesabı; yoksa bankanın KREDI_KARTI alt hesabı.
+
+    Aynı bankada POS bağlı ikinci KK hesabı olsa bile ad tahminine düşülmez —
+    önce tanımlı bağ, sonra FinansService.banka_alt_hesap (POS adı tercih edilmez).
+    """
+    hid = getattr(kart, "bagli_hesap_id", None)
+    if hid:
+        h = session.get(FinansHesabi, int(hid))
+        if h is not None and h.aktif and (h.alt_hesap_turu or "").upper() == "KREDI_KARTI":
+            return h
+    from database.finans_service import FinansService
+    from database.models.finans import BankaKarti
+    from sqlalchemy.orm import selectinload
+
+    adaylar = list(
+        session.scalars(
+            select(FinansHesabi).where(
+                FinansHesabi.banka_karti_id == int(kart.banka_karti_id),
+                FinansHesabi.alt_hesap_turu == "KREDI_KARTI",
+                FinansHesabi.aktif.is_(True),
+            )
+        ).all()
+    )
+    if not adaylar:
+        raise ValueError(
+            f"{kart.kart_adi}: bankanın kredi kartı hesabı yok veya pasif — banka kartını kaydedin."
+        )
+    if len(adaylar) == 1:
+        return adaylar[0]
+    non_pos = [a for a in adaylar if "POS" not in (a.hesap_adi or "").upper()]
+    if len(non_pos) == 1:
+        return non_pos[0]
+    if non_pos:
+        adaylar = non_pos
+    banka = session.scalar(
+        select(BankaKarti)
+        .where(BankaKarti.id == int(kart.banka_karti_id))
+        .options(selectinload(BankaKarti.alt_hesaplar))
+    )
+    if banka is not None:
+        h = FinansService.banka_alt_hesap(banka, "KREDI_KARTI")
+        if h is not None and h.aktif and int(h.id) in {int(a.id) for a in adaylar}:
+            return h
+    return adaylar[0]
 
 
 def _kart_odemesi_yaz(session, *, kart, kk_hesap, gko_id, tarih: date, satirlar: list[dict], cekim_turu: str,
                       aciklama: str, durum_taksit: str = "BEKLIYOR", hareket_turu: str | None = None,
                       referans_no: str | None = None, hareket_tarihi: date | None = None,
                       finansman_farki=None, duzeltme_id: int | None = None) -> KrediKartiOdeme:
-    """Kart kaydı + taksitler + kart hesabı hareketi. ``tarih`` çekim tarihidir (dönem / limit); hareket
-    ``hareket_tarihi`` gününe yazılır (düzeltmede düzeltme günü). Satırsız kayıt yalnız muhasebe farkı taşır."""
-    from database.finans_service import FinansService
-    from database.kredi_karti_ekstre_service import KrediKartiEkstreService as E, _ay_kaydir, ay_gunu
+    """Kart kaydı + taksitler + kart hesabı hareketleri.
 
-    def vade(s: dict) -> date:
-        # Vade kolonu boş olamaz: son ödeme bilinmiyorsa kesim, kesim de bilinmiyorsa çekim + taksit sırası ayı
-        if s["kesim"] is not None:
-            return E.kesim_donemi(s["kesim"], kart)["son_odeme_tarihi"] or s["kesim"]
-        y, a = _ay_kaydir(tarih.year, tarih.month, int(s["taksit_no"]) - 1)
-        return ay_gunu(y, a, tarih.day)
+    * ``tarih`` = çekim / işlem tarihi (1. yansıma).
+    * Taksit ``vade_tarihi`` = yansıma (1.=işlem, n.=+_ay_ekle); son ödeme ``banka_vade_tarihi``.
+    * Ana ``KK ÖDEME`` (toplam) + ``odeme_tum_taksitleri_isle`` ile ``-Tn`` ayrıntı (GIDER→KK TAKSİT).
+    * Hata olursa çağıran transaction geri alır; yarım plan bırakılmaz.
+    """
+    from database.finans_service import FinansService
+    from database.kredi_karti_ekstre_service import KrediKartiEkstreService as E
+    from database.kk_taksit_islem_service import odeme_tum_taksitleri_isle
+
+    def yansima(s: dict) -> date:
+        """İç plan yansıması: işlem günü + (n-1) ay (CARI yolu ile aynı)."""
+        return FinansService._ay_ekle(tarih, int(s["taksit_no"]) - 1)
+
+    def banka_vade(s: dict) -> date | None:
+        if s.get("kesim") is None:
+            return None
+        return E.kesim_donemi(s["kesim"], kart).get("son_odeme_tarihi")
 
     belge_no = FinansService._finans_belge_no(session, "KKO")
     toplam = sum((s["tutar"] for s in satirlar), SIFIR)
+    ilk_yansima = yansima(satirlar[0]) if satirlar else tarih
     odeme = KrediKartiOdeme(
-        belge_no=belge_no, tarih=tarih, vade_tarihi=vade(satirlar[0]) if satirlar else tarih,
+        belge_no=belge_no, tarih=tarih, vade_tarihi=ilk_yansima,
         banka_karti_id=kart.banka_karti_id, kredi_karti_id=kart.id, cari_id=0, cekim_turu=cekim_turu,
         taksit_sayisi=len(satirlar), tutar=toplam, referans_no=referans_no,
         aciklama=(aciklama or "")[:500] or None, durum="AÇIK", kaynak_turu="GIDER", gider_kart_odeme_id=gko_id,
         finansman_farki=finansman_farki, duzeltme_id=duzeltme_id)
     session.add(odeme)
     session.flush()
+    odeme.plan_versiyon = 1
     for s in satirlar:
         session.add(KrediKartiOdemeTaksit(
             odeme_id=odeme.id, taksit_no=s["taksit_no"], tutar=s["tutar"], durum=durum_taksit,
-            vade_tarihi=vade(s), ekstre_kesim_tarihi=s["kesim"]))
+            vade_tarihi=yansima(s), ekstre_kesim_tarihi=s["kesim"],
+            banka_vade_tarihi=banka_vade(s), odenen_tutar=SIFIR, plan_versiyon=1, aktif=True))
     if toplam != 0:
         tur = hareket_turu or ("KK ÖDEME" if toplam > 0 else HAREKET_DUZELTME_AZALIS)
         session.add(FinansHareketi(hesap_id=kk_hesap.id, tarih=hareket_tarihi or tarih, hareket_turu=tur,
                                    belge_no=belge_no, tutar=abs(toplam), aciklama=(aciklama or belge_no)[:500]))
+    session.flush()
+    # Tüm taksitleri kendi yansıma tarihleriyle bağla (idempotent -Tn; GIDER→KK TAKSİT)
+    if satirlar and durum_taksit == "BEKLIYOR":
+        session.refresh(odeme)
+        hatalar = [
+            r for r in odeme_tum_taksitleri_isle(session, odeme)
+            if r.get("hata")
+        ]
+        if hatalar:
+            raise ValueError(
+                "Taksit kart hareketleri yazılamadı: "
+                + "; ".join(f"T{h.get('taksit_no')}: {h.get('hata')}" for h in hatalar[:3])
+            )
     session.flush()
     return odeme
 
@@ -502,9 +676,29 @@ def kart_ile_ode(*, istek_anahtari: str, kredi_karti_id: int, islem_tarihi: date
                     raise ValueError(f"Ödenen gider tutarı ({gider_tutari} TL) giderin kalanını ({kalan} TL) aşıyor.")
             _limit_kontrol(s, kart, kart_toplami)
 
-            fis = FinansService._gider_fisi_yaz(s, {
-                "tarih": islem_tarihi, "tutar": gider_tutari, "hizmet_id": hizmet_id, "sube_id": sube_id,
-                "aciklama": aciklama or None}, kart_hesabi=kk_hesap)
+            mevcut_fis_id = kaynak.get("gider_fisi_id")
+            if mevcut_fis_id:
+                fis = s.get(GiderFisi, int(mevcut_fis_id))
+                if fis is None or (fis.durum or "") == "IPTAL":
+                    raise ValueError("Bağlanacak gider fişi bulunamadı veya iptal.")
+                kalan = gider_fisi_kalan(s, int(fis.id))
+                if kalan <= 0:
+                    raise ValueError(
+                        f"{fis.belge_no} kalan borcu yok; mükerrer gider/ödeme oluşturulmaz."
+                    )
+                if gider_tutari > kalan:
+                    raise ValueError(
+                        f"Ödeme tutarı ({gider_tutari} TL) gider kalanını ({kalan} TL) aşıyor."
+                    )
+                # Mevcut fiş kart hesabına bağlanır (kasa/banka çıkışı yok)
+                if fis.finans_hesap_id != kk_hesap.id:
+                    fis.finans_hesap_id = kk_hesap.id
+                if not fis.hizmet_id and hizmet_id:
+                    fis.hizmet_id = int(hizmet_id)
+            else:
+                fis = FinansService._gider_fisi_yaz(s, {
+                    "tarih": islem_tarihi, "tutar": gider_tutari, "hizmet_id": hizmet_id, "sube_id": sube_id,
+                    "aciklama": aciklama or None}, kart_hesabi=kk_hesap)
             g = GiderKartOdeme(
                 istek_anahtari=anahtar, kaynak_turu=kaynak_tur, kredi_karti_id=kart.id, kk_odeme_id=0,
                 gider_fisi_id=fis.id, sabit_donem_id=donem.id if donem is not None else None,
@@ -539,6 +733,149 @@ def kart_ile_ode(*, istek_anahtari: str, kredi_karti_id: int, islem_tarihi: date
             return _ozet(s, g)
     except IntegrityError:
         # Aynı anahtarla eşzamanlı ikinci kayıt: ilk kayıt geçerli, ikinci hiçbir satır bırakmadan geri alındı
+        with get_session() as s:
+            onceki = s.scalar(select(GiderKartOdeme).where(GiderKartOdeme.istek_anahtari == anahtar))
+            if onceki is None:
+                raise
+            return _ozet(s, onceki, mevcut=True)
+
+
+def mevcut_odeme_gidere_bagla(
+    *,
+    istek_anahtari: str,
+    kk_odeme_belge_no: str,
+    hizmet_id: int | None = None,
+    kaynak: dict | None = None,
+    aciklama: str = "",
+    gider_tutari=None,
+    islem_tarihi: date | None = None,
+    sube_id=None,
+) -> dict:
+    """Kaydedilmiş kart ödemesine sonradan gider bağla.
+
+    Yeni KK ödemesi / taksit / kart hareketi üretmez; mevcut ``KrediKartiOdeme`` kimliği kullanılır.
+    Gider fişi yoksa oluşturur; varsa kalan borç kadar mahsup eder. Tek transaction.
+    """
+    from database.finans_service import FinansService
+    from database.muhasebe_entegrasyon import muhasebe_hook
+
+    yazma_zorunlu(*YAZMA_YETKISI)
+    schema_hazirla()
+    anahtar = (istek_anahtari or "").strip()
+    if not anahtar:
+        raise ValueError("İstek anahtarı eksik.")
+    bn = (kk_odeme_belge_no or "").strip()
+    if not bn:
+        raise ValueError("Kart ödeme belgesi gerekli.")
+    # Taksit hareket belgesi (…-T1) → ana ödeme
+    try:
+        bn = FinansService.kk_odeme_belge_coz(bn)
+    except ValueError:
+        pass
+    kaynak = kaynak or {"tur": KAYNAK_GIDER_FISI}
+    kaynak_tur = kaynak.get("tur") or KAYNAK_GIDER_FISI
+    if kaynak_tur != KAYNAK_GIDER_FISI:
+        raise ValueError("Sonradan bağlama yalnız gider fişi kaynağıyla yapılır.")
+
+    try:
+        with get_session() as s:
+            onceki = s.scalar(select(GiderKartOdeme).where(GiderKartOdeme.istek_anahtari == anahtar))
+            if onceki is not None:
+                return _ozet(s, onceki, mevcut=True)
+
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == bn))
+            if ko is None:
+                raise ValueError(f"Kart ödemesi bulunamadı: {bn}")
+            if (ko.durum or "") != "AÇIK":
+                raise ValueError(f"{bn} iptal/kapalı; gidere bağlanamaz.")
+            if ko.gider_kart_odeme_id:
+                mevcut_g = s.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
+                if mevcut_g is not None and (mevcut_g.durum or "") == "AÇIK":
+                    raise ValueError(
+                        f"{bn} zaten gider bağlantılı ({mevcut_g.id}); mükerrer bağlama yok."
+                    )
+
+            kart = _kart_al(s, int(ko.kredi_karti_id))
+            kk_hesap = _kk_hesabi(s, kart)
+            odeme_tutari = _q2(ko.tutar)
+            baglanacak = _kurus_tam(gider_tutari, "Gider tutarı") if gider_tutari is not None else odeme_tutari
+            if baglanacak <= 0:
+                raise ValueError("Bağlanacak tutar sıfırdan büyük olmalıdır.")
+            if baglanacak > odeme_tutari:
+                raise ValueError(
+                    f"Bağlanacak tutar ({baglanacak} TL) ödeme tutarını ({odeme_tutari} TL) aşıyor."
+                )
+
+            tarih = islem_tarihi or ko.tarih
+            if not isinstance(tarih, date):
+                raise ValueError("İşlem tarihi geçersiz.")
+
+            mevcut_fis_id = kaynak.get("gider_fisi_id")
+            yeni_fis = False
+            if mevcut_fis_id:
+                fis = s.get(GiderFisi, int(mevcut_fis_id))
+                if fis is None or (fis.durum or "") == "IPTAL":
+                    raise ValueError("Bağlanacak gider fişi bulunamadı veya iptal.")
+                kalan = gider_fisi_kalan(s, int(fis.id))
+                if kalan <= 0:
+                    raise ValueError(f"{fis.belge_no} kalan borcu yok.")
+                if baglanacak > kalan:
+                    raise ValueError(
+                        f"Bağlanacak tutar ({baglanacak} TL) gider kalanını ({kalan} TL) aşıyor."
+                    )
+                if fis.finans_hesap_id != kk_hesap.id:
+                    fis.finans_hesap_id = kk_hesap.id
+                if not fis.hizmet_id:
+                    if not hizmet_id:
+                        raise ValueError("Gider fişinde hizmet kartı yok; seçin.")
+                    fis.hizmet_id = int(hizmet_id)
+                hid = int(fis.hizmet_id)
+            else:
+                if not hizmet_id:
+                    raise ValueError("Gider hizmet kartı seçin.")
+                hid = int(hizmet_id)
+                fis = FinansService._gider_fisi_yaz(
+                    s,
+                    {
+                        "tarih": tarih,
+                        "tutar": baglanacak,
+                        "hizmet_id": hid,
+                        "sube_id": sube_id,
+                        "aciklama": aciklama or (ko.aciklama or None),
+                    },
+                    kart_hesabi=kk_hesap,
+                )
+                yeni_fis = True
+
+            g = GiderKartOdeme(
+                istek_anahtari=anahtar,
+                kaynak_turu=kaynak_tur,
+                kredi_karti_id=kart.id,
+                kk_odeme_id=int(ko.id),
+                gider_fisi_id=fis.id,
+                sabit_donem_id=None,
+                islem_tarihi=tarih,
+                gider_tutari=baglanacak,
+                kart_toplami=_q2(ko.tutar),
+                finansman_farki=_q2(_q2(ko.tutar) - baglanacak),
+                faiz_durumu=FAIZSIZ if _q2(ko.tutar) == baglanacak else FAIZ_GIRILDI,
+                ilk_kesim=None,
+                aciklama=(aciklama or ko.aciklama or "")[:500] or None,
+                durum="AÇIK",
+                olusturan=_kullanici(),
+            )
+            s.add(g)
+            s.flush()
+            ko.gider_kart_odeme_id = g.id
+            # Gidere bağlanan ödeme GIDER kaynaklıdır; ikinci KKO üretilmez
+            ko.kaynak_turu = "GIDER"
+            fis.bagli_belge_no = ko.belge_no
+            s.flush()
+            if yeni_fis:
+                muhasebe_hook("gider_fisi_fisi", int(fis.id), session=s)
+            # Kart ödemesi zaten muhasebeleşmiş; yeniden kart fişi yazılmaz
+            return _ozet(s, g)
+    except IntegrityError:
         with get_session() as s:
             onceki = s.scalar(select(GiderKartOdeme).where(GiderKartOdeme.istek_anahtari == anahtar))
             if onceki is None:
@@ -588,6 +925,578 @@ def kilit_nedeni(session, g: GiderKartOdeme) -> str | None:
                 return (f"{kesim:%d.%m.%Y} ekstresine ödeme yapılmış; kapanmış dönem yeniden yazılmaz. Bankanın iptal "
                         "/ iadesini 'Banka iadesi' ile kaydedin.")
     return None
+
+
+def _rezerv_sema(session) -> None:
+    bag = session.get_bind()
+    if bag is not None and not inspect(bag).has_table(FinansBelgeNoRezerv.__tablename__):
+        from database.database import Base
+
+        Base.metadata.create_all(bind=bag, tables=[FinansBelgeNoRezerv.__table__])
+
+
+def _belge_no_rezerve_et(session, belge_no: str, *, evrak_turu: str, neden: str) -> None:
+    bn = (belge_no or "").strip()
+    if not bn:
+        return
+    _rezerv_sema(session)
+    if session.get(FinansBelgeNoRezerv, bn) is None:
+        session.add(
+            FinansBelgeNoRezerv(
+                belge_no=bn,
+                evrak_turu=(evrak_turu or "")[:40],
+                silme_zamani=datetime.now(),
+                neden=(neden or "")[:300] or None,
+                kullanici=_kullanici() or None,
+            )
+        )
+
+
+def gider_fisi_silme_ozeti(gider_fisi_id: int) -> dict:
+    """Kalıcı silme uyarısı için gerçek belge / ödeme / etki özeti (yazmaz)."""
+    from database.models.hizmet import HizmetKarti
+
+    with get_session() as s:
+        fis = s.get(GiderFisi, int(gider_fisi_id))
+        if fis is None:
+            raise ValueError("Gider fişi bulunamadı.")
+        h = s.get(HizmetKarti, int(fis.hizmet_id)) if fis.hizmet_id else None
+        cari = f"{h.hizmet_kodu} — {h.hizmet_adi}" if h else (fis.aciklama or "—")
+        g_list = list(
+            s.scalars(
+                select(GiderKartOdeme).where(GiderKartOdeme.gider_fisi_id == int(fis.id))
+            ).all()
+        )
+        g = next((x for x in g_list if (x.durum or "") == "AÇIK"), g_list[0] if g_list else None)
+        ko = s.get(KrediKartiOdeme, int(g.kk_odeme_id)) if g and g.kk_odeme_id else None
+        bagli = (ko.belge_no if ko else None) or (fis.bagli_belge_no or "yok")
+        korunan = []
+        etkiler = [
+            f"Gider fişi {fis.belge_no} veritabanından kalıcı silinir (IPTAL satırı üretilmez)",
+            "Gider dökümü / gelir tablosu / listelerden düşer",
+            f"Belge numarası {fis.belge_no} yeniden kullanılmaz",
+        ]
+        if g is not None:
+            etkiler.append("Mahsup bağlantısı (GiderKartOdeme) kalıcı kaldırılır")
+            korunan.append(
+                f"Bağlı kart ödemesi {bagli} korunur (kart borcu / taksit / ekstre silinmez)"
+            )
+            korunan.append(
+                "Ödemenin bankadaki gerçek çekimi iptal olmaz; yalnız program kaydı gider tarafı silinir"
+            )
+        else:
+            etkiler.append("Kartsız fiş: kasa/banka GİDER FİŞİ hareketi silinir")
+        return {
+            "gider_fisi_id": int(fis.id),
+            "belge_no": fis.belge_no,
+            "tarih": fis.tarih,
+            "cari": cari,
+            "tutar": _q2(fis.tutar),
+            "bagli_odeme": bagli,
+            "gider_kart_odeme_id": int(g.id) if g else None,
+            "kk_odeme_id": int(ko.id) if ko else None,
+            "kk_odeme_belge": ko.belge_no if ko else None,
+            "etkilenecek": etkiler,
+            "korunan": korunan,
+            "durum": fis.durum or "",
+            "kalici": True,
+        }
+
+
+def gider_fisi_sil_odemeyi_koru(gider_fisi_id: int, neden: str) -> dict:
+    """Gider fişini iptal eder; bağlı kart ödemesini / gerçek kart borcunu silmez.
+
+    Mahsup (GiderKartOdeme) IPTAL edilir, KrediKartiOdeme AÇIK kalır ve yeniden bağlanabilir.
+    Banka iadesi / KK ÖDEME İPTAL hareketi üretmez.
+    """
+    from database.finans_service import FinansService
+    from database.masraf_dagitim_service import KAYNAK_GIDER_FISI as MD_GIDER_FISI, MasrafDagitimService
+
+    yazma_zorunlu(*YAZMA_YETKISI)
+    schema_hazirla()
+    if not (neden or "").strip():
+        raise ValueError("Silme nedeni yazın.")
+    ozet = gider_fisi_silme_ozeti(int(gider_fisi_id))
+    if (ozet.get("durum") or "") == "IPTAL":
+        raise ValueError("Gider fişi zaten iptal.")
+    MasrafDagitimService.kilit_kontrol(kaynak_id=int(gider_fisi_id), kaynak_turu=MD_GIDER_FISI)
+    with get_session() as s:
+        fis = s.get(GiderFisi, int(gider_fisi_id))
+        if fis is None:
+            raise ValueError("Gider fişi bulunamadı.")
+        if (fis.durum or "") == "IPTAL":
+            raise ValueError("Gider fişi zaten iptal.")
+        g_list = list(
+            s.scalars(
+                select(GiderKartOdeme).where(
+                    GiderKartOdeme.gider_fisi_id == int(fis.id),
+                    GiderKartOdeme.durum == "AÇIK",
+                )
+            ).all()
+        )
+        for g in g_list:
+            # Kart ödemesini koru: yalnızca mahsup bağını çöz
+            for ko in s.scalars(
+                select(KrediKartiOdeme).where(KrediKartiOdeme.gider_kart_odeme_id == int(g.id))
+            ).all():
+                if (ko.durum or "") == "AÇIK":
+                    ko.gider_kart_odeme_id = None
+                    # Yeniden bağlama için kaynak GIDER kalabilir; CARI değil
+            g.durum = "IPTAL"
+            g.iptal_zamani = datetime.now()
+            g.iptal_kullanici = _kullanici()
+            g.iptal_nedeni = (neden.strip()[:300] or "Gider silindi; ödeme korundu")
+            s.flush()
+        FinansService._gider_fisi_iptal_yaz(s, fis)
+        s.flush()
+    MasrafDagitimService.sahipsiz_taslaklari_kapat()
+    return {
+        "gider_fisi_id": int(gider_fisi_id),
+        "belge_no": ozet["belge_no"],
+        "bagli_odeme": ozet.get("bagli_odeme"),
+        "odeme_korundu": bool(ozet.get("kk_odeme_belge")),
+        "neden": neden.strip()[:300],
+    }
+
+
+def _kk_odeme_satirini_kalici_sil(session, ko: KrediKartiOdeme, *, neden: str) -> None:
+    """Tek KKO + taksit + plan + finans hareketlerini siler; belge no rezervlenir."""
+    from database.finans_service import FinansService
+    from database.kk_taksit_islem_service import odeme_taksit_hareketlerini_sil
+    from database.muhasebe_entegrasyon import muhasebe_hook
+
+    belge = ko.belge_no
+    from sqlalchemy import or_
+
+    odeme_taksit_hareketlerini_sil(session, ko)
+    FinansService._finans_hareketlerini_sil(session, belge)
+    # Ana belge + taksit -Tn (başka KKO numaralarına dokunma)
+    session.execute(
+        delete(FinansHareketi).where(
+            or_(
+                FinansHareketi.belge_no == belge,
+                FinansHareketi.belge_no.like(f"{belge}-T%"),
+            )
+        )
+    )
+    session.execute(
+        delete(KrediKartiOdemePlanVersiyon).where(
+            KrediKartiOdemePlanVersiyon.odeme_id == int(ko.id)
+        )
+    )
+    session.flush()
+    try:
+        muhasebe_hook("kart_odeme_iptal", int(ko.id), f"Kalıcı silindi {belge}", session=session)
+    except Exception:
+        pass
+    # Taksitler cascade delete-orphan ile gider
+    session.delete(ko)
+    session.flush()
+    _belge_no_rezerve_et(session, belge, evrak_turu="KKO", neden=neden)
+
+
+def _gko_baglarini_kalici_sil(session, g: GiderKartOdeme, *, odemeleri_de_sil: bool, neden: str) -> list[str]:
+    """GiderKartOdeme + (isteğe bağlı) bağlı KKO'ları kalıcı siler. Dönen: silinen KKO belge noları."""
+    silinen_kko: list[str] = []
+    # Düzeltme / iade günlükleri
+    session.execute(delete(GiderKartDuzeltme).where(GiderKartDuzeltme.gider_kart_odeme_id == int(g.id)))
+    iadeler = list(session.scalars(select(GiderKartIade).where(GiderKartIade.gider_kart_odeme_id == int(g.id))).all())
+    if iadeler and not odemeleri_de_sil:
+        raise ValueError("Banka iadesi bağlı; kalıcı silme engellendi.")
+    for iade in iadeler:
+        session.delete(iade)
+    session.flush()
+
+    ko_ids = set()
+    if g.kk_odeme_id:
+        ko_ids.add(int(g.kk_odeme_id))
+    if g.ucret_kk_odeme_id:
+        ko_ids.add(int(g.ucret_kk_odeme_id))
+    for o in _kart_odemeleri(session, g):
+        ko_ids.add(int(o.id))
+
+    if odemeleri_de_sil:
+        for kid in sorted(ko_ids):
+            ko = session.get(KrediKartiOdeme, kid)
+            if ko is None:
+                continue
+            silinen_kko.append(ko.belge_no)
+            _kk_odeme_satirini_kalici_sil(session, ko, neden=neden)
+    else:
+        for kid in ko_ids:
+            ko = session.get(KrediKartiOdeme, kid)
+            if ko is not None and ko.gider_kart_odeme_id == int(g.id):
+                ko.gider_kart_odeme_id = None
+        session.flush()
+
+    session.delete(g)
+    session.flush()
+    return silinen_kko
+
+
+def gider_fisi_kalici_sil(gider_fisi_id: int, neden: str, *, istek_anahtari: str | None = None) -> dict:
+    """Gider fişini ve yalnız ona ait bağımlı kayıtları veritabanından kalıcı siler.
+
+    Bağlı gerçek kart ödemesi (KKO) silinmez; mahsup bağı kaldırılır.
+    IPTAL durumu / IPT- öneki / arşivleme üretmez. Önceden IPTAL edilmiş fiş de silinebilir.
+    """
+    from database.masraf_dagitim_service import KAYNAK_GIDER_FISI as MD_GIDER_FISI, MasrafDagitimService
+    from database.models.hizmet import HizmetHareketi
+    from database.muhasebe_entegrasyon import muhasebe_hook
+
+    yazma_zorunlu(*YAZMA_YETKISI)
+    schema_hazirla()
+    if not (neden or "").strip():
+        raise ValueError("Silme nedeni yazın.")
+    neden = neden.strip()[:300]
+    ozet = gider_fisi_silme_ozeti(int(gider_fisi_id))
+    MasrafDagitimService.kilit_kontrol(kaynak_id=int(gider_fisi_id), kaynak_turu=MD_GIDER_FISI)
+
+    with get_session() as s:
+        fis = s.get(GiderFisi, int(gider_fisi_id))
+        if fis is None:
+            raise ValueError("Gider fişi bulunamadı (zaten silinmiş olabilir).")
+        belge = fis.belge_no
+        g_list = list(
+            s.scalars(select(GiderKartOdeme).where(GiderKartOdeme.gider_fisi_id == int(fis.id))).all()
+        )
+        for g in g_list:
+            if (g.durum or "") == "AÇIK":
+                engel = kilit_nedeni(s, g)
+                if engel and "iadesi" in (engel or "").lower():
+                    raise ValueError(engel)
+
+        for g in g_list:
+            _gko_baglarini_kalici_sil(s, g, odemeleri_de_sil=False, neden=neden)
+
+        s.execute(
+            delete(FinansHareketi).where(
+                FinansHareketi.belge_no == belge,
+                FinansHareketi.hareket_turu.in_(("GİDER FİŞİ", "KK GİDER")),
+            )
+        )
+        s.execute(
+            delete(HizmetHareketi).where(
+                HizmetHareketi.belge_no == belge,
+                HizmetHareketi.hareket_turu == "GİDER FİŞİ",
+            )
+        )
+        MasrafDagitimService.bagli_taslaklari_iptal(
+            s, kaynak_turu=MD_GIDER_FISI, kaynak_id=int(fis.id),
+            neden=f"Kaynak gider fişi {belge} kalıcı silindi.",
+        )
+        try:
+            muhasebe_hook("gider_fisi_iptal", int(fis.id), f"Gider fişi kalıcı silindi {belge}", session=s)
+        except Exception:
+            pass
+        s.delete(fis)
+        s.flush()
+        _belge_no_rezerve_et(s, belge, evrak_turu="GDF", neden=neden)
+        s.flush()
+
+    MasrafDagitimService.sahipsiz_taslaklari_kapat()
+    return {
+        "gider_fisi_id": int(gider_fisi_id),
+        "belge_no": belge,
+        "bagli_odeme": ozet.get("bagli_odeme"),
+        "odeme_korundu": bool(ozet.get("kk_odeme_belge")),
+        "kalici": True,
+        "neden": neden,
+        "istek_anahtari": (istek_anahtari or "")[:64] or None,
+    }
+
+
+def kk_odeme_silme_ozeti(*, kk_odeme_belge_no: str | None = None, kk_odeme_id: int | None = None) -> dict:
+    """Ödeme evrakı kalıcı silme uyarısı (yazmaz)."""
+    with get_session() as s:
+        ko = None
+        if kk_odeme_id:
+            ko = s.get(KrediKartiOdeme, int(kk_odeme_id))
+        elif kk_odeme_belge_no:
+            ko = s.scalar(
+                select(KrediKartiOdeme).where(
+                    KrediKartiOdeme.belge_no == (kk_odeme_belge_no or "").strip()
+                )
+            )
+        if ko is None:
+            raise ValueError("Kart ödemesi bulunamadı.")
+        g = None
+        if ko.gider_kart_odeme_id:
+            g = s.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
+        fis = s.get(GiderFisi, int(g.gider_fisi_id)) if g else None
+        taksitler = list(ko.taksitler or [])
+        etkiler = [
+            f"Ödeme evrakı {ko.belge_no} veritabanından kalıcı silinir",
+            f"{len(taksitler)} taksit satırı ve kart hareketleri kaldırılır",
+            f"Belge numarası {ko.belge_no} yeniden kullanılmaz",
+            "Bankadaki gerçek kart çekimi iptal olmaz — yalnız program kaydı silinir",
+        ]
+        korunan = []
+        if fis is not None:
+            korunan.append(f"Bağlı gider {fis.belge_no} korunur; ödenen/kalan yeniden hesaplanır")
+        else:
+            korunan.append("Bağlı gider yok")
+        return {
+            "kk_odeme_id": int(ko.id),
+            "belge_no": ko.belge_no,
+            "tarih": ko.tarih,
+            "cari": (ko.aciklama or "—")[:80],
+            "tutar": _q2(ko.tutar),
+            "taksit_sayisi": int(ko.taksit_sayisi or 1),
+            "bagli_gider": fis.belge_no if fis else None,
+            "gider_fisi_id": int(fis.id) if fis else None,
+            "gider_kart_odeme_id": int(g.id) if g else None,
+            "etkilenecek": etkiler,
+            "korunan": korunan,
+            "durum": ko.durum or "",
+            "kalici": True,
+        }
+
+
+def kk_odeme_kalici_sil(
+    *,
+    kk_odeme_belge_no: str | None = None,
+    kk_odeme_id: int | None = None,
+    neden: str,
+    istek_anahtari: str | None = None,
+) -> dict:
+    """Kart ödeme evrakını + taksit/hareketlerini kalıcı siler; bağlı gider fişi korunur."""
+    yazma_zorunlu(*YAZMA_YETKISI)
+    schema_hazirla()
+    if not (neden or "").strip():
+        raise ValueError("Silme nedeni yazın.")
+    neden = neden.strip()[:300]
+    ozet = kk_odeme_silme_ozeti(kk_odeme_belge_no=kk_odeme_belge_no, kk_odeme_id=kk_odeme_id)
+
+    with get_session() as s:
+        ko = s.get(KrediKartiOdeme, int(ozet["kk_odeme_id"]))
+        if ko is None:
+            raise ValueError("Kart ödemesi bulunamadı (zaten silinmiş olabilir).")
+        # Ödenmiş taksit / ekstre kilidi
+        for t in ko.taksitler or []:
+            if (t.durum or "") == "ODENDI":
+                raise ValueError(
+                    f"{ko.belge_no} taksiti ekstrede ödendi; kalıcı silinemez. "
+                    "Bankanın iptal / iadesini kaydedin."
+                )
+        gko_id = int(ko.gider_kart_odeme_id) if ko.gider_kart_odeme_id else None
+        g = s.get(GiderKartOdeme, gko_id) if gko_id else None
+        fis_id = int(g.gider_fisi_id) if g else None
+        fis_belge = None
+        if fis_id:
+            fis = s.get(GiderFisi, fis_id)
+            fis_belge = fis.belge_no if fis else None
+
+        if g is not None:
+            # Bu ödemeye ait GKO'yu kaldır; diğer KKO (ücret) varsa onları da bu GKO ile sil
+            _gko_baglarini_kalici_sil(s, g, odemeleri_de_sil=True, neden=neden)
+        else:
+            _kk_odeme_satirini_kalici_sil(s, ko, neden=neden)
+
+        if fis_id:
+            fis = s.get(GiderFisi, fis_id)
+            if fis is not None and (fis.bagli_belge_no or "") == ozet["belge_no"]:
+                fis.bagli_belge_no = None
+            s.flush()
+
+    return {
+        "belge_no": ozet["belge_no"],
+        "kk_odeme_id": ozet["kk_odeme_id"],
+        "bagli_gider": fis_belge,
+        "gider_korundu": bool(fis_belge),
+        "kalici": True,
+        "neden": neden,
+        "istek_anahtari": (istek_anahtari or "")[:64] or None,
+    }
+
+
+def kk_odeme_guncelle(
+    *,
+    kk_odeme_belge_no: str,
+    istek_anahtari: str,
+    kredi_karti_id: int,
+    islem_tarihi: date,
+    tutar,
+    taksit_sayisi: int = 1,
+    aciklama: str | None = None,
+    referans_no: str | None = None,
+    faiz_durumu: str = FAIZSIZ,
+) -> dict:
+    """Mevcut GIDER kaynaklı kart ödemesini aynı belge no ile günceller (ikinci KKO/GDF üretmez).
+
+    Taksit planı yeniden yazılır; eski -Tn hareketleri kaldırılır. Gider fişi tutarı değişmez;
+    mahsup (GiderKartOdeme.gider_tutari) ödeme tutarına çekilir.
+    """
+    from database.finans_service import FinansService
+    from database.kk_taksit_islem_service import odeme_tum_taksitleri_isle
+    from database.muhasebe_entegrasyon import muhasebe_hook
+
+    yazma_zorunlu(*YAZMA_YETKISI)
+    schema_hazirla()
+    anahtar = (istek_anahtari or "").strip()[:64]
+    if not anahtar:
+        raise ValueError("İstek anahtarı eksik.")
+    bn = (kk_odeme_belge_no or "").strip()
+    if not bn:
+        raise ValueError("Ödeme belge no gerekli.")
+    if not isinstance(islem_tarihi, date) or islem_tarihi > date.today():
+        raise ValueError("İşlem tarihi geçersiz veya gelecekte.")
+    yeni_tutar = _kurus_tam(tutar, "Ödeme tutarı")
+    if yeni_tutar <= 0:
+        raise ValueError("Ödeme tutarı sıfırdan büyük olmalıdır.")
+    n = int(taksit_sayisi or 1)
+    if n < 1 or n > KK_MAX_TAKSIT:
+        raise ValueError(f"Taksit sayısı 1-{KK_MAX_TAKSIT} arasında olmalıdır.")
+    if faiz_durumu not in (FAIZSIZ, FAIZ_GIRILDI):
+        faiz_durumu = FAIZSIZ
+
+    # Plan dış oturumda (iç içe yazma kilidi olmasın)
+    sec = ilk_kesim_secenekleri(int(kredi_karti_id), islem_tarihi, adet=1)
+    ilk_kesim = sec[0]["kesim"] if sec else None
+    taslak = esit_taslak(int(kredi_karti_id), ilk_kesim, n, yeni_tutar)
+    plan = [{"kesim": r.get("kesim"), "tutar": r["tutar"]} for r in taslak]
+
+    from sqlalchemy.orm import selectinload
+
+    with get_session() as s:
+        # Aynı anahtarla tekrar → mevcut sonucu döndür (idempotent)
+        onceki = s.scalar(select(GiderKartDuzeltme).where(GiderKartDuzeltme.istek_anahtari == anahtar))
+        if onceki is not None:
+            return {"belge_no": bn, "mevcut": True, "duzeltme_id": int(onceki.id)}
+
+        ko = s.scalar(
+            select(KrediKartiOdeme)
+            .where(KrediKartiOdeme.belge_no == bn)
+            .options(selectinload(KrediKartiOdeme.taksitler))
+        )
+        if ko is None:
+            raise ValueError("Kart ödemesi bulunamadı.")
+        if (ko.durum or "").upper() in ("İPTAL", "IPTAL", "DÜZELTİLDİ", "DUZELTILDI"):
+            raise ValueError("İptal / düzeltilmiş ödeme güncellenemez; kalıcı silin veya yeni kayıt açın.")
+        if (ko.kaynak_turu or "CARI").upper() != "GIDER":
+            raise ValueError("Bu güncelleme yalnız gider kaynaklı kart ödemeleri içindir.")
+        g = s.get(GiderKartOdeme, int(ko.gider_kart_odeme_id)) if ko.gider_kart_odeme_id else None
+        if g is None:
+            raise ValueError("Ödemenin gider mahsup bağlantısı yok.")
+        engel = kilit_nedeni(s, g)
+        if engel:
+            raise ValueError(engel)
+
+        kart = _kart_al(s, int(kredi_karti_id))
+        kk_hesap = _kk_hesabi(s, kart)
+        satirlar, _ucret, kart_toplami, fark = _tutarlari_dogrula(
+            kart, islem_tarihi, plan, None, yeni_tutar, faiz_durumu
+        )
+
+        log = GiderKartDuzeltme(
+            gider_kart_odeme_id=int(g.id),
+            istek_anahtari=anahtar,
+            tur=DUZELTME_TAM,
+            duzeltme_tarihi=date.today(),
+            neden="Kart ödemesi düzenleme (aynı belge)",
+            kullanici=_kullanici() or None,
+            eski_degerler=json.dumps(
+                {"belge_no": bn, "tutar": str(_q2(ko.tutar)), "kart_id": int(g.kredi_karti_id),
+                 "taksit": int(ko.taksit_sayisi or 1), "tarih": str(ko.tarih)},
+                ensure_ascii=False,
+            ),
+            yeni_degerler=json.dumps(
+                {"belge_no": bn, "tutar": str(yeni_tutar), "kart_id": int(kart.id),
+                 "taksit": n, "tarih": str(islem_tarihi)},
+                ensure_ascii=False,
+            ),
+            eski_odemeler=bn,
+            yeni_odemeler=bn,
+        )
+        s.add(log)
+        s.flush()
+
+        from database.kk_taksit_islem_service import odeme_taksit_hareketlerini_sil
+
+        odeme_taksit_hareketlerini_sil(s, ko)
+        FinansService._finans_hareketlerini_sil(s, bn)
+        ko.taksitler.clear()  # delete-orphan
+        s.flush()
+
+        def yansima(no: int) -> date:
+            return FinansService._ay_ekle(islem_tarihi, no - 1)
+
+        from database.kredi_karti_ekstre_service import KrediKartiEkstreService as E
+
+        ko.tarih = islem_tarihi
+        ko.vade_tarihi = yansima(1)
+        ko.banka_karti_id = int(kart.banka_karti_id)
+        ko.kredi_karti_id = int(kart.id)
+        ko.cekim_turu = "TEK_CEKIM" if n == 1 else "TAKSITLI"
+        ko.taksit_sayisi = n
+        ko.tutar = kart_toplami
+        ko.referans_no = (referans_no or "").strip() or None
+        ko.aciklama = (aciklama or "").strip()[:500] or None
+        ko.finansman_farki = fark
+        ko.plan_versiyon = int(ko.plan_versiyon or 1) + 1
+        s.flush()
+
+        for sat in satirlar:
+            kesim = sat.get("kesim")
+            banka_vade = E.kesim_donemi(kesim, kart).get("son_odeme_tarihi") if kesim else None
+            s.add(
+                KrediKartiOdemeTaksit(
+                    odeme_id=int(ko.id),
+                    taksit_no=int(sat["taksit_no"]),
+                    tutar=sat["tutar"],
+                    durum="BEKLIYOR",
+                    vade_tarihi=yansima(int(sat["taksit_no"])),
+                    ekstre_kesim_tarihi=kesim,
+                    banka_vade_tarihi=banka_vade,
+                    odenen_tutar=SIFIR,
+                    plan_versiyon=int(ko.plan_versiyon),
+                    aktif=True,
+                )
+            )
+        s.flush()
+        # Ana KK ÖDEME hareketi (GIDER toplam)
+        s.add(
+            FinansHareketi(
+                hesap_id=kk_hesap.id,
+                tarih=islem_tarihi,
+                hareket_turu="KK ÖDEME",
+                belge_no=bn,
+                tutar=abs(kart_toplami),
+                aciklama=(aciklama or bn)[:500],
+            )
+        )
+        s.flush()
+        s.refresh(ko)
+        hatalar = [r for r in odeme_tum_taksitleri_isle(s, ko) if r.get("hata")]
+        if hatalar:
+            raise ValueError(
+                "Taksit kart hareketleri yazılamadı: "
+                + "; ".join(f"T{h.get('taksit_no')}: {h.get('hata')}" for h in hatalar[:3])
+            )
+
+        g.kredi_karti_id = int(kart.id)
+        g.islem_tarihi = islem_tarihi
+        g.gider_tutari = yeni_tutar
+        g.kart_toplami = kart_toplami
+        g.finansman_farki = fark
+        g.faiz_durumu = faiz_durumu
+        g.aciklama = (aciklama or "").strip()[:500] or g.aciklama
+        g.kk_odeme_id = int(ko.id)
+        s.flush()
+        try:
+            muhasebe_hook("kart_odeme_fisi", int(ko.id), session=s)
+        except Exception:
+            pass
+
+        return {
+            "belge_no": bn,
+            "tutar": yeni_tutar,
+            "kart_toplami": kart_toplami,
+            "taksit_sayisi": n,
+            "gider_fisi_id": int(g.gider_fisi_id),
+            "gider_kart_odeme_id": int(g.id),
+            "mevcut": False,
+        }
 
 
 def iptal(gider_kart_odeme_id: int, neden: str) -> None:

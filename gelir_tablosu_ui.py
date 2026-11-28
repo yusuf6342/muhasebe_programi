@@ -49,7 +49,9 @@ def gelir_tablosu_sayfasi_goster(app):
     ttk.Label(
         app.icerik,
         text=(
-            "Net satış − SMM = brüt kâr; faaliyet/finansman gider gruplarıyla vergi öncesi yönetim sonucu. "
+            "Doğrulanmış brüt kâr = maliyeti bilinen (+kaynakla doğrulanmış gerçek sıfır) net − SMM. "
+            "Maliyeti bulunamayan satış tutarı kâr değildir (katkı bilinmiyor). "
+            "Kapsam eksikken (`kar_eksik`) bu tutar tam dönem kesin brüt kârı değildir. "
             "Tarih veya maliyet değişince otomatik yenilenir."
         ),
     ).pack(anchor="w", pady=(8, 4))
@@ -281,8 +283,13 @@ def gelir_tablosu_sayfasi_goster(app):
                     )
                     + f"  |  {veri['maliyet_yontemi']}  |  "
                     f"Net satış {_para(o['net_satislar'])}  |  SMM {_para(o['smm'])}  |  "
-                    f"Brüt kâr {_para(o['brut_kar'])}  |  "
-                    f"Vergi öncesi yönetim sonucu {_para(k)}"
+                    f"Brüt kâr {_para(o['brut_kar'])}"
+                    + (
+                        f" (kapsam; bulunamayan {_para(o.get('sifir_eksik_satis'))} TL kesin değil)"
+                        if o.get("kar_eksik")
+                        else ""
+                    )
+                    + f"  |  Vergi öncesi yönetim sonucu {_para(k)}"
                 )
             )
             kf = (kalem_ara.get() or "").strip()

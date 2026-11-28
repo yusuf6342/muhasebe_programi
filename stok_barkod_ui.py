@@ -186,62 +186,125 @@ def etiket_kayitlari(stoklar=None):
     return kayitlar
 
 
-def etiket_html(etiketler, kopya=1, genislik_mm=58, yukseklik_mm=36) -> str:
-    """
-    Şablon: üstte barkod, altta stok adı, birim ve satış fiyatı.
-    Boyut mm cinsinden (yazıcıdaki etiket kağıdına göre ayarlanır).
+# Fiziksel medya (23.11.2026 kabul): 58×30 mm; içerik 54×26 mm (4 kenar × 2 mm).
+ETIKET_MEDYA_EN_MM = 58.0
+ETIKET_MEDYA_BOY_MM = 30.0
+ETIKET_KENAR_MM = 2.0
+# Önceki ~40 mm şablonda çubuklar ≈14 mm fiziksel → %50 hedef = 7 mm (yalnız çizgiler).
+ETIKET_CUBUK_ESKI_MM = 14.0
+ETIKET_CUBUK_YENI_MM = 7.0
+
+
+def etiket_yerlesim(genislik_mm: float, yukseklik_mm: float) -> dict:
+    """Medya mm + 2 mm kenar → içerik alanı ve sabit dikey bütçe (taşmayı önler)."""
+    en = max(20.0, float(genislik_mm))
+    boy = max(15.0, float(yukseklik_mm))
+    kenar = min(ETIKET_KENAR_MM, en / 4, boy / 4)
+    ic_en = round(en - 2 * kenar, 3)
+    ic_boy = round(boy - 2 * kenar, 3)
+    # Çubuk yüksekliği: 30 mm medyada %50 azaltılmış 7 mm; daha kısa etikette orantılı küçült.
+    cubuk_mm = round(min(ETIKET_CUBUK_YENI_MM, max(4.0, ic_boy * 0.27)), 2)
+    numara_mm = 2.6
+    barkod_blok_mm = round(cubuk_mm + numara_mm, 2)
+    ad_mm = 4.2
+    alt_mm = 4.0
+    # Kalan boşluk üst/alt denge (negatif olmasın)
+    kullanilan = barkod_blok_mm + ad_mm + alt_mm
+    if kullanilan > ic_boy:
+        fazla = kullanilan - ic_boy
+        cubuk_mm = max(4.0, round(cubuk_mm - fazla * 0.6, 2))
+        ad_mm = max(3.2, round(ad_mm - fazla * 0.25, 2))
+        alt_mm = max(3.0, round(alt_mm - fazla * 0.15, 2))
+        barkod_blok_mm = round(cubuk_mm + numara_mm, 2)
+    ad_pt = 7.5 if ic_en >= 50 else 6.5
+    alt_pt = 8.0 if ic_en >= 50 else 7.0
+    # SVG çubuk px (viewBox); CSS mm ile basılır — yatay oran bozulmaz.
+    barkod_h_px = max(12, int(round(cubuk_mm * 3.78)))
+    hedef_px = max(80, int(round(ic_en * 3.78)))
+    return {
+        "en": en,
+        "boy": boy,
+        "kenar": kenar,
+        "ic_en": ic_en,
+        "ic_boy": ic_boy,
+        "cubuk_mm": cubuk_mm,
+        "cubuk_eski_mm": ETIKET_CUBUK_ESKI_MM,
+        "numara_mm": numara_mm,
+        "barkod_blok_mm": barkod_blok_mm,
+        "ad_mm": ad_mm,
+        "alt_mm": alt_mm,
+        "ad_pt": ad_pt,
+        "alt_pt": alt_pt,
+        "barkod_h_px": barkod_h_px,
+        "hedef_px": hedef_px,
+        "orta_eksen_mm": round(en / 2.0, 2),
+    }
+
+
+def etiket_html(etiketler, kopya=1, genislik_mm=58, yukseklik_mm=30) -> str:
+    """Üstte barkod+numara, tek satır ad, altta birim+fiyat — tek fiziksel etiket = tek sayfa.
+
+    Medya ``genislik×yukseklik`` mm; içerik dört kenarda 2 mm boşlukla
+    ``(en-4)×(boy-4)`` mm kutuya sığdırılır. Taşan içerik ikinci sayfaya
+    akıtılmaz (overflow:hidden + sabit mm yükseklikler).
     """
     kopya = max(1, int(kopya))
     try:
         genislik_mm = max(20.0, float(genislik_mm))
         yukseklik_mm = max(15.0, float(yukseklik_mm))
     except (TypeError, ValueError):
-        genislik_mm, yukseklik_mm = 58.0, 36.0
+        genislik_mm, yukseklik_mm = ETIKET_MEDYA_EN_MM, ETIKET_MEDYA_BOY_MM
 
-    # Boyuta göre barkod yüksekliği ve yazı punto
-    barkod_h = max(28, min(90, int(yukseklik_mm * 1.55)))
-    ad_pt = 9 if yukseklik_mm < 28 else (11 if yukseklik_mm < 45 else 13)
-    alt_pt = 8 if yukseklik_mm < 28 else 10
-    pad = 2 if yukseklik_mm < 28 else 3
-    # Kullanılabilir yatay alan (padding hariç) → barkod bu genişliğe yayılır
-    hedef_px = max(80, int((genislik_mm - 2 * pad) * 3.78))
+    y = etiket_yerlesim(genislik_mm, yukseklik_mm)
+    genislik_mm, yukseklik_mm = y["en"], y["boy"]
 
     kartlar = []
     for et in etiketler:
-        svg = code128_svg(et["barkod"], yukseklik=barkod_h, hedef_genislik_px=hedef_px)
+        # SVG <text> = çubuk altı numara (korunur). En alta ikinci .kod satırı yok.
+        svg = code128_svg(
+            et["barkod"], yukseklik=y["barkod_h_px"], hedef_genislik_px=y["hedef_px"]
+        )
         ad = escape(et["stok_adi"] or "")
         birim = escape(et.get("birim") or "Adet")
         fiyat = escape(_para(et.get("fiyat") or 0))
-        kod = escape(et.get("stok_kodu") or "")
         for _ in range(kopya):
             kartlar.append(
                 f"""
-                <div class="etiket">
-                  <div class="barkod">{svg}</div>
-                  <div class="ad">{ad}</div>
-                  <div class="alt">
-                    <span class="birim">{birim}</span>
-                    <span class="fiyat">{fiyat}</span>
+                <div class="etiket" data-sayfa="1">
+                  <div class="icerik">
+                    <div class="barkod" data-alan="cubuk-ve-numara">{svg}</div>
+                    <div class="ad" title="{ad}">{ad}</div>
+                    <div class="alt">
+                      <span class="birim">{birim}</span>
+                      <span class="fiyat">{fiyat}</span>
+                    </div>
                   </div>
-                  <div class="kod">{kod}</div>
                 </div>
                 """
             )
     govde = "\n".join(kartlar)
+    n_etiket = len(kartlar)
     return f"""<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="utf-8"/>
 <title>Stok Barkod Etiketleri ({genislik_mm:g}×{yukseklik_mm:g} mm)</title>
+<meta name="cin-etiket-sablon" content="v2-58x30-icerik-54x26"/>
+<meta name="cin-etiket-adet" content="{n_etiket}"/>
+<meta name="cin-cubuk-mm" content="{y['cubuk_mm']}"/>
+<meta name="cin-cubuk-eski-mm" content="{y['cubuk_eski_mm']}"/>
 <style>
   @page {{
-    size: {genislik_mm}mm {yukseklik_mm}mm;
+    size: {genislik_mm:g}mm {yukseklik_mm:g}mm;
     margin: 0;
   }}
   * {{ box-sizing: border-box; }}
-  body {{
+  html, body {{
     font-family: "Segoe UI", Arial, sans-serif;
     margin: 0;
+    padding: 0;
+  }}
+  body {{
     padding: 8px;
     background: #f0f0f0;
   }}
@@ -258,89 +321,170 @@ def etiket_html(etiketler, kopya=1, genislik_mm=58, yukseklik_mm=36) -> str:
     cursor: pointer;
   }}
   .sayfa {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    justify-content: flex-start;
+    display: block;
+    margin: 0;
+    padding: 0;
   }}
+  /* Medya formu = etiket mm; içerik = 2 mm kenarlı kutu (medya boyu olarak GÖNDERİLMEZ). */
   .etiket {{
     width: {genislik_mm}mm;
     height: {yukseklik_mm}mm;
+    min-height: {yukseklik_mm}mm;
+    max-height: {yukseklik_mm}mm;
     background: #fff;
     border: 1px dashed #999;
-    padding: {pad}mm;
+    padding: {y['kenar']}mm;
+    margin: 0;
     text-align: center;
     page-break-after: always;
+    break-after: page;
     page-break-inside: avoid;
+    break-inside: avoid;
+    overflow: hidden;
+  }}
+  .etiket:last-of-type {{
+    page-break-after: auto;
+    break-after: auto;
+  }}
+    .icerik {{
+    width: {y['ic_en']:g}mm;
+    height: {y['ic_boy']:g}mm;
+    max-width: {y['ic_en']:g}mm;
+    max-height: {y['ic_boy']:g}mm;
+    margin: 0 auto;
+    padding: 0;
     overflow: hidden;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: flex-start;
+    gap: 0.4mm;
   }}
   .barkod {{
-    width: 100%;
-    flex: 1 1 auto;
+    width: {y['ic_en']}mm;
+    height: {y['barkod_blok_mm']}mm;
+    max-height: {y['barkod_blok_mm']}mm;
+    flex: 0 0 {y['barkod_blok_mm']}mm;
     display: flex;
     justify-content: center;
-    align-items: center;
-    min-height: 0;
+    align-items: flex-start;
     overflow: hidden;
   }}
   .barkod svg {{
-    width: 100%;
-    max-width: 100%;
-    max-height: 100%;
-    height: auto;
+    width: {y['ic_en']}mm !important;
+    max-width: {y['ic_en']}mm !important;
+    height: {y['barkod_blok_mm']}mm !important;
+    max-height: {y['barkod_blok_mm']}mm !important;
     display: block;
     margin: 0 auto;
   }}
   .ad {{
-    font-size: {ad_pt}pt;
+    width: {y['ic_en']}mm;
+    height: {y['ad_mm']}mm;
+    max-height: {y['ad_mm']}mm;
+    flex: 0 0 {y['ad_mm']}mm;
+    margin: 0;
+    padding: 0;
+    font-size: {y['ad_pt']}pt;
     font-weight: 700;
-    line-height: 1.15;
-    margin: 0.5mm 0;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-    white-space: normal;
-    flex: 0 0 auto;
+    line-height: {y['ad_mm']}mm;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
   }}
   .alt {{
+    width: {y['ic_en']}mm;
+    height: {y['alt_mm']}mm;
+    max-height: {y['alt_mm']}mm;
+    flex: 0 0 {y['alt_mm']}mm;
     display: flex;
-    justify-content: space-between;
-    width: 100%;
-    font-size: {alt_pt}pt;
-    gap: 4px;
-    flex: 0 0 auto;
+    justify-content: center;
+    align-items: center;
+    gap: 2.5mm;
+    font-size: {y['alt_pt']}pt;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
   }}
-  .birim {{ color: #333; }}
-  .fiyat {{ font-weight: 700; }}
-  .kod {{
-    font-size: 7pt;
-    color: #666;
-    margin-top: 0.5mm;
-    flex: 0 0 auto;
+  .birim {{ color: #333; white-space: nowrap; }}
+  .fiyat {{
+    font-weight: 700;
+    white-space: nowrap;
   }}
   @media print {{
-    body {{ background: #fff; padding: 0; margin: 0; }}
-    .toolbar {{ display: none; }}
-    .sayfa {{ gap: 0; }}
-    .etiket {{
-      border: none;
-      margin: 0;
+    html, body {{
+      background: #fff !important;
+      padding: 0 !important;
+      margin: 0 !important;
       width: {genislik_mm}mm;
-      height: {yukseklik_mm}mm;
+    }}
+    .toolbar {{ display: none !important; }}
+    .sayfa {{ width: {genislik_mm}mm; margin: 0; padding: 0; }}
+    .etiket {{
+      border: none !important;
+      margin: 0 !important;
+      padding: {y['kenar']}mm !important;
+      width: {genislik_mm}mm !important;
+      height: {yukseklik_mm}mm !important;
+      min-height: {yukseklik_mm}mm !important;
+      max-height: {yukseklik_mm}mm !important;
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      overflow: hidden !important;
+    }}
+    .etiket:last-of-type {{
+      page-break-after: auto !important;
+      break-after: auto !important;
     }}
   }}
 </style>
+<script>
+(function () {{
+  var basildi = false;
+  var beklenen = {n_etiket};
+  function yazdir() {{
+    if (basildi) return;
+    basildi = true;
+    var btn = document.getElementById("btn-yazdir");
+    if (btn) {{ btn.disabled = true; btn.textContent = "Yazdırılıyor…"; }}
+    var n = document.querySelectorAll(".etiket").length;
+    if (n !== beklenen) {{
+      alert("Etiket sayısı tutarsız: DOM=" + n + " beklenen=" + beklenen);
+      basildi = false;
+      if (btn) {{ btn.disabled = false; btn.textContent = "Yazdır"; }}
+      return;
+    }}
+    var go = function () {{
+      try {{ window.print(); }} finally {{
+        setTimeout(function () {{
+          basildi = false;
+          if (btn) {{ btn.disabled = false; btn.textContent = "Yazdır"; }}
+        }}, 1500);
+      }}
+    }};
+    if (document.fonts && document.fonts.ready) {{
+      document.fonts.ready.then(go).catch(go);
+    }} else {{ go(); }}
+  }}
+  window.__etiketYazdir = yazdir;
+  document.addEventListener("DOMContentLoaded", function () {{
+    var btn = document.getElementById("btn-yazdir");
+    if (btn) btn.addEventListener("click", yazdir);
+  }});
+}})();
+</script>
 </head>
 <body>
-  <div class="toolbar">
-    <strong>Etiket:</strong> {genislik_mm:g} × {yukseklik_mm:g} mm —
-    Üst: barkod · Alt: ad, birim, satış fiyatı.
-    Yazdırırken kağıt boyutunu da bu ölçüye ayarlayın (veya «Sayfa boyutu: Etiket»).
-    &nbsp; <button onclick="window.print()">Yazdır</button>
+  <div class="toolbar" data-print="no">
+    <strong>Etiket v2:</strong> medya {genislik_mm:g}×{yukseklik_mm:g} mm ·
+    içerik {y['ic_en']:g}×{y['ic_boy']:g} mm (kenar {y['kenar']:g} mm) ·
+    çubuk {y['cubuk_mm']:g} mm (eski ≈{y['cubuk_eski_mm']:g} mm, %50) ·
+    beklenen dolu=<span id="adet">{n_etiket}</span>.
+    Yazıcı medya={genislik_mm:g}×{yukseklik_mm:g}; kopya=1. Tek etiket = tek sayfa.
+    &nbsp; <button type="button" id="btn-yazdir">Yazdır</button>
   </div>
   <div class="sayfa">
     {govde}
@@ -351,10 +495,11 @@ def etiket_html(etiketler, kopya=1, genislik_mm=58, yukseklik_mm=36) -> str:
 
 
 ETIKET_HAZIR_BOYUTLAR = (
-    ("30 × 20 mm", 30, 20),
-    ("40 × 25 mm", 40, 25),
-    ("40 × 30 mm", 40, 30),
+    ("58 × 30 mm", 58, 30),
     ("50 × 30 mm", 50, 30),
+    ("40 × 30 mm", 40, 30),
+    ("40 × 25 mm", 40, 25),
+    ("30 × 20 mm", 30, 20),
     ("58 × 40 mm", 58, 40),
     ("60 × 40 mm", 60, 40),
     ("70 × 50 mm", 70, 50),
@@ -371,7 +516,11 @@ def _etiket_ayar_yolu() -> Path:
 
 def etiket_ayarlarini_yukle() -> dict:
     yol = _etiket_ayar_yolu()
-    varsayilan = {"genislik_mm": 58.0, "yukseklik_mm": 40.0, "kopya": 1}
+    varsayilan = {
+        "genislik_mm": ETIKET_MEDYA_EN_MM,
+        "yukseklik_mm": ETIKET_MEDYA_BOY_MM,
+        "kopya": 1,
+    }
     if not yol.exists():
         return varsayilan
     try:
@@ -381,6 +530,19 @@ def etiket_ayarlarini_yukle() -> dict:
         varsayilan.update({k: veri[k] for k in varsayilan if k in veri})
     except Exception:
         pass
+    # Eski 58×36/40 profil fiziksel 30 mm medyayı eziyordu → dönüşümlü boş etiket.
+    try:
+        en = float(varsayilan.get("genislik_mm") or ETIKET_MEDYA_EN_MM)
+        boy = float(varsayilan.get("yukseklik_mm") or ETIKET_MEDYA_BOY_MM)
+    except (TypeError, ValueError):
+        return {
+            "genislik_mm": ETIKET_MEDYA_EN_MM,
+            "yukseklik_mm": ETIKET_MEDYA_BOY_MM,
+            "kopya": int(varsayilan.get("kopya") or 1),
+        }
+    if abs(en - 58.0) < 0.6 and boy > 32.0:
+        varsayilan["genislik_mm"] = ETIKET_MEDYA_EN_MM
+        varsayilan["yukseklik_mm"] = ETIKET_MEDYA_BOY_MM
     return varsayilan
 
 
@@ -414,9 +576,9 @@ class StokBarkodBasimSayfasi:
         ttk.Label(
             app.icerik,
             text=(
-                "Şablon: üstte barkod, altta stok adı · birim · satış fiyatı. "
-                "Etiket boyutunu mm olarak seçin (hazır ölçüler veya özel). "
-                "Yazdırırken yazıcıda da aynı kağıt/etiket boyutunu kullanın."
+                "Şablon v2: 58×30 mm medya, 54×26 mm içerik (2 mm kenar). "
+                "Üstte barkod (çubuk %50) + numara, tek satır ad, altta birim·fiyat — "
+                "hepsi aynı etikette. Yazıcıda medya = 58×30 mm; kopya=1."
             ),
             wraplength=820,
             justify="left",
@@ -444,17 +606,17 @@ class StokBarkodBasimSayfasi:
 
         ttk.Label(ust, text="En mm").pack(side="left", padx=(10, 2))
         self.genislik_mm = ttk.Spinbox(ust, from_=20, to=200, increment=1, width=6)
-        self.genislik_mm.set(str(ayar.get("genislik_mm", 58)))
+        self.genislik_mm.set(str(ayar.get("genislik_mm", ETIKET_MEDYA_EN_MM)))
         self.genislik_mm.pack(side="left")
         ttk.Label(ust, text="Boy mm").pack(side="left", padx=(8, 2))
         self.yukseklik_mm = ttk.Spinbox(ust, from_=15, to=200, increment=1, width=6)
-        self.yukseklik_mm.set(str(ayar.get("yukseklik_mm", 40)))
+        self.yukseklik_mm.set(str(ayar.get("yukseklik_mm", ETIKET_MEDYA_BOY_MM)))
         self.yukseklik_mm.pack(side="left")
 
         # Kaydedilmiş ölçüye en yakın hazır boyutu seç
         self._boyut_eslestir(
-            float(ayar.get("genislik_mm", 58)),
-            float(ayar.get("yukseklik_mm", 40)),
+            float(ayar.get("genislik_mm", ETIKET_MEDYA_EN_MM)),
+            float(ayar.get("yukseklik_mm", ETIKET_MEDYA_BOY_MM)),
         )
 
         ttk.Label(ust, text="Kopya:").pack(side="left", padx=(12, 4))
@@ -659,8 +821,9 @@ class StokBarkodBasimSayfasi:
         try:
             en_mm, boy_mm = self._boyut_oku()
         except ValueError:
-            en_mm, boy_mm = 58.0, 40.0
-        # Önizleme kartı seçilen etiket oranında
+            en_mm, boy_mm = ETIKET_MEDYA_EN_MM, ETIKET_MEDYA_BOY_MM
+        y = etiket_yerlesim(en_mm, boy_mm)
+        # Önizleme kartı seçilen etiket oranında (çubuk ≈ %50)
         kart_x0, kart_y0 = 20, 8
         kart_w = 280
         kart_h = max(90, int(kart_w * (boy_mm / max(en_mm, 1))))
@@ -672,14 +835,14 @@ class StokBarkodBasimSayfasi:
         )
         c.create_text(
             cx, kart_y0 + 10,
-            text=f"ETİKET {en_mm:g}×{boy_mm:g} mm",
+            text=f"ETİKET {en_mm:g}×{boy_mm:g} · içerik {y['ic_en']:g}×{y['ic_boy']:g}",
             font=("Segoe UI", 8), fill="#888",
         )
         if not etiket:
             c.create_text(cx, kart_y0 + kart_h / 2, text="Barkod seçince önizleme burada", fill="#999")
             c.create_text(
                 kart_x0 + kart_w + 24, kart_y0 + 40, anchor="w", justify="left",
-                text="Üst: Barkod (ortalı)\nAlt: Stok adı\n      Birim + Satış fiyatı",
+                text="Üst: Barkod (%50 çubuk)+numara\nOrta: tek satır ad\nAlt: birim + fiyat",
                 font=("Segoe UI", 10),
             )
             return
@@ -692,24 +855,25 @@ class StokBarkodBasimSayfasi:
         modul = max(1, kullanilabilir // modul_adet)
         gercek_w = modul_adet * modul
         x0 = int(cx - gercek_w / 2) + quiet * modul
-        bar_ust = kart_y0 + 18
-        bar_alt = kart_y0 + int(kart_h * 0.55)
+        # Önizlemede çubuk yüksekliği yeni orana yakın (~%50 eski)
+        bar_ust = kart_y0 + 16
+        bar_alt = bar_ust + max(18, int(kart_h * (y["cubuk_mm"] / max(boy_mm, 1))))
         x = x0
         for bit in bits:
             if bit == "1":
                 c.create_rectangle(x, bar_ust, x + modul, bar_alt, fill="#000", outline="")
             x += modul
-        c.create_text(cx, bar_alt + 12, text=barkod, font=("Consolas", 9))
-        ad = (etiket["stok_adi"] or "")[:48]
-        c.create_text(cx, bar_alt + 28, text=ad, font=("Segoe UI", 9, "bold"), width=kart_w - 16)
+        c.create_text(cx, bar_alt + 11, text=barkod, font=("Consolas", 9))
+        ad = (etiket["stok_adi"] or "")
+        c.create_text(cx, bar_alt + 26, text=ad, font=("Segoe UI", 8, "bold"))
         c.create_text(
-            cx, bar_alt + 44,
+            cx, bar_alt + 40,
             text=f"{etiket['birim']}    {_para(etiket['fiyat'])}",
             font=("Segoe UI", 8),
         )
         c.create_text(
             kart_x0 + kart_w + 24, kart_y0 + 40, anchor="w", justify="left",
-            text="Üst: Barkod (ortalı)\nAlt: Stok adı\n      Birim + Satış fiyatı\n\nÇift tık → stok kartı",
+            text="Üst: Barkod (%50)+numara\nOrta: tek satır ad\nAlt: birim + fiyat\n\nÇift tık → stok kartı",
             font=("Segoe UI", 10),
         )
 
@@ -750,7 +914,8 @@ class StokBarkodBasimSayfasi:
 def etiket_dosyasi_ac(etiketler, kopya: int) -> tuple[Path, float, float]:
     """Etiket HTML'ini (tarayıcıda yazdırma önizlemesi) kayıtlı boyutla açar."""
     ayar = etiket_ayarlarini_yukle()
-    en, boy = float(ayar.get("genislik_mm", 58)), float(ayar.get("yukseklik_mm", 40))
+    en = float(ayar.get("genislik_mm", ETIKET_MEDYA_EN_MM))
+    boy = float(ayar.get("yukseklik_mm", ETIKET_MEDYA_BOY_MM))
     html = etiket_html(etiketler, kopya=kopya, genislik_mm=en, yukseklik_mm=boy)
     klasor = Path(tempfile.gettempdir()) / "muhasebe_etiket"
     klasor.mkdir(exist_ok=True)

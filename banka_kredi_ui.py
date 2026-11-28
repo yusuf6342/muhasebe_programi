@@ -599,9 +599,17 @@ class KrediTaksitOdemePenceresi(tk.Toplevel):
     def _kur(self):
         d = self.detay
         tk.Frame(self, bg=_NAVY, height=48).pack(fill="x")
+        sira = d.get("plan_sira") or d.get("taksit_no")
+        adet = d.get("plan_adet") or d.get("taksit_sayisi")
+        baslik = f"{d.get('kredi_adi', '')} — {sira}/{adet}. taksit"
+        if d.get("plan_sira") and d.get("taksit_no") and int(d["plan_sira"]) != int(d["taksit_no"]):
+            baslik = (
+                f"{d.get('kredi_adi', '')} — {sira}/{adet}. taksit "
+                f"(no {d.get('taksit_no')})"
+            )
         tk.Label(
             self,
-            text=f"{d.get('kredi_adi', '')} — Taksit {d.get('taksit_no')}",
+            text=baslik,
             font=("Segoe UI", 12, "bold"),
             fg=_NAVY,
         ).pack(anchor="w", padx=14, pady=(10, 2))

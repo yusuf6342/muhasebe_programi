@@ -385,8 +385,9 @@ def depolar_goster(app) -> None:
     def yenile():
         for i in tablo.get_children():
             tablo.delete(i)
+        depolar = list(StokService.depolar())
         with get_session() as session:
-            for depo in StokService.depolar():
+            for depo in depolar:
                 miktar, maliyet, kalem = session.execute(
                     select(
                         func.coalesce(func.sum(StokLotu.kalan_miktar), 0),

@@ -760,6 +760,9 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.btn_duzenle = tk_buton(self._dugme_kutusu, "Düzenle", self.duzenlemeye_gec, rol="ikincil")
         self.btn_vazgec = tk_buton(self._dugme_kutusu, "Vazgeç", self._vazgec, rol="ikincil")
         self.btn_iptal = tk_buton(self._dugme_kutusu, "Sil", self.iptal_et, rol="tehlike")
+        self.btn_kalici_sil = tk_buton(
+            self._dugme_kutusu, "Kalıcı Sil", self.kalici_sil, rol="tehlike"
+        )
         self.btn_yazdir = tk_buton(self._dugme_kutusu, "Yazdır / PDF / Word", self.yazdir, rol="ikincil")
         self.btn_yeni = tk_buton(self._dugme_kutusu, "Yeni Makbuz", self._yeni_pencere, rol="ikincil")
         self.btn_muhasebe = tk_buton(self._dugme_kutusu, "Muhasebe Fişi", self._muhasebe_fisi, rol="ikincil")
@@ -1443,7 +1446,10 @@ class KasaMakbuzDialog(tk.Toplevel):
                 sag_dugmeler.append(self.btn_duzenle)
             sag_dugmeler.append(self.btn_yazdir)
             if not iptal and not self._kilit_nedeni and silebilir:
-                sag_dugmeler.append(self.btn_iptal)  # Sil — Yazdır ile Kapat arasında
+                sag_dugmeler.append(self.btn_iptal)  # Sil = iptal (listede IPTAL kalır)
+            if not iptal and silebilir and self.makbuz_id and not self.virman:
+                # Valör kilidi olsa da Kalıcı Sil aktarımı çözüp kaydı kaldırabilir
+                sag_dugmeler.append(self.btn_kalici_sil)
             sag_dugmeler.append(self.btn_yeni)
             if self.makbuz_id:
                 sag_dugmeler.append(self.btn_muhasebe)
@@ -1607,9 +1613,11 @@ class KasaMakbuzDialog(tk.Toplevel):
         if not hesap:
             return
         alt = (getattr(hesap, "alt_hesap_turu", None) or "").upper()
+        from database.models.finans import mevduat_kmh_turu_mu
+
         if (hesap.hesap_turu or "").upper() == "KASA":
             hedef = "KASA"
-        elif alt in ("MEVDUAT", "KMH"):
+        elif mevduat_kmh_turu_mu(alt):
             hedef = "HAVALE"
         elif alt == "POS" and self.tahsilat:
             hedef = "KART"
@@ -2720,6 +2728,83 @@ class KasaMakbuzDialog(tk.Toplevel):
             _cari_ve_pos_yenile(self.master)
         except Exception:
             pass
+
+    def kalici_sil(self):
+        """Makbuzu IPTAL bırakmadan veritabanından kalıcı siler (valör aktarımı dahil)."""
+        if self.makbuz is None or self.makbuz_id is None or self.mod == "yeni":
+            messagebox.showinfo(
+                "Kalıcı Sil",
+                "Kaydedilmemiş yeni makbuzda kalıcı silme yok.",
+                parent=self,
+            )
+            return
+        if self.virman:
+            messagebox.showinfo(
+                "Kalıcı Sil",
+                "Cari virman için Kalıcı Sil henüz bu ekranda yok; Sil (iptal) kullanın.",
+                parent=self,
+            )
+            return
+        from database.access import yetki_var
+        from tkinter import simpledialog
+
+        if not yetki_var("finans_duzenleme", "iptal"):
+            messagebox.showerror("Kalıcı Sil", "Bu işlem için yetkiniz yok.", parent=self)
+            return
+        try:
+            ozet = FinansService.kasa_makbuz_silme_ozeti(int(self.makbuz_id))
+        except (ValueError, TypeError) as hata:
+            messagebox.showerror("Kalıcı Sil", str(hata), parent=self)
+            return
+        tarih_yazi = ozet["tarih"].strftime("%d.%m.%Y") if ozet.get("tarih") else "—"
+        metin = (
+            f"Makbuz: {ozet.get('makbuz_no') or '—'} / {ozet['belge_no']}\n"
+            f"Cari: {ozet.get('cari') or '—'}\n"
+            f"Tarih: {tarih_yazi}\n"
+            f"Tutar: {_para(ozet.get('tutar'))}\n"
+            f"Satır: {ozet.get('satir_sayisi') or 0} · POS: {ozet.get('pos_sayisi') or 0} · "
+            f"Kart ödeme: {ozet.get('kk_odeme_sayisi') or 0}\n"
+            f"Bağlı fatura: {ozet.get('bagli_fatura') or 'yok'}\n\n"
+            f"Etkilenecekler:\n- " + "\n- ".join(ozet.get("etkilenecek") or []) + "\n\n"
+            "Bu işlem geri alınamaz; makbuz listede IPTAL olarak kalmaz."
+        )
+        if not messagebox.askyesno("Kalıcı Sil — onay", metin, parent=self):
+            return
+        neden = simpledialog.askstring(
+            "Kalıcı Sil",
+            "Silme nedeni (zorunlu):",
+            parent=self,
+        )
+        if neden is None:
+            return
+        if not (neden or "").strip():
+            messagebox.showerror("Kalıcı Sil", "Silme nedeni yazın.", parent=self)
+            return
+        try:
+            FinansService.kasa_makbuz_kalici_sil(
+                int(self.makbuz_id), neden=neden.strip()
+            )
+        except (ValueError, PermissionError) as hata:
+            messagebox.showerror("Kalıcı Sil", str(hata), parent=self)
+            return
+        messagebox.showinfo(
+            "Kalıcı Sil",
+            f"{ozet.get('makbuz_no') or ozet['belge_no']} kalıcı silindi.",
+            parent=self,
+        )
+        self.result = {"silindi": True, "belge_no": ozet["belge_no"]}
+        if callable(self._on_kayit):
+            try:
+                self._on_kayit(None)
+            except Exception:
+                pass
+        try:
+            from belge_onizleme_ui import _cari_ve_pos_yenile
+
+            _cari_ve_pos_yenile(self.master)
+        except Exception:
+            pass
+        self.destroy()
 
     def yazdir(self):
         kaydedilmemis = self.makbuz_id is None or (self._duzenlenebilir() and self._kirli)

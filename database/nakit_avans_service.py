@@ -36,6 +36,7 @@ from database.database import get_session
 from database.finans_service import FinansService
 from database.models.finans import (
     KK_MAX_TAKSIT,
+    MEVDUAT_KMH_ALT_TURLER,
     FinansHareketi,
     FinansHesabi,
     GiderFisi,
@@ -58,7 +59,7 @@ HAREKET_GIRIS = "NAKİT AVANS GİRİŞ"
 HAREKET_KART = "KK NAKİT AVANS"
 HAREKET_KART_IPTAL = "KK NAKİT AVANS İPTAL"
 HAREKET_KUL_UCRET = "KK NAKİT AVANS KULLANDIRIM ÜCRETİ"
-HEDEF_ALT_TURLER = ("MEVDUAT", "KMH")
+HEDEF_ALT_TURLER = tuple(MEVDUAT_KMH_ALT_TURLER)
 
 _HAZIR: "weakref.WeakSet" = weakref.WeakSet()
 
@@ -669,7 +670,10 @@ class NakitAvansService:
                     )
                 )
             s.flush()
-            # Hesaba net giriş (bir kez)
+            # Hesaba net giriş (bir kez) — TRY PB/kur/tl açık yazılır (stale tl_karsiligi yok)
+            pb_h = (getattr(hesap, "para_birimi", None) or "TRY").strip().upper() or "TRY"
+            if pb_h in {"TL", "YTL"}:
+                pb_h = "TRY"
             s.add(FinansHareketi(
                 hesap_id=int(hesap.id),
                 sube_id=sube_id,
@@ -677,6 +681,10 @@ class NakitAvansService:
                 hareket_turu=HAREKET_GIRIS,
                 belge_no=belge,
                 tutar=net,
+                para_birimi=pb_h,
+                kur=Decimal("1") if pb_h == "TRY" else None,
+                kur_tarihi=islem_tarihi if pb_h == "TRY" else None,
+                tl_karsiligi=net if pb_h == "TRY" else None,
                 aciklama=f"Nakit avans {kart.kart_adi} · {belge}",
             ))
             avans.finans_belge_no = belge

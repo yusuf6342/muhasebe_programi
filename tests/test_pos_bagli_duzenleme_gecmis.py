@@ -153,7 +153,7 @@ class PosBagliDuzenlemeTest(unittest.TestCase):
         kid = r["kayit_id"]
         akt = FinansService.pos_bankaya_aktar([kid], aktarim_tarihi=date(2026, 11, 6))
         pva = akt[0]["aktarim_belge_no"]
-        # Brüt artırılsın, komisyon değişsin — net 1078; PVA tek kayıt → güncellenir
+        # Brüt artırılsın, komisyon değişsin — net 1078; PVA tek kayıt → onaylı düzeltme
         r2 = FinansService.pos_tahsilat(
             self.banka_id,
             date(2026, 11, 5),
@@ -161,6 +161,7 @@ class PosBagliDuzenlemeTest(unittest.TestCase):
             cari_id=self.musteri_id,
             komisyon_orani="2",
             belge_no=r["belge_no"],
+            pva_duzelt=True,
         )
         self.assertTrue(r2.get("bagli_guncelleme"))
         self.assertEqual(r2["brut"], Decimal("1100.00"))
@@ -322,7 +323,7 @@ class PosBagliDuzenlemeTest(unittest.TestCase):
         )
         pva = akt[0]["aktarim_belge_no"]
         self.assertEqual(akt[0]["aktarim_belge_no"], akt[1]["aktarim_belge_no"])
-        # A: komisyon %2→0, net 980→1000; B 500 korunur → PVA 1500
+        # A: komisyon %2→0, net 980→1000; B 500 korunur → PVA 1500 (onaylı)
         FinansService.pos_tahsilat(
             self.banka_id,
             date(2026, 11, 5),
@@ -330,6 +331,7 @@ class PosBagliDuzenlemeTest(unittest.TestCase):
             cari_id=self.musteri_id,
             komisyon_orani="0",
             belge_no=a["belge_no"],
+            pva_duzelt=True,
         )
         with get_session() as s:
             pa = s.get(PosValorKaydi, a["kayit_id"])

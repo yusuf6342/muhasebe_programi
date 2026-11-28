@@ -335,7 +335,40 @@ def _evo_banka_id_bul(liste_satir: dict, ana: dict) -> str:
     )
 
 
-def _banka_hesap_id_esle(liste_satir: dict, ana: dict) -> int:
+def _banka_virman_mi(tur_adi: str) -> bool:
+    t = (tur_adi or "").casefold().replace("ı", "i").replace("İ", "i")
+    return "banka" in t and "virman" in t
+
+
+def _mudul_ref_bul(liste_satir: dict, ana: dict) -> str:
+    return _temiz(
+        ana.get("a_mudul_ref_id")
+        or liste_satir.get("G.a_mudul_ref_id")
+        or ana.get("a_modul_ref_id")
+        or liste_satir.get("G.a_modul_ref_id")
+        or ana.get("a_ref_id")
+        or liste_satir.get("G.a_ref_id")
+    )
+
+
+def _virman_karsi_hesap_id(mudul_ref: str) -> int | None:
+    """Daha önce aktarılmış EVB-BN-{mudul_ref} bacağı varsa onun finans hesap id'si."""
+    ref = _temiz(mudul_ref)
+    if not ref:
+        return None
+    belge = f"EVB-BN-{ref}"[:50]
+    with get_session() as session:
+        h = session.scalar(select(FinansHareketi).where(FinansHareketi.belge_no == belge))
+        return int(h.hesap_id) if h else None
+
+
+def _banka_hesap_id_esle(
+    liste_satir: dict,
+    ana: dict,
+    *,
+    banka_virman: bool = False,
+    karsi_finans_hesap_id: int | None = None,
+) -> int:
     """Evo banka kart eşleştirmesi → eşleşmiş ürün finans hesabı; yoksa varsayılan."""
     from entegrasyon.banka_eslestirme import BankAccountMatchingService
 
@@ -346,7 +379,11 @@ def _banka_hesap_id_esle(liste_satir: dict, ana: dict) -> int:
     if evo_id and banka_kaynak_engelli_mi("EVOBULUT", evo_id):
         # Yalnız kullanıcının sonradan yazdığı açık eşleştirme kabul edilir.
         # IBAN/ad ile başka karta veya varsayılan hesaba sessiz düşülmez.
-        hafiza = BankAccountMatchingService.finans_hesap_bul(evo_banka_id=evo_id)
+        hafiza = BankAccountMatchingService.finans_hesap_bul(
+            evo_banka_id=evo_id,
+            banka_virman=banka_virman,
+            karsi_finans_hesap_id=karsi_finans_hesap_id,
+        )
         if hafiza.get("modu") == "hafiza" and hafiza.get("finans_hesap_id"):
             return int(hafiza["finans_hesap_id"])
         ad_engel = _temiz(
@@ -368,6 +405,8 @@ def _banka_hesap_id_esle(liste_satir: dict, ana: dict) -> int:
         iban=iban or None,
         banka_adi=ad or None,
         alt_hesap_turu=None,
+        banka_virman=banka_virman,
+        karsi_finans_hesap_id=karsi_finans_hesap_id,
     )
     hesap_id = sonuc.get("finans_hesap_id")
     if hesap_id:
@@ -380,6 +419,11 @@ def _tek_banka(client, liste_satir: dict[str, Any], sonuc: ImportSonuc) -> bool:
     if not aid:
         raise ValueError("Banka a_id yok")
     belge = f"EVB-BN-{aid}"[:50]
+    from database.evo_belge_engel_service import evo_aktarim_engelli_mi
+
+    if evo_aktarim_engelli_mi(belge):
+        sonuc.atlanan += 1
+        return False
     if _finans_belge_var_mi(belge):
         sonuc.atlanan += 1
         return False
@@ -422,7 +466,17 @@ def _tek_banka(client, liste_satir: dict[str, Any], sonuc: ImportSonuc) -> bool:
     cari = _cari_bul_esnek(liste2, ana2)
     aciklama = _temiz(ana.get("a_ack") or liste_satir.get("G.a_ack") or liste_satir.get("a_ack"))
     aciklama = (aciklama or f"EVB banka {aid} {tur_adi}")[:500]
-    hesap_id = _banka_hesap_id_esle(liste_satir, ana)
+    virman_mi = _banka_virman_mi(tur_adi)
+    mudul_ref = _mudul_ref_bul(liste_satir, ana) if virman_mi else ""
+    if virman_mi and mudul_ref and f"[EVB_MUDUL_REF={mudul_ref}]" not in aciklama:
+        aciklama = f"{aciklama} [EVB_MUDUL_REF={mudul_ref}]"[:500]
+    karsi_hid = _virman_karsi_hesap_id(mudul_ref) if virman_mi and mudul_ref else None
+    hesap_id = _banka_hesap_id_esle(
+        liste_satir,
+        ana,
+        banka_virman=virman_mi,
+        karsi_finans_hesap_id=karsi_hid,
+    )
 
     # Açılış satırı (liste/tur açıklamasında) → acilis_bakiyesi; hareket yazılmaz
     from entegrasyon.banka_acilis_import import acilis_olarak_uygula, acilis_satiri_mi
@@ -435,17 +489,51 @@ def _tek_banka(client, liste_satir: dict[str, Any], sonuc: ImportSonuc) -> bool:
     hesap = FinansService.hesap_getir(hesap_id)
     hesap_adi = hesap.hesap_adi if hesap else "BANKA HESABI"
 
-    FinansService.banka_manuel_hareket(
-        hesap_id,
-        tarih,
-        tutar,
-        "giris" if yon else "cikis",
-        aciklama=aciklama,
-        belge_no=belge,
-        bakiye_kontrol=False,
-    )
+    # Banka Virman: native BVR ile aynı tür etiketleri; kanıtlı POS→mevduat yukarıda
+    if virman_mi:
+        virman_tur = "BANKA VİRMAN GİRİŞ" if yon else "BANKA VİRMAN ÇIKIŞ"
+        with get_session() as session:
+            from database.models.finans import FinansHesabi as FHes, FinansHareketi as FH
+            from database.models.finans import mevduat_kmh_turu_mu
+            from entegrasyon.banka_eslestirme import BankAccountMatchingService
 
-    if cari is not None:
+            session.add(
+                FH(
+                    hesap_id=hesap_id,
+                    tarih=tarih,
+                    hareket_turu=virman_tur,
+                    belge_no=belge,
+                    tutar=tutar,
+                    aciklama=aciklama,
+                )
+            )
+            # Bu bacak mevduattaysa ve mudul_ref karşı bacağı hâlâ POS'taysa kanıtlı retarget
+            if mudul_ref and mevduat_kmh_turu_mu(getattr(hesap, "alt_hesap_turu", None)):
+                karsi_belge = f"EVB-BN-{mudul_ref}"[:50]
+                kh = session.scalar(select(FH).where(FH.belge_no == karsi_belge))
+                if kh is not None:
+                    kh_hesap = session.get(FHes, int(kh.hesap_id))
+                    if kh_hesap is not None and (kh_hesap.alt_hesap_turu or "").upper() == "POS":
+                        yeni = BankAccountMatchingService.banka_virman_icin_hesap_id(
+                            int(kh.hesap_id), karsi_finans_hesap_id=int(hesap_id)
+                        )
+                        if yeni != int(kh.hesap_id):
+                            kh.hesap_id = int(yeni)
+                            if f"[EVB_MUDUL_REF={aid}]" not in (kh.aciklama or ""):
+                                kh.aciklama = f"{(kh.aciklama or '').strip()} [EVB_MUDUL_REF={aid}]"[:500]
+    else:
+        FinansService.banka_manuel_hareket(
+            hesap_id,
+            tarih,
+            tutar,
+            "giris" if yon else "cikis",
+            aciklama=aciklama,
+            belge_no=belge,
+            bakiye_kontrol=False,
+        )
+
+    # Banka Virman şirket içi transferdir; cari tahsilat/ödeme üretme
+    if cari is not None and not virman_mi:
         cari_belge = f"EVB-BNC-{aid}"[:50]
         if not CariService.islem_belge_var_mi(cari_belge):
             from database.models.cari import Cari, CariIslem, SatisHareketi

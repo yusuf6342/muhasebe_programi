@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from database.cari_service import CariService
 from database.database import get_session
 from database.access import kar_zorunlu
-from database.models.cari import Cari, CariIslem
+from database.models.cari import Cari, CariIslem, SatisHareketi
 from database.models.satis_faturasi import SatisFaturasi
 from database.models.satis_iade_faturasi import SatisIadeFaturasi
 from database.models.alis_faturasi import AlisFaturasi
@@ -323,15 +323,58 @@ class RaporService:
                     "sira": iade.id,
                 })
 
-            for islem in session.scalars(
-                select(CariIslem)
-                .where(CariIslem.cari_id == cari_id)
-                .order_by(CariIslem.tarih, CariIslem.id)
-            ).all():
+            # Ortak mali kaynak: SatisHareketi borç + sessiz/defter alacak (net_bakiye / cari defter)
+            from database.cari_bakiye_service import (
+                _defterde_kapanan_toplamlari,
+                _fatura_ici_ci_maskesi,
+                _satis_hareketi_borc_alacak,
+            )
+
+            sh_list = list(
+                session.scalars(
+                    select(SatisHareketi).where(SatisHareketi.cari_id == cari_id)
+                ).all()
+            )
+            islemler = list(
+                session.scalars(
+                    select(CariIslem)
+                    .where(CariIslem.cari_id == cari_id)
+                    .order_by(CariIslem.tarih, CariIslem.id)
+                ).all()
+            )
+            islem_belgeleri = {(i.belge_no or "") for i in islemler}
+            sh_belgeleri = {(h.belge_no or "") for h in sh_list}
+            fatura_ci_mask = _fatura_ici_ci_maskesi(
+                session, islem_belgeleri=islem_belgeleri, sh_belgeleri=sh_belgeleri
+            )
+            defterde = _defterde_kapanan_toplamlari(
+                session,
+                [int(h.id) for h in sh_list if getattr(h, "id", None)],
+                islem_belgeleri,
+            )
+            sh_map = {(h.belge_no or "").strip(): h for h in sh_list}
+            for belge in belgeler:
+                if belge.get("tur") != "Satış Faturası":
+                    continue
+                h = sh_map.get((belge.get("belge_no") or "").strip())
+                if h is None:
+                    continue
+                borc, alacak = _satis_hareketi_borc_alacak(
+                    h.satis_tutari,
+                    getattr(h, "kalan_acik_tutar", None),
+                    defterde_kapanan=defterde.get(int(h.id), Decimal("0")),
+                )
+                belge["borc"] = borc
+                belge["alacak"] = alacak
+
+            for islem in islemler:
                 # İade faturaları stok satırlarıyla eklendi; CariIslem çift sayılmasın.
                 if islem.islem_turu == "Satış İadesi" and islem.belge_no in iade_belge_nolari:
                     continue
                 if islem.islem_turu == "Alış İadesi" and islem.belge_no in alis_iade_nolari:
+                    continue
+                # Fatura içi peşin/POS CI (aynı fatura_no) — tutarlar fatura başlığında
+                if (islem.belge_no or "") in fatura_ci_mask:
                     continue
                 belgeler.append({
                     "tarih": islem.tarih,
@@ -1352,8 +1395,19 @@ class RaporService:
             smm_mutabakat = smm_stok_denklemi - smm
             # Tek kaynak: KA net (genel indirim/masraf/yuvarlama payları dahil).
             net_satislar = Decimal(str(_ka.ozet.get("net_satis") or 0))
+            maliyetli_net = Decimal(str(_ka.ozet.get("maliyetli_net") or 0))
+            # Yalnız «maliyet bulunamadı» (gerçek sıfır kâra dahil; burada yok)
+            sifir_eksik_satis = Decimal(
+                str(_ka.ozet.get("bulunamayan_net") or _ka.ozet.get("sifir_satis") or 0)
+            )
+            dogrulanmis_sifir_net = Decimal(str(_ka.ozet.get("dogrulanmis_sifir_net") or 0))
             satis_belge_duzeltme = net_satislar - net_satir_bazli
-            brut_kar = net_satislar - smm
+            # Brüt kâr = (bilinen + gerçek sıfır) net − SMM; bulunamayan kesin kâr sayılmaz.
+            brut_kar = Decimal(str(_ka.ozet.get("brut_kar") or (maliyetli_net - smm)))
+            kar_eksik = bool(_ka.ozet.get("kar_eksik"))
+            from database.kar_maliyet_kurallari import HESAPLAMA_SURUM
+
+            hesaplama_surum = str(_ka.ozet.get("hesaplama_surum") or HESAPLAMA_SURUM)
 
             kaynak = GiderRaporService.kaynak_satirlari(b0, e0)
             gider_ozet = GiderRaporService._grupla(kaynak)
@@ -1368,12 +1422,17 @@ class RaporService:
                 "baslangic": b0,
                 "bitis": e0,
                 "onceki_gun": onceki_gun,
+                "hesaplama_surum": hesaplama_surum,
                 "brut_satis": brut_satis,
                 "satis_iskonto": satis_iskonto,
                 "satis_iade_net": satis_iade_net,
                 "net_satir_bazli": net_satir_bazli,
                 "satis_belge_duzeltme": satis_belge_duzeltme,
                 "net_satislar": net_satislar,
+                "maliyetli_net": maliyetli_net,
+                "sifir_eksik_satis": sifir_eksik_satis,
+                "dogrulanmis_sifir_net": dogrulanmis_sifir_net,
+                "kar_eksik": kar_eksik,
                 "donem_basi_emtia": donem_basi_emtia,
                 "alis_net_gosterim": alis_brut - alis_iskonto,
                 "alis_iade_net": alis_iade_net,
@@ -1441,6 +1500,33 @@ class RaporService:
                 kaynak="net_satis",
             )
         )
+        if a.get("dogrulanmis_sifir_net"):
+            satirlar.append(
+                _satir(
+                    "Gerçek sıfır maliyetli satış (kâra dahil)",
+                    a.get("dogrulanmis_sifir_net") or sifir,
+                    tutar_b=_b("dogrulanmis_sifir_net"),
+                    kaynak="dogrulanmis_sifir_net",
+                )
+            )
+        if a.get("kar_eksik") or a.get("sifir_eksik_satis"):
+            satirlar.append(
+                _satir(
+                    "Maliyet bulunamadı (−, kesin kâra dahil değil)",
+                    -a.get("sifir_eksik_satis") or sifir,
+                    tutar_b=None if b is None else -(b.get("sifir_eksik_satis") or sifir),
+                    kaynak="sifir_eksik_satis",
+                )
+            )
+            satirlar.append(
+                _satir(
+                    "Net satışlar (maliyeti bilinen + gerçek sıfır)",
+                    a.get("maliyetli_net") or sifir,
+                    tutar_b=_b("maliyetli_net"),
+                    seviye="ara_toplam",
+                    kaynak="maliyetli_net",
+                )
+            )
 
         satirlar.append(_satir("SATILAN MALIN MALİYETİ (SMM)", sifir, seviye="baslik"))
         satirlar.append(
@@ -1506,7 +1592,13 @@ class RaporService:
             )
         )
         satirlar.append(
-            _satir("Brüt kâr", a["brut_kar"], tutar_b=_b("brut_kar"), seviye="toplam", kaynak="brut_kar")
+            _satir(
+                "Doğrulanmış brüt kâr (maliyeti bilinen kapsam)",
+                a["brut_kar"],
+                tutar_b=_b("brut_kar"),
+                seviye="toplam",
+                kaynak="brut_kar",
+            )
         )
 
         if a["hizmet_gelir"] or (b and b["hizmet_gelir"]):
@@ -1602,11 +1694,16 @@ class RaporService:
             "satirlar": satirlar,
             "hesap_zamani": _dt.now(),
             "ozet": {
+                "hesaplama_surum": a.get("hesaplama_surum"),
                 "brut_satislar": a["brut_satis"],
                 "satis_iskonto": a["satis_iskonto"],
                 "satis_iadeleri": a["satis_iade_net"],
                 "satis_belge_duzeltme": a["satis_belge_duzeltme"],
                 "net_satislar": a["net_satislar"],
+                "maliyetli_net": a.get("maliyetli_net"),
+                "sifir_eksik_satis": a.get("sifir_eksik_satis"),
+                "dogrulanmis_sifir_net": a.get("dogrulanmis_sifir_net"),
+                "kar_eksik": a.get("kar_eksik"),
                 "donem_basi_emtia": a["donem_basi_emtia"],
                 "donem_ici_alislar": a["alis_net_gosterim"],
                 "alis_iadeleri": a["alis_iade_net"],
@@ -1629,8 +1726,11 @@ class RaporService:
                 "toplanır. Son satır vergi öncesi yönetim sonucudur (tahminî vergi üretilmez). "
                 f"Dönem başı emtia {a['onceki_gun'].strftime('%d.%m.%Y')}; dönem sonu bitiş günü. "
                 "Net satış ve SMM, Satış Kâr Analizi ile aynı motordan gelir (belge geneli "
-                "indirim/masraf/yuvarlama net satışa dahildir). Stok denklemi ile satış FIFO "
-                "arasındaki fark mutabakat kaleminde gösterilir."
+                "indirim/masraf/yuvarlama net satışa dahildir). Brüt kâr = (maliyeti bilinen + "
+                "gerçek sıfır maliyetli) net − SMM. «Maliyet bulunamadı» kesin kâra dahil edilmez; "
+                "kayıtlı 0 tek başına gerçek sıfır değildir. Stok denklemi ile satış FIFO farkı "
+                "mutabakatta gösterilir; mutabakat farkı kaynaksız açılış yazılmaz. "
+                f"Hesaplama sürümü: {a.get('hesaplama_surum')}."
             ),
         }
         if b is not None:

@@ -47,6 +47,52 @@ _DEFTER_ATLA_ONEK = (
 )
 
 
+def _satis_fatura_belge_seti(session, belge_nos: set[str] | list[str]) -> set[str]:
+    """Belge no kümesinden satış faturası numarası olanları döndürür.
+
+    Fatura içi peşin/POS tahsilatı bazen aynı fatura_no ile CariIslem yazar;
+    bu durumda SH atlanırsa borç kaybolur. Ortak defter bu belgeleri SH üzerinden
+    işler ve aynı no'lu CI'yi maskeler.
+    """
+    nos = {(b or "").strip() for b in belge_nos if (b or "").strip()}
+    if not nos:
+        return set()
+    from database.models.satis_faturasi import SatisFaturasi
+
+    bulunan: set[str] = set()
+    liste = list(nos)
+    for bas in range(0, len(liste), 500):
+        parca = liste[bas : bas + 500]
+        for bn in session.scalars(
+            select(SatisFaturasi.fatura_no).where(SatisFaturasi.fatura_no.in_(parca))
+        ).all():
+            if bn:
+                bulunan.add(str(bn).strip())
+    return bulunan
+
+
+def _fatura_ici_ci_maskesi(
+    session, *, islem_belgeleri: set[str], sh_belgeleri: set[str]
+) -> set[str]:
+    """Hem SatisHareketi hem CariIslem'de görünen satış faturası belge no'ları."""
+    ortak = {(b or "").strip() for b in islem_belgeleri} & {
+        (b or "").strip() for b in sh_belgeleri if (b or "").strip()
+    }
+    if not ortak:
+        return set()
+    return _satis_fatura_belge_seti(session, ortak)
+
+
+def _sh_defterden_atla(bn: str, islem_belgeleri: set[str], fatura_ci_mask: set[str]) -> bool:
+    """SH satırı deftere yazılmasın mı? Fatura+yanlış CI örtüşmesinde False (SH kalsın)."""
+    b = bn or ""
+    if b.startswith(_DEFTER_ATLA_ONEK):
+        return True
+    if b in islem_belgeleri and b not in fatura_ci_mask:
+        return True
+    return False
+
+
 def _d(deger) -> Decimal:
     if deger is None:
         return Decimal("0")
@@ -308,11 +354,17 @@ def _kayitlari_topla(
         session.scalars(select(SatisHareketi).where(SatisHareketi.cari_id == cid)).all()
     )
     islem_belgeleri = {(i.belge_no or "") for i in islemler}
+    sh_belgeleri = {(h.belge_no or "") for h in hareketler}
+    fatura_ci_mask = _fatura_ici_ci_maskesi(
+        session, islem_belgeleri=islem_belgeleri, sh_belgeleri=sh_belgeleri
+    )
     onaysiz_haric = _onaysiz_veya_kesim_sonrasi_onayli_belgeler(
         session,
         {(h.belge_no or "").strip() for h in hareketler},
         as_of=as_of,
     )
+    # Kapatma kaynağı olarak CI belge no'ları kalsın (FIFO hedef SH'lerde sessiz sızıntı olmasın).
+    # Fatura_ci_mask yalnızca aynı no'lu CI satırını toplamdan düşer; SH peşin yazılır.
     defterde = _defterde_kapanan_toplamlari(
         session,
         [int(h.id) for h in hareketler if getattr(h, "id", None)],
@@ -327,7 +379,7 @@ def _kayitlari_topla(
             continue
         if bn in onaysiz_haric:
             continue
-        if bn in islem_belgeleri or bn.startswith(_DEFTER_ATLA_ONEK):
+        if _sh_defterden_atla(bn, islem_belgeleri, fatura_ci_mask):
             continue
         if not _hareket_dahil_mi(h.satis_tarihi, as_of=as_of, strict_before=strict_before):
             continue
@@ -336,6 +388,7 @@ def _kayitlari_topla(
             if pb != pb_filtre:
                 continue
         # Çift kayıtsız SatisHareketi: kapanan alacak; CariIslem'li kapatmalar hariç
+        # Fatura+yanlış CI maskesinde defterde_kapanan 0 → peşin sessiz alacak tam yazılır
         borc_ek, alacak_ek = _satis_hareketi_borc_alacak(
             h.satis_tutari,
             getattr(h, "kalan_acik_tutar", None),
@@ -346,6 +399,9 @@ def _kayitlari_topla(
     for islem in islemler:
         bn = islem.belge_no or ""
         if haric and bn == haric:
+            continue
+        # Fatura içi peşin/POS için aynı no'lu CI — SH borç+sessiz alacak geçerli kaynak
+        if bn in fatura_ci_mask:
             continue
         if not _hareket_dahil_mi(islem.tarih, as_of=as_of, strict_before=strict_before):
             continue
@@ -465,15 +521,19 @@ def liste_bakiyeleri(
         for bas in range(0, len(ids), 500):
             parca = ids[bas:bas + 500]
             islem_belgeleri: dict[int, set[str]] = {cid: set() for cid in parca}
-            for cid, bn, borc, alacak, pb in session.execute(
-                select(CariIslem.cari_id, CariIslem.belge_no, CariIslem.borc, CariIslem.alacak,
-                       CariIslem.para_birimi).where(CariIslem.cari_id.in_(parca))
-            ):
+            islem_satirlari = list(
+                session.execute(
+                    select(
+                        CariIslem.cari_id,
+                        CariIslem.belge_no,
+                        CariIslem.borc,
+                        CariIslem.alacak,
+                        CariIslem.para_birimi,
+                    ).where(CariIslem.cari_id.in_(parca))
+                )
+            )
+            for cid, bn, _borc, _alacak, _pb in islem_satirlari:
                 islem_belgeleri[int(cid)].add(bn or "")
-                if pb_filtre and (pb or "TRY").upper() != pb_filtre:
-                    continue
-                borclar[int(cid)] += _d(borc)
-                alacaklar[int(cid)] += _d(alacak)
             hareket_satirlari = list(
                 session.execute(
                     select(
@@ -486,25 +546,44 @@ def liste_bakiyeleri(
                     ).where(SatisHareketi.cari_id.in_(parca))
                 )
             )
-            tum_belgeler = set()
-            for belgeler in islem_belgeleri.values():
-                tum_belgeler |= belgeler
+            sh_belgeleri: dict[int, set[str]] = {cid: set() for cid in parca}
+            for _hid, cid, bn, _t, _k, _pb in hareket_satirlari:
+                sh_belgeleri[int(cid)].add(bn or "")
+            tum_ortak: set[str] = set()
+            for cid in parca:
+                tum_ortak |= islem_belgeleri[cid] & sh_belgeleri[cid]
+            fatura_ortak = _satis_fatura_belge_seti(session, tum_ortak)
+            fatura_ci_mask: dict[int, set[str]] = {
+                cid: islem_belgeleri[cid] & sh_belgeleri[cid] & fatura_ortak for cid in parca
+            }
+            tum_belgeler: set[str] = set()
+            for cid in parca:
+                tum_belgeler |= islem_belgeleri[cid]
             defterde = _defterde_kapanan_toplamlari(
                 session,
                 [int(r[0]) for r in hareket_satirlari],
                 tum_belgeler,
             )
+            for cid, bn, borc, alacak, pb in islem_satirlari:
+                cid_i = int(cid)
+                if (bn or "") in fatura_ci_mask[cid_i]:
+                    continue
+                if pb_filtre and (pb or "TRY").upper() != pb_filtre:
+                    continue
+                borclar[cid_i] += _d(borc)
+                alacaklar[cid_i] += _d(alacak)
             for hid, cid, bn, tutar, kalan, pb in hareket_satirlari:
                 bn = bn or ""
-                if bn in islem_belgeleri[int(cid)] or bn.startswith(_DEFTER_ATLA_ONEK):
+                cid_i = int(cid)
+                if _sh_defterden_atla(bn, islem_belgeleri[cid_i], fatura_ci_mask[cid_i]):
                     continue
                 if pb_filtre and (pb or "TRY").upper() != pb_filtre:
                     continue
                 b, a = _satis_hareketi_borc_alacak(
                     tutar, kalan, defterde_kapanan=defterde.get(int(hid), Decimal("0"))
                 )
-                borclar[int(cid)] += b
-                alacaklar[int(cid)] += a
+                borclar[cid_i] += b
+                alacaklar[cid_i] += a
     return {cid: _kurus(_kurus(borclar[cid]) - _kurus(alacaklar[cid])) for cid in ids}
 
 
@@ -526,22 +605,19 @@ def liste_bakiyeleri_detay(
         for bas in range(0, len(ids), 500):
             parca = ids[bas : bas + 500]
             islem_belgeleri: dict[int, set[str]] = {cid: set() for cid in parca}
-            # Belge seti + tutarlar: tek tarama (önceki satır satır Python toplamı)
-            for cid, bn, borc, alacak, pb in session.execute(
-                select(
-                    CariIslem.cari_id,
-                    CariIslem.belge_no,
-                    CariIslem.borc,
-                    CariIslem.alacak,
-                    CariIslem.para_birimi,
-                ).where(CariIslem.cari_id.in_(parca))
-            ):
-                cid_i = int(cid)
-                islem_belgeleri[cid_i].add(bn or "")
-                if pb_filtre and (pb or "TRY").upper() != pb_filtre:
-                    continue
-                borclar[cid_i] += _d(borc)
-                alacaklar[cid_i] += _d(alacak)
+            islem_satirlari = list(
+                session.execute(
+                    select(
+                        CariIslem.cari_id,
+                        CariIslem.belge_no,
+                        CariIslem.borc,
+                        CariIslem.alacak,
+                        CariIslem.para_birimi,
+                    ).where(CariIslem.cari_id.in_(parca))
+                )
+            )
+            for cid, bn, _borc, _alacak, _pb in islem_satirlari:
+                islem_belgeleri[int(cid)].add(bn or "")
             hareket_satirlari = list(
                 session.execute(
                     select(
@@ -554,18 +630,36 @@ def liste_bakiyeleri_detay(
                     ).where(SatisHareketi.cari_id.in_(parca))
                 )
             )
+            sh_belgeleri: dict[int, set[str]] = {cid: set() for cid in parca}
+            for _hid, cid, bn, _t, _k, _pb in hareket_satirlari:
+                sh_belgeleri[int(cid)].add(bn or "")
+            tum_ortak: set[str] = set()
+            for cid in parca:
+                tum_ortak |= islem_belgeleri[cid] & sh_belgeleri[cid]
+            fatura_ortak = _satis_fatura_belge_seti(session, tum_ortak)
+            fatura_ci_mask: dict[int, set[str]] = {
+                cid: islem_belgeleri[cid] & sh_belgeleri[cid] & fatura_ortak for cid in parca
+            }
             tum_belgeler: set[str] = set()
-            for belgeler in islem_belgeleri.values():
-                tum_belgeler |= belgeler
+            for cid in parca:
+                tum_belgeler |= islem_belgeleri[cid]
             defterde = _defterde_kapanan_toplamlari(
                 session,
                 [int(r[0]) for r in hareket_satirlari],
                 tum_belgeler,
             )
+            for cid, bn, borc, alacak, pb in islem_satirlari:
+                cid_i = int(cid)
+                if (bn or "") in fatura_ci_mask[cid_i]:
+                    continue
+                if pb_filtre and (pb or "TRY").upper() != pb_filtre:
+                    continue
+                borclar[cid_i] += _d(borc)
+                alacaklar[cid_i] += _d(alacak)
             for hid, cid, bn, tutar, kalan, pb in hareket_satirlari:
                 bn = bn or ""
                 cid_i = int(cid)
-                if bn in islem_belgeleri[cid_i] or bn.startswith(_DEFTER_ATLA_ONEK):
+                if _sh_defterden_atla(bn, islem_belgeleri[cid_i], fatura_ci_mask[cid_i]):
                     continue
                 if pb_filtre and (pb or "TRY").upper() != pb_filtre:
                     continue

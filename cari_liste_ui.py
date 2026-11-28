@@ -18,14 +18,21 @@ EKRAN_KODU = "cari_kartlari_listesi"
 
 
 def gecen_gun_sayi(deger) -> float | None:
-    """Geçen gün ham değeri (sıralama / hesap). Boş → None; hatalı → None."""
+    """Kaynak/ham gün değeri (hesap hassasiyeti). Boş → None; hatalı → None.
+
+    Görüntüdeki eski «38 gün» / «38,2 gün» metinlerini de çözer.
+    Sıfır geçerli bir sayıdır; boş ile karıştırılmaz.
+    """
     if deger is None or deger == "":
         return None
     try:
         if isinstance(deger, str):
             s = deger.strip().replace(" ", "").replace(",", ".")
             # Görüntüdeki "38 gün" / "38,2 gün" geri çöz
-            if s.lower().endswith("gün"):
+            low = s.lower()
+            if low.endswith("gün"):
+                s = s[: -len("gün")].strip()
+            elif low.endswith("gun"):
                 s = s[:-3].strip()
             if not s:
                 return None
@@ -35,22 +42,28 @@ def gecen_gun_sayi(deger) -> float | None:
         return None
 
 
-def gecen_gun_goster(deger) -> str:
-    """Liste görüntüsü: valör gün birimiyle (ör. «38 gün», «38,2 gün»).
+def gecen_gun_gosterim_sayi(deger) -> int | None:
+    """Ekran / filtre / sıralama için yukarı yuvarlanmış (ceil) tam gün.
 
-    Boş/hesaplanamayan → boş (sahte 0 gün yok). Gerçek sıfır → «0 gün».
-    Negatif işaret korunur. Ondalık anlamlıysa bir hane; değilse tam gün.
+    Küsuratlı → ceil (13,3 → 14). Tam sayı → aynı. Boş → None (sıfıra çevrilmez).
+    Negatif değerlerde matematiksel ceil (ör. -1,2 → -1).
     """
-    if deger is None or deger == "":
-        return ""
     x = gecen_gun_sayi(deger)
     if x is None:
+        return None
+    return int(math.ceil(x))
+
+
+def gecen_gun_goster(deger) -> str:
+    """Liste/hücre görüntüsü: yalnızca ceil tam sayı (ör. «14»). «gün» yazılmaz.
+
+    Başlıktaki «Gün» ifadesi ayrı kalır. Boş/hesaplanamayan → boş (sahte 0 yok).
+    Gerçek sıfır → «0».
+    """
+    n = gecen_gun_gosterim_sayi(deger)
+    if n is None:
         return ""
-    # Tam sayıya yakınsa tam gün; aksi halde 1 ondalık (TR virgül)
-    if abs(x - round(x)) < 1e-9:
-        return f"{int(round(x))} gün"
-    metin = f"{x:.1f}".replace(".", ",")
-    return f"{metin} gün"
+    return str(n)
 
 # anahtar, baslik, varsayilan_genislik, varsayilan_gorunur
 # Cari kart + liste özet alanları; görünürlük Kolon Ayarları ile yönetilir.

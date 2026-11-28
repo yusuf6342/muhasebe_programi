@@ -15,15 +15,49 @@ New-Item -ItemType Directory -Force -Path $cwd | Out-Null
 Set-Location $cwd
 [Environment]::CurrentDirectory = $cwd
 
-if (-not $PaketKok) { $PaketKok = Split-Path -Parent $PSScriptRoot }
-if (-not (Test-Path (Join-Path $PaketKok "CinMuhasebe\CinMuhasebe.exe"))) {
-    $PaketKok = $PSScriptRoot
+function Normalize-PaketKok([string]$Ham) {
+    # CMD: -PaketKok "%~dp0" → sondaki \ kapanış tırnağını kaçırır; yol sonunda " kalır.
+    $p = [string]$Ham
+    if ([string]::IsNullOrWhiteSpace($p)) { return "" }
+    $p = $p.Trim().Trim([char]0xFEFF)
+    $p = $p.Trim('"').Trim("'").Trim()
+    while ($p.EndsWith([char]34) -or $p.EndsWith([char]39)) {
+        $p = $p.TrimEnd([char]34).TrimEnd([char]39).Trim()
+    }
+    try {
+        $p = [IO.Path]::GetFullPath($p)
+    } catch {
+        throw "PaketKok gecersiz: [$Ham] -> $($_.Exception.Message)"
+    }
+    return $p.TrimEnd('\', '/')
 }
-$PaketKok = (Resolve-Path $PaketKok).Path
+
+if (-not $PaketKok) {
+    $PaketKok = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+}
+$PaketKok = Normalize-PaketKok $PaketKok
+$exeAday = Join-Path $PaketKok "CinMuhasebe\CinMuhasebe.exe"
+if (-not (Test-Path -LiteralPath $exeAday)) {
+    $alt = Normalize-PaketKok $(if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path })
+    $exeAlt = Join-Path $alt "CinMuhasebe\CinMuhasebe.exe"
+    if (Test-Path -LiteralPath $exeAlt) {
+        $PaketKok = $alt
+    } else {
+        throw "Kaynak EXE yok. Denenen: [$exeAday] ve [$exeAlt]"
+    }
+}
 $Src = Join-Path $PaketKok "CinMuhasebe"
 $SrcExe = Join-Path $Src "CinMuhasebe.exe"
-if (-not (Test-Path $SrcExe)) { throw "Kaynak EXE yok: $SrcExe" }
-if (-not (Test-Path (Join-Path $Src "_internal"))) { throw "Kaynak _internal yok" }
+if (-not (Test-Path -LiteralPath $SrcExe)) { throw "Kaynak EXE yok: $SrcExe" }
+$SrcInternal = Join-Path $Src "_internal"
+if (-not (Test-Path -LiteralPath $SrcInternal)) { throw "Kaynak _internal yok" }
+# Yarim paket (eksik win32/keyring) → "PostgreSQL parolasi yok" gibi sahte hatalar
+$internalFileCount = @(Get-ChildItem -LiteralPath $SrcInternal -Recurse -File -Force -EA SilentlyContinue).Count
+$win32Ok = Test-Path -LiteralPath (Join-Path $SrcInternal "win32")
+$keyringMeta = @(Get-ChildItem -LiteralPath $SrcInternal -Directory -Filter "keyring-*.dist-info" -EA SilentlyContinue).Count -gt 0
+if ($internalFileCount -lt 900 -or -not $win32Ok) {
+    throw ("YARIM PAKET: _internal dosya={0} win32={1} keyring_meta={2}. Tam onedir kopyalayin (referans >=900 + win32)." -f $internalFileCount, $win32Ok, $keyringMeta)
+}
 
 $HedefKok = Join-Path $env:LOCALAPPDATA "CinMuhasebe\DNM_D2"
 $HedefApp = Join-Path $HedefKok "CinMuhasebe"

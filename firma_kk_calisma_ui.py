@@ -133,16 +133,18 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
             font=("Segoe UI", 10),
         ).pack(anchor="w")
         cols = (
-            "belge", "tarih", "aciklama", "taksit", "plan_vade", "banka_vade",
-            "tutar", "odenen", "kalan", "durum",
+            "belge", "cari_kodu", "cari_adi", "tarih", "aciklama", "taksit",
+            "plan_vade", "banka_vade", "tutar", "odenen", "kalan", "durum",
         )
         box = ttk.Frame(self.tab_harcama)
         box.pack(fill="both", expand=True, pady=6)
         self.harcama_tv = ttk.Treeview(box, columns=cols, show="headings", selectmode="browse")
         for k, b, w in (
             ("belge", "Belge", 110),
+            ("cari_kodu", "Cari Hesap Kodu", 100),
+            ("cari_adi", "Cari Hesap Adı", 150),
             ("tarih", "İşlem", 85),
-            ("aciklama", "Açıklama", 160),
+            ("aciklama", "Açıklama", 140),
             ("taksit", "Tk", 40),
             ("plan_vade", "Plan vadesi", 95),
             ("banka_vade", "Banka vadesi", 95),
@@ -159,6 +161,41 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
         sy.pack(side="right", fill="y")
         self.harcama_tv.bind("<<TreeviewSelect>>", self._harcama_secildi)
         self._odeme_map: dict[str, int] = {}
+        self._harcama_ham: list = []
+        self._harcama_filtre: dict = {}
+        from liste_filtre_ui import treeview_filtre_bagla
+
+        self._harcama_filtre_bag = treeview_filtre_bagla(
+            self.harcama_tv,
+            {
+                "belge": "Belge",
+                "cari_kodu": "Cari Hesap Kodu",
+                "cari_adi": "Cari Hesap Adı",
+                "tarih": "İşlem",
+                "aciklama": "Açıklama",
+                "taksit": "Tk",
+                "plan_vade": "Plan vadesi",
+                "banka_vade": "Banka vadesi",
+                "tutar": "Tutar",
+                "odenen": "Ödenen",
+                "kalan": "Kalan",
+                "durum": "Durum",
+            },
+            get_filtre_dict=lambda: self._harcama_filtre,
+            set_filtre_dict=None,
+            yenile_cb=self._harcama_filtre_yenile,
+            deger_listesi_cb=lambda: self._harcama_ham,
+            parent=self,
+            operatorlu=True,
+            kolon_tipleri={
+                "tarih": "tarih",
+                "plan_vade": "tarih",
+                "banka_vade": "tarih",
+                "tutar": "sayi",
+                "odenen": "sayi",
+                "kalan": "sayi",
+            },
+        )
 
     def _odeme_kur(self):
         ttk.Label(
@@ -330,9 +367,9 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
         )
 
         # Harcama tablosu
-        for i in self.harcama_tv.get_children():
-            self.harcama_tv.delete(i)
         self._odeme_map.clear()
+        self._harcama_filtre.clear()
+        self._harcama_ham.clear()
         bugun = date.today()
         for t in FinansService.kredi_karti_bekleyen_taksitler(
             self.kart.banka_karti_id, limit=500, kredi_karti_id=self.kredi_karti_id
@@ -341,17 +378,17 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
             if t.get("odeme_id"):
                 self._odeme_map[iid] = int(t["odeme_id"])
             kalan = Decimal(str(t["tutar"])) - Decimal(str(t.get("odenen_tutar") or 0))
-            self.harcama_tv.insert(
-                "",
-                "end",
-                iid=iid,
-                values=(
+            self._harcama_ham.append({
+                "iid": iid,
+                "values": (
                     t.get("belge_no") or "",
-                    "",
-                    t.get("kart") or "",
+                    t.get("cari_kodu") or "—",
+                    t.get("cari_adi") or "—",
+                    _tarih(t.get("islem_tarihi") or t.get("tarih")),
+                    (t.get("aciklama") or t.get("kart") or "")[:40],
                     t.get("taksit_no"),
                     _tarih(t.get("vade_tarihi")),
-                    _tarih(t.get("banka_vade_tarihi")),
+                    _tarih(t.get("banka_vade_tarihi") or t.get("son_odeme_tarihi")),
                     _para(t.get("tutar"), ""),
                     _para(t.get("odenen_tutar") or 0, ""),
                     _para(kalan, ""),
@@ -363,7 +400,7 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
                         tutar=t.get("tutar"),
                     ),
                 ),
-            )
+            })
         # Açık ödemelerin tüm taksitleri (ödendi dahil) — plan düzenleme için
         try:
             odemeler = [
@@ -374,6 +411,15 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
         except Exception:
             odemeler = []
         for o in odemeler:
+            cari_etiket = (o.get("cari") or "").strip()
+            cari_kod = ""
+            cari_adi = ""
+            if " - " in cari_etiket:
+                cari_kod, cari_adi = cari_etiket.split(" - ", 1)
+            elif o.get("cari_id"):
+                cari_adi = cari_etiket or "—"
+            else:
+                cari_adi = "Cari uygulanmaz" if (o.get("kaynak_turu") or "").upper() != "CARI" else "Cari bağlantısı bulunamadı"
             for t in o.get("taksitler") or []:
                 if (t.get("durum") or "").upper() == "PLAN_IPTAL":
                     continue
@@ -382,12 +428,12 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
                 iid = f"o{o.get('id') or o.get('belge_no')}_{t.get('taksit_no')}"
                 if o.get("id"):
                     self._odeme_map[iid] = int(o["id"])
-                self.harcama_tv.insert(
-                    "",
-                    "end",
-                    iid=iid,
-                    values=(
+                self._harcama_ham.append({
+                    "iid": iid,
+                    "values": (
                         o.get("belge_no") or "",
+                        cari_kod or "—",
+                        cari_adi or "—",
                         _tarih(o.get("tarih")),
                         (o.get("aciklama") or "")[:40],
                         t.get("taksit_no"),
@@ -398,11 +444,24 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
                         _para(0, ""),
                         "Ödendi",
                     ),
-                )
+                })
+        self._harcama_filtre_yenile()
 
         self._odeme_liste_yenile()
         self._ekstre_liste_yenile()
         self._ayar_doldur()
+
+    def _harcama_filtre_yenile(self) -> None:
+        from liste_filtre_ui import satir_kolon_filtre_uygun
+
+        for i in self.harcama_tv.get_children():
+            self.harcama_tv.delete(i)
+        kolonlar = list(self.harcama_tv["columns"])
+        for item in self._harcama_ham:
+            if satir_kolon_filtre_uygun(item["values"], kolonlar, self._harcama_filtre):
+                self.harcama_tv.insert("", "end", iid=item["iid"], values=item["values"])
+        if getattr(self, "_harcama_filtre_bag", None):
+            self._harcama_filtre_bag["guncelle_basliklar"]()
 
     def _odeme_liste_yenile(self):
         from database.kredi_karti_ekstre_service import KrediKartiEkstreService

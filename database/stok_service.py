@@ -3925,7 +3925,9 @@ class StokService:
         for key, kuyruk in kuyruklar.items():
             deger = sum((k[0] * k[1] for k in kuyruk if k[0] > 0), Decimal("0"))
             sonuc.setdefault(key, {"miktar": Decimal("0"), "deger": Decimal("0")})["deger"] = deger
-        if tarih is not None and as_of < date.today():
+        # Dönem sonu (as_of) sonrası onaylanan masraf payını her zaman düş —
+        # çalıştırma gününe (date.today) bağlama; aksi halde aynı T farklı günlerde sapar.
+        if tarih is not None:
             StokService._sonraki_masraf_paylarini_dus(session, as_of, sonuc, lot_miktar, lot_konum)
         for kayit in sonuc.values():
             kayit["deger"] = Decimal(str(kayit["deger"])).quantize(Decimal("0.01"))
@@ -4329,6 +4331,9 @@ class StokService:
                     birim_maliyet=Decimal("0"),
                 )
             )
+        # Eksi payda maliyet 0 yer tutucudur; birim = bilinen toplam / tüm miktar
+        # (satır toplam maliyeti ≈ bilinen). Rapor motoru -EKSI ile «bulunamadı» ayırır;
+        # bu ortalama «doğrulanmış sıfır» sayılmaz.
         fifo = (maliyet / miktar) if miktar else Decimal("0")
         return {
             "lot_cikisi": ", ".join(kullanilan),

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
+
+_LOG = logging.getLogger("ui_bg")
 
 
 def arka_planda(
@@ -13,12 +17,14 @@ def arka_planda(
     is_fn: Callable[[], Any],
     on_ok: Callable[[Any], None] | None = None,
     on_err: Callable[[BaseException], None] | None = None,
+    *,
+    timeout_s: float | None = None,
+    on_timeout: Callable[[], None] | None = None,
 ) -> None:
     """is_fn'i daemon thread'de çalıştır; sonucu ana thread'de uygula.
 
-    Tk `after` başka thread'den güvenilir değil (özellikle mainloop henüz
-    yokken «main thread is not in main loop»). Bu yüzden sonuçlar kuyruğa
-    yazılır; `after` yalnızca ana thread'den (arka_planda çağrısı / poll) planlanır.
+    Tk ``after`` başka thread'den güvenilir değil. Sonuçlar kuyruğa yazılır;
+    ``after`` yalnız ana thread poll ile planlanır (worker ``after`` çağırmaz).
     """
 
     if widget is None:
@@ -29,6 +35,9 @@ def arka_planda(
         q = queue.SimpleQueue()
         widget._ui_bg_q = q
         widget._ui_bg_pending = 0
+
+    teslim_kilidi = threading.Lock()
+    teslim_edildi = False
 
     def _drain() -> None:
         try:
@@ -48,13 +57,14 @@ def arka_planda(
             if cb is None:
                 continue
             try:
-                if kind == "ok":
+                if kind == "timeout":
+                    cb()
+                elif kind == "ok":
                     cb(payload)
                 else:
                     cb(payload)
             except Exception:
-                # UI callback hatası kartı düşürmesin
-                pass
+                _LOG.exception("ui_bg callback hatası kind=%s", kind)
         try:
             if int(getattr(widget, "_ui_bg_pending", 0)) > 0 and widget.winfo_exists():
                 widget.after(15, _drain)
@@ -69,29 +79,68 @@ def arka_planda(
         except Exception:
             return
 
-    # İlk planlama ana thread'de (arka_planda UI'dan çağrılır)
     try:
         widget._ui_bg_pending = int(getattr(widget, "_ui_bg_pending", 0)) + 1
     except Exception:
         pass
     _poll_baslat()
 
+    def _teslim(kind: str, cb, payload) -> bool:
+        nonlocal teslim_edildi
+        with teslim_kilidi:
+            if teslim_edildi:
+                return False
+            teslim_edildi = True
+        q.put((kind, cb, payload))
+        return True
+
     def _calistir() -> None:
         try:
             sonuc = is_fn()
         except BaseException as exc:  # noqa: BLE001
-            q.put(("err", on_err, exc))
+            _teslim("err", on_err, exc)
         else:
-            q.put(("ok", on_ok, sonuc))
-        # Worker yalnızca kuyruğa yazar; after'ı ana thread poll zaten sürdürür.
-        # Ek kick: bazı ortamlarda idle gecikir — try/except ile dene.
+            _teslim("ok", on_ok, sonuc)
+
+    threading.Thread(target=_calistir, daemon=True, name="ui_bg").start()
+
+    if timeout_s is not None and timeout_s > 0:
+        baslangic = time.monotonic()
+        sinir = float(timeout_s)
+
+        def _timeout_tick() -> None:
+            try:
+                if not widget.winfo_exists():
+                    return
+            except Exception:
+                return
+            with teslim_kilidi:
+                bitti = teslim_edildi
+            if bitti:
+                return
+            if time.monotonic() - baslangic < sinir:
+                try:
+                    widget.after(200, _timeout_tick)
+                except Exception:
+                    return
+                return
+
+            def _timeout_cb() -> None:
+                if on_timeout is not None:
+                    on_timeout()
+                elif on_err is not None:
+                    on_err(TimeoutError(f"İşlem {sinir:.0f} sn içinde tamamlanmadı."))
+
+            _teslim(
+                "timeout",
+                _timeout_cb if (on_timeout or on_err) else None,
+                None,
+            )
+
         try:
-            if widget.winfo_exists():
-                widget.after(0, _drain)
+            widget.after(200, _timeout_tick)
         except Exception:
             pass
-
-    threading.Thread(target=_calistir, daemon=True).start()
 
 
 def ui_guncelle(widget, fn: Callable[[], None]) -> None:
@@ -110,5 +159,4 @@ def ui_guncelle(widget, fn: Callable[[], None]) -> None:
             return
     except Exception:
         pass
-    # after reddedilirse arka_planda kuyruğuna bırak
     arka_planda(widget, lambda: True, on_ok=lambda _r: _guvenli())

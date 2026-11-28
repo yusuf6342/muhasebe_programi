@@ -20,14 +20,38 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.database import Base
 from database.models.sube import Sube  # noqa: F401
 
-# Banka ana kartındaki alt hesap türleri (sağ üst bakiyeler + alt menüler)
+# Banka ana kartındaki alt hesap türleri (sağ üst bakiyeler + alt menüler).
+# Mevduat ve KMH tek gerçek hesapta birleşiktir (MEVDUAT_KMH).
 BANKA_ALT_HESAP_TURLERI = (
-    ("MEVDUAT", "Mevduat Hesabı"),
-    ("KMH", "KMH Hesabı"),
+    ("MEVDUAT_KMH", "Mevduat/KMH Hesabı"),
     ("POS", "POS Hesabı"),
     ("KREDI_KARTI", "Kredi Kartı Hesabı"),
     ("KREDILER", "Krediler Hesabı"),
 )
+
+# Eski MEVDUAT / KMH ve birleşik etiket varyantları (okuma / geçiş)
+MEVDUAT_KMH_ALT_TURLER = frozenset(
+    {
+        "MEVDUAT_KMH",
+        "MEVDUAT",
+        "KMH",
+        "KMH-MEVDUAT",
+        "KMH/MEVDUAT",
+        "KMH_MEVDUAT",
+    }
+)
+
+
+def mevduat_kmh_turu_mu(alt_hesap_turu: str | None) -> bool:
+    """Mevduat/KMH birleşik işletme hesabı mı? (eski türler dahil)."""
+    return (alt_hesap_turu or "").strip().upper() in MEVDUAT_KMH_ALT_TURLER
+
+
+def mevduat_kmh_tur_normalize(alt_hesap_turu: str | None) -> str:
+    """Kayıt / yeni hesap için kanonik tür: MEVDUAT_KMH."""
+    if mevduat_kmh_turu_mu(alt_hesap_turu):
+        return "MEVDUAT_KMH"
+    return (alt_hesap_turu or "").strip().upper()
 
 POS_KART_TIPLERI = (
     ("KREDI_KARTI", "Kredi Kartı"),
@@ -862,6 +886,10 @@ class GiderFisi(Base):
     # BEKLIYOR | HAZIR | AKTARILDI — eksik eşlemede "Muhasebe hesabı bekliyor"
     muhasebe_durum: Mapped[str | None] = mapped_column(String(20), nullable=True)
     kaynak_kredi_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # POS komisyon/kesinti gideri — PosValorKaydi bağlantısı (ikinci kasa hareketi yok)
+    kaynak_pos_valor_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # 0=tahmini (tahsilat anı), 1=kesinleşmiş (aktarım/teyit sonrası)
+    pos_gider_kesin: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     finans_hesap = relationship("FinansHesabi")
 
 
@@ -1077,3 +1105,18 @@ class NakitAvansTaksit(Base):
     islem_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True)
     islem_tarihi: Mapped[date | None] = mapped_column(Date, nullable=True)
     avans: Mapped["NakitAvans"] = relationship("NakitAvans", back_populates="taksitler")
+
+
+class FinansBelgeNoRezerv(Base):
+    """Kalıcı silinen belge numaralarının yeniden kullanılmasını engeller.
+
+    Evrak satırı veritabanından silinse bile numara rezervde kalır; listelerde / mali
+    toplamlarda yer almaz (yalnız numara tahsisi için).
+    """
+
+    __tablename__ = "finans_belge_no_rezerv"
+    belge_no: Mapped[str] = mapped_column(String(50), primary_key=True)
+    evrak_turu: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    silme_zamani: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    neden: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    kullanici: Mapped[str | None] = mapped_column(String(120), nullable=True)

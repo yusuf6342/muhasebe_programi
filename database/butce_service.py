@@ -91,7 +91,9 @@ _IC_VIRMAN_TURLERI = frozenset(
 )
 
 # Kullanılabilir nakit: kasa + mevduat/KMH (POS alacağı, KK borcu, kredi borcu hariç)
-_NAKIT_ALT_TURLER = frozenset({"MEVDUAT", "KMH", ""})
+from database.models.finans import MEVDUAT_KMH_ALT_TURLER
+
+_NAKIT_ALT_TURLER = frozenset(MEVDUAT_KMH_ALT_TURLER) | {""}
 
 _EXCEL_BASLIKLAR = ("kategori", "olcu_turu", "para_birimi", "ay", "tutar")
 _OLCU_EXCEL_MAP = {
@@ -1046,7 +1048,9 @@ class ButceService:
         if tur == "BANKA":
             if alt in {"KREDI_KARTI", "KREDILER", "POS"}:
                 return False
-            return alt in _NAKIT_ALT_TURLER or alt in {"MEVDUAT", "KMH"}
+            from database.models.finans import mevduat_kmh_turu_mu
+
+            return alt in _NAKIT_ALT_TURLER or mevduat_kmh_turu_mu(alt)
         return False
 
     @classmethod

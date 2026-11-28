@@ -243,6 +243,9 @@ class KapatmaDetayDialog(tk.Toplevel):
         ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
         ttk.Button(alt, text="Yenile", command=self.yenile).pack(side="right", padx=4)
         ttk.Button(alt, text="Evrakı Aç", command=self.secili_evraki_ac).pack(side="right", padx=4)
+        ttk.Button(
+            alt, text="Mahsupu Geri Al", command=self.mahsup_geri_al
+        ).pack(side="right", padx=4)
         self.bind("<Escape>", lambda _e: self.destroy())
         self.yenile()
 
@@ -322,6 +325,53 @@ class KapatmaDetayDialog(tk.Toplevel):
                     s["tur"],
                 ),
             )
+
+    def mahsup_geri_al(self):
+        """Seçili satır FATURA_MAHSUP ise işlem grubunu iki tarafta birlikte geri alır."""
+        secim = self.kapatan_tablo.selection()
+        if not secim:
+            messagebox.showinfo(
+                "Mahsupu Geri Al",
+                "«Bu Evrakı Kapatanlar» listesinden bir fatura mahsup satırı seçin.",
+                parent=self,
+            )
+            return
+        s = self._kapatan_satirlari.get(secim[0]) or {}
+        if (s.get("kaynak_tur") or "").upper() != "FATURA_MAHSUP":
+            messagebox.showinfo(
+                "Mahsupu Geri Al",
+                "Yalnızca «Fatura ile kapat (mahsup)» kayıtları buradan geri alınır.\n"
+                "Nakit tahsilat/ödeme iptali ayrı işlemdir.",
+                parent=self,
+            )
+            return
+        kimlik = (s.get("islem_kimligi") or "").strip()
+        if not kimlik:
+            messagebox.showerror("Mahsupu Geri Al", "İşlem kimliği bulunamadı.", parent=self)
+            return
+        if not messagebox.askyesno(
+            "Mahsupu Geri Al",
+            f"{s.get('evrak_no')} mahsupu ({_para(s.get('pay'))} {s.get('para_birimi') or 'TRY'}) "
+            "her iki tarafta geri alınsın mı?\nDiğer kapatmalar korunur.",
+            parent=self,
+        ):
+            return
+        try:
+            from database.fatura_mahsup_service import islem_geri_al
+
+            sonuc = islem_geri_al(kimlik, neden="Kapatma detayından mahsup geri alındı")
+        except ValueError as hata:
+            messagebox.showerror("Mahsupu Geri Al", str(hata), parent=self)
+            return
+        except Exception as hata:
+            messagebox.showerror("Mahsupu Geri Al", f"Beklenmeyen hata: {hata}", parent=self)
+            return
+        messagebox.showinfo(
+            "Mahsupu Geri Al",
+            f"Geri alınan: {_para(sonuc.get('geri_alinan'))} ({sonuc.get('kayit_sayisi')} kayıt).",
+            parent=self,
+        )
+        self.yenile()
 
     def secili_evraki_ac(self):
         try:

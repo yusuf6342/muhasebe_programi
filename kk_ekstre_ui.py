@@ -97,7 +97,11 @@ def _odeme_hesaplari(*, yontem: str = "BANKA") -> list[tuple[int, str, int | Non
                         }
                     )
             else:
-                if tur == "BANKA" and alt in ("MEVDUAT", "KMH", "VADELI"):
+                from database.models.finans import mevduat_kmh_turu_mu
+
+                if tur == "BANKA" and (
+                    mevduat_kmh_turu_mu(alt) or alt == "VADELI" or alt.startswith("VADELI")
+                ):
                     etiket = f"{banka_adi} · {hesap_adi}" if banka_adi else hesap_adi
                     ham.append(
                         {
@@ -130,7 +134,9 @@ def _varsayilan_hesap(kredi_karti_id, hesaplar: list) -> int | None:
         for i, row in enumerate(hesaplar):
             hid = row[0]
             h = s.get(FinansHesabi, hid)
-            if h and h.banka_karti_id == kart.banka_karti_id and (h.alt_hesap_turu or "").upper() == "MEVDUAT":
+            from database.models.finans import mevduat_kmh_turu_mu
+
+            if h and h.banka_karti_id == kart.banka_karti_id and mevduat_kmh_turu_mu(h.alt_hesap_turu):
                 return i
     return None
 
@@ -232,21 +238,30 @@ class KkEkstreDetayDialog(tk.Toplevel):
         ttk.Button(btn, text="Yenile", command=self._yenile_detay).pack(side="left", padx=2)
         ttk.Button(btn, text="Kapat", command=self.destroy).pack(side="right", padx=2)
 
-        cols = ("tarih", "aciklama", "tur", "taksit", "borc", "alacak", "belge", "kaynak")
+        cols = (
+            "tarih", "belge", "cari_kodu", "cari_adi", "aciklama", "tur",
+            "taksit", "borc", "alacak", "kaynak",
+        )
         self.tv = ttk.Treeview(self, columns=cols, show="headings", height=10)
         basliklar = (
             ("tarih", "İşlem tarihi", 90),
-            ("aciklama", "Açıklama", 200),
+            ("belge", "Evrak", 110),
+            ("cari_kodu", "Cari Hesap Kodu", 100),
+            ("cari_adi", "Cari Hesap Adı", 150),
+            ("aciklama", "Açıklama", 160),
             ("tur", "Tür", 90),
             ("taksit", "Taksit", 90),
             ("borc", "Borç", 90),
             ("alacak", "Alacak", 90),
-            ("belge", "Evrak", 110),
-            ("kaynak", "Kaynak gider", 200),
+            ("kaynak", "Kaynak gider", 160),
         )
         for k, b, w in basliklar:
             self.tv.heading(k, text=b)
-            self.tv.column(k, width=w, anchor="w" if k in ("aciklama", "kaynak") else "center")
+            self.tv.column(
+                k,
+                width=w,
+                anchor="w" if k in ("aciklama", "kaynak", "cari_adi", "belge") else "center",
+            )
         self.tv.pack(fill="both", expand=True, padx=10, pady=6)
         self._detay_filtre: dict = {}
         self._detay_ham: list = []
@@ -261,6 +276,8 @@ class KkEkstreDetayDialog(tk.Toplevel):
             deger_listesi_cb=lambda: self._detay_ham,
             parent=self,
             kolonlar=cols,
+            operatorlu=True,
+            kolon_tipleri={"tarih": "tarih", "borc": "sayi", "alacak": "sayi"},
         )
 
         odeme_ust = ttk.Frame(self)
@@ -327,7 +344,10 @@ class KkEkstreDetayDialog(tk.Toplevel):
     def _detay_filtre_yenile(self):
         from liste_filtre_ui import satir_kolon_filtre_uygun
 
-        cols = ("tarih", "aciklama", "tur", "taksit", "borc", "alacak", "belge", "kaynak")
+        cols = (
+            "tarih", "belge", "cari_kodu", "cari_adi", "aciklama", "tur",
+            "taksit", "borc", "alacak", "kaynak",
+        )
         for i in self.tv.get_children():
             self.tv.delete(i)
         for item in self._detay_ham:
@@ -367,12 +387,14 @@ class KkEkstreDetayDialog(tk.Toplevel):
         for s in self.detay.get("detay_satirlari") or []:
             values = (
                 _tarih(s.get("islem_tarihi")),
+                s.get("kaynak_evrak") or s.get("belge_no") or "",
+                s.get("cari_kodu") or "—",
+                s.get("cari_adi") or "—",
                 s.get("aciklama") or "",
                 s.get("islem_turu") or "",
                 s.get("tek_cekim_taksit") or "",
                 _para(s.get("borc")),
                 _para(s.get("alacak")),
-                s.get("kaynak_evrak") or "",
                 s.get("kaynak_gider") or "",
             )
             self._detay_ham.append({"values": values})
@@ -817,13 +839,13 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         ozet.pack(fill="x", pady=(6, 0))
         self._ozet_lbl: dict[str, ttk.Label] = {}
         alanlar = (
-            ("kesim_tutari", "Kesim tutarı"),
-            ("onceki_devir", "Önceki dönemden devir"),
-            ("odenen", "Ödenen"),
+            ("kesim_tutari", "Dönem harcamaları"),
+            ("onceki_devir", "Önceki dönemden kalan bakiye"),
+            ("odenen", "Bu ekstreye ödenen"),
             ("kalan", "Kalan"),
             ("kullanilan_limit", "Kullanılan limit"),
             ("hesap_bakiyesi", "Hesap bakiyesi"),
-            ("gelecek_kalan", "Gelecek dönem kalan"),
+            ("gelecek_kalan", "Gelecek taksitler"),
         )
         for i, (anahtar, baslik) in enumerate(alanlar):
             kutu = ttk.Frame(ozet)
@@ -871,24 +893,28 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         self.btn_onceki.pack(side="left", padx=2)
         self.btn_sonraki = ttk.Button(nav, text="Sonraki dönem ▶", command=self._sonraki)
         self.btn_sonraki.pack(side="left", padx=2)
+        ttk.Button(nav, text="Evrakı Aç", command=self._secili_evraki_ac).pack(side="left", padx=8)
         ttk.Button(nav, text="PDF", command=self._pdf).pack(side="left", padx=8)
         ttk.Button(nav, text="Excel", command=self._excel).pack(side="left", padx=2)
         ttk.Button(nav, text="Yenile", command=self._yenile).pack(side="left", padx=8)
         ttk.Button(nav, text="Kapat", command=self.destroy).pack(side="right", padx=2)
 
-        # --- Tablolar
-        orta = ttk.Panedwindow(self, orient="vertical")
+        # --- Ana görünüm: dönem harcamaları (geniş)
+        orta = ttk.Frame(self)
         orta.pack(fill="both", expand=True, padx=8, pady=6)
 
-        har_f = ttk.LabelFrame(orta, text="Dönem kalemleri — çift tık belge", padding=4)
+        har_f = ttk.LabelFrame(orta, text="Dönem harcamaları — çift tık belge", padding=4)
+        har_f.pack(fill="both", expand=True)
         self.tv = self._tablo_olustur(
             har_f,
             (
                 ("kaynak_tarihi", "Kaynak tarihi", 95, "center"),
                 ("yansima", "Yansıma", 95, "center"),
                 ("vade", "Vade", 95, "center"),
-                ("belge", "Belge", 130, "w"),
-                ("aciklama", "Açıklama", 260, "w"),
+                ("belge", "Belge", 120, "w"),
+                ("cari_kodu", "Cari Hesap Kodu", 100, "w"),
+                ("cari_adi", "Cari Hesap Adı", 150, "w"),
+                ("aciklama", "Açıklama", 200, "w"),
                 ("taksit", "Taksit", 65, "center"),
                 ("ekstre_kesim", "Ekstre kesim", 95, "center"),
                 ("son_odeme", "Son ödeme", 95, "center"),
@@ -896,50 +922,146 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
                 ("odeme", "Ödeme / iade", 100, "e"),
                 ("bakiye", "Bakiye", 105, "e"),
             ),
-            height=11,
+            height=14,
         )
-        self.tv.bind("<Double-1>", lambda _e: self._belge_ac(self.tv, self._har_belge))
-        orta.add(har_f, weight=4)
+        self._har_filtre: dict = {}
+        self._har_ham: list = []
+        from liste_filtre_ui import treeview_filtre_bagla
 
-        odeme_f = ttk.LabelFrame(orta, text="Ödemeler / mahsup — çift tık belge", padding=4)
-        self.tv_odeme = self._tablo_olustur(
-            odeme_f,
-            (
-                ("tarih", "Tarih", 95, "center"),
-                ("belge", "Belge", 130, "w"),
-                ("tutar", "Tutar", 105, "e"),
-                ("mahsup", "Mahsup", 105, "e"),
-                ("ekstre_kesim", "Ekstre kesim", 100, "center"),
-                ("kaynak", "Kaynak", 130, "w"),
-                ("aciklama", "Açıklama", 360, "w"),
-            ),
-            height=5,
+        self._har_filtre_bag = treeview_filtre_bagla(
+            self.tv,
+            {
+                "kaynak_tarihi": "Kaynak tarihi",
+                "yansima": "Yansıma",
+                "vade": "Vade",
+                "belge": "Belge",
+                "cari_kodu": "Cari Hesap Kodu",
+                "cari_adi": "Cari Hesap Adı",
+                "aciklama": "Açıklama",
+                "taksit": "Taksit",
+                "ekstre_kesim": "Ekstre kesim",
+                "son_odeme": "Son ödeme",
+                "borc": "Borç",
+                "odeme": "Ödeme / iade",
+                "bakiye": "Bakiye",
+            },
+            get_filtre_dict=lambda: self._har_filtre,
+            set_filtre_dict=None,
+            yenile_cb=self._har_filtre_yenile,
+            deger_listesi_cb=lambda: self._har_ham,
+            parent=self,
+            operatorlu=True,
+            kolon_tipleri={
+                "kaynak_tarihi": "tarih",
+                "yansima": "tarih",
+                "vade": "tarih",
+                "ekstre_kesim": "tarih",
+                "son_odeme": "tarih",
+                "borc": "sayi",
+                "odeme": "sayi",
+                "bakiye": "sayi",
+            },
         )
+        self._filtre_ozet = ttk.Label(har_f, text="", foreground="#334")
+        self._filtre_ozet.pack(anchor="w", pady=(2, 0))
+        self.tv.bind("<Double-1>", lambda _e: self._belge_ac(self.tv, self._har_belge))
+        self.tv.bind("<Return>", lambda _e: self._belge_ac(self.tv, self._har_belge))
+        self.tv.bind("<F2>", lambda _e: self._belge_ac(self.tv, self._har_belge))
+
+        # --- Ödeme / mahsup (açılır-kapanır)
+        self._odeme_acik = tk.BooleanVar(value=False)
+        odeme_dis = ttk.Frame(orta)
+        odeme_dis.pack(fill="x", pady=(6, 0))
+        self.btn_odeme_panel = ttk.Checkbutton(
+            odeme_dis,
+            text="▶ Ödeme / Mahsup Ayrıntısı",
+            variable=self._odeme_acik,
+            command=self._odeme_panel_toggle,
+        )
+        self.btn_odeme_panel.pack(anchor="w")
+        self.odeme_f = ttk.LabelFrame(
+            orta,
+            text="Ödeme / mahsup — asıl ödeme ve borç payları (çift tık belge)",
+            padding=4,
+        )
+        self.tv_odeme = ttk.Treeview(
+            self.odeme_f,
+            columns=(
+                "tarih", "belge", "toplu", "mahsup", "ekstre_kesim",
+                "kalan_borc", "dagitilmamis", "kaynak", "aciklama",
+            ),
+            show="tree headings",
+            height=7,
+        )
+        for k, b, w, a in (
+            ("tarih", "Ödeme tarihi", 95, "center"),
+            ("belge", "Asıl ödeme belgesi", 140, "w"),
+            ("toplu", "Toplu ödeme tutarı", 120, "e"),
+            ("mahsup", "Bu borca mahsup", 120, "e"),
+            ("ekstre_kesim", "Mahsup edilen ekstre", 120, "center"),
+            ("kalan_borc", "Borçtan kalan", 110, "e"),
+            ("dagitilmamis", "Ödemeden kalan", 110, "e"),
+            ("kaynak", "Hesap / kaynak", 120, "w"),
+            ("aciklama", "Açıklama", 280, "w"),
+        ):
+            self.tv_odeme.heading(k, text=b)
+            self.tv_odeme.column(k, width=w, anchor=a, stretch=True)
+        self.tv_odeme.heading("#0", text="")
+        self.tv_odeme.column("#0", width=18, stretch=False)
+        od_scroll = ttk.Scrollbar(self.odeme_f, orient="vertical", command=self.tv_odeme.yview)
+        self.tv_odeme.configure(yscrollcommand=od_scroll.set)
+        self.tv_odeme.pack(side="left", fill="both", expand=True)
+        od_scroll.pack(side="right", fill="y")
         self.tv_odeme.bind(
             "<Double-1>", lambda _e: self._belge_ac(self.tv_odeme, self._odeme_belge)
         )
-        orta.add(odeme_f, weight=2)
 
-        dag_f = ttk.LabelFrame(orta, text="Dönemlere göre borç dağılımı", padding=4)
+        # --- Dönem özetleri (açılır-kapanır)
+        self._dag_acik = tk.BooleanVar(value=False)
+        dag_dis = ttk.Frame(orta)
+        dag_dis.pack(fill="x", pady=(6, 0))
+        self.btn_dag_panel = ttk.Checkbutton(
+            dag_dis,
+            text="▶ Dönem Özetleri",
+            variable=self._dag_acik,
+            command=self._dag_panel_toggle,
+        )
+        self.btn_dag_panel.pack(anchor="w")
+        self.dag_f = ttk.LabelFrame(orta, text="Dönemlere göre borçlar (her dönem tek satır)", padding=4)
         self.tv_dag = self._tablo_olustur(
-            dag_f,
+            self.dag_f,
             (
                 ("kesim", "Kesim", 95, "center"),
                 ("bas", "Dönem başı", 95, "center"),
                 ("bitis", "Dönem sonu", 95, "center"),
                 ("son", "Son ödeme", 95, "center"),
                 ("adet", "Adet", 60, "center"),
-                ("kesim_tutari", "Kesim tutarı", 115, "e"),
+                ("kesim_tutari", "Dönem harcamaları", 120, "e"),
                 ("odenen", "Ödenen", 110, "e"),
                 ("kalan", "Kalan", 110, "e"),
-                ("durum", "Durum", 150, "w"),
+                ("durum", "Durum", 200, "w"),
             ),
             height=6,
         )
-        orta.add(dag_f, weight=3)
 
         self._mod_ui_guncelle()
         self._yenile()
+
+    def _odeme_panel_toggle(self):
+        if self._odeme_acik.get():
+            self.odeme_f.pack(fill="x", pady=(2, 0))
+            self.btn_odeme_panel.configure(text="▼ Ödeme / Mahsup Ayrıntısı")
+        else:
+            self.odeme_f.pack_forget()
+            self.btn_odeme_panel.configure(text="▶ Ödeme / Mahsup Ayrıntısı")
+
+    def _dag_panel_toggle(self):
+        if self._dag_acik.get():
+            self.dag_f.pack(fill="x", pady=(2, 0))
+            self.btn_dag_panel.configure(text="▼ Dönem Özetleri")
+        else:
+            self.dag_f.pack_forget()
+            self.btn_dag_panel.configure(text="▶ Dönem Özetleri")
 
     # ------------------------------------------------------------------ yardımcılar
     @staticmethod
@@ -1028,6 +1150,16 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         self._har_belge.clear()
         self._odeme_belge.clear()
 
+    def _secili_evraki_ac(self) -> None:
+        """Görünür Evrakı Aç: önce harcama, yoksa ödeme satırı."""
+        if self.tv.selection():
+            self._belge_ac(self.tv, self._har_belge)
+            return
+        if getattr(self, "tv_odeme", None) is not None and self.tv_odeme.selection():
+            self._belge_ac(self.tv_odeme, self._odeme_belge)
+            return
+        messagebox.showinfo("Evrakı Aç", "Önce listeden bir satır seçin.", parent=self)
+
     def _belge_ac(self, tablo: ttk.Treeview, harita: dict[str, str]) -> None:
         sec = tablo.selection()
         if not sec:
@@ -1040,8 +1172,13 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
 
             if not finans_belge_ac(self, "FİNANS", belge):
                 messagebox.showinfo("Belge", f"Belge açılamadı: {belge}", parent=self)
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+
+            logging.getLogger("cin_muhasebe.belge").exception(
+                "Belge açılamadı: %s (%s)", belge, exc
+            )
+            messagebox.showinfo("Belge", f"Belge açılamadı: {belge}", parent=self)
 
     # ------------------------------------------------------------------ dönem gezinme
     def _secili_donem(self) -> dict:
@@ -1130,49 +1267,126 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
             self._ozet_lbl[k].configure(text=v)
         self.lbl_kapsam.configure(text=r.get("kapsam") or "")
 
+    def _har_filtre_yenile(self) -> None:
+        from liste_filtre_ui import satir_kolon_filtre_uygun
+
+        kolonlar = list(self.tv["columns"])
+        for i in self.tv.get_children():
+            self.tv.delete(i)
+        gorunen = [
+            item
+            for item in self._har_ham
+            if satir_kolon_filtre_uygun(item["values"], kolonlar, self._har_filtre)
+        ]
+        for item in gorunen:
+            self.tv.insert("", "end", iid=item["iid"], values=item["values"])
+        if getattr(self, "_har_filtre_bag", None):
+            self._har_filtre_bag["guncelle_basliklar"]()
+        lbl = getattr(self, "_filtre_ozet", None)
+        if lbl is not None:
+            n_ham = len(self._har_ham)
+            n_gor = len(gorunen)
+            if self._har_filtre:
+                lbl.configure(text=f"Filtreli liste: {n_gor} / {n_ham} satır (bakiye sütunu yürüyen bakiyedir)")
+            else:
+                lbl.configure(text=f"Satır: {n_gor}")
+
     def _hareketleri_doldur(self, r: dict) -> None:
+        self._har_filtre.clear()
+        self._har_ham.clear()
         for n, h in enumerate(r.get("hareketler") or []):
             bakiye = h.get("bakiye") if h.get("bakiye") is not None else h.get("kalan")
             iid = f"h{n}"
             self._har_belge[iid] = h.get("belge") or ""
-            self.tv.insert(
-                "",
-                "end",
-                iid=iid,
-                values=(
-                    _tarih(h.get("kaynak_tarihi")),
-                    _tarih(h.get("yansima_tarihi") or h.get("tarih")),
-                    _tarih(h.get("vade_tarihi")),
-                    h.get("belge") or "",
-                    (h.get("aciklama") or "")[:120],
-                    h.get("taksit_no") or "",
-                    _tarih(h.get("ekstre_kesim_tarihi")),
-                    _tarih(h.get("son_odeme_tarihi")),
-                    _para(h.get("borc")),
-                    _para(h.get("odeme")),
-                    _para(bakiye),
-                ),
+            values = (
+                _tarih(h.get("kaynak_tarihi")),
+                _tarih(h.get("yansima_tarihi") or h.get("tarih")),
+                _tarih(h.get("vade_tarihi")),
+                h.get("belge") or "",
+                h.get("cari_kodu") or "—",
+                h.get("cari_adi") or "—",
+                (h.get("aciklama") or "")[:120],
+                h.get("taksit_no") or "",
+                _tarih(h.get("ekstre_kesim_tarihi")),
+                _tarih(h.get("son_odeme_tarihi")),
+                _para(h.get("borc")),
+                _para(h.get("odeme")),
+                _para(bakiye),
             )
+            self._har_ham.append({"iid": iid, "values": values})
+        self._har_filtre_yenile()
 
     def _odemeleri_doldur(self, r: dict) -> None:
-        satirlar = list(r.get("odemeler") or []) + list(r.get("onceki_odeme_mahsuplari") or [])
-        for n, o in enumerate(satirlar):
-            iid = f"o{n}"
-            self._odeme_belge[iid] = o.get("belge_no") or ""
+        """Asıl ödeme ana satır + mahsup payları alt satır; toplu tutar tek kez."""
+        gruplar = list(r.get("odeme_gruplari") or [])
+        onceki = list(r.get("onceki_odeme_gruplari") or [])
+        # Seçili ekstreden kalan (pay sonrası bilgi)
+        donem_kalan = r.get("donem_kalan")
+        n = 0
+
+        def _ekle_grup(g: dict, *, onceki_mi: bool):
+            nonlocal n
+            n += 1
+            parent = f"g{n}"
+            asil = g.get("asıl_odeme_belgesi") or g.get("belge_no") or ""
+            self._odeme_belge[parent] = asil
+            etiket = "Bu ekstreye ödeme" if not onceki_mi else "Önceki borç mahsubu"
             self.tv_odeme.insert(
                 "",
                 "end",
-                iid=iid,
+                iid=parent,
+                open=True,
+                text="●",
                 values=(
-                    _tarih(o.get("tarih")),
-                    o.get("belge_no") or "",
-                    _para(o.get("tutar")),
-                    _para(o.get("mahsup")),
-                    _tarih(o.get("ekstre_kesim_tarihi")),
-                    KAYNAK_ETIKET.get(o.get("kaynak"), o.get("kaynak") or ""),
-                    " · ".join(x for x in (o.get("dekont_no"), o.get("aciklama")) if x),
+                    _tarih(g.get("tarih")),
+                    asil,
+                    _para(g.get("toplu_odeme_tutari")),
+                    _para(g.get("mahsup_toplam")),
+                    etiket,
+                    _para(donem_kalan) if not onceki_mi else "",
+                    _para(g.get("dagitilmamis")),
+                    KAYNAK_ETIKET.get(g.get("kaynak"), g.get("kaynak") or ""),
+                    (g.get("aciklama") or "")[:120],
                 ),
             )
+            for i, p in enumerate(g.get("paylar") or []):
+                cid = f"{parent}_p{i}"
+                self._odeme_belge[cid] = (
+                    p.get("asıl_odeme_belgesi") or p.get("finans_belge_no") or p.get("belge_no") or ""
+                )
+                self.tv_odeme.insert(
+                    parent,
+                    "end",
+                    iid=cid,
+                    text="",
+                    values=(
+                        _tarih(p.get("tarih")),
+                        p.get("belge_no") or "",
+                        "",  # toplu tutar yalnızca ana satırda
+                        _para(p.get("mahsup")),
+                        _tarih(p.get("ekstre_kesim_tarihi")),
+                        "",
+                        "",
+                        KAYNAK_ETIKET.get(p.get("kaynak"), p.get("kaynak") or ""),
+                        (p.get("aciklama") or "")[:120],
+                    ),
+                )
+
+        if gruplar:
+            for g in gruplar:
+                _ekle_grup(g, onceki_mi=False)
+        if onceki:
+            ayir = f"ayir{n}"
+            self.tv_odeme.insert(
+                "",
+                "end",
+                iid=ayir,
+                text="",
+                values=("", "— Önceki dönem mahsupları (bu ekstrenin ödenenine dahil değil) —",
+                        "", "", "", "", "", "", ""),
+            )
+            for g in onceki:
+                _ekle_grup(g, onceki_mi=True)
 
     def _dagilimi_doldur(self, r: dict) -> None:
         for g in r.get("donem_dagilimi") or r.get("gelecek_donemler") or []:

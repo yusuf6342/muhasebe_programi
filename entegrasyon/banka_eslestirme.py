@@ -85,16 +85,65 @@ class BankAccountMatchingService:
 
     @staticmethod
     def mevduat_hesap_id(banka_karti_id: int, alt_hesap_turu: str = "MEVDUAT") -> int | None:
+        """Kartın mevduat/KMH hesabını bulur. MEVDUAT / KMH / MEVDUAT_KMH birbirinin yerine geçer."""
+        from database.models.finans import mevduat_kmh_turu_mu
+
         tur = (alt_hesap_turu or "MEVDUAT").upper()
         with get_session() as session:
-            h = session.scalar(
-                select(FinansHesabi).where(
-                    FinansHesabi.banka_karti_id == int(banka_karti_id),
-                    FinansHesabi.alt_hesap_turu == tur,
-                    FinansHesabi.aktif.is_(True),
-                )
+            hesaplar = list(
+                session.scalars(
+                    select(FinansHesabi).where(
+                        FinansHesabi.banka_karti_id == int(banka_karti_id),
+                        FinansHesabi.aktif.is_(True),
+                    )
+                ).all()
             )
-            return int(h.id) if h else None
+            if mevduat_kmh_turu_mu(tur):
+                # Önce kanonik MEVDUAT_KMH, sonra diğer mevduat/KMH etiketleri
+                for tercih in ("MEVDUAT_KMH", "MEVDUAT", "KMH", "KMH-MEVDUAT", "KMH/MEVDUAT"):
+                    for h in hesaplar:
+                        if (h.alt_hesap_turu or "").upper() == tercih:
+                            return int(h.id)
+                for h in hesaplar:
+                    if mevduat_kmh_turu_mu(h.alt_hesap_turu):
+                        return int(h.id)
+                return None
+            for h in hesaplar:
+                if (h.alt_hesap_turu or "").upper() == tur:
+                    return int(h.id)
+            return None
+
+    @staticmethod
+    def banka_virman_icin_hesap_id(
+        finans_hesap_id: int,
+        *,
+        karsi_finans_hesap_id: int | None = None,
+    ) -> int:
+        """Banka Virman hedef hesabı — yalnız karşı bacak MEVDUAT/KMH ise POS→mevduat.
+
+        Karşı bacak yok / POS / kredi kartı ise mevcut eşlemeyi korur (valör ve
+        POS tahsilat bacaklarına dokunulmaz). Banka adına veya sabit id'ye bağlı değil.
+        """
+        from database.models.finans import mevduat_kmh_turu_mu
+
+        with get_session() as session:
+            hesap = session.get(FinansHesabi, int(finans_hesap_id))
+            if hesap is None:
+                return int(finans_hesap_id)
+            alt = (hesap.alt_hesap_turu or "").strip().upper()
+            if alt != "POS" or not hesap.banka_karti_id:
+                return int(finans_hesap_id)
+            if not karsi_finans_hesap_id:
+                return int(finans_hesap_id)
+            karsi = session.get(FinansHesabi, int(karsi_finans_hesap_id))
+            if karsi is None or not mevduat_kmh_turu_mu(karsi.alt_hesap_turu):
+                return int(finans_hesap_id)
+            mev_id = BankAccountMatchingService.mevduat_hesap_id(
+                int(hesap.banka_karti_id), "MEVDUAT_KMH"
+            )
+            if mev_id and mev_id != int(finans_hesap_id):
+                return int(mev_id)
+            return int(finans_hesap_id)
 
     @staticmethod
     def finans_hesap_bul(
@@ -103,6 +152,8 @@ class BankAccountMatchingService:
         iban: str | None = None,
         banka_adi: str | None = None,
         alt_hesap_turu: str | None = "MEVDUAT",
+        banka_virman: bool = False,
+        karsi_finans_hesap_id: int | None = None,
     ) -> dict[str, Any]:
         """Hareket aktarımı için hedef finans hesabı (ürün hesabı / çatı alt türü)."""
         kural = BankAccountMatchingService.kural_bul(evo_banka_id, iban=iban)
@@ -112,13 +163,20 @@ class BankAccountMatchingService:
                 kural.banka_karti_id, hedef_tur
             )
             if hesap_id:
+                hid = int(hesap_id)
+                if banka_virman:
+                    hid = BankAccountMatchingService.banka_virman_icin_hesap_id(
+                        hid, karsi_finans_hesap_id=karsi_finans_hesap_id
+                    )
                 return {
                     "modu": "hafiza",
                     "guven": kural.guven or Decimal("95"),
-                    "finans_hesap_id": hesap_id,
+                    "finans_hesap_id": hid,
                     "banka_karti_id": kural.banka_karti_id,
                     "evo_banka_id": kural.evo_banka_id,
                 }
+
+        aranan_tur = alt_hesap_turu or "MEVDUAT"
 
         # IBAN ile kart
         iban_n = normalize_iban(iban) if iban else ""
@@ -131,12 +189,17 @@ class BankAccountMatchingService:
                     )
                 )
                 if kart:
-                    hesap_id = BankAccountMatchingService.mevduat_hesap_id(kart.id, alt_hesap_turu)
+                    hesap_id = BankAccountMatchingService.mevduat_hesap_id(kart.id, aranan_tur)
                     if hesap_id:
+                        hid = int(hesap_id)
+                        if banka_virman:
+                            hid = BankAccountMatchingService.banka_virman_icin_hesap_id(
+                                hid, karsi_finans_hesap_id=karsi_finans_hesap_id
+                            )
                         return {
                             "modu": "iban",
                             "guven": Decimal("90"),
-                            "finans_hesap_id": hesap_id,
+                            "finans_hesap_id": hid,
                             "banka_karti_id": kart.id,
                         }
 
@@ -157,12 +220,17 @@ class BankAccountMatchingService:
                 if ad == hedef or hedef in ad or ad in hedef:
                     adaylar.append(kart)
             if len(adaylar) == 1:
-                hesap_id = BankAccountMatchingService.mevduat_hesap_id(adaylar[0].id, alt_hesap_turu)
+                hesap_id = BankAccountMatchingService.mevduat_hesap_id(adaylar[0].id, aranan_tur)
                 if hesap_id:
+                    hid = int(hesap_id)
+                    if banka_virman:
+                        hid = BankAccountMatchingService.banka_virman_icin_hesap_id(
+                            hid, karsi_finans_hesap_id=karsi_finans_hesap_id
+                        )
                     return {
                         "modu": "ad",
                         "guven": Decimal("70"),
-                        "finans_hesap_id": hesap_id,
+                        "finans_hesap_id": hid,
                         "banka_karti_id": adaylar[0].id,
                     }
             if len(adaylar) > 1:

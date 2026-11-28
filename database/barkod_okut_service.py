@@ -22,6 +22,19 @@ def _stok_kdv(stok) -> Decimal:
     return kdv_deger(getattr(stok, "kdv_orani", None))
 
 
+def _satis_fiyati_1_karttan(stok, varsayilan: Decimal = Decimal("0")) -> Decimal:
+    """Açık oturumdaki kart fiyatlarından SATIŞ FİYATI 1 — iç içe get_session yok."""
+    fiyatlar = list(getattr(stok, "fiyatlar", None) or [])
+    for fiyat in fiyatlar:
+        if (getattr(fiyat, "fiyat_adi", None) or "").strip().upper() == "SATIŞ FİYATI 1":
+            return Decimal(str(fiyat.tutar))
+    for fiyat in fiyatlar:
+        ad = (getattr(fiyat, "fiyat_adi", None) or "").strip().upper()
+        if ad.startswith("SATIŞ FİYATI"):
+            return Decimal(str(fiyat.tutar))
+    return Decimal(str(varsayilan))
+
+
 def barkod_temizle(ham: str | None) -> str:
     """Boşluk/kontrol karakterlerini temizler; güvenli barkod metni döner.
 
@@ -230,10 +243,17 @@ def barkod_ile_ara(barkod: str) -> dict[str, Any]:
                 continue
             # Nadir: aynı barkod birden fazla stokta — kod ile yükle
             with get_session() as session:
-                stok = session.get(StokKarti, sid)
+                stok = session.scalar(
+                    select(StokKarti)
+                    .where(StokKarti.id == sid)
+                    .options(
+                        selectinload(StokKarti.lotlar),
+                        selectinload(StokKarti.fiyatlar),
+                    )
+                )
                 if stok is None:
                     continue
-                fiyat = StokService.satis_fiyati_1(stok.stok_kodu)
+                fiyat = _satis_fiyati_1_karttan(stok)
                 mevcut = sum(
                     (lot.kalan_miktar for lot in (stok.lotlar or [])), Decimal("0")
                 )
@@ -259,11 +279,14 @@ def barkod_ile_ara(barkod: str) -> dict[str, Any]:
                 stok = session.scalar(
                     select(StokKarti)
                     .where(StokKarti.id == sid)
-                    .options(selectinload(StokKarti.lotlar))
+                    .options(
+                        selectinload(StokKarti.lotlar),
+                        selectinload(StokKarti.fiyatlar),
+                    )
                 )
                 if stok is None:
                     continue
-                fiyat = StokService.satis_fiyati_1(stok.stok_kodu)
+                fiyat = _satis_fiyati_1_karttan(stok)
                 mevcut = sum(
                     (lot.kalan_miktar for lot in (stok.lotlar or [])), Decimal("0")
                 )

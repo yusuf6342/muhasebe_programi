@@ -72,6 +72,7 @@ class CariAcikKalemlerDialog(tk.Toplevel):
         ).pack(side="left")
         ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
         ttk.Button(alt, text="Kapatma Detayı", command=self.detay).pack(side="right", padx=6)
+        ttk.Button(alt, text="Fatura ile Kapat", command=self.mahsup).pack(side="right", padx=6)
         self.bind("<Escape>", lambda _e: self.destroy())
         self.yenile()
 
@@ -129,6 +130,46 @@ class CariAcikKalemlerDialog(tk.Toplevel):
         s = self._satirlar.get(secim[0]) or {}
         kapatma_detayi_ac(self, s.get("evrak_no") or "", self.cari_id)
         self.yenile()
+
+    def mahsup(self):
+        """Seçili açık kalemden ortak fatura mahsup ekranını açar."""
+        from fatura_mahsup_ui import fatura_mahsup_ac
+
+        secim = self.tablo.selection()
+        if not secim:
+            messagebox.showinfo("Fatura ile Kapat", "Bir açık belge seçin.", parent=self)
+            return
+        s = self._satirlar.get(secim[0]) or {}
+        belge_no = (s.get("evrak_no") or "").strip()
+        if not belge_no:
+            messagebox.showinfo("Fatura ile Kapat", "Seçili satırın belge numarası yok.", parent=self)
+            return
+        acik = Decimal(str(s.get("acik") or 0))
+        # Negatif açık = alacak/avans; pozitif = borç
+        if acik < 0:
+            belge_turu = "SATIS_IADE"
+        else:
+            belge_turu = "SATIS"
+        # Tür etiketinden daha iyi kod
+        tur = (s.get("tur") or s.get("evrak_turu") or "").upper()
+        if "ALIŞ" in tur or "ALIS" in tur:
+            belge_turu = "ALIS_IADE" if acik < 0 else "ALIS"
+        elif "HİZMET" in tur or "HIZMET" in tur or "GİDER" in tur or "GELİR" in tur:
+            if acik < 0:
+                belge_turu = "HIZMET_GELIR_IADE" if "GELİR" in tur or "GELIR" in tur else "HIZMET_GIDER_IADE"
+            else:
+                belge_turu = "HIZMET_GELIR" if "GELİR" in tur or "GELIR" in tur else "HIZMET_GIDER"
+        elif "İADE" in tur or "IADE" in tur:
+            belge_turu = "SATIS_IADE" if acik < 0 else "SATIS"
+
+        fatura_mahsup_ac(
+            self,
+            cari_id=self.cari_id,
+            belge_no=belge_no,
+            belge_turu=belge_turu,
+            para_birimi=s.get("para_birimi") or "TRY",
+            yenile_callback=self.yenile,
+        )
 
     def tutarlilik(self):
         try:

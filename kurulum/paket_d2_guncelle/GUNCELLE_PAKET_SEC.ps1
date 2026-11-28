@@ -41,6 +41,7 @@ if (-not $BeklenenSurum) {
 }
 
 $adayKokler = New-Object System.Collections.Generic.List[string]
+# Oncelik sirasi: aktif paket once
 foreach ($rel in @("SonGuncelleme\paket", "paket")) {
     $adayKokler.Add((Join-Path $Kok $rel))
 }
@@ -49,8 +50,13 @@ Get-ChildItem -LiteralPath $Kok -Directory -ErrorAction SilentlyContinue |
     ForEach-Object { $adayKokler.Add($_.FullName) }
 $surum = Join-Path $Kok "Surumler"
 if (Test-Path $surum) {
-    Get-ChildItem -LiteralPath $surum -Directory -ErrorAction SilentlyContinue |
-        ForEach-Object { $adayKokler.Add($_.FullName) }
+    Get-ChildItem -LiteralPath $surum -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $adayKokler.Add($_.FullName)
+        # Eski duzen: Surumler\1.x\CinMuhasebe_DNM_D2_GUNCELLE_*
+        Get-ChildItem -LiteralPath $_.FullName -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "CinMuhasebe_DNM_D2_GUNCELLE_*" } |
+            ForEach-Object { $adayKokler.Add($_.FullName) }
+    }
 }
 $adayKokler.Add($Kok)
 
@@ -119,9 +125,10 @@ if ($gecerli.Count -eq 0) {
 }
 
 function PreferansSkoru([string]$p) {
-    $n = $p.ToLowerInvariant()
+    $n = $p.ToLowerInvariant().Replace('/', '\')
+    # Aktif USB paketi her zaman once
+    if ($n -match '\\songuncelleme\\paket($|\\)') { return 500 }
     if ($n -match 'cinmuhasebe_dnm_d2_guncelle_') { return 300 }
-    if ($n -match '\\songuncelleme\\paket') { return 200 }
     if ($n -match '\\surumler\\') { return 100 }
     if ($n -match '\\paket$') { return 50 }
     return 0
@@ -134,8 +141,8 @@ $sec = $gecerli |
                 @{ Expression = { $_.Path }; Descending = $true } |
     Select-Object -First 1
 
-# Stdout: yalnız paket yolu (CMD for /f için). Bilgi stderr'e.
-[Console]::Error.WriteLine(("SECILEN_PAKET v={0} stamp={1} sha={2}" -f $sec.AppVersion, $sec.BuildStamp, $sec.ExeSha))
-[Console]::Error.WriteLine(("SECILEN_YOL {0}" -f $sec.Path))
+# Stdout: yalnız paket yolu (CMD for /f / 2>nul uyumlu). Bilgi Host'a.
+Write-Host ("SECILEN_PAKET v={0} stamp={1} sha={2}" -f $sec.AppVersion, $sec.BuildStamp, $sec.ExeSha)
+Write-Host ("SECILEN_YOL {0}" -f $sec.Path)
 Write-Output $sec.Path
 exit 0

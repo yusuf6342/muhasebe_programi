@@ -91,6 +91,14 @@ EK_MENU_KAYITLARI: tuple[tuple[str, str, str, tuple[str, ...], str, tuple[str, .
         ("finans_goruntuleme", "goruntuleme"),
     ),
     (
+        "finans.pos_komisyon_giderleri",
+        "POS Komisyon Giderleri",
+        "Raporlar › Finans › POS Komisyon Giderleri",
+        ("pos komisyon", "komisyon gider", "kredi kartı komisyon", "FMZ-00002", "pos maliyet"),
+        "fn:pos_komisyon_rapor_ui.pos_komisyon_giderleri_raporu_goster",
+        ("finans_goruntuleme", "goruntuleme"),
+    ),
+    (
         "stok.konsinye",
         "Konsinye Takibi",
         "Stoklar › Konsinye Takibi",

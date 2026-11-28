@@ -15,6 +15,12 @@ _SINIF_ETIKET = dict(BANKA_ALT_HESAP_TURLERI)
 _SINIF_ETIKET["VADELI"] = "Yatırım"
 _SINIF_ETIKET["YATIRIM"] = "Yatırım"
 _SINIF_ETIKET["KASA"] = "Kasa"
+# Eski türler → birleşik etiket
+_SINIF_ETIKET["MEVDUAT"] = "Mevduat/KMH Hesabı"
+_SINIF_ETIKET["KMH"] = "Mevduat/KMH Hesabı"
+_SINIF_ETIKET["KMH/MEVDUAT"] = "Mevduat/KMH Hesabı"
+_SINIF_ETIKET["KMH_MEVDUAT"] = "Mevduat/KMH Hesabı"
+_SINIF_ETIKET["KMH-MEVDUAT"] = "Mevduat/KMH Hesabı"
 
 _OZEL_BASTAR = frozenset(
     {

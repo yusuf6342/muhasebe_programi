@@ -649,7 +649,7 @@ class AlisFaturasiService:
                         iskonto_orani=iskonto_orani,
                         iskonto_orani_2=iskonto_orani_2,
                         iskonto_orani_3=iskonto_orani_3,
-                        kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV", Decimal("0")),
+                        kdv_orani=decimal(veri.get("kdv_orani", 0), "KDV", Decimal("0")),
                         fifo_birim_maliyeti=fifo_maliyet,
                         birim_carpani=carpan,
                         birim_fiyat_doviz=birim_fiyat_doviz,
@@ -768,9 +768,15 @@ class AlisFaturasiService:
         hareket.cari_id = fatura.cari_id
         hareket.satis_tarihi = tarih
         # Pozitif genel toplam → negatif satır (tedarikçiye borç = alacak)
-        hareket.satis_tutari = -abs(toplam)
-        kalan = abs(toplam) - abs(fatura.odeme_tutari or 0)
-        hareket.kalan_acik_tutar = -kalan if kalan > 0 else (kalan if kalan < 0 else 0)
+        odeme_q = abs(Decimal(str(fatura.odeme_tutari or 0)))
+        # Peşin ödemede SH önce tam açık; FZO CariKapatma kalanı düşürür
+        if odeme_q > 0:
+            hareket.satis_tutari = -abs(toplam)
+            hareket.kalan_acik_tutar = -abs(toplam)
+        else:
+            hareket.satis_tutari = -abs(toplam)
+            kalan = abs(toplam) - odeme_q
+            hareket.kalan_acik_tutar = -kalan if kalan > 0 else (kalan if kalan < 0 else 0)
         hareket.para_birimi = pb
         hareket.kur = kur if pb != "TRY" else Decimal("1")
         hareket.borc_esasi = "TL_SABIT"
@@ -784,7 +790,13 @@ class AlisFaturasiService:
             fatura.odeme_tutari,
             fatura.odeme_sekli,
             fatura.odeme_hesabi,
+            cari_id=getattr(fatura, "cari_id", None),
         )
+        if odeme_q > 0:
+            session.flush()
+            kalan_abs = abs(Decimal(str(hareket.kalan_acik_tutar or 0)))
+            fatura.odeme_tutari = min(abs(toplam), (abs(toplam) - kalan_abs).quantize(Decimal("0.01")))
+            fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
 
     @staticmethod
     def _stok_girisi_var_mi(session, fatura_no: str) -> bool:
@@ -957,7 +969,7 @@ class AlisFaturasiService:
             iskonto_orani = decimal(v.get("iskonto_orani", 0), "İskonto", Decimal("0"))
             iskonto_orani_2 = decimal(v.get("iskonto_orani_2", 0), "İskonto 2", Decimal("0"))
             iskonto_orani_3 = decimal(v.get("iskonto_orani_3", 0), "İskonto 3", Decimal("0"))
-            kdv_orani = decimal(v.get("kdv_orani", 20), "KDV", Decimal("0"))
+            kdv_orani = decimal(v.get("kdv_orani", 0), "KDV", Decimal("0"))
             carpan = decimal(getattr(s, "birim_carpani", None) or 1, "Çarpan", Decimal("1"))
             if carpan <= 0:
                 carpan = Decimal("1")

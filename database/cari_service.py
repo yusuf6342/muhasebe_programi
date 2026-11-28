@@ -260,6 +260,51 @@ class CariService:
         # Satış + alış evrak: tüm gerçek cari türleri (müşteri/tedarikçi kısıtı yok).
         if tur in {"*", "EVRAK", "EVRAK_CARI", "__EVRAK__", "Tümü", "Tumu", "GENEL"}:
             return statement
+        # Hizmet alış / kartla ödeme: tedarikçi + resmi kurum (SGK, vergi dairesi…)
+        if tur in {
+            "TEDARIKCI_KURUM",
+            "Tedarikçi/Kurum",
+            "Tedarikçi / Kurum",
+            "TEDARIKCI_VE_KURUM",
+        }:
+            try:
+                from sqlalchemy import or_
+
+                from database.kart_turu_service import (
+                    DIGER_CARI_ANA_ADLARI,
+                    KAPSAM_CARI,
+                    KartTuruService,
+                )
+
+                idler: list[int] = []
+                adlar = {"Tedarikçi", "Resmi Kurumlar", "Hizmet Tedarikçisi"}
+                for a in KartTuruService.ana_turleri_listele(KAPSAM_CARI, sadece_aktif=False):
+                    kod = (a.kod or "").upper()
+                    if kod in ("TEDARIKCI", "RESMI_KURUMLAR") or (a.ad or "") in adlar:
+                        idler.append(int(a.id))
+                        if a.ad:
+                            adlar.add(a.ad)
+                for ad in DIGER_CARI_ANA_ADLARI:
+                    if "kurum" in (ad or "").casefold() or "resmi" in (ad or "").casefold():
+                        adlar.add(ad)
+                kosullar = []
+                if idler:
+                    kosullar.append(Cari.ana_kart_turu_id.in_(idler))
+                kosullar.append(
+                    Cari.ana_kart_turu_id.is_(None) & Cari.cari_turu.in_(tuple(adlar))
+                )
+                kosullar.append(Cari.cari_turu.in_(tuple(adlar)))
+                return statement.where(or_(*kosullar))
+            except Exception:
+                from sqlalchemy import or_
+
+                return statement.where(
+                    or_(
+                        Cari.cari_turu == "Tedarikçi",
+                        Cari.cari_turu == "Resmi Kurumlar",
+                        Cari.cari_turu == "Hizmet Tedarikçisi",
+                    )
+                )
         # Liste ekranları: güncel Ana Cari Kart Türü (beşli) — karma tür dahil edilmez
         try:
             from database.kart_turu_service import KartTuruService
@@ -590,7 +635,12 @@ class CariService:
     @staticmethod
     def getir(cari_id: int) -> Cari | None:
         with get_session() as session:
-            return session.get(Cari, cari_id)
+            cari = session.get(Cari, int(cari_id))
+            if cari is None:
+                return None
+            # Oturum kapanınca DetachedInstanceError olmasın; kolonlar yüklü kalsın
+            session.expunge(cari)
+            return cari
 
     @staticmethod
     def uyari_notu_oku(cari_id: int | None) -> str:
@@ -715,7 +765,9 @@ class CariService:
     def _defter(session, cari_id: int) -> list[dict[str, Any]]:
         from database.cari_bakiye_service import (
             _defterde_kapanan_toplamlari,
+            _fatura_ici_ci_maskesi,
             _satis_hareketi_borc_alacak,
+            _sh_defterden_atla,
         )
 
         kayitlar: list[dict[str, Any]] = []
@@ -726,12 +778,18 @@ class CariService:
         hareketler = list(
             session.scalars(select(SatisHareketi).where(SatisHareketi.cari_id == cari_id)).all()
         )
+        sh_belgeleri = {(h.belge_no or "") for h in hareketler}
+        fatura_ci_mask = _fatura_ici_ci_maskesi(
+            session, islem_belgeleri=islem_belgeleri, sh_belgeleri=sh_belgeleri
+        )
         sh_aday: list[SatisHareketi] = []
         for h in hareketler:
+            bn = h.belge_no or ""
             # Aynı belge CariIslem'de varsa çift kayıt olmasın (GHV/KKC/ODM vb.)
-            if h.belge_no in islem_belgeleri:
+            # İstisna: fatura_no ile yazılmış peşin/POS CI — SH borç+sessiz alacak kalsın
+            if _sh_defterden_atla(bn, islem_belgeleri, fatura_ci_mask):
                 continue
-            if (h.belge_no or "").startswith(
+            if bn.startswith(
                 ("ODM-", "VRM-", "KKC-", "THS-", "AHV-", "GHV-", "POS-", "BNC-", "KBY-", "KKO-", "IPT-", "FZO-", "OMK-", "TMK-")
             ):
                 continue
@@ -775,6 +833,9 @@ class CariService:
             for k in session.scalars(select(Cari).where(Cari.id.in_(karsi_idler))).all():
                 karsi_map[int(k.id)] = k
         for islem in islemler:
+            # Fatura içi peşin/POS CI (aynı fatura_no) — SH zaten borç+alacak yazdı
+            if (islem.belge_no or "") in fatura_ci_mask:
+                continue
             # Sıfır tutarlı iptal artığı (fatura-belge POS silince maske) deftere yazılmaz
             if Decimal(str(islem.borc or 0)) == 0 and Decimal(str(islem.alacak or 0)) == 0:
                 continue
@@ -3071,10 +3132,18 @@ class CariService:
         """
         tur = (getattr(islem, "islem_turu", None) or "").strip()
         if tedarikci:
+            # Ödeme/borç düşümü: klasik ödeme türleri + bakiyeyi alacak yazan tahsilat
+            # (EVB kasa tahsilatı tedarikçi kartında alacak olarak gelebilir).
+            tahsilat_alacak = tur in (
+                "Tahsilat",
+                "Gelen Havale",
+                "Virman Tahsilat",
+            ) and Decimal(str(islem.alacak or 0)) > 0
             if (
                 tur in ("Ödeme", "Virman Ödeme", "KK Çekimi")
                 or tur.casefold().startswith("iade")
                 or CariService._tedarikci_acilis_borc_mu(islem)
+                or tahsilat_alacak
             ):
                 dusen = Decimal(str(islem.borc or 0))
                 if dusen <= 0:
@@ -3307,7 +3376,8 @@ class CariService:
             "borc_valor_gun": borc_valor,
             "alacak_valor_gun": alacak_valor,
             "ortalama_gun": ortalama if ortalama is not None else 0.0,
-            "agirlikli_ortalama_gun": bakiye_valor if bakiye_valor is not None else 0.0,
+            # None = hesaplanamadı (sahte 0 yok); liste/kart aynı alanı kullanır
+            "agirlikli_ortalama_gun": bakiye_valor,
             "acik_hareket_sayisi": len(borclar) + len(alacaklar),
             "olcu_acik": valor_meta.get("olcu") or "acik_valor_T_eksi_I",
             "olcu_kapanan": kap_ozet.get("olcu") or "kapanan_valor_P_eksi_I",

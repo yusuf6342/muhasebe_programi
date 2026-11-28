@@ -262,12 +262,17 @@ class SatisFaturasiService:
         with get_session() as session:
             return list(session.scalars(select(Cari).where(Cari.aktif.is_(True)).order_by(Cari.cari_kodu)).all())
 
+    _konsinye_schema_hazir = False
+
     @staticmethod
     def _konsinye_schema_hazirla() -> None:
+        if SatisFaturasiService._konsinye_schema_hazir:
+            return
         try:
             from database.konsinye_service import KonsinyeService
 
             KonsinyeService.ensure_schema()
+            SatisFaturasiService._konsinye_schema_hazir = True
         except Exception:
             pass
 
@@ -294,7 +299,10 @@ class SatisFaturasiService:
             statement = (
                 select(SatisFaturasi)
                 .options(
-                    joinedload(SatisFaturasi.cari).load_only(Cari.id, Cari.unvan),
+                    # cari_kodu/vergi_no da yükle — aksi halde satır başına lazy SELECT (N+1)
+                    joinedload(SatisFaturasi.cari).load_only(
+                        Cari.id, Cari.unvan, Cari.cari_kodu, Cari.vergi_numarasi
+                    ),
                     joinedload(SatisFaturasi.siparis).load_only(
                         SatisSiparisi.id, SatisSiparisi.siparis_no
                     ),
@@ -387,7 +395,11 @@ class SatisFaturasiService:
                     "musteri": f.cari.unvan if f.cari else "",
                     "cari_kodu": (f.cari.cari_kodu if f.cari else "") or "",
                     "cari_ad": f.cari.unvan if f.cari else "",
-                    "vergi_no": (getattr(f.cari, "vergi_no", None) or "") if f.cari else "",
+                    "vergi_no": (
+                        (getattr(f.cari, "vergi_numarasi", None) or getattr(f.cari, "vergi_no", None) or "")
+                        if f.cari
+                        else ""
+                    ),
                     "siparis_no": f.siparis.siparis_no if f.siparis else "",
                     "irsaliye_no": f.irsaliye.irsaliye_no if f.irsaliye else "",
                     "depo": f.depo or "",
@@ -960,14 +972,18 @@ class SatisFaturasiService:
             eski_id = getattr(fatura, "sales_person_id", None)
             eski_ad = getattr(fatura, "sales_person_full_name", None)
             if eski_id is not None and int(eski_id) == int(sp_id):
-                return SatisFaturasiService.getir(int(fatura_id))
-            fatura.sales_person_id = sp_id
-            fatura.sales_person_full_name = sp_ad
-            stamp_update(fatura)
-            session.flush()
-            fid = int(fatura.id)
+                fid = int(fatura.id)
+            else:
+                fatura.sales_person_id = sp_id
+                fatura.sales_person_full_name = sp_ad
+                stamp_update(fatura)
+                session.flush()
+                fid = int(fatura.id)
             fno = fatura.fatura_no
             onayli = bool(getattr(fatura, "onaylandi", False))
+            degisti = not (eski_id is not None and int(eski_id) == int(sp_id))
+        if not degisti:
+            return SatisFaturasiService.getir(int(fatura_id))
         if onayli:
             audit_document(
                 "SATIS_PERSONELI_DEGISTI",

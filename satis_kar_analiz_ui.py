@@ -222,7 +222,7 @@ def satis_kar_analizi_goster(app) -> None:
     for k, t in (
         ("net", "Net satış"),
         ("maliyet", "Satışların maliyeti"),
-        ("kar", "Brüt kâr"),
+        ("kar", "Doğrulanmış brüt kâr"),
         ("marj", "Kâr marjı"),
         ("markup", "Maliyet üzerine kâr"),
         ("miktar", "Net miktar"),
@@ -434,19 +434,36 @@ def satis_kar_analizi_goster(app) -> None:
         o = sonuc.ozet
         kpi_labels["net"].configure(text=f"{_para(o['net_satis'])} TL")
         kpi_labels["maliyet"].configure(text=f"{_para(o['maliyet'])} TL")
+        _kar_txt = f"{_para(o['brut_kar'])} TL"
+        if o.get("kar_eksik"):
+            _kar_txt += " (kapsam; tam dönem kesin değil)"
         kpi_labels["kar"].configure(
-            text=f"{_para(o['brut_kar'])} TL",
+            text=_kar_txt,
             fg=BASARI if o["brut_kar"] >= 0 else UYARI,
         )
         kpi_labels["marj"].configure(text=_yuzde(o["kar_marji"]))
         kpi_labels["markup"].configure(text=_yuzde(o["maliyet_uzeri_kar"]))
         kpi_labels["miktar"].configure(text=_para(o["net_miktar"]))
         zarar_btn.configure(text=f"Zararına: {o['zarar_adet']} / {_para(o['zarar_toplam'])} TL")
-        sifir_btn.configure(text=f"Sıfır/eksik maliyet: {o['sifir_satir']} satır ({o['sifir_urun']} ürün)")
+        sifir_btn.configure(
+            text=(
+                f"Maliyet bulunamadı: {o.get('bulunamayan_satir', o['sifir_satir'])} satır "
+                f"({o.get('bulunamayan_urun', o['sifir_urun'])} ürün) · "
+                f"Gerçek sıfır: {o.get('dogrulanmis_sifir_satir', 0)}"
+            )
+        )
+        eksik_not = ""
+        if o.get("kar_eksik") or o.get("dogrulanmis_sifir_satir"):
+            eksik_not = (
+                f"  |  Brüt kâr kapsam {_para(o.get('maliyetli_net'))} TL "
+                f"(bilinen+gerçek sıfır; bulunamayan {_para(o.get('bulunamayan_net', o.get('sifir_satis')))} TL "
+                f"kesin kâr değil)"
+            )
         ozet_var.set(
             f"Dönem {sonuc.filtre.baslangic:%d.%m.%Y}–{sonuc.filtre.bitis:%d.%m.%Y}  |  "
             f"Yöntem: {sonuc.filtre.maliyet_yontemi}  |  "
             f"Belgeler: {o['belge_sayisi']}  |  Satırlar: {o['satir_sayisi']}"
+            f"{eksik_not}"
         )
         bulgu_lbl.configure(text="\n".join(f"• {b}" for b in sonuc.bulgular) or "Belirgin bulgu yok.")
         app.after(50, lambda: _grafik_ciz(sonuc))

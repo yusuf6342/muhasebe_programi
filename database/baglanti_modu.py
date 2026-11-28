@@ -158,6 +158,30 @@ def ayari_kaydet(ayar: BaglantiAyari, program_dir: Path | None = None) -> Path:
     return yol
 
 
+def postgres_parola_durum() -> dict[str, Any]:
+    """Parola var mı / kaynak — değer yazılmaz (log/UI güvenli)."""
+    env_var = bool((os.environ.get("MUHASEBE_PG_PASSWORD") or "").strip())
+    keyring_var = False
+    keyring_backend = ""
+    keyring_hata = ""
+    try:
+        import keyring
+
+        keyring_backend = type(keyring.get_keyring()).__name__
+        p = keyring.get_password("CinMuhasebe", "postgres_app")
+        keyring_var = bool(p and str(p).strip())
+    except Exception as exc:
+        keyring_hata = f"{type(exc).__name__}: {exc}"
+        _LOG.warning("Keyring parola okunamadı (değer yazılmaz): %s", keyring_hata)
+    return {
+        "env_var": env_var,
+        "keyring_var": keyring_var,
+        "keyring_backend": keyring_backend,
+        "keyring_hata": keyring_hata,
+        "ok": env_var or keyring_var,
+    }
+
+
 def postgres_parola_al() -> str:
     """Parola kodda/Git'te tutulmaz. Sıra: MUHASEBE_PG_PASSWORD > keyring."""
     env = (os.environ.get("MUHASEBE_PG_PASSWORD") or "").strip()
@@ -167,10 +191,14 @@ def postgres_parola_al() -> str:
         import keyring
 
         p = keyring.get_password("CinMuhasebe", "postgres_app")
-        if p:
-            return p
-    except Exception:
-        pass
+        if p and str(p).strip():
+            return str(p)
+    except Exception as exc:
+        _LOG.warning(
+            "Keyring parola okunamadı (değer yazılmaz): %s: %s",
+            type(exc).__name__,
+            exc,
+        )
     return ""
 
 
@@ -183,6 +211,7 @@ def postgres_parola_kaydet(parola: str) -> None:
         keyring.set_password("CinMuhasebe", "postgres_app", parola)
     except Exception as exc:
         _LOG.warning("Parola keyring'e yazılamadı: %s", exc)
+        raise
 
 
 def baglanti_sina(ayar: BaglantiAyari, parola: str | None = None) -> dict[str, Any]:

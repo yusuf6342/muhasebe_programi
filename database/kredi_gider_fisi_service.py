@@ -330,6 +330,16 @@ class KrediGiderFisiService:
             if not fisler and odeme is None:
                 return None
 
+            # Kartla ödenmiş olağan gider (HIZMET/GIDER vb.) finansman özeti değildir
+            if odeme is None and fisler:
+                finansman_var = any(
+                    KrediGiderFisiService.finansman_turu_mi(f.gider_turu)
+                    or getattr(f, "kaynak_kredi_id", None)
+                    for f in fisler
+                )
+                if not finansman_var:
+                    return None
+
             kredi = None
             taksit = None
             banka = None

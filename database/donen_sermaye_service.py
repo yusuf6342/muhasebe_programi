@@ -1,8 +1,15 @@
 """Dönen Sermaye Bilançosu (Özet Tablolar): seçilen tarih sonu, yalnız ön muhasebe kaynakları.
 
-Kapsam gerçek bilançonun 1 ve 3 gruplarına karşılık gelen ön muhasebe varlık / borçlarıdır; muhasebe fişi,
-muhasebeleşme durumu veya hesap kodu giriş şartı değildir. Duran varlık, uzun vadeli borç, özkaynak ve
-gelir-gider ile denkleştirme yapılmaz:
+Sınıf çerçevesi (GİB muhasebe sistemine uyum için):
+* 1 ile başlayan dönen varlıklar → aktif katkı (borç − alacak / şirket bakışı + varlık − borç azaltıcı)
+* 3 ile başlayan kısa vadeli yabancı kaynaklar → pasif (işaretli borç; net borç = alacak − borç kaynağında
+  şirket bakışıyla −)
+* 2 ile başlayan duran varlık / demirbaş → **hiçbir yoldan** (stok ekranı dahil) toplamaya girmez
+* 4 ve diğer sınıflar → doğrudan toplama alınmaz (uzun vadeli kredi payı not ile ayrılır)
+
+Ön muhasebe kaynakları (kasa, banka, POS, cari, stok maliyeti, kredi planı, çek/senet) bu 1/3 çerçevesine
+eşlenir. Muhasebe fişi giriş şartı değildir; mizan ile eşitlik iddia edilmez. Stok kartında
+``muhasebe_stok_kodu`` 2… ise demirbaş/duran sayılır ve hariç tutulur.
 
     Dönen sermaye = işaretli aktif genel toplamı + işaretli pasif genel toplamı
 
@@ -12,12 +19,17 @@ gelir-gider ile denkleştirme yapılmaz:
 * Müşteri bakiyeleri aktifte iki ayrı satır (alacaklar + / borçlar −); tedarikçiler pasifte iki ayrı satır
   (borçlar − / alacaklar +); personel borcu pasifte, personel avansı aktifte. İsimler ana özette listelenmez.
 * Kredi: yalnız rapor tarihinde ödenmemiş ve vadesi 12 ay içinde olan ana para; faiz ve masraf eklenmez.
-* Stok: tarih itibarıyla maliyet değeri; demirbaş kart türü ve işaretli demirbaş grupları (alt grupları dahil)
-  hariç.
+  KAPALI / iptal krediler borç üretmez.
+* Nakit avans: bankaya giren ana para karşılığı; karta henüz yansımayan (rapor tarihinden sonraki
+  yansıma) taksit ana parası pasifte ayrı satır. Karta işlenmiş taksit kart borcunda kalır (çift sayılmaz).
+  Faiz/masraf/vergi bu satıra eklenmez.
+* Stok: tarih itibarıyla maliyet; demirbaş kart türü, işaretli demirbaş grupları ve muhasebe 2… kodu hariç.
 
-Kaynak işaretleri (cari listesi formülü, ``giris_ozet_service.cari_bakiyeleri``): müşteride pozitif bakiye
-müşterinin borcu, tedarikçi / personelde pozitif bakiye bizim borcumuzdur (belge yönü). Rapor bu kaynak
-işaretini tek bir normalleştirmeyle şirket bakışına çevirir.
+Kaynak işaretleri (``giris_ozet_service.cari_bakiyeleri``, türden bağımsız):
+net > 0 → cari bize borçlu (şirket alacağı +); net < 0 → cari alacaklı (şirket borcu −).
+Rapor bu bakiyeyi müşteri / tedarikçi / personelde yeniden işaret çevirmeden kullanır.
+Kredi kartı: ledger bakiyesi ``FinansService.varlik_bakiyesi`` ile işletme yönüne alınır
+(Evo'da borç zaten −; native Cin'de borç + → −). Körleme ikinci −1 uygulanmaz.
 """
 
 from __future__ import annotations
@@ -295,7 +307,11 @@ def _finans(b) -> tuple[dict, list[str], list[str]]:
                 else:
                     eksi_banka.append(f"#{hid} {ad} ({tutar_metni(v)})")
         elif tur == "KREDI_KARTI":
-            kartlar.append((hid, satir(f"Kredi Kartı — {ad}", -v)))
+            # D sonu ledger → işletme yönü (borç − / fazla ödeme +); kör -v yok
+            from database.finans_service import FinansService
+
+            isletme = FinansService.varlik_bakiyesi(v, alt_tur="KREDI_KARTI", hesap=h)
+            kartlar.append((hid, satir(f"Kredi Kartı — {ad}", isletme)))
         elif tur == "KREDILER":
             krediler_defteri += v
     bankalar.sort(key=lambda x: x[:3])
@@ -333,10 +349,16 @@ def _cari(b) -> tuple[dict, list[str], list[str]]:
         if t.startswith(MUSTERI_TURLERI):
             musteri.append((ad, v))
         elif t.startswith(TEDARIKCI_TURLERI):
-            tedarikci.append((ad, -v))
+            # cari_bakiyeleri zaten şirket bakışı: + alacak / − borç (ikinci çeviri yok)
+            tedarikci.append((ad, v))
         elif t.startswith(PERSONEL_TURLERI):
-            (personel_borc if v > 0 else personel_alacak).append((ad, -v))
+            # + personelden alacak (avans vb.) aktifte; − personele borç pasifte
+            if v > 0:
+                personel_alacak.append((ad, v))
+            else:
+                personel_borc.append((ad, v))
         elif t.startswith(GIDER_TARAFI_TURLERI):
+            # Diğer cari (banka türü) — doğrulanmış kalem; işaret korunur
             diger.append((ad, -v))
         else:
             diger.append((ad, v))
@@ -422,9 +444,25 @@ def _kredi(b) -> tuple[dict, list[str], list[str]]:
     for k in b.s.scalars(select(BankaKredisi).options(selectinload(BankaKredisi.taksitler),
                                                       selectinload(BankaKredisi.banka_karti))
                          .where(BankaKredisi.kullandirim_tarihi <= d)).all():
-        if (k.durum or "").upper() == "IPTAL":
-            continue
+        durum_u = (k.durum or "").upper()
         kimlik = f"{k.belge_no} (kredi #{k.id})"
+        # IPTAL: hiç borç yok. KAPALI: yalnız rapor tarihinde veya öncesinde kapanmışsa atlanır;
+        # bitiş tarihi rapordan sonra ise o gün açık sayılır (güncel durum alanı geçmişi silmez).
+        if durum_u == "IPTAL":
+            continue
+        if durum_u == "KAPALI":
+            kap = k.bitis_tarihi
+            if kap is not None and kap > d:
+                notlar.append(
+                    f"{kimlik}: bugün KAPALI; kapanış {kap:%d.%m.%Y} rapor tarihinden sonra — "
+                    "rapor günündeki kalan ana para korunur."
+                )
+            else:
+                # Kapanış ≤ rapor veya bilinmiyor + güncel KAPALI → borç yok / plansız uyarı yok
+                # (ör. EVB-KR-H152: ana_para 0, taksit yok, bitiş boş).
+                continue
+        if k.aktif is False and not (k.taksitler or []) and _d(k.ana_para) == 0:
+            continue
         pb = (k.para_birimi or "TRY").upper()
         kur = Decimal("1")
         if pb not in ("TRY", "TL"):
@@ -468,6 +506,92 @@ def _kredi(b) -> tuple[dict, list[str], list[str]]:
     satirlar = [satir(f"Kredi Ana Para — {g['ad']}" + (f" (banka #{bid})" if adlar[g["ad"]] > 1 else ""),
                       g["tutar"], ayrinti=g["ayrinti"]) for bid, g in sorted(bankalar.items())]
     return {"satirlar": satirlar, "toplam_kalan": _q2(toplam_kalan)}, notlar, eksikler
+
+
+def _nakit_avans(b) -> tuple[dict, list[str], list[str]]:
+    """Karta henüz yansımayan nakit avans ana parası (3 sınıfı kısa vadeli borç).
+
+    Banka +NAV girişi aktifte varken yalnız ilk taksit kartta ise kalan ana para yapay sermaye artışı
+    üretmesin diye buraya alınır. ``yansima_tarihi <= rapor`` ve KARTA_ISLENDI olanlar kart borcundadır.
+    """
+    from database.models.finans import KrediKartiTanimi, NakitAvans
+
+    d = b.d
+    kisa_sinir = _yil_sonra(d)
+    notlar, eksikler = [], []
+    kartlar: dict[int, dict] = {}
+    uzun_toplam = SIFIR
+    for a in b.s.scalars(
+        select(NakitAvans).options(selectinload(NakitAvans.taksitler))
+        .where(NakitAvans.islem_tarihi <= d)
+    ).all():
+        durum_u = (a.durum or "").upper()
+        if durum_u == "IPTAL":
+            continue
+        if durum_u == "KAPALI" and _d(a.kalan_anapara) == 0:
+            continue
+        kimlik = f"{a.belge_no} (nakit avans #{a.id})"
+        taksitler = list(a.taksitler or [])
+        if not taksitler:
+            if _d(a.kalan_anapara) > 0:
+                eksikler.append(
+                    f"{kimlik}: taksit planı yok; kalan ana para ({tutar_metni(a.kalan_anapara)} TL) "
+                    "rapora alınamadı."
+                )
+            continue
+        karta_girmemis = SIFIR
+        uzun = SIFIR
+        for t in taksitler:
+            if t.aktif is False or (t.durum or "").upper() == "IPTAL":
+                continue
+            ana = _d(t.anapara)
+            if ana <= 0:
+                continue
+            yansima = t.yansima_tarihi or t.islem_tarihi
+            # Rapor tarihinde karta işlemiş → kart bakiyesinde; burada tekrar sayma
+            if yansima is not None and yansima <= d and (t.durum or "").upper() == "KARTA_ISLENDI":
+                continue
+            if yansima is not None and yansima > kisa_sinir:
+                uzun += ana
+            else:
+                karta_girmemis += ana
+        uzun_toplam += uzun
+        if _q2(karta_girmemis) == 0:
+            continue
+        kid = int(a.kredi_karti_id)
+        kt = b.s.get(KrediKartiTanimi, kid)
+        ad = (kt.kart_adi if kt else None) or f"Kart #{kid}"
+        g = kartlar.setdefault(kid, {"ad": ad, "tutar": SIFIR, "ayrinti": []})
+        g["tutar"] -= karta_girmemis
+        g["ayrinti"].append((
+            f"{a.belge_no} — karta yansımayan ana para (ödeme değil; kalan_anapara ödeme ile düşer)",
+            -_q2(karta_girmemis),
+        ))
+    if _q2(uzun_toplam):
+        notlar.append(
+            f"Nakit avansların {KISA_VADE_AY} aydan sonra yansıyan ana parası "
+            f"({tutar_metni(uzun_toplam)} TL) uzun vadeli sayıldı ve rapora alınmadı."
+        )
+    if kartlar:
+        notlar.append(
+            "Nakit avans: karta henüz yansımayan taksit ana parası pasifte ayrı satır; "
+            "KARTA_ISLENDI taksitler kart borcunda (çift sayılmaz). "
+            "Karta yansıma ≠ ödeme; taksit planı tek başına ödenmiş sayılmaz. "
+            "Faiz/masraf/ücret bu satıra girmez."
+        )
+    adlar = defaultdict(int)
+    for g in kartlar.values():
+        adlar[g["ad"]] += 1
+    satirlar = [
+        satir(
+            f"Nakit Avans Ana Para — {g['ad']}"
+            + (f" (kart #{kid})" if adlar[g["ad"]] > 1 else ""),
+            g["tutar"],
+            ayrinti=g["ayrinti"],
+        )
+        for kid, g in sorted(kartlar.items())
+    ]
+    return {"satirlar": satirlar}, notlar, eksikler
 
 
 # ----------------------------------------------------------------------------- çek / senet
@@ -582,10 +706,32 @@ def stok_kok_grubu(kart: dict, gruplar: dict[int, dict]) -> tuple[int | None, bo
     return secilen, len(kokler) == 1
 
 
+def _muhasebe_sinif(kod: str | None) -> str | None:
+    """Muhasebe hesap kodunun ilk rakamı (1/2/3/4…); boş veya rakamsız → None."""
+    t = (kod or "").strip()
+    if not t:
+        return None
+    # Noktalı alt hesap: 25.01 → 2
+    for ch in t:
+        if ch.isdigit():
+            return ch
+        if ch in ".-_/ ":
+            continue
+        break
+    return None
+
+
 def demirbas_mi(kart: dict, gruplar: dict[int, dict], isaretli: set[int]) -> bool:
-    """Kart türü 'Demirbaş' veya kartın herhangi bir grubu / üst grubu demirbaş olarak işaretli."""
+    """2 sınıfı / demirbaş: muhasebe stok kodu 2…, kart türü Demirbaş veya işaretli grup/üst grup.
+
+    Stok ekranında görünmek tek başına sınıf vermez. Stok kodu/barkodun 2 ile başlaması muhasebe
+    sınıfı sayılmaz; yalnız ``muhasebe_stok_kodu`` (ve yoksa maliyet kodu) kullanılır.
+    """
     from database.turkce_normalize import turkce_normalize
 
+    for alan in ("muhasebe_stok_kodu", "muhasebe_maliyet_kodu"):
+        if _muhasebe_sinif(kart.get(alan)) == "2":
+            return True
     if turkce_normalize((kart.get("kart_turu") or "").strip()) == turkce_normalize("Demirbaş"):
         return True
     for g in (kart.get("ana_grup_id"), kart.get("tali_grup_id"), kart.get("alt_grup_id")):
@@ -615,23 +761,44 @@ def _stok(b, yontem: str) -> tuple[dict, list[str], list[str]]:
         return {"satirlar": []}, [], [f"Stok değeri hesaplanamadı: {hata}"]
     gruplar = {int(g.id): {"kod": g.kod or "", "ad": g.ad or "", "parent_id": g.parent_id}
                for g in b.s.scalars(select(StokGrubu)).all()}
-    kartlar = {int(k.id): {"ana_grup_id": k.ana_grup_id, "tali_grup_id": k.tali_grup_id,
-                           "alt_grup_id": k.alt_grup_id, "kart_turu": k.kart_turu, "kod": k.stok_kodu}
-               for k in b.s.scalars(select(StokKarti)).all()}
+    kartlar = {
+        int(k.id): {
+            "ana_grup_id": k.ana_grup_id,
+            "tali_grup_id": k.tali_grup_id,
+            "alt_grup_id": k.alt_grup_id,
+            "kart_turu": k.kart_turu,
+            "kod": k.stok_kodu,
+            "muhasebe_stok_kodu": getattr(k, "muhasebe_stok_kodu", None),
+            "muhasebe_maliyet_kodu": getattr(k, "muhasebe_maliyet_kodu", None),
+        }
+        for k in b.s.scalars(select(StokKarti)).all()
+    }
     isaretli = demirbas_grup_idleri(b.s)
     deger: dict[int | None, Decimal] = defaultdict(lambda: SIFIR)
     adet: dict[int | None, set] = defaultdict(set)
     demirbas_tutar, demirbas_kart = SIFIR, set()
+    demirbas_neden: dict[str, int] = defaultdict(int)
     eksik_maliyet, negatif, eslesmeyen = set(), set(), set()
+    muhasebe_bos = 0
     for r in deg["satirlar"]:
         sid = int(r["stok_id"])
         kart = kartlar.get(sid)
         if kart is None:
             continue
+        if not (kart.get("muhasebe_stok_kodu") or "").strip():
+            muhasebe_bos += 1
         tutar = _d(r["toplam_maliyet"])
         if demirbas_mi(kart, gruplar, isaretli):
             demirbas_tutar += tutar
             demirbas_kart.add(sid)
+            if _muhasebe_sinif(kart.get("muhasebe_stok_kodu")) == "2" or _muhasebe_sinif(
+                kart.get("muhasebe_maliyet_kodu")
+            ) == "2":
+                demirbas_neden["muhasebe_2"] += 1
+            elif turkce_normalize((kart.get("kart_turu") or "").strip()) == turkce_normalize("Demirbaş"):
+                demirbas_neden["kart_turu"] += 1
+            else:
+                demirbas_neden["grup"] += 1
             continue
         if r["durum"].startswith(("Eksik", "Kısmi")):
             eksik_maliyet.add(r["urun_kodu"])
@@ -656,21 +823,43 @@ def _stok(b, yontem: str) -> tuple[dict, list[str], list[str]]:
             etiket = gg["ad"] + (f" [{gg['kod'] or gid}]" if ad_say[gg["ad"]] > 1 else "")
         satirlar.append(satir(etiket, deger[gid], ayrinti=[(f"{len(adet[gid])} stok kartı", _q2(deger[gid]))]))
     if demirbas_kart:
-        notlar.append(f"Demirbaş olarak sınıflanan {len(demirbas_kart)} kartın stok değeri "
-                      f"({tutar_metni(demirbas_tutar)} TL) stok toplamından hariç tutuldu.")
+        neden_ozet = ", ".join(f"{k}={v}" for k, v in sorted(demirbas_neden.items()))
+        notlar.append(
+            f"2 sınıfı / demirbaş olarak hariç tutulan {len(demirbas_kart)} kartın stok değeri "
+            f"({tutar_metni(demirbas_tutar)} TL) stok toplamına girmedi"
+            + (f" ({neden_ozet})" if neden_ozet else "")
+            + "."
+        )
+    elif muhasebe_bos and not isaretli:
+        notlar.append(
+            f"Demirbaş / 2 sınıfı hariç tutulan kart yok: demirbaş grup işareti boş, kart türü Demirbaş yok, "
+            f"değerlenen {muhasebe_bos} kartta muhasebe_stok_kodu boş. 2 sınıfı demirbaş sızıntısı bu eşleme "
+            "tamamlanana kadar hesap koduyla kanıtlanamaz; stok toplamı ticari mal varsayımıyla hesaplandı."
+        )
     hedef = turkce_normalize("demirbaş")
     for gid, g in gruplar.items():
         if gid not in isaretli and (hedef in turkce_normalize(g["ad"]) or hedef in turkce_normalize(g["kod"])):
             notlar.append(f"'{g['ad']}' adlı stok grubu (grup #{gid}) demirbaş olarak işaretli değil; ad tahmini "
-                          "yapılmadı. Hariç tutulacaksa 'Demirbaş grupları' ile işaretleyin.")
+                          "yapılmadı. Hariç tutulacaksa 'Demirbaş grupları' ile işaretleyin veya "
+                          "muhasebe_stok_kodu 2… girin.")
     if eksik_maliyet:
-        eksikler.append(f"{len(eksik_maliyet)} stok kartında maliyet eksik / kısmi; bu kartların maliyeti bilinmeyen "
-                        "miktarı stok toplamına katılmadı (Stok Raporları → Değerleme'de listelenir).")
+        ornek = ", ".join(sorted(eksik_maliyet)[:8])
+        eksikler.append(
+            f"{len(eksik_maliyet)} stok kartında maliyet eksik / kısmi; bilinmeyen miktar stok toplamına "
+            f"katılmadı (ör. {ornek}). Stok Raporları → Değerleme'de tam liste."
+        )
     if adet.get(None):
-        notlar.append(f"{len(adet[None])} stok kartının stok grubu eşlemesi yok; 'Grupsuz stoklar' satırında "
-                      "toplandı. Demirbaş kart türündekiler bu satıra girmez.")
+        notlar.append(
+            f"{len(adet[None])} stok kartının stok grubu eşlemesi yok; 'Grupsuz stoklar' satırında toplandı "
+            f"({tutar_metni(deger.get(None, SIFIR))} TL). Demirbaş (kart türü / işaretli grup / muhasebe 2…) "
+            "bu satıra girmez."
+        )
     if negatif:
-        notlar.append(f"{len(negatif)} stok kartı rapor tarihinde negatif miktarda; negatif stok değerlenmez.")
+        ornek = ", ".join(f"{k}" for k in sorted(negatif)[:8])
+        notlar.append(
+            f"{len(negatif)} stok kartı rapor tarihinde negatif miktarda; negatif stok değerlenmez "
+            f"(ör. {ornek}). Mutlak değere çevrilmedi."
+        )
     if eslesmeyen:
         eksikler.append(f"{len(eslesmeyen)} stok kartının ana / tali / alt grup eşlemesi farklı üst gruplara "
                         f"işaret ediyor; ana grup esas alındı (ör. {', '.join(sorted(eslesmeyen)[:5])}).")
@@ -704,6 +893,7 @@ def hesapla(tarih: date | None = None, yontem: str | None = None, *, bugun: date
         fin = topla(_finans(b))
         cari = topla(_cari(b))
         kredi = topla(_kredi(b))
+        nakit_avans = topla(_nakit_avans(b))
         cek = topla(_cek_senet(b))
         stok = topla(_stok(b, yontem))
     if abs(_d(kredi["toplam_kalan"]) - _d(fin["krediler_defteri"])) > TOLERANS:
@@ -730,6 +920,7 @@ def hesapla(tarih: date | None = None, yontem: str | None = None, *, bugun: date
     pasif_gruplar = [
         grup("banka_borc", "BANKA LİKİT BORÇLARI", "Banka borçları ara toplam", alt_gruplar=[
             grup("kredi", "Kredi Borçları Ana Para", "Kredi ana para toplamı", kredi["satirlar"]),
+            grup("nakit_avans", "Nakit Avans Ana Para", "Nakit avans toplamı", nakit_avans["satirlar"]),
             grup("kredi_karti", "Kredi Kartı Borçları", "Kredi kartı toplamı", fin["kartlar"])]),
         grup("tedarikciler", "TEDARİKÇİLER", "Tedarikçiler ara toplam",
              cari_ozet_satirlari(cari["tedarikci"], "Tedarikçilerden Alacaklar", "Tedarikçilere Borçlar",
@@ -748,8 +939,12 @@ def hesapla(tarih: date | None = None, yontem: str | None = None, *, bugun: date
     sonuc = rapor_olustur(aktif_gruplar, pasif_gruplar)
     notlar.append("Kapsam dışı: KDV / vergi / SGK alacak-borçları ve sipariş avansları için ön muhasebede rapor "
                   "grubu eşlemesi yok; bu kalemler rapora alınmadı (sıfır sayılmadı).")
-    notlar.append("Rapor firma genelidir; şube filtresi uygulanmaz. Muhasebe fişleri kaynak değildir; "
-                  "muhasebeleştirme tek başına sonucu değiştirmez.")
+    notlar.append(
+        "Kaynak: ön muhasebe (kasa/banka/POS/cari/stok/kredi planı/nakit avans/çek). "
+        "Sınıf çerçevesi 1 (aktif) / 3 (pasif); 2 demirbaş stoktan hariç; 4 uzun vadeli kredi/avans payı "
+        "not ile ayrılır. Muhasebe fişleri kaynak değildir; mizan eşitliği iddia edilmez. "
+        "Rapor firma genelidir; şube filtresi yok."
+    )
     sonuc.update(tarih=d, yontem=yontem, notlar=notlar, eksikler=eksikler, sayac=sayac,
                  zaman=datetime.now(), sure_ms=int((time.perf_counter() - bas) * 1000))
     return sonuc

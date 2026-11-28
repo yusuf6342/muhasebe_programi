@@ -153,15 +153,18 @@ class CompanyDatabase:
     def get_session(self) -> Generator[Session, None, None]:
         if self._session_factory is None:
             raise RuntimeError("Aktif firma veritabanı seçilmedi.")
-        session = self._session_factory()
-        try:
-            yield session
-            session.commit()
-        except Exception:
-            session.rollback()
-            raise
-        finally:
-            session.close()
+        from database.havuz_koruma import checkout_izle
+
+        with checkout_izle("company_db"):
+            session = self._session_factory()
+            try:
+                yield session
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
 
 
 # Modül düzeyinde tek örnek — database.py bağlar

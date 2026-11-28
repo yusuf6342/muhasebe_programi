@@ -419,6 +419,7 @@ def main():
         if not devam:
             return
 
+    from database.engine_factory import AgBaglantiHatasi
     from database.gecis_guvenligi import GecisHatasi, GecisYedekHatasi
 
     while True:
@@ -431,6 +432,10 @@ def main():
                 messagebox.showerror(APP_NAME, str(exc))
                 return
             if not messagebox.askretrycancel(APP_NAME, str(exc), icon="error"):
+                return
+        except AgBaglantiHatasi as exc:
+            traceback.print_exc()
+            if not _ag_baglanti_hatasinda_ayarla(exc):
                 return
         except Exception as exc:
             traceback.print_exc()
@@ -483,5 +488,97 @@ def main():
     app.mainloop()
 
 
+def _ag_baglanti_hatasinda_ayarla(exc: BaseException) -> bool:
+    """LAN/PG bağlantı veya parola hatasında yerel bağlantı ekranını aç; True=yeniden dene."""
+    import tkinter as tk
+    from tkinter import messagebox
+
+    from baglanti_ayari_ui import baglanti_ayari_ac
+    from branding import APP_NAME
+    from database.baglanti_modu import postgres_parola_durum
+
+    durum = postgres_parola_durum()
+    parola_eksik = "parola" in str(exc).lower() and not durum.get("ok")
+    mesaj = (
+        f"{exc}\n\n"
+        f"Parola kaynağı: env={durum.get('env_var')} keyring={durum.get('keyring_var')} "
+        f"backend={durum.get('keyring_backend') or '-'}"
+    )
+    if durum.get("keyring_hata"):
+        mesaj += f"\nKeyring okuma: {durum['keyring_hata']}"
+    mesaj += (
+        "\n\nBağlantı ayarlarından sunucu bilgisi ve PostgreSQL parolasını girin.\n"
+        "Parola değeri günlüğe yazılmaz; Windows güvenli deposuna kaydedilir."
+        if parola_eksik
+        else "\n\nBağlantı ayarlarını kontrol edin (sunucu / parola)."
+    )
+    gecici = tk.Tk()
+    gecici.withdraw()
+    try:
+        messagebox.showerror(APP_NAME, mesaj, parent=gecici)
+        sonuc = baglanti_ayari_ac(gecici)
+    except tk.TclError:
+        return False
+    finally:
+        try:
+            gecici.destroy()
+        except tk.TclError:
+            pass
+    return sonuc is not None
+
+
+def _self_test_tz() -> int:
+    """Frozen/onedir: ZoneInfo('Europe/Istanbul') + tzdata dosya varlığı (geliştirme Python'sız)."""
+    import sys
+    from datetime import datetime
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    z = ZoneInfo("Europe/Istanbul")
+    now = datetime.now(z)
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(meipass)
+        else:
+            base = Path(sys.executable).resolve().parent / "_internal"
+        istanbul = base / "tzdata" / "zoneinfo" / "Europe" / "Istanbul"
+        if not istanbul.is_file():
+            print(f"FAIL missing tzdata file: {istanbul}")
+            return 2
+        print(f"OK file={istanbul}")
+    print(f"OK Europe/Istanbul utcoffset={now.utcoffset()} now={now.isoformat()}")
+    return 0
+
+
+def _self_test_keyring() -> int:
+    """Frozen/onedir: keyring backend + parola varlığı (değer yazılmaz)."""
+    from database.baglanti_modu import ayar_dosya_yolu, ayari_yukle, postgres_parola_durum
+
+    ayar = ayari_yukle()
+    yol = ayar_dosya_yolu()
+    durum = postgres_parola_durum()
+    print(f"baglanti_dosya={yol} exists={yol.is_file()}")
+    print(f"kipi={ayar.kipi} host={ayar.postgres.host} firma={ayar.postgres.firma_db}")
+    print(
+        f"parola_env={durum['env_var']} parola_keyring={durum['keyring_var']} "
+        f"backend={durum['keyring_backend'] or '-'} ok={durum['ok']}"
+    )
+    if durum.get("keyring_hata"):
+        print(f"keyring_hata={durum['keyring_hata']}")
+        return 2
+    if ayar.ag_mi and not durum["ok"]:
+        print("FAIL: yerel ağ kipinde parola yok")
+        return 1
+    print("OK")
+    return 0
+
+
 if __name__ == "__main__":
+    import sys
+
+    if "--self-test-tz" in sys.argv:
+        raise SystemExit(_self_test_tz())
+    if "--self-test-keyring" in sys.argv:
+        raise SystemExit(_self_test_keyring())
     main()

@@ -575,11 +575,12 @@ class HaftalikOdemeYapDialog(tk.Toplevel):
             self.hesap_lbl.configure(text="Banka hesabı")
             hesaplar = FinansService.gider_fisi_odeme_hesaplari()
             adlar = []
+            from database.models.finans import mevduat_kmh_turu_mu
+
             for h in hesaplar:
                 if (h.hesap_turu or "").upper() != "BANKA":
                     continue
-                alt = (h.alt_hesap_turu or "").upper()
-                if alt not in ("MEVDUAT", "KMH"):
+                if not mevduat_kmh_turu_mu(h.alt_hesap_turu):
                     continue
                 ad = h.hesap_adi
                 adlar.append(ad)

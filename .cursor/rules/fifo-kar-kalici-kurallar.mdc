@@ -1,0 +1,18 @@
+---
+description: FIFO maliyet ve kâr/zarar kuralları kalıcı merkezi altyapıda; dönem-özel yama yok
+globs: database/**/*{maliyet,kar,rapor,stok,gelir,gider}*
+alwaysApply: false
+---
+
+# FIFO / Kâr Kalıcı Kurallar
+
+- Kaynak: `database/kar_maliyet_kurallari.py` (`HESAPLAMA_SURUM`) + `SatisKarAnalizService`.
+- Ay/yıl/ürün/firma özel geçici hesap yaması yazma. Ekim 2026 yalnızca test örneğidir.
+- Rapor oluşturma günü ≠ dönem sonu. `date.today` geçmiş dönem FIFO/kâr sonucunu değiştirmesin.
+- Satış Kâr Analizi, Gelir Tablosu SMM/brüt ve `GiderRaporService.satis_ozet` aynı KA motorundan beslensin.
+- Gerçek sıfır kâra dahil; bulunamayan kesin kâr değil; kısmi = bilinen satış payı. EVB tek başına sıfır reddi değil.
+- Stok denklemi mutabakatı bilgilendirmedir; sonucu zorla eşitleme.
+- Geçmiş sonucu sabitleyerek koruma; kaynak kayıtlardan yeniden üret. Fark için `ozet_karsilastir`.
+- Kalıcı testler: `tests/test_kar_maliyet_kalici_kurallar.py`, `tests/test_fifo_donem_sabitligi.py`.
+---
+

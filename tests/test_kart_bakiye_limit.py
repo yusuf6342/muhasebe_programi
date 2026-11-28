@@ -342,8 +342,21 @@ class KartBakiyeLimitTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 FinansService.kasadan_bankaya_yatan(self.kasa_id, self.kk_id, BUGUN, "4000", ekstre_id=eid,
                                                     belge_no=b1)
-            b2 = FinansService.banka_hesaplari_arasi_virman(self.mev_id, self.kk_id, BUGUN, "6000", ekstre_id=eid,
-                                                            istek_anahtari="vir-1")
+            # Banka transfer/virman artık KK hesabına izin vermez; ekstre ödeme ayrı servisten
+            with self.assertRaisesRegex(ValueError, "mevduat|KMH"):
+                FinansService.banka_hesaplari_arasi_virman(
+                    self.mev_id, self.kk_id, BUGUN, "6000", ekstre_id=eid, istek_anahtari="vir-1"
+                )
+            from database.kredi_karti_ekstre_service import KrediKartiEkstreService
+
+            b2 = KrediKartiEkstreService.odeme_yap(
+                ekstre_id=eid,
+                tutar="6000",
+                tarih=BUGUN,
+                finans_hesap_id=self.mev_id,
+                istek_anahtari="vir-1",
+                kaynak="VIRMAN",
+            )["belge_no"]
         self.assertTrue(b1.startswith("KKE") and b2.startswith("KKE"))
         turler = {t for t, _ in self.hareketler(self.kk_id)}
         self.assertEqual(turler, {"KK ÖDEME", "KK EKSTRE ÖDEME"})

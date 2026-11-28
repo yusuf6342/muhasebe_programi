@@ -220,12 +220,32 @@ def yetersiz_satir_indeksleri(
         return set()
 
     try:
-        stok_map = depo_pozitif_lot_toplamlari(kodlar, depo_adi)
-    except Exception:
-        return None
-
-    try:
         with get_session() as session:
+            # Lot + kart tek checkout — poll sırasında iç içe oturum yok
+            depo_row = depo_bul(session, depo_adi)
+            if depo_row is None:
+                depo_row = session.scalar(
+                    select(Depo).where(Depo.ad == depo_adi, Depo.aktif.is_(True))
+                )
+            stok_map: dict[str, Decimal] = {k: Decimal("0") for k in kodlar}
+            if depo_row is not None:
+                rows = session.execute(
+                    select(
+                        StokKarti.stok_kodu,
+                        func.coalesce(func.sum(StokLotu.kalan_miktar), 0),
+                    )
+                    .select_from(StokKarti)
+                    .outerjoin(
+                        StokLotu,
+                        (StokLotu.stok_id == StokKarti.id)
+                        & (StokLotu.depo_id == depo_row.id),
+                    )
+                    .where(StokKarti.stok_kodu.in_(sorted(kodlar)))
+                    .group_by(StokKarti.stok_kodu)
+                ).all()
+                stok_map = {str(kod): max(_d(top), Decimal("0")) for kod, top in rows}
+                for kod in kodlar:
+                    stok_map.setdefault(kod, Decimal("0"))
             kartlar = {
                 k.stok_kodu: k
                 for k in session.scalars(

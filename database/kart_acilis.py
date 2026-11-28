@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+# Europe/Istanbul zorunlu — UTC/sabit ofset yedegi yok (tzdata pakette tam olmali).
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 
 DAYANAK_DEVIR = "Devir"

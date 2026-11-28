@@ -83,9 +83,11 @@ class GiderKartOdemeTest(unittest.TestCase):
             s.add_all([mev, kk, kasa])
             s.flush()
             kart = KrediKartiTanimi(banka_karti_id=banka.id, kart_adi="Akbank Business", hesap_kesim_gunu=5,
-                                    son_odeme_gunu=15, aktif=True)
+                                    son_odeme_gunu=15, aktif=True, bagli_hesap_id=None)
             h = HizmetKarti(hizmet_kodu="SGK", hizmet_adi="SGK primi", hizmet_turu="GIDER", aktif=True)
             s.add_all([kart, h])
+            s.flush()
+            kart.bagli_hesap_id = kk.id
             s.flush()
             self.banka_id, self.mev_id, self.kk_id, self.kasa_id = banka.id, mev.id, kk.id, kasa.id
             self.kart_id, self.hizmet_id = kart.id, h.id
@@ -357,6 +359,57 @@ class GiderKartOdemeTest(unittest.TestCase):
             E.odeme_yap(ekstre_id=self.ekstre(K1)["ekstre_id"], tutar="4000", finans_hesap_id=self.mev_id)
         self.assertEqual(self.hareket_sayisi(self.mev_id), once[1] + 1)
         self.assertEqual(self.hareket_sayisi(self.kasa_id), once[0])
+
+    def test_kk_ekstre_odeme_kalici_sil_ters_hareket_uretmez(self):
+        """Kalıcı sil: kayıt + mali hareketler silinir; IPTAL/ters hareket oluşmaz."""
+        from database.kredi_karti_ekstre_service import HAREKET_EKSTRE_ODEME
+        from database.models.finans import FinansHareketi, KrediKartiEkstreOdeme
+        from sqlalchemy import func, select
+
+        # Önce kart harcaması (ekstre satırı) oluşsun
+        self.ode()
+        with bugun(date(2026, 11, 10)):
+            sonuc = E.odeme_yap(
+                ekstre_id=self.ekstre(K1)["ekstre_id"],
+                tutar="4000",
+                finans_hesap_id=self.mev_id,
+            )
+        belge = sonuc["belge_no"]
+        once_mev = self.hareket_sayisi(self.mev_id)
+        with get_session() as s:
+            asil = s.scalar(
+                select(func.count())
+                .select_from(FinansHareketi)
+                .where(
+                    FinansHareketi.belge_no == belge,
+                    FinansHareketi.hareket_turu == HAREKET_EKSTRE_ODEME,
+                )
+            )
+        self.assertGreaterEqual(int(asil or 0), 1)
+        with bugun(date(2026, 11, 10)):
+            sil = E.odeme_kalici_sil(belge, "test kalıcı sil")
+        self.assertTrue(sil.get("kalici"))
+        with get_session() as s:
+            kayit = s.scalar(
+                select(KrediKartiEkstreOdeme).where(KrediKartiEkstreOdeme.belge_no == belge)
+            )
+            self.assertIsNone(kayit)
+            kalan = list(
+                s.scalars(
+                    select(FinansHareketi).where(FinansHareketi.belge_no == belge)
+                ).all()
+            )
+            self.assertEqual(kalan, [])
+            iptal_satir = list(
+                s.scalars(
+                    select(FinansHareketi).where(
+                        FinansHareketi.hareket_turu == "KK EKSTRE ÖDEME İPTAL",
+                        FinansHareketi.belge_no == belge,
+                    )
+                ).all()
+            )
+            self.assertEqual(iptal_satir, [])
+        self.assertEqual(self.hareket_sayisi(self.mev_id), once_mev - 1)
 
     # ------------------------------------------------------------------ kart bilgileri
     def test_kesim_gunu_eksik_kaydeder_son_odeme_eksik_uyarir(self):
@@ -674,6 +727,442 @@ class GiderKartOdemeTest(unittest.TestCase):
         self.assertEqual(donem_toplami(date(2026, 11, 1)), D("11400.00"))  # düzeltilmiş plan; çift sayım yok
         self.assertEqual(donem_toplami(date(2026, 11, 2)), D("11400.00"))
         self.assertEqual(self.iade_sayisi(), 0)
+
+    # ------------------------------------------------------------------ KK ödeme formu: gider bağla
+    def test_kk_yeni_odeme_yeni_gider_5000(self):
+        """5.000 TL gider + eşit kart ödemesi: gider KAPALI, kart +5000, kasa çıkışı yok."""
+        once_kk = self.hareket_sayisi(self.kk_id)
+        once_kasa = self.hareket_sayisi(self.kasa_id)
+        once_mev = self.hareket_sayisi(self.mev_id)
+        plan = gk.esit_taslak(self.kart_id, K1, 1, "5000")
+        sonuc = self.ode(plan, tutar="5000", kaynak=None)
+        self.assertEqual(sonuc["gider_tutari"], D("5000.00"))
+        self.assertEqual(sonuc["kart_toplami"], D("5000.00"))
+        oz = gk.gider_baglanti_ozeti(kk_odeme_belge_no=sonuc["kart_odeme"])
+        self.assertEqual(oz["durum"], "KAPALI")
+        self.assertEqual(oz["kalan"], D("0.00"))
+        self.assertEqual(oz["mahsup"], D("5000.00"))
+        self.assertEqual(self.hareket_sayisi(self.kk_id), once_kk + 1)
+        self.assertEqual(self.hareket_sayisi(self.kasa_id), once_kasa)
+        self.assertEqual(self.hareket_sayisi(self.mev_id), once_mev)
+        a = self.anahtar()
+        s1 = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "100"), tutar="100", kaynak=None, anahtar=a)
+        s2 = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "100"), tutar="100", kaynak=None, anahtar=a)
+        self.assertTrue(s2.get("mevcut"))
+        self.assertEqual(s1["kart_odeme"], s2["kart_odeme"])
+
+    def test_kk_mevcut_gidere_kismi_ve_mukerrer(self):
+        from database.finans_service import FinansService
+
+        # Kart hesabına yazılmış ama henüz GiderKartOdeme bağlantısı olmayan açık fiş
+        with bugun(ISLEM), get_session() as s:
+            kk = s.get(FinansHesabi, self.kk_id)
+            fis = FinansService._gider_fisi_yaz(
+                s,
+                {"tarih": ISLEM, "tutar": D("10000"), "hizmet_id": self.hizmet_id,
+                 "aciklama": "Açık gider"},
+                kart_hesabi=kk,
+            )
+            fis_id = int(fis.id)
+        aciklar = {x["id"] for x in gk.acik_gider_fisleri()}
+        self.assertIn(fis_id, aciklar)
+        self.ode(gk.esit_taslak(self.kart_id, K1, 1, "4000"), tutar="4000",
+                 kaynak={"tur": gk.KAYNAK_GIDER_FISI, "gider_fisi_id": fis_id})
+        oz = gk.gider_baglanti_ozeti(gider_fisi_id=fis_id)
+        self.assertEqual(oz["mahsup"], D("4000.00"))
+        self.assertEqual(oz["kalan"], D("6000.00"))
+        self.assertEqual(oz["durum"], "AÇIK")
+        with self.assertRaises(ValueError):
+            self.ode(gk.esit_taslak(self.kart_id, K1, 1, "6000.01"), tutar="6000.01",
+                     kaynak={"tur": gk.KAYNAK_GIDER_FISI, "gider_fisi_id": fis_id})
+        self.ode(gk.esit_taslak(self.kart_id, K1, 1, "6000"), tutar="6000",
+                 kaynak={"tur": gk.KAYNAK_GIDER_FISI, "gider_fisi_id": fis_id})
+        oz2 = gk.gider_baglanti_ozeti(gider_fisi_id=fis_id)
+        self.assertEqual(oz2["kalan"], D("0.00"))
+        self.assertEqual(oz2["durum"], "KAPALI")
+        with self.assertRaises(ValueError):
+            self.ode(gk.esit_taslak(self.kart_id, K1, 1, "1"), tutar="1",
+                     kaynak={"tur": gk.KAYNAK_GIDER_FISI, "gider_fisi_id": fis_id})
+
+    def test_kk_kaydedilmis_odeme_sonradan_gider(self):
+        """Mevcut kart ödemesine sonradan gider: kart yükü artmaz."""
+        with bugun(ISLEM), get_session() as s:
+            kk = s.get(FinansHesabi, self.kk_id)
+            ko = KrediKartiOdeme(
+                belge_no="KKO-TEST-SONRA", tarih=ISLEM, vade_tarihi=ISLEM,
+                banka_karti_id=self.banka_id, kredi_karti_id=self.kart_id, cari_id=0,
+                cekim_turu="TEK_CEKIM", taksit_sayisi=1, tutar=D("5000"),
+                aciklama="Önceden kaydedilmiş", durum="AÇIK", kaynak_turu="CARI",
+            )
+            s.add(ko)
+            s.flush()
+            s.add(KrediKartiOdemeTaksit(
+                odeme_id=ko.id, taksit_no=1, tutar=D("5000"), durum="BEKLIYOR",
+                vade_tarihi=ISLEM, ekstre_kesim_tarihi=K1,
+            ))
+            s.add(FinansHareketi(
+                hesap_id=kk.id, tarih=ISLEM, hareket_turu="KK ÖDEME",
+                belge_no=ko.belge_no, tutar=D("5000"), aciklama="önceki",
+            ))
+            ko_id = int(ko.id)
+        once_kk = self.hareket_sayisi(self.kk_id)
+        once_odeme = self.say(KrediKartiOdeme)
+        with bugun(ISLEM):
+            sonuc = gk.mevcut_odeme_gidere_bagla(
+                istek_anahtari=self.anahtar(),
+                kk_odeme_belge_no="KKO-TEST-SONRA",
+                hizmet_id=self.hizmet_id,
+                gider_tutari=D("5000"),
+                islem_tarihi=ISLEM,
+                aciklama="Sonradan gider",
+            )
+        self.assertEqual(sonuc["gider_tutari"], D("5000.00"))
+        self.assertEqual(sonuc["kart_odeme"], "KKO-TEST-SONRA")
+        self.assertEqual(self.hareket_sayisi(self.kk_id), once_kk)
+        self.assertEqual(self.say(KrediKartiOdeme), once_odeme)
+        oz = gk.gider_baglanti_ozeti(kk_odeme_belge_no="KKO-TEST-SONRA")
+        self.assertEqual(oz["durum"], "KAPALI")
+        with get_session() as s:
+            ko2 = s.get(KrediKartiOdeme, ko_id)
+            self.assertEqual(int(ko2.gider_kart_odeme_id), int(sonuc["id"]))
+        with self.assertRaises(ValueError):
+            with bugun(ISLEM):
+                gk.mevcut_odeme_gidere_bagla(
+                    istek_anahtari=self.anahtar(),
+                    kk_odeme_belge_no="KKO-TEST-SONRA",
+                    hizmet_id=self.hizmet_id,
+                    gider_tutari=D("5000"),
+                    islem_tarihi=ISLEM,
+                )
+
+    def test_taksit_satiri_Tn_ana_odeme_coz_ve_gider_bagla(self):
+        """KKO-…-T1 satırı ana ödemeye çözülür; gider bağlama ikinci KKO/hareket yazmaz."""
+        from database.finans_service import FinansService
+
+        with bugun(ISLEM), get_session() as s:
+            kk = s.get(FinansHesabi, self.kk_id)
+            ko = KrediKartiOdeme(
+                belge_no="KKO-TEST-T1ANA",
+                tarih=ISLEM,
+                vade_tarihi=ISLEM,
+                banka_karti_id=self.banka_id,
+                kredi_karti_id=self.kart_id,
+                cari_id=0,
+                cekim_turu="TEK_CEKIM",
+                taksit_sayisi=1,
+                tutar=D("299.85"),
+                aciklama="sgk işlem ücreti",
+                durum="AÇIK",
+                kaynak_turu="CARI",
+            )
+            s.add(ko)
+            s.flush()
+            s.add(
+                KrediKartiOdemeTaksit(
+                    odeme_id=ko.id,
+                    taksit_no=1,
+                    tutar=D("299.85"),
+                    durum="KARTA_ISLENDI",
+                    vade_tarihi=ISLEM,
+                    ekstre_kesim_tarihi=K1,
+                    kk_hareket_belge_no="KKO-TEST-T1ANA-T1",
+                )
+            )
+            s.add(
+                FinansHareketi(
+                    hesap_id=kk.id,
+                    tarih=ISLEM,
+                    hareket_turu="KK ÖDEME",
+                    belge_no="KKO-TEST-T1ANA-T1",
+                    tutar=D("299.85"),
+                    aciklama="sgk",
+                )
+            )
+            ko_id = int(ko.id)
+        self.assertEqual(
+            FinansService.kk_odeme_belge_coz("KKO-TEST-T1ANA-T1"),
+            "KKO-TEST-T1ANA",
+        )
+        o = FinansService.kredi_karti_odeme_getir("KKO-TEST-T1ANA-T1")
+        self.assertEqual(o["belge_no"], "KKO-TEST-T1ANA")
+        self.assertIsNone(o.get("gider_kart_odeme_id"))
+        once_kk = self.hareket_sayisi(self.kk_id)
+        once_odeme = self.say(KrediKartiOdeme)
+        with bugun(ISLEM):
+            sonuc = gk.mevcut_odeme_gidere_bagla(
+                istek_anahtari=self.anahtar(),
+                kk_odeme_belge_no="KKO-TEST-T1ANA-T1",
+                hizmet_id=self.hizmet_id,
+                gider_tutari=D("299.85"),
+                islem_tarihi=ISLEM,
+                aciklama="sgk işlem ücreti",
+            )
+        self.assertEqual(sonuc["kart_odeme"], "KKO-TEST-T1ANA")
+        self.assertEqual(self.hareket_sayisi(self.kk_id), once_kk)
+        self.assertEqual(self.say(KrediKartiOdeme), once_odeme)
+        with get_session() as s:
+            ko2 = s.get(KrediKartiOdeme, ko_id)
+            self.assertEqual(ko2.belge_no, "KKO-TEST-T1ANA")
+            self.assertEqual((ko2.kaynak_turu or "").upper(), "GIDER")
+            self.assertEqual(int(ko2.gider_kart_odeme_id), int(sonuc["id"]))
+            self.assertEqual(D(str(ko2.tutar)), D("299.85"))
+
+
+class GiderEvrakListeEntegrasyonTest(unittest.TestCase):
+    """Karttan oluşan giderin liste / güncelle / sil (ödeme korunur) / rapor bir kez.
+
+    GiderKartOdemeTest alt sınıfı değil — üstteki test_* yöntemlerini tekrar çalıştırmaz.
+    """
+
+    def setUp(self):
+        self._h = object.__new__(GiderKartOdemeTest)
+        GiderKartOdemeTest.setUp(self._h)
+        self.__dict__.update({k: v for k, v in self._h.__dict__.items()})
+
+    def tearDown(self):
+        GiderKartOdemeTest.tearDown(self._h)
+
+    def ode(self, *a, **k):
+        return GiderKartOdemeTest.ode(self, *a, **k)
+
+    def anahtar(self):
+        return GiderKartOdemeTest.anahtar(self)
+
+    def say(self, model):
+        return GiderKartOdemeTest.say(self, model)
+
+    def test_liste_kart_gideri_gosterir_kimlik_ayrik(self):
+        from database.finans_service import FinansService
+        from database.gider_rapor_service import GiderRaporService
+
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "791"), tutar="791", kaynak=None)
+        satirlar = FinansService.gider_evraklari_listele()
+        gf = [s for s in satirlar if s["kayit_turu"] == "GIDER_FISI" and s["belge_no"] == sonuc["gider_fisi"]]
+        self.assertEqual(len(gf), 1)
+        self.assertEqual(gf[0]["olusturma_kaynagi"], "Kart")
+        self.assertEqual(gf[0]["odeme_belge_no"], sonuc["kart_odeme"])
+        self.assertEqual(gf[0]["toplam"], D("791.00"))
+        self.assertEqual(gf[0]["odenen"], D("791.00"))
+        self.assertEqual(gf[0]["kalan"], D("0.00"))
+        rapor = GiderRaporService.kaynak_satirlari(ISLEM, ISLEM)
+        gdf = [r for r in rapor if r.get("belge_no") == sonuc["gider_fisi"]]
+        self.assertEqual(len(gdf), 1)
+        self.assertEqual(gdf[0]["net"], D("791.00"))
+
+    def test_guncelle_kimlik_korur_odeme_degismez(self):
+        from database.finans_service import FinansService
+
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "1000"), tutar="1000", kaynak=None)
+        with get_session() as s:
+            fis = s.scalar(select(GiderFisi).where(GiderFisi.belge_no == sonuc["gider_fisi"]))
+            fis_id = int(fis.id)
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == sonuc["kart_odeme"]))
+            eski_odeme = D(str(ko.tutar))
+            ko_id = int(ko.id)
+        yen = FinansService.gider_fisi_guncelle(
+            fis_id,
+            {"tarih": ISLEM, "hizmet_id": self.hizmet_id, "tutar": D("1200"), "aciklama": "düzenlendi"},
+        )
+        self.assertEqual(int(yen.id), fis_id)
+        self.assertEqual(yen.belge_no, sonuc["gider_fisi"])
+        self.assertEqual(D(str(yen.tutar)), D("1200.00"))
+        with get_session() as s:
+            ko2 = s.get(KrediKartiOdeme, ko_id)
+            self.assertEqual(D(str(ko2.tutar)), eski_odeme)
+            self.assertEqual(ko2.durum, "AÇIK")
+
+    def test_sil_odemeyi_korur_rapordan_dusurur(self):
+        """Eski soft-iptal API hâlâ çalışır (geriye uyum); UI artık kalıcı siler."""
+        from database.gider_rapor_service import GiderRaporService
+
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "500"), tutar="500", kaynak=None)
+        with get_session() as s:
+            fis = s.scalar(select(GiderFisi).where(GiderFisi.belge_no == sonuc["gider_fisi"]))
+            fis_id = int(fis.id)
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == sonuc["kart_odeme"]))
+            ko_id = int(ko.id)
+        ozet = gk.gider_fisi_silme_ozeti(fis_id)
+        self.assertEqual(ozet["belge_no"], sonuc["gider_fisi"])
+        self.assertEqual(ozet["bagli_odeme"], sonuc["kart_odeme"])
+        gk.gider_fisi_sil_odemeyi_koru(fis_id, "test silme — ödeme korunsun")
+        with get_session() as s:
+            fis2 = s.get(GiderFisi, fis_id)
+            ko2 = s.get(KrediKartiOdeme, ko_id)
+            self.assertEqual(fis2.durum, "IPTAL")
+            self.assertEqual(ko2.durum, "AÇIK")
+            self.assertIsNone(ko2.gider_kart_odeme_id)
+            self.assertEqual(D(str(ko2.tutar)), D("500.00"))
+            iptal_h = list(s.scalars(
+                select(FinansHareketi).where(
+                    FinansHareketi.belge_no == sonuc["kart_odeme"],
+                    FinansHareketi.hareket_turu == "KK ÖDEME İPTAL",
+                )
+            ).all())
+            self.assertEqual(len(iptal_h), 0)
+        rapor = GiderRaporService.kaynak_satirlari(ISLEM, ISLEM)
+        self.assertEqual([r for r in rapor if r.get("belge_no") == sonuc["gider_fisi"]], [])
+
+    def test_kalici_sil_gider_odeme_korunur_dbden_yok(self):
+        from database.gider_rapor_service import GiderRaporService
+        from database.models.finans import FinansBelgeNoRezerv
+
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "450"), tutar="450", kaynak=None)
+        gdf, kko = sonuc["gider_fisi"], sonuc["kart_odeme"]
+        with get_session() as s:
+            fis = s.scalar(select(GiderFisi).where(GiderFisi.belge_no == gdf))
+            fis_id = int(fis.id)
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == kko))
+            ko_id = int(ko.id)
+        ozet = gk.gider_fisi_silme_ozeti(fis_id)
+        self.assertTrue(ozet.get("kalici"))
+        self.assertIn("korunur", " ".join(ozet.get("korunan") or []).lower())
+        gk.gider_fisi_kalici_sil(fis_id, "test kalıcı sil — ödeme kalsın")
+        with get_session() as s:
+            self.assertIsNone(s.get(GiderFisi, fis_id))
+            self.assertIsNone(s.scalar(select(GiderFisi).where(GiderFisi.belge_no == gdf)))
+            ko2 = s.get(KrediKartiOdeme, ko_id)
+            self.assertIsNotNone(ko2)
+            self.assertEqual(ko2.durum, "AÇIK")
+            self.assertEqual(ko2.belge_no, kko)
+            self.assertIsNone(ko2.gider_kart_odeme_id)
+            # IPTAL satırı / IPT- öneki yok
+            self.assertFalse((ko2.belge_no or "").startswith("IPT-"))
+            self.assertIsNotNone(s.get(FinansBelgeNoRezerv, gdf))
+            iptal_h = list(s.scalars(
+                select(FinansHareketi).where(
+                    FinansHareketi.belge_no == gdf,
+                    FinansHareketi.hareket_turu.in_(("GİDER FİŞİ", "KK GİDER")),
+                )
+            ).all())
+            self.assertEqual(iptal_h, [])
+        rapor = GiderRaporService.kaynak_satirlari(ISLEM, ISLEM)
+        self.assertEqual([r for r in rapor if r.get("belge_no") == gdf], [])
+
+    def test_kalici_sil_odeme_gider_korunur(self):
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "380"), tutar="380", kaynak=None)
+        gdf, kko = sonuc["gider_fisi"], sonuc["kart_odeme"]
+        with get_session() as s:
+            fis = s.scalar(select(GiderFisi).where(GiderFisi.belge_no == gdf))
+            fis_id = int(fis.id)
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == kko))
+            ko_id = int(ko.id)
+        gk.kk_odeme_kalici_sil(kk_odeme_belge_no=kko, neden="test ödeme kalıcı sil")
+        with get_session() as s:
+            self.assertIsNone(s.get(KrediKartiOdeme, ko_id))
+            self.assertIsNone(s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == kko)))
+            fis2 = s.get(GiderFisi, fis_id)
+            self.assertIsNotNone(fis2)
+            self.assertEqual(fis2.belge_no, gdf)
+            self.assertNotEqual((fis2.durum or "").upper(), "IPTAL")
+
+    def test_odeme_guncelle_ayni_belge_ikinci_kko_yok(self):
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "600"), tutar="600", kaynak=None)
+        kko = sonuc["kart_odeme"]
+        once_adet = self.say(KrediKartiOdeme)
+        gk.kk_odeme_guncelle(
+            kk_odeme_belge_no=kko,
+            istek_anahtari=self.anahtar(),
+            kredi_karti_id=self.kart_id,
+            islem_tarihi=ISLEM,
+            tutar="700",
+            taksit_sayisi=1,
+            aciklama="güncellendi",
+        )
+        self.assertEqual(self.say(KrediKartiOdeme), once_adet)
+        with get_session() as s:
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == kko))
+            self.assertEqual(D(str(ko.tutar)), D("700.00"))
+            self.assertEqual(ko.durum, "AÇIK")
+            g = s.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
+            self.assertEqual(D(str(g.gider_tutari)), D("700.00"))
+
+    def test_mevcut_odeme_bagla_ikinci_odeme_yok(self):
+        with get_session() as s:
+            kk = s.get(FinansHesabi, self.kk_id)
+            ko = KrediKartiOdeme(
+                belge_no="KKO-TEST-LISTE",
+                tarih=ISLEM,
+                vade_tarihi=ISLEM,
+                banka_karti_id=self.banka_id,
+                kredi_karti_id=self.kart_id,
+                cari_id=0,
+                cekim_turu="TEK_CEKIM",
+                taksit_sayisi=1,
+                tutar=D("300"),
+                aciklama="bağla",
+                durum="AÇIK",
+                kaynak_turu="CARI",
+            )
+            s.add(ko)
+            s.flush()
+            s.add(KrediKartiOdemeTaksit(
+                odeme_id=ko.id, taksit_no=1, tutar=D("300"), durum="BEKLIYOR",
+                vade_tarihi=ISLEM, ekstre_kesim_tarihi=K1,
+            ))
+            s.add(FinansHareketi(
+                hesap_id=kk.id, tarih=ISLEM, hareket_turu="KK ÖDEME",
+                belge_no=ko.belge_no, tutar=D("300"), aciklama="önceki",
+            ))
+        once = self.say(KrediKartiOdeme)
+        with bugun(ISLEM):
+            s1 = gk.mevcut_odeme_gidere_bagla(
+                istek_anahtari=self.anahtar(),
+                kk_odeme_belge_no="KKO-TEST-LISTE",
+                hizmet_id=self.hizmet_id,
+                gider_tutari=D("300"),
+                islem_tarihi=ISLEM,
+            )
+        self.assertEqual(self.say(KrediKartiOdeme), once)
+        from database.finans_service import FinansService
+
+        liste = FinansService.gider_evraklari_listele()
+        self.assertTrue(any(
+            s["kayit_turu"] == "GIDER_FISI" and s["odeme_belge_no"] == "KKO-TEST-LISTE"
+            for s in liste
+        ))
+        self.assertEqual(s1["kart_odeme"], "KKO-TEST-LISTE")
+
+    def test_20_pos_hesabi_degil_bagli_hesap_ve_yansima_islem_tarihi(self):
+        """Aynı bankada POS KK hesabı varken bagli_hesap + 1. yansıma = işlem tarihi."""
+        with get_session() as s:
+            pos = FinansHesabi(
+                hesap_adi="Akbank POS BAĞLI — Kredi Kartı Hesabı",
+                hesap_turu="BANKA",
+                alt_hesap_turu="KREDI_KARTI",
+                banka_karti_id=self.banka_id,
+                acilis_bakiyesi=D("0"),
+                aktif=True,
+            )
+            s.add(pos)
+            s.flush()
+            pos_id = int(pos.id)
+        plan = gk.esit_taslak(self.kart_id, K1, 3, "900")
+        sonuc = self.ode(plan, tutar="900")
+        with get_session() as s:
+            ko = s.scalar(
+                select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == sonuc["kart_odeme"])
+            )
+            self.assertIsNotNone(ko)
+            taksitler = sorted(ko.taksitler, key=lambda t: t.taksit_no)
+            self.assertEqual(taksitler[0].vade_tarihi, ISLEM)
+            self.assertEqual(taksitler[1].vade_tarihi, date(2026, 11, 30))
+            self.assertTrue(all((t.durum or "").upper() == "KARTA_ISLENDI" for t in taksitler))
+            self.assertTrue(all(t.kk_hareket_belge_no for t in taksitler))
+            ana = s.scalar(
+                select(FinansHareketi).where(
+                    FinansHareketi.belge_no == ko.belge_no,
+                    FinansHareketi.hareket_turu == "KK ÖDEME",
+                )
+            )
+            self.assertEqual(int(ana.hesap_id), int(self.kk_id))
+            self.assertNotEqual(int(ana.hesap_id), pos_id)
+            tn = s.scalars(
+                select(FinansHareketi).where(
+                    FinansHareketi.belge_no.like(ko.belge_no + "-T%"),
+                    FinansHareketi.hesap_id == self.kk_id,
+                )
+            ).all()
+            self.assertEqual(len(list(tn)), 3)
 
 
 class GecisTest(unittest.TestCase):

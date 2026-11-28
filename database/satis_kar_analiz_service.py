@@ -2,11 +2,15 @@
 
 Maliyet kaynakları: satış faturası satırlarında dondurulmuş alanlar
 (FIFO / son alış / ortalama / ağırlıklı ortalama); irsaliyeli satışta FIFO irsaliye çıkışından.
-Tahmini maliyet üretilmez; sıfır/eksik maliyet kâra katılmaz.
 
-Gerçekleşen satış: onaylı ve iptal edilmemiş fatura. Fatura geneli indirim/masraf ve yuvarlama
-muhasebe fişiyle aynı matraha (Net − KDV) göre satırlara oransal dağıtılır. Kaynağa bağlı iade
-kaynak satış satırının maliyetiyle ters çevrilir.
+Üç durum ayrılır (ürün kartı sıfırı tek başına kanıt değildir):
+- Maliyeti bilinen (pozitif FIFO/katman)
+- Doğrulanmış sıfır maliyet (çıkış katmanları kaynak maliyet 0; kâra dahil)
+- Maliyet bulunamadı (eksi stok / katman yok / NULL; kesin kâra dahil değil)
+
+Tahmini maliyet üretilmez. Gerçekleşen satış: onaylı ve iptal edilmemiş fatura.
+Fatura geneli indirim/masraf ve yuvarlama muhasebe fişiyle aynı matraha (Net − KDV) göre
+satırlara oransal dağıtılır. Kaynağa bağlı iade kaynak satış satırının maliyetiyle ters çevrilir.
 """
 
 from __future__ import annotations
@@ -25,10 +29,27 @@ from database.database import get_session
 from database.models.cari import Cari
 from database.models.satis_faturasi import SatisFaturasi, SatisFaturasiSatiri
 from database.models.satis_iade_faturasi import SatisIadeFaturasi
-from database.models.stok import StokKarti
+from database.models.stok import StokHareketi, StokKarti, StokLotu
 from database.satis_faturasi_service import SatisFaturasiService
 from database.satis_maliyet_motoru import GECMIS_YONTEMLER, MaliyetMotoru, satis_belge_nolari
 from database.turkce_normalize import turkce_normalize
+
+# Maliyet kodları (özet / filtre)
+MALIYET_BILINEN = None  # kod yok = pozitif bilinen
+VERIFIED_ZERO = "VERIFIED_ZERO"  # doğrulanmış sıfır — kâra dahil
+MISSING_COST = "MISSING_COST"  # maliyet bulunamadı — kesin kâra değil
+PARTIAL_MISSING = "PARTIAL_MISSING"  # kısmi bilinen + eksi
+ZERO_COST = "ZERO_COST"  # geriye uyum: artık MISSING ile eşanlam (eski veri)
+NULL_COST = "NULL_COST"
+INVALID_COST = "INVALID_COST"
+UNIT_UNDEFINED = "UNIT_UNDEFINED"
+
+_BULUNAMAYAN_KODLAR = frozenset({
+    MISSING_COST, ZERO_COST, NULL_COST, INVALID_COST, UNIT_UNDEFINED, PARTIAL_MISSING,
+})
+_KAR_HARIC_KODLAR = frozenset({
+    MISSING_COST, ZERO_COST, NULL_COST, INVALID_COST, UNIT_UNDEFINED,
+})  # PARTIAL ayrı işlenir
 
 MALIYET_YONTEMLERI = (
     "FIFO",
@@ -53,6 +74,7 @@ YUZ = Decimal("100")
 _EK_ALANLAR = frozenset({
     "satir_id", "sube_id", "kanal", "ana_grup", "tali_grup", "alt_grup", "para_birimi", "kur",
     "kur_tarihi", "kur_kaynagi", "kaynak_belge_no", "kaynak_bagli",
+    "maliyet_bilinen_miktar", "maliyet_eksi_miktar", "maliyet_bilinen_toplam",
 })
 
 
@@ -152,7 +174,7 @@ class SatirAnaliz:
     maliyet_uzeri_kar: Decimal | None
     maliyet_yontemi: str
     maliyet_kaynagi: str
-    maliyet_kodu: str | None  # None | ZERO_COST | NULL_COST | UNIT_UNDEFINED (birim kartta tanımsız) | ...
+    maliyet_kodu: str | None  # None | VERIFIED_ZERO | MISSING_COST | PARTIAL_MISSING | ...
     durum: str  # karli | dusuk_marj | basa_bas | zararina | maliyeti_belirsiz | bedelsiz
     personel: str
     satir_id: int | None = None
@@ -168,9 +190,12 @@ class SatirAnaliz:
     kur: Decimal | None = None
     kur_tarihi: date | None = None
     kur_kaynagi: str = ""
-    maliyet_durumu: str = ""  # Kesin | Eksik | Kaynaksız iade
+    maliyet_durumu: str = ""  # Kesin | Gerçek sıfır | Maliyet bulunamadı | Kısmi | Kaynaksız iade
     kaynak_belge_no: str = ""
     kaynak_bagli: bool | None = None
+    maliyet_bilinen_miktar: Decimal | None = None
+    maliyet_eksi_miktar: Decimal | None = None
+    maliyet_bilinen_toplam: Decimal | None = None
 
 
 @dataclass
@@ -198,6 +223,160 @@ class SatisKarAnalizService:
         yeni_bitis = baslangic - timedelta(days=1)
         yeni_bas = yeni_bitis - timedelta(days=gun - 1)
         return yeni_bas, yeni_bitis
+
+    @staticmethod
+    def _satir_stok_payi(fatura, satir, stok: StokKarti | None) -> Decimal:
+        """Aynı belgede aynı ürün satırları arasında temel miktar payı (0–1]."""
+        kod = (satir.urun_kodu or "").strip()
+        if not kod:
+            return Decimal("1")
+        from database.stok_service import StokService
+
+        def _temel(s) -> Decimal:
+            c = getattr(s, "birim_carpani", None)
+            if c in (None, "") or _d(c) <= 0:
+                if stok is not None:
+                    c = StokService.birim_carpani_bul(
+                        stok, getattr(s, "birim", None), getattr(stok, "birim", None) or "Adet"
+                    ) or Decimal("1")
+                else:
+                    c = Decimal("1")
+            return abs(_d(s.miktar)) * _d(c)
+
+        bu = _temel(satir)
+        toplam = sum((_temel(s) for s in fatura.satirlar if (s.urun_kodu or "").strip() == kod), SIFIR)
+        if toplam <= 0 or bu <= 0:
+            return Decimal("1")
+        return bu / toplam
+
+    @staticmethod
+    def _lot_giris_kaynagi(session, lot_id: int | None) -> dict[str, Any] | None:
+        """Lotun ilk giriş hareketi (kaynak belge / maliyet)."""
+        if lot_id is None:
+            return None
+        from database.stok_service import GIRIS_HAREKETLERI
+
+        h = session.execute(
+            select(StokHareketi)
+            .where(
+                StokHareketi.lot_id == int(lot_id),
+                StokHareketi.hareket_turu.in_(GIRIS_HAREKETLERI),
+            )
+            .order_by(StokHareketi.tarih, StokHareketi.id)
+            .limit(1)
+        ).scalar_one_or_none()
+        if h is None:
+            return None
+        bel = (h.belge_no or "").strip()
+        return {
+            "belge_no": bel,
+            "tur": h.hareket_turu,
+            "tarih": h.tarih,
+            "birim_maliyet": _d(h.birim_maliyet),
+            "evo_aktarim": bel.upper().startswith("EVB-"),
+            "devir_giris": (h.hareket_turu or "") == "GİRİŞ",
+        }
+
+    @staticmethod
+    def _sifir_katman_kaynak_guvenilir(gir: dict[str, Any] | None) -> tuple[bool, str]:
+        """Gerçek sıfır: kaynak giriş hareketinde birim maliyet açıkça 0.
+
+        EVB/aktarım veya saf «GİRİŞ» (devir) belgesi *tek başına* sıfır maliyeti
+        geçersiz kılmaz. Boş→0 şüphesi yalnızca giriş hareketi yoksa veya maliyet
+        alanı 0 değilse reddedilir; -EKSI / negatif katmanlar çağıran tarafta ayrılır.
+        """
+        if gir is None:
+            return False, "lot giriş hareketi yok"
+        if gir["birim_maliyet"] != SIFIR:
+            return False, f"giriş maliyeti {gir['birim_maliyet']}"
+        bel = (gir.get("belge_no") or "").strip() or "?"
+        etiket = "EVB/aktarım" if gir.get("evo_aktarim") else (
+            "devir GİRİŞ" if gir.get("devir_giris") else gir.get("tur") or "giriş"
+        )
+        return True, f"kaynak {etiket} {bel} maliyet 0 (doğrulandı)"
+
+    @staticmethod
+    def fifo_cikis_sinifla(session, *, belge_no: str, stok_id: int | None) -> dict[str, Any]:
+        """Belge stok çıkışlarından maliyet sınıfı (kart fiyatı kullanılmaz).
+
+        Sıfır katman: kaynak giriş belgesi doğrulanmadan VERIFIED_ZERO verilmez.
+        Dönüş: sinif, bilinen_miktar, eksi_miktar, sifir_miktar, pozitif_maliyet_toplam, neden.
+        """
+        bos = {
+            "sinif": MISSING_COST,
+            "bilinen_miktar": SIFIR,
+            "eksi_miktar": SIFIR,
+            "sifir_miktar": SIFIR,
+            "pozitif_maliyet_toplam": SIFIR,
+            "neden": "belgeye bağlı stok çıkışı yok",
+            "sifir_guvenilir_miktar": SIFIR,
+            "sifir_supheli_miktar": SIFIR,
+        }
+        if not belge_no or stok_id is None:
+            return bos
+        rows = session.execute(
+            select(StokHareketi, StokLotu)
+            .outerjoin(StokLotu, StokLotu.id == StokHareketi.lot_id)
+            .where(
+                StokHareketi.belge_no == belge_no,
+                StokHareketi.stok_id == int(stok_id),
+                StokHareketi.hareket_turu.in_(("FATURA ÇIKIŞ", "İRSALİYE ÇIKIŞ")),
+            )
+        ).all()
+        if not rows:
+            return bos
+        bilinen = eksi = sifir_m = poz = SIFIR
+        sifir_guven = sifir_suphe = SIFIR
+        for h, lot in rows:
+            m = abs(_d(h.miktar))
+            bm = _d(h.birim_maliyet)
+            lot_no = (lot.lot_no if lot is not None else "") or ""
+            ted = (lot.tedarikci if lot is not None else "") or ""
+            if lot_no.endswith("-EKSI") or "Eksi stok" in ted:
+                eksi += m
+            elif bm < 0:
+                eksi += m
+            elif bm == 0:
+                gir = SatisKarAnalizService._lot_giris_kaynagi(
+                    session, int(lot.id) if lot is not None else None
+                )
+                ok, _msg = SatisKarAnalizService._sifir_katman_kaynak_guvenilir(gir)
+                if ok:
+                    sifir_guven += m
+                    sifir_m += m
+                    bilinen += m
+                else:
+                    # Aktarım/devir sıfırı veya kaynaksız → bulunamadı (eksi gibi)
+                    sifir_suphe += m
+                    eksi += m
+            else:
+                bilinen += m
+                poz += m * bm
+        if eksi > 0 and bilinen == 0:
+            sinif, neden = MISSING_COST, (
+                "eksi stok veya doğrulanamayan sıfır katman "
+                f"(şüpheli sıfır miktar {sifir_suphe})"
+                if sifir_suphe > 0
+                else "eksi/negatif stok çıkışı; FIFO katmanı yok"
+            )
+        elif eksi > 0 and bilinen > 0:
+            sinif, neden = PARTIAL_MISSING, f"kısmi bilinen {bilinen}, bulunamayan/eksi {eksi}"
+        elif bilinen > 0 and poz == 0 and sifir_m == bilinen and sifir_guven == bilinen:
+            sinif, neden = VERIFIED_ZERO, "kaynak alış belgesinde maliyet 0 (doğrulandı)"
+        elif bilinen > 0 and poz > 0:
+            sinif, neden = "MALIYET_BILINEN", "pozitif FIFO katmanları"
+        else:
+            sinif, neden = MISSING_COST, "sınıflanamadı"
+        return {
+            "sinif": sinif,
+            "bilinen_miktar": bilinen,
+            "eksi_miktar": eksi,
+            "sifir_miktar": sifir_m,
+            "pozitif_maliyet_toplam": poz,
+            "neden": neden,
+            "sifir_guvenilir_miktar": sifir_guven,
+            "sifir_supheli_miktar": sifir_suphe,
+        }
 
     @staticmethod
     def analiz(filtre: KarAnalizFiltre) -> KarAnalizSonuc:
@@ -419,10 +598,13 @@ class SatisKarAnalizService:
                     stok = stok_map.get(satir.urun_kodu)
                     if not SatisKarAnalizService._stok_uygun(stok, satir, filtre, urun_f, marka_f, grup_f):
                         continue
+                    ek_mal: dict[str, Any] = {}
                     if motor is not None:
                         mb, kaynak = motor.birim_maliyet(
                             filtre.maliyet_yontemi, stok, fatura.fatura_tarihi,
                             satis_belge_nolari(session, fatura, satir))
+                        if mb is None:
+                            ek_mal["maliyet_sinif"] = MISSING_COST
                     elif alan == "fifo_birim_maliyeti":
                         mb = SatisFaturasiService.satir_birim_maliyeti(session, satir)
                         kaynak = (
@@ -431,9 +613,42 @@ class SatisKarAnalizService:
                             and not (_d(satir.fifo_birim_maliyeti) > 0)
                             else "satır FIFO maliyeti"
                         )
+                        sn = SatisKarAnalizService.fifo_cikis_sinifla(
+                            session,
+                            belge_no=fatura.fatura_no,
+                            stok_id=int(stok.id) if stok is not None else None,
+                        )
+                        # Aynı ürün birden fazla satırdaysa çıkış miktarını satır payına böl
+                        pay = SatisKarAnalizService._satir_stok_payi(fatura, satir, stok)
+                        if sn["sinif"] == VERIFIED_ZERO:
+                            mb, kaynak = SIFIR, f"doğrulanmış sıfır ({sn['neden']})"
+                            ek_mal["maliyet_sinif"] = VERIFIED_ZERO
+                        elif sn["sinif"] == MISSING_COST:
+                            mb, kaynak = None, f"maliyet bulunamadı ({sn['neden']})"
+                            ek_mal["maliyet_sinif"] = MISSING_COST
+                        elif sn["sinif"] == PARTIAL_MISSING:
+                            mb = None
+                            kaynak = f"kısmi maliyet ({sn['neden']})"
+                            ek_mal.update({
+                                "maliyet_sinif": PARTIAL_MISSING,
+                                "maliyet_bilinen_miktar": sn["bilinen_miktar"] * pay,
+                                "maliyet_eksi_miktar": sn["eksi_miktar"] * pay,
+                                "maliyet_bilinen_toplam": sn["pozitif_maliyet_toplam"] * pay,
+                            })
+                        elif sn["sinif"] == "MALIYET_BILINEN":
+                            if (mb is None or _d(mb) <= 0) and sn["bilinen_miktar"] > 0:
+                                mb = sn["pozitif_maliyet_toplam"] / sn["bilinen_miktar"]
+                            kaynak = f"satır FIFO / {sn['neden']}"
+                        elif mb is not None and _d(mb) == 0:
+                            # Çıkış yok/sınıfsız kayıtlı 0 → bulunamadı (kart sıfırı kanıt değil)
+                            mb, kaynak = None, "kayıtlı FIFO 0; stok çıkışı doğrulanamadı"
+                            ek_mal["maliyet_sinif"] = MISSING_COST
                     else:
                         mb = getattr(satir, alan, None)
                         kaynak = f"satır.{alan}"
+                        if mb is not None and _d(mb) == 0:
+                            ek_mal["maliyet_sinif"] = MISSING_COST
+                            mb, kaynak = None, f"{alan}=0 doğrulanmadı"
                     out.append(
                         SatisKarAnalizService._satir_analiz(
                             belge_turu="SATIS",
@@ -455,6 +670,7 @@ class SatisKarAnalizService:
                                 "satir_id": satir.id,
                                 "sube_id": fatura.sube_id,
                                 "kanal": kanal,
+                                **ek_mal,
                                 **SatisKarAnalizService._stok_meta(stok, grup_ad),
                                 **kur_bilgi,
                             },
@@ -600,19 +816,33 @@ class SatisKarAnalizService:
         else:
             ham_maliyet, maliyet_kaynagi = maliyet
         hizmet = "hizmet" in str(getattr(stok, "kart_turu", "") or "").casefold()
+        sinif_ek = ek.get("maliyet_sinif")
         maliyet_kodu = None
         birim_maliyet: Decimal | None
-        if ham_maliyet is None:
-            maliyet_kodu = "NULL_COST"
+        if sinif_ek == MISSING_COST:
+            maliyet_kodu = MISSING_COST
+            birim_maliyet = None
+        elif sinif_ek == VERIFIED_ZERO or (hizmet and ham_maliyet is not None and _d(ham_maliyet) == 0):
+            maliyet_kodu = VERIFIED_ZERO if not hizmet else None
+            birim_maliyet = SIFIR
+        elif sinif_ek == PARTIAL_MISSING:
+            maliyet_kodu = PARTIAL_MISSING
+            bil_m = _d(ek.get("maliyet_bilinen_miktar"))
+            poz = _d(ek.get("maliyet_bilinen_toplam"))
+            birim_maliyet = (poz / bil_m) if bil_m > 0 else None
+            if birim_maliyet is None:
+                maliyet_kodu = MISSING_COST
+        elif ham_maliyet is None:
+            maliyet_kodu = NULL_COST
             birim_maliyet = None
         else:
             birim_maliyet = _d(ham_maliyet)
             if birim_maliyet < 0:
-                maliyet_kodu = "INVALID_COST"
+                maliyet_kodu = INVALID_COST
                 birim_maliyet = None
             elif birim_maliyet == 0 and not hizmet:
-                # Sıfır maliyet tam kâr gösterir; eksik maliyet olarak işaretlenir, kâra katılmaz.
-                maliyet_kodu = "ZERO_COST"
+                # Kayıtlı 0 tek başına kanıt değil → bulunamadı (çıkış sınıflaması yoksa)
+                maliyet_kodu = MISSING_COST
                 birim_maliyet = None
 
         temel_birim = (getattr(stok, "birim", None) or "Adet") if stok is not None else ""
@@ -626,8 +856,8 @@ class SatisKarAnalizService:
                 )
             else:
                 carpan = Decimal("1")
-        if carpan is None and birim_maliyet is not None:
-            maliyet_kodu = "UNIT_UNDEFINED"
+        if carpan is None and birim_maliyet is not None and maliyet_kodu != PARTIAL_MISSING:
+            maliyet_kodu = UNIT_UNDEFINED
             birim_maliyet = None
         temel_miktar = (miktar * _d(carpan)) if carpan is not None and stok is not None else None
 
@@ -637,8 +867,30 @@ class SatisKarAnalizService:
             kar_marji = None
             maliyet_uzeri = None
             durum = "maliyeti_belirsiz"
+        elif maliyet_kodu == PARTIAL_MISSING:
+            bil_m = _d(ek.get("maliyet_bilinen_miktar"))
+            eks_m = _d(ek.get("maliyet_eksi_miktar"))
+            payda = bil_m + eks_m
+            oran = (bil_m / payda) if payda > 0 else SIFIR
+            kapsam_net = _q2(net * oran)
+            toplam_maliyet = _q2(_d(ek.get("maliyet_bilinen_toplam")) * isaret)
+            brut_kar = _q2(kapsam_net - toplam_maliyet)
+            kar_marji = _oran(brut_kar, kapsam_net) if kapsam_net != 0 else None
+            maliyet_uzeri = _oran(brut_kar, toplam_maliyet) if toplam_maliyet != 0 else None
+            if kapsam_net == 0 and abs(_d(satir.miktar)) > 0:
+                durum = "bedelsiz"
+            elif brut_kar < 0:
+                durum = "zararina"
+            elif brut_kar == 0:
+                durum = "basa_bas"
+            elif kar_marji is not None and kar_marji < dusuk_esik:
+                durum = "dusuk_marj"
+            else:
+                durum = "karli"
         else:
-            toplam_maliyet = _q2(abs(_d(satir.miktar)) * _d(carpan) * birim_maliyet * isaret)
+            toplam_maliyet = _q2(abs(_d(satir.miktar)) * _d(carpan or 1) * birim_maliyet * isaret)
+            if maliyet_kodu == VERIFIED_ZERO:
+                toplam_maliyet = SIFIR
             brut_kar = _q2(net - toplam_maliyet)
             kar_marji = _oran(brut_kar, net) if net != 0 else None
             maliyet_uzeri = _oran(brut_kar, toplam_maliyet) if toplam_maliyet != 0 else None
@@ -653,8 +905,12 @@ class SatisKarAnalizService:
             else:
                 durum = "karli"
 
-        if birim_maliyet is None:
-            maliyet_durumu = "Eksik"
+        if birim_maliyet is None or maliyet_kodu in _KAR_HARIC_KODLAR:
+            maliyet_durumu = "Maliyet bulunamadı"
+        elif maliyet_kodu == VERIFIED_ZERO:
+            maliyet_durumu = "Gerçek sıfır maliyetli"
+        elif maliyet_kodu == PARTIAL_MISSING:
+            maliyet_durumu = "Kısmi (bilinen + bulunamayan)"
         elif ek.get("kaynak_bagli") is False:
             maliyet_durumu = "Kaynaksız iade"
         else:
@@ -708,14 +964,9 @@ class SatisKarAnalizService:
                 continue
             if filtre.karlilik == "zararina" and s.durum != "zararina":
                 continue
-            if filtre.karlilik == "sifir_maliyet" and s.maliyet_kodu != "ZERO_COST":
+            if filtre.karlilik == "sifir_maliyet" and s.maliyet_kodu != VERIFIED_ZERO:
                 continue
-            if filtre.karlilik == "eksik_maliyet" and s.maliyet_kodu not in {
-                "NULL_COST",
-                "INVALID_COST",
-                "ZERO_COST",
-                "UNIT_UNDEFINED",
-            }:
+            if filtre.karlilik == "eksik_maliyet" and s.maliyet_kodu not in _BULUNAMAYAN_KODLAR:
                 continue
             if filtre.min_marj is not None and (s.kar_marji is None or s.kar_marji < filtre.min_marj):
                 continue
@@ -739,7 +990,13 @@ class SatisKarAnalizService:
         zarar_adet = 0
         sifir_adet = 0
         sifir_urun: set[str] = set()
-        sifir_satis = SIFIR
+        sifir_satis = SIFIR  # geriye uyum: bulunamayan + kısmi bulunamayan pay
+        dogrulanmis_sifir_adet = 0
+        dogrulanmis_sifir_urun: set[str] = set()
+        dogrulanmis_sifir_net = SIFIR
+        bulunamayan_adet = 0
+        bulunamayan_urun: set[str] = set()
+        bulunamayan_net = SIFIR
         dusuk_adet = 0
         dusuk_tutar = SIFIR
 
@@ -750,7 +1007,32 @@ class SatisKarAnalizService:
             miktar += s.miktar
             if s.belge_turu == "IADE":
                 iade_tutar += abs(s.net_satis)
-            if s.toplam_maliyet is not None and s.brut_kar is not None:
+            if s.maliyet_kodu == VERIFIED_ZERO and s.brut_kar is not None:
+                if not (filtre.sifir_maliyeti_kar_haric):
+                    maliyet += s.toplam_maliyet or SIFIR
+                    kar += s.brut_kar
+                    maliyetli_net += s.net_satis
+                dogrulanmis_sifir_adet += 1
+                dogrulanmis_sifir_urun.add(s.urun_kodu)
+                dogrulanmis_sifir_net += s.net_satis
+                sonuc.sifir_maliyet.append(s)
+                sonuc.veri_kalitesi.append(s)
+            elif s.maliyet_kodu == PARTIAL_MISSING and s.toplam_maliyet is not None and s.brut_kar is not None:
+                # Kâra yalnız bilinen pay; kalan net bulunamayan
+                kapsam = _q2((s.brut_kar or SIFIR) + (s.toplam_maliyet or SIFIR))
+                maliyet += s.toplam_maliyet
+                kar += s.brut_kar
+                maliyetli_net += kapsam
+                eksik_pay = _q2(s.net_satis - kapsam)
+                bulunamayan_adet += 1
+                bulunamayan_urun.add(s.urun_kodu)
+                bulunamayan_net += eksik_pay
+                sifir_adet += 1
+                sifir_urun.add(s.urun_kodu)
+                sifir_satis += eksik_pay
+                sonuc.sifir_maliyet.append(s)
+                sonuc.veri_kalitesi.append(s)
+            elif s.toplam_maliyet is not None and s.brut_kar is not None and s.maliyet_kodu not in _KAR_HARIC_KODLAR:
                 if filtre.sifir_maliyeti_kar_haric and s.maliyet_kodu:
                     pass
                 else:
@@ -760,35 +1042,43 @@ class SatisKarAnalizService:
                     if not s.maliyet_kodu:
                         guvenilir_kar += s.brut_kar
                         guvenilir_net += s.net_satis
-            if s.durum == "zararina" and s.brut_kar is not None:
-                zarar_toplam += s.brut_kar
-                zarar_adet += 1
-                sonuc.zararina.append(s)
-            if s.maliyet_kodu:
+            elif s.maliyet_kodu in _KAR_HARIC_KODLAR:
+                bulunamayan_adet += 1
+                bulunamayan_urun.add(s.urun_kodu)
+                bulunamayan_net += s.net_satis
                 sifir_adet += 1
                 sifir_urun.add(s.urun_kodu)
                 sifir_satis += s.net_satis
                 sonuc.sifir_maliyet.append(s)
                 sonuc.veri_kalitesi.append(s)
+            if s.durum == "zararina" and s.brut_kar is not None:
+                zarar_toplam += s.brut_kar
+                zarar_adet += 1
+                sonuc.zararina.append(s)
             if s.durum == "dusuk_marj":
                 dusuk_adet += 1
                 dusuk_tutar += s.net_satis
 
-        # Talimat §3 + Gelir Tablosu: brüt kâr = net satış − toplam maliyet (aynı KPI).
-        # Satırda eksik/ZERO_COST hâlâ «—»; uyarı (kar_eksik / sifir_*) kalır. guvenilir_kar
-        # yalnız maliyeti kesin satırların toplamıdır.
-        brut_kar_ozet = _q2(net - maliyet)
+        # Brüt kâr = (bilinen + doğrulanmış sıfır) net − maliyet.
+        # Maliyet bulunamayan satış tutarı net_satis'te kalır; kesin dönem kârı sayılmaz.
+        maliyetli_net_q = _q2(maliyetli_net)
+        maliyet_q = _q2(maliyet)
+        brut_kar_ozet = _q2(maliyetli_net_q - maliyet_q)
+        marj_payda = maliyetli_net_q if maliyetli_net_q != 0 else net
+        from database.kar_maliyet_kurallari import HESAPLAMA_SURUM
+
         sonuc.ozet = {
+            "hesaplama_surum": HESAPLAMA_SURUM,
             "brut_satis": _q2(brut),
             "iskonto": _q2(iskonto),
             "iade_tutari": _q2(iade_tutar),
             "net_satis": _q2(net),
-            "maliyet": _q2(maliyet),
+            "maliyet": maliyet_q,
             "brut_kar": brut_kar_ozet,
-            "kar_marji": _oran(brut_kar_ozet, net),
-            "maliyetli_net": _q2(maliyetli_net),
-            "kar_eksik": maliyetli_net != net,
-            "maliyet_uzeri_kar": _oran(brut_kar_ozet, maliyet),
+            "kar_marji": _oran(brut_kar_ozet, marj_payda),
+            "maliyetli_net": maliyetli_net_q,
+            "kar_eksik": maliyetli_net_q != _q2(net),
+            "maliyet_uzeri_kar": _oran(brut_kar_ozet, maliyet_q),
             "net_miktar": miktar,
             "belge_sayisi": len({(s.belge_turu, s.belge_id) for s in filtrelenmis}),
             "satir_sayisi": len(filtrelenmis),
@@ -797,6 +1087,12 @@ class SatisKarAnalizService:
             "sifir_urun": len(sifir_urun),
             "sifir_satir": sifir_adet,
             "sifir_satis": _q2(sifir_satis),
+            "dogrulanmis_sifir_satir": dogrulanmis_sifir_adet,
+            "dogrulanmis_sifir_urun": len(dogrulanmis_sifir_urun),
+            "dogrulanmis_sifir_net": _q2(dogrulanmis_sifir_net),
+            "bulunamayan_satir": bulunamayan_adet,
+            "bulunamayan_urun": len(bulunamayan_urun),
+            "bulunamayan_net": _q2(bulunamayan_net),
             "dusuk_adet": dusuk_adet,
             "dusuk_tutar": _q2(dusuk_tutar),
             "iade_orani": _oran(iade_tutar, brut) if brut else None,
@@ -968,11 +1264,21 @@ class SatisKarAnalizService:
     def _bulgular(sonuc: KarAnalizSonuc) -> list[str]:
         o = sonuc.ozet
         bulgular = []
-        if o.get("sifir_satir"):
+        if o.get("dogrulanmis_sifir_satir"):
             bulgular.append(
-                f"{o['sifir_satir']} satırda / {o['sifir_urun']} üründe maliyet bulunamadığı için "
-                f"{o['sifir_satis']} TL satışın kârı hesaplanamadı (kâr eksik). Marj yalnız maliyeti bilinen "
-                f"{o.get('maliyetli_net')} TL satış üzerinden hesaplanır."
+                f"Gerçek sıfır maliyetli: {o['dogrulanmis_sifir_satir']} satır / "
+                f"{o['dogrulanmis_sifir_urun']} ürün / {o['dogrulanmis_sifir_net']} TL satış "
+                f"(kaynak katman maliyeti 0; brüt kâra dahil)."
+            )
+        if o.get("bulunamayan_satir") or o.get("sifir_satir"):
+            bulgular.append(
+                f"Maliyet bulunamadı: {o.get('bulunamayan_satir', o.get('sifir_satir'))} satır / "
+                f"{o.get('bulunamayan_urun', o.get('sifir_urun'))} ürün / "
+                f"{o.get('bulunamayan_net', o.get('sifir_satis'))} TL satış kesin kâra dahil edilmedi "
+                f"(eksi stok veya doğrulanamayan 0; varsayılan sıfır = gerçek sıfır değil). "
+                f"Gösterilen brüt kâr/marj maliyeti bilinen + gerçek sıfır kapsamındaki "
+                f"{o.get('maliyetli_net')} TL üzerinedir; dönem nihai kârı değildir. "
+                f"Dönem net satışı (tümü) {o.get('net_satis')} TL."
             )
         if o.get("zarar_adet"):
             bulgular.append(

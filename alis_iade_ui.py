@@ -366,6 +366,8 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         for anahtar, metin, komut, rol in (
                 ("yeni", "Yeni", self.yeni, "ikincil"), ("kaydet", "Kaydet", self.kaydet, "kaydet"),
                 ("onayla", "Onayla", self.onayla, "onay"), ("iptal", "İptal", self.iptal, "tehlike"),
+                ("mahsup", "Fatura ile Kapat", self._fatura_ile_kapat_ac, "kaydet"),
+                ("kalici_sil", "Faturayı Kalıcı Sil", self._fatura_kalici_sil_ac, "tehlike"),
                 ("yazdir", "Yazdır", self.yazdir, "yazdir"), ("liste", "Liste", self.liste, "ikincil"),
                 ("fis", "Muhasebe Fişi", self.muhasebe_fisi, "ikincil"), ("kapat", "Kapat", self.kapat, "ikincil")):
             b = tk_buton(self.btn_cubugu, metin, komut, rol=rol)
@@ -1188,6 +1190,57 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             sonuc.append(v)
         return sonuc
 
+    def _fatura_ile_kapat_ac(self):
+        from fatura_mahsup_ui import fatura_mahsup_ac
+
+        if self.iade is None or not getattr(self.iade, "id", None):
+            messagebox.showwarning(
+                "Fatura ile Kapat", "Önce iadeyi kaydedip onaylayın.", parent=self
+            )
+            return
+        if (getattr(self.iade, "durum", None) or "") in ("TASLAK", "İPTAL", ""):
+            messagebox.showwarning(
+                "Fatura ile Kapat",
+                "Mahsup yalnız onaylı iade belgelerinde yapılabilir.",
+                parent=self,
+            )
+            return
+        cari_id = getattr(self.iade, "cari_id", None)
+        if not cari_id:
+            messagebox.showwarning("Fatura ile Kapat", "Cari seçili değil.", parent=self)
+            return
+
+        def _yenile():
+            try:
+                self._durum_uygula()
+            except Exception:
+                pass
+
+        fatura_mahsup_ac(
+            self,
+            cari_id=int(cari_id),
+            belge_no=self.iade.iade_no or "",
+            belge_turu="ALIS_IADE",
+            para_birimi=getattr(self.iade, "para_birimi", None) or "TRY",
+            cari_adi=getattr(getattr(self.iade, "cari", None), "unvan", "") or "",
+            yenile_callback=_yenile,
+        )
+
+    def _fatura_kalici_sil_ac(self):
+        from fatura_kalici_sil_ui import fatura_kalici_sil_ac
+
+        if self.iade is None or not getattr(self.iade, "id", None):
+            messagebox.showwarning(
+                "Faturayı Kalıcı Sil", "Önce kaydedilmiş bir iade açın.", parent=self
+            )
+            return
+        fatura_kalici_sil_ac(
+            self,
+            tur="ALIS_IADE",
+            fatura_id=int(self.iade.id),
+            kapat_callback=lambda: (setattr(self, "result", True), self.destroy()),
+        )
+
     def kaydet(self, *, sessiz: bool = False) -> bool:
         if self._iptal():
             return False
@@ -1448,7 +1501,9 @@ class AlisIadeListesiCerceve(tk.Frame):
         alt = tk.Frame(self, bg=ACIK_BG)
         alt.pack(side="bottom", fill="x", pady=(6, 0))
         for metin, komut, rol in (("Yeni İade", self.yeni, "vurgu"), ("Aç", self.ac, "kaydet"),
-                                  ("İptal Et", self.iptal, "tehlike"), ("Muhasebe Fişi", self.fis, "ikincil"),
+                                  ("İptal Et", self.iptal, "tehlike"),
+                                  ("Faturayı Kalıcı Sil", self.kalici_sil, "tehlike"),
+                                  ("Muhasebe Fişi", self.fis, "ikincil"),
                                   ("Yazdır (PDF)", lambda: self.yazdir("pdf"), "yazdir"),
                                   ("Daha Fazla", self.daha_fazla, "ikincil")):
             tk_buton(alt, metin, komut, rol=rol).pack(side="left", padx=(0, 6))
@@ -1457,19 +1512,84 @@ class AlisIadeListesiCerceve(tk.Frame):
 
         cerceve = tk.Frame(self, bg=ACIK_BG)
         cerceve.pack(fill="both", expand=True)
-        self.tablo = ttk.Treeview(cerceve, columns=[k for k, *_ in self.KOLONLAR], show="headings", selectmode="browse")
+        cerceve.rowconfigure(1, weight=1)
+        cerceve.columnconfigure(0, weight=1)
+        kolonlar = [k for k, *_ in self.KOLONLAR]
+        basliklar = {k: b for k, b, *_ in self.KOLONLAR}
+        self._sutun_filtre_dict = {}
+        self.tablo = ttk.Treeview(cerceve, columns=kolonlar, show=(), selectmode="browse")
         for k, b, w in self.KOLONLAR:
-            self.tablo.heading(k, text=b)
-            self.tablo.column(k, width=w, anchor="e" if k in ("net", "kdv", "genel") else "w",
-                              stretch=k == "tedarikci")
+            self.tablo.column(
+                k,
+                width=w,
+                anchor="e" if k in ("net", "kdv", "genel") else "w",
+                stretch=k == "tedarikci",
+                minwidth=48,
+            )
+        from liste_filtre_ui import TIP_METIN, TIP_SAYI, TIP_TARIH
+        from sutun_alti_filtre_ui import TreeviewSutunAltiFiltre
+
+        self._sutun_filtre = TreeviewSutunAltiFiltre(
+            cerceve,
+            self.tablo,
+            kolonlar,
+            kolon_tipleri={
+                "tarih": TIP_TARIH,
+                "no": TIP_METIN,
+                "tedarikci": TIP_METIN,
+                "depo": TIP_METIN,
+                "net": TIP_SAYI,
+                "kdv": TIP_SAYI,
+                "genel": TIP_SAYI,
+                "pb": TIP_METIN,
+                "kaynak": TIP_METIN,
+                "durum": TIP_METIN,
+                "muhasebe": TIP_METIN,
+            },
+            basliklar=basliklar,
+            get_filtre=lambda: self._sutun_filtre_dict,
+            set_filtre=self._alis_iade_set_filtre,
+            yenile_cb=lambda: self._sutun_filtre_uygula(),
+            baslik_goster=True,
+        )
+        self._sutun_filtre.grid(row=0, column=0, sticky="ew")
         ys = ttk.Scrollbar(cerceve, orient="vertical", command=self.tablo.yview)
+        xs = ttk.Scrollbar(cerceve, orient="horizontal")
         self.tablo.configure(yscrollcommand=ys.set)
-        ys.pack(side="right", fill="y")
-        self.tablo.pack(side="left", fill="both", expand=True)
+        self.tablo.grid(row=1, column=0, sticky="nsew")
+        ys.grid(row=1, column=1, sticky="ns")
+        xs.grid(row=2, column=0, sticky="ew")
+        self._sutun_filtre.bagla_xscroll(xs)
         self.tablo.tag_configure("iptal", foreground=KIRMIZI)
         self.tablo.tag_configure("taslak", foreground=IKINCIL)
         self.tablo.bind("<Double-1>", lambda _e: self.ac())
+        self._liste_ham = []
         self.yenile()
+
+    def _alis_iade_set_filtre(self, f: dict):
+        self._sutun_filtre_dict.clear()
+        self._sutun_filtre_dict.update(f or {})
+
+    def _sutun_filtre_uygula(self):
+        from liste_filtre_ui import satir_kolon_filtre_uygun
+
+        kolonlar = [k for k, *_ in self.KOLONLAR]
+        filtre = self._sutun_filtre_dict or {}
+        self.tablo.delete(*self.tablo.get_children())
+        for satir in getattr(self, "_liste_ham", []):
+            if filtre and not satir_kolon_filtre_uygun(satir["values"], kolonlar, filtre):
+                continue
+            self.tablo.insert(
+                "",
+                "end",
+                iid=str(satir["id"]),
+                tags=satir.get("tags") or (),
+                values=satir["values"],
+            )
+        try:
+            self._sutun_filtre.basliklari_guncelle()
+        except Exception:
+            pass
 
     def filtre(self) -> dict:
         f = {}
@@ -1501,16 +1621,34 @@ class AlisIadeListesiCerceve(tk.Frame):
         from muhasebe_durum_ui import toplu_durum
 
         muhasebe = toplu_durum("alis_iade", [k["iade"].id for k in kayitlar])
-        self.tablo.delete(*self.tablo.get_children())
+        ham = []
         for k in kayitlar:
             i = k["iade"]
             tag = ("iptal",) if i.durum == "İPTAL" else (("taslak",) if i.durum == "TASLAK" else ())
-            self.tablo.insert("", "end", iid=str(i.id), tags=tag, values=(
-                f"{i.iade_tarihi:%d.%m.%Y}", i.iade_no, i.cari.unvan if i.cari else "",
-                i.depo or "", para(k["net"]), para(k["kdv"]), para(k["genel_toplam"]), i.para_birimi or "TRY",
-                k.get("kaynak_ozet", ""), "İPTAL" if i.durum == "İPTAL" else ("TASLAK" if i.durum == "TASLAK"
-                                                                              else f"ONAYLI ({i.durum})"),
-                muhasebe.get(i.id, "")))
+            ham.append(
+                {
+                    "id": i.id,
+                    "tags": tag,
+                    "values": (
+                        f"{i.iade_tarihi:%d.%m.%Y}",
+                        i.iade_no,
+                        i.cari.unvan if i.cari else "",
+                        i.depo or "",
+                        para(k["net"]),
+                        para(k["kdv"]),
+                        para(k["genel_toplam"]),
+                        i.para_birimi or "TRY",
+                        k.get("kaynak_ozet", ""),
+                        "İPTAL"
+                        if i.durum == "İPTAL"
+                        else ("TASLAK" if i.durum == "TASLAK" else f"ONAYLI ({i.durum})"),
+                        muhasebe.get(i.id, ""),
+                    ),
+                }
+            )
+        self._liste_ham = ham
+        self._sutun_filtre_uygula()
+        # Toplamlar üst (form) filtre kapsamından; sütun filtresi belge/stok değiştirmez
         t = S.liste_toplamlari(kayitlar)
         self.toplam_lbl.configure(text=f"{t['adet']} belge (iptal hariç) · Net {para(t['net'])} · KDV {para(t['kdv'])}"
                                        f" · Genel {para(t['genel_toplam'])} ₺"
@@ -1551,6 +1689,20 @@ class AlisIadeListesiCerceve(tk.Frame):
         except (ValueError, AccessError) as hata:
             messagebox.showerror("İptal", str(hata), parent=self)
         self.yenile()
+
+    def kalici_sil(self):
+        iid = self._secili()
+        if not iid:
+            messagebox.showinfo("Seçim", "Kalıcı silmek için iade seçin.", parent=self)
+            return
+        from fatura_kalici_sil_ui import fatura_kalici_sil_ac
+
+        fatura_kalici_sil_ac(
+            self.winfo_toplevel(),
+            tur="ALIS_IADE",
+            fatura_id=int(iid),
+            yenile_callback=self.yenile,
+        )
 
     def fis(self):
         iid = self._secili()

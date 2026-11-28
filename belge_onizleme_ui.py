@@ -73,7 +73,11 @@ def belgeyi_yazdir(baslik: str, alanlar: list[tuple[str, str]], parent=None, dip
 
 
 class BelgeOnizlemeDialog(tk.Toplevel):
-    """Salt okunur belge kartı + Yazdır (+ isteğe bağlı Düzenle/Sil)."""
+    """Belge kartı + Yazdır (+ isteğe bağlı Düzenle / ek düğmeler / Kalıcı Sil).
+
+    Alt şerit sabit yükseklikte tutulur; Windows ölçeklemesinde etiketler kesilmesin diye
+    ``tk.Button`` (açık zemin, koyu yazı) kullanılır.
+    """
 
     def __init__(
         self,
@@ -82,10 +86,12 @@ class BelgeOnizlemeDialog(tk.Toplevel):
         alanlar: list[tuple[str, str]],
         *,
         dipnot: str | None = None,
-        geometry: str = "520x420",
+        geometry: str = "640x520",
         muhasebe: tuple[str, int | None] | None = None,
         duzenle_komut=None,
         sil_komut=None,
+        sil_etiket: str = "Kalıcı Sil",
+        ek_butonlar: list[tuple[str, object]] | None = None,
     ):
         super().__init__(parent)
         self.baslik = baslik
@@ -98,12 +104,51 @@ class BelgeOnizlemeDialog(tk.Toplevel):
 
             baslik_guncelle(self, baslik, *muhasebe)
         self.geometry(geometry)
-        self.minsize(460, 360)
+        self.minsize(560, 420)
         self.transient(parent)
         self.grab_set()
         from ui_pencere import pencere_os_krom_ac
 
         pencere_os_krom_ac(self)
+
+        # Alt şerit önce — govde expand ile üstte kalır, düğmeler her zaman görünür
+        alt = tk.Frame(self, bg="#f0f0f0", padx=12, pady=10)
+        alt.pack(fill="x", side="bottom")
+        self._alt_serit = alt
+
+        def _btn(metin, komut, *, tehlike=False):
+            return tk.Button(
+                alt,
+                text=metin,
+                command=komut,
+                padx=12,
+                pady=6,
+                font=("Segoe UI", 10),
+                bg="#c62828" if tehlike else "#e8e8e8",
+                fg="#ffffff" if tehlike else "#111111",
+                activebackground="#b71c1c" if tehlike else "#d0d0d0",
+                activeforeground="#ffffff" if tehlike else "#111111",
+                relief="raised",
+                bd=1,
+                cursor="hand2",
+            )
+
+        _btn("Kapat", self.destroy).pack(side="right", padx=(6, 0))
+        _btn("Yazdır", self.yazdir).pack(side="right", padx=(6, 0))
+        if muhasebe and muhasebe[1]:
+            from muhasebe_durum_ui import fis_dugmesi
+
+            try:
+                fis_dugmesi(alt, muhasebe[0], lambda: muhasebe[1]).pack(side="right", padx=(6, 0))
+            except Exception:
+                pass
+        if sil_komut:
+            _btn(sil_etiket or "Kalıcı Sil", sil_komut, tehlike=True).pack(side="right", padx=(6, 0))
+        for etiket, komut in reversed(list(ek_butonlar or [])):
+            if etiket and komut:
+                _btn(str(etiket), komut).pack(side="right", padx=(6, 0))
+        if duzenle_komut:
+            _btn("Düzenle", duzenle_komut).pack(side="right", padx=(6, 0))
 
         govde = ttk.Frame(self, padding=14)
         govde.pack(fill="both", expand=True)
@@ -116,28 +161,13 @@ class BelgeOnizlemeDialog(tk.Toplevel):
             ttk.Label(tablo, text=f"{etiket}:", foreground="#444").grid(
                 row=i, column=0, sticky="nw", padx=(0, 10), pady=4
             )
-            deger_lbl = ttk.Label(tablo, text=str(deger or "—"), wraplength=340)
+            deger_lbl = ttk.Label(tablo, text=str(deger or "—"), wraplength=420)
             deger_lbl.grid(row=i, column=1, sticky="nw", pady=4)
             self._deger_etiketleri.append(deger_lbl)
 
         if dipnot:
-            ttk.Label(govde, text=dipnot, foreground="#666", wraplength=460).pack(
+            ttk.Label(govde, text=dipnot, foreground="#666", wraplength=560).pack(
                 anchor="w", pady=(12, 0)
-            )
-
-        alt = ttk.Frame(self, padding=(14, 8))
-        alt.pack(fill="x", side="bottom")
-        ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
-        ttk.Button(alt, text="Yazdır", width=12, command=self.yazdir).pack(side="right", padx=(0, 8))
-        if muhasebe and muhasebe[1]:
-            from muhasebe_durum_ui import fis_dugmesi
-
-            fis_dugmesi(alt, muhasebe[0], lambda: muhasebe[1]).pack(side="right", padx=(0, 8))
-        if sil_komut:
-            ttk.Button(alt, text="Sil", width=10, command=sil_komut).pack(side="right", padx=(0, 8))
-        if duzenle_komut:
-            ttk.Button(alt, text="Düzenle", width=10, command=duzenle_komut).pack(
-                side="right", padx=(0, 8)
             )
 
     def alanlari_yenile(self, alanlar: list[tuple[str, str]]):
@@ -169,6 +199,12 @@ def kasa_makbuz_duzenle(parent, belge_no: str) -> bool:
     from database.finans_service import FinansService
 
     makbuz = FinansService.kasa_makbuz_belge_no_ile(belge_no)
+    if not makbuz:
+        # MKB-00046 gibi kullanıcıya görünen makbuz no
+        try:
+            makbuz = FinansService.kasa_makbuz_makbuz_no_ile(belge_no)
+        except AttributeError:
+            makbuz = None
     if not makbuz:
         return False
     from kasa_makbuz_ui import KasaMakbuzDialog
@@ -207,7 +243,7 @@ def gider_fisi_onizle(parent, belge_no: str) -> bool:
     if not belge_no:
         return False
 
-    # Kredi / nakit avans: konsolide özet (faiz+masraf, hesap durumu)
+    # Kredi / nakit avans: yalnız gerçek finansman gider türleri (kartla HIZMET gideri değil)
     ozet = None
     try:
         ozet = KrediGiderFisiService.ozet(gider_belge_no=belge_no)
@@ -215,6 +251,14 @@ def gider_fisi_onizle(parent, belge_no: str) -> bool:
             ozet = KrediGiderFisiService.ozet(odeme_belge_no=belge_no)
     except Exception:
         ozet = None
+    if ozet and ozet.get("satirlar"):
+        finansman_satir = any(
+            KrediGiderFisiService.finansman_turu_mi(s.get("gider_turu"))
+            or s.get("kaynak_kredi_id")
+            for s in ozet["satirlar"]
+        )
+        if not finansman_satir and not ozet.get("kredi_id"):
+            ozet = None
     if ozet and ozet.get("satirlar"):
         taksit_yazi = "—"
         if ozet.get("taksit_no"):
@@ -258,40 +302,278 @@ def gider_fisi_onizle(parent, belge_no: str) -> bool:
     fis = FinansService.gider_fisi_belge_no_ile(belge_no)
     if not fis:
         return False
-    hiz = getattr(fis, "hizmet", None)
-    if hiz:
-        hizmet_yazi = f"{hiz.hizmet_kodu} — {hiz.hizmet_adi}"
-        sinif = gider_sinifi_etiket(hiz.gider_sinifi)
-        if sinif:
-            hizmet_yazi = f"{hizmet_yazi} ({sinif})"
-    else:
-        hizmet_yazi = "—"
-    hesap = fis.finans_hesap
-    if hesap:
-        if (hesap.hesap_turu or "").upper() == "KASA":
-            hesap_yazi = f"Kasa — {hesap.hesap_adi}"
+
+    def _alanlar_kur(f):
+        hiz = getattr(f, "hizmet", None)
+        if hiz:
+            hizmet_yazi = f"{hiz.hizmet_kodu} — {hiz.hizmet_adi}"
+            sinif = gider_sinifi_etiket(hiz.gider_sinifi)
+            if sinif:
+                hizmet_yazi = f"{hizmet_yazi} ({sinif})"
         else:
-            hesap_yazi = hesap.hesap_adi
-    else:
-        hesap_yazi = "—"
-    mh_kod = getattr(fis, "muhasebe_hesap_kodu", None) or "—"
-    mh_durum = KrediGiderFisiService.durum_etiket(getattr(fis, "muhasebe_durum", None))
-    alanlar = [
-        ("Belge no", fis.belge_no),
-        ("Tarih", _tarih(fis.tarih)),
-        ("Ödeme hesabı", hesap_yazi),
-        ("Gider hizmeti", hizmet_yazi),
-        ("Gider türü", fis.gider_turu or "—"),
-        ("Tutar", _para(fis.tutar)),
-        ("Durum", fis.durum or "—"),
-        ("Muhasebe hesabı", mh_kod),
-        ("Muhasebe durumu", mh_durum),
-        ("Bağlı belge", fis.bagli_belge_no or "—"),
-        ("Açıklama", fis.aciklama or "—"),
-    ]
-    dialog = BelgeOnizlemeDialog(parent, "Gider Fişi", alanlar, muhasebe=("gider_fisi", fis.id))
+            hizmet_yazi = "—"
+        hesap = f.finans_hesap
+        if hesap:
+            if (hesap.hesap_turu or "").upper() == "KASA":
+                hesap_yazi = f"Kasa — {hesap.hesap_adi}"
+            else:
+                hesap_yazi = hesap.hesap_adi
+        else:
+            hesap_yazi = "—"
+        mh_kod = getattr(f, "muhasebe_hesap_kodu", None) or "—"
+        mh_durum = KrediGiderFisiService.durum_etiket(getattr(f, "muhasebe_durum", None))
+        from database.gider_kart_odeme_service import gider_baglanti_ozeti
+
+        bag = gider_baglanti_ozeti(gider_fisi_id=int(f.id)) or {}
+        return [
+            ("Belge no", f.belge_no),
+            ("Tarih", _tarih(f.tarih)),
+            ("Ödeme hesabı", hesap_yazi),
+            ("Gider hizmeti", hizmet_yazi),
+            ("Gider türü", f.gider_turu or "—"),
+            ("Tutar", _para(f.tutar)),
+            ("Ödenen (mahsup)", _para(bag.get("mahsup"))),
+            ("Kalan", _para(bag.get("kalan"))),
+            ("Durum", bag.get("durum") or f.durum or "—"),
+            ("Muhasebe hesabı", mh_kod),
+            ("Muhasebe durumu", mh_durum),
+            ("Bağlı ödeme", bag.get("kk_odeme_belge") or f.bagli_belge_no or "—"),
+            ("Açıklama", f.aciklama or "—"),
+        ]
+
+    alanlar = _alanlar_kur(fis)
+
+    def _duzenle():
+        from gider_fisi_ui import GiderFisiDuzenleDialog
+
+        dlg = GiderFisiDuzenleDialog(dialog, fisi_id=int(fis.id))
+        dialog.wait_window(dlg)
+        if dlg.result:
+            yen = FinansService.gider_fisi_getir(int(fis.id))
+            if yen:
+                dialog.alanlari_yenile(_alanlar_kur(yen))
+
+    def _sil():
+        if gider_fisi_sil(dialog, gider_fisi_id=int(fis.id)):
+            dialog.destroy()
+
+    def _odeme_duzenle():
+        from database.gider_kart_odeme_service import gider_baglanti_ozeti
+        from finans_ui import KrediKartiOdemeDialog
+
+        bag = gider_baglanti_ozeti(gider_fisi_id=int(fis.id)) or {}
+        bn = (bag.get("kk_odeme_belge") or fis.bagli_belge_no or "").strip()
+        if not bn:
+            messagebox.showinfo("Ödeme", "Bağlı kart ödemesi yok.", parent=dialog)
+            return
+        dlg = KrediKartiOdemeDialog(dialog, odeme_belge_no=bn)
+        try:
+            dlg.lift()
+            dlg.focus_force()
+        except Exception:
+            pass
+        dialog.wait_window(dlg)
+        yen = FinansService.gider_fisi_getir(int(fis.id))
+        if yen:
+            dialog.alanlari_yenile(_alanlar_kur(yen))
+
+    def _odeme_kalici_sil():
+        from database.gider_kart_odeme_service import gider_baglanti_ozeti
+
+        bag = gider_baglanti_ozeti(gider_fisi_id=int(fis.id)) or {}
+        bn = (bag.get("kk_odeme_belge") or fis.bagli_belge_no or "").strip()
+        if not bn:
+            messagebox.showinfo("Ödeme", "Bağlı kart ödemesi yok.", parent=dialog)
+            return
+        if kk_odeme_kalici_sil_ui(dialog, belge_no=bn):
+            yen = FinansService.gider_fisi_getir(int(fis.id))
+            if yen:
+                dialog.alanlari_yenile(_alanlar_kur(yen))
+
+    bag0 = None
+    try:
+        from database.gider_kart_odeme_service import gider_baglanti_ozeti as _gbo
+
+        bag0 = _gbo(gider_fisi_id=int(fis.id))
+    except Exception:
+        bag0 = None
+    dip = (
+        "Düzenle aynı gider kimliğini korur; ödeme tutarını sessizce değiştirmez. "
+        "Ödeme değişikliği «Ödemeyi Düzenle» ile yapılır. "
+        "Kalıcı Sil = veritabanından silme (IPTAL/arşiv değil); bağlı ödeme korunur."
+    )
+    if bag0 and bag0.get("kk_odeme_belge"):
+        dip = (
+            f"Bağlı ödeme: {bag0['kk_odeme_belge']} · mahsup {_para(bag0.get('mahsup'))} · "
+            f"kalan {_para(bag0.get('kalan'))}. "
+        ) + dip
+
+    ek = []
+    if bag0 and bag0.get("kk_odeme_belge"):
+        ek.append(("Ödemeyi Düzenle", _odeme_duzenle))
+        ek.append(("Ödemeyi Kalıcı Sil", _odeme_kalici_sil))
+
+    dialog = BelgeOnizlemeDialog(
+        parent,
+        "Gider Fişi",
+        alanlar,
+        geometry="720x560",
+        muhasebe=("gider_fisi", fis.id),
+        duzenle_komut=_duzenle if (fis.durum or "") != "IPTAL" else None,
+        sil_komut=_sil,
+        sil_etiket="Gideri Kalıcı Sil",
+        ek_butonlar=ek,
+        dipnot=dip,
+    )
     if dialog.winfo_exists():
         parent.wait_window(dialog)
+    return True
+
+
+def _kalici_sil_uyari_penceresi(
+    parent,
+    *,
+    baslik: str,
+    metin: str,
+    onay_etiket: str = "Kalıcı Sil",
+) -> str | None:
+    """Varsayılan Vazgeç. Onayda neden metni döner; vazgeçte None."""
+    win = tk.Toplevel(parent)
+    win.title(baslik)
+    win.transient(parent)
+    win.grab_set()
+    from ui_pencere import pencere_os_krom_ac
+
+    pencere_os_krom_ac(win)
+    win.geometry("620x420")
+    win.minsize(520, 360)
+    sonuc: dict = {"neden": None}
+    ttk.Label(win, text=metin, wraplength=580, justify="left").pack(anchor="w", padx=14, pady=14)
+    ttk.Label(win, text="Neden (zorunlu):").pack(anchor="w", padx=14)
+    neden = ttk.Entry(win, width=64)
+    neden.pack(fill="x", padx=14, pady=4)
+    neden.insert(0, "Kullanıcı kalıcı silme onayı")
+
+    def _vazgec():
+        sonuc["neden"] = None
+        win.destroy()
+
+    def _onay():
+        n = neden.get().strip()
+        if not n:
+            messagebox.showerror("Sil", "Silme nedeni yazın.", parent=win)
+            return
+        sonuc["neden"] = n
+        win.destroy()
+
+    alt = tk.Frame(win, bg="#f0f0f0", padx=12, pady=10)
+    alt.pack(fill="x", side="bottom")
+    vazgec = tk.Button(
+        alt, text="Vazgeç", command=_vazgec, padx=14, pady=6, font=("Segoe UI", 10),
+        bg="#e8e8e8", fg="#111",
+    )
+    vazgec.pack(side="right")
+    tk.Button(
+        alt, text=onay_etiket, command=_onay, padx=14, pady=6, font=("Segoe UI", 10),
+        bg="#c62828", fg="#fff", activebackground="#b71c1c", activeforeground="#fff",
+    ).pack(side="right", padx=(0, 8))
+    vazgec.focus_set()
+    parent.wait_window(win)
+    return sonuc["neden"]
+
+
+def gider_fisi_sil(parent, *, gider_fisi_id: int | None = None, belge_no: str | None = None) -> bool:
+    """Gider fişi kalıcı silme: uyarı (varsayılan Vazgeç) → DB DELETE; bağlı ödeme korunur."""
+    from database import gider_kart_odeme_service as gk
+    from database.access import yetki_var
+    from database.finans_service import FinansService
+
+    if not yetki_var("finans_duzenleme", "iptal"):
+        messagebox.showerror("Yetki", "Gider fişi silme yetkiniz yok.", parent=parent)
+        return False
+    try:
+        if gider_fisi_id is None:
+            fis = FinansService.gider_fisi_belge_no_ile((belge_no or "").strip())
+            if not fis:
+                raise ValueError("Gider fişi bulunamadı.")
+            gider_fisi_id = int(fis.id)
+        ozet = gk.gider_fisi_silme_ozeti(int(gider_fisi_id))
+    except (ValueError, TypeError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return False
+
+    tarih_yazi = ozet["tarih"].strftime("%d.%m.%Y") if ozet.get("tarih") else "—"
+    korunan = ozet.get("korunan") or []
+    metin = (
+        f"Evrak türü: Gider fişi\n"
+        f"Belge: {ozet['belge_no']} — {tarih_yazi} — {ozet['cari']} — {_para(ozet['tutar'])}\n"
+        f"Durum: {ozet.get('durum') or '—'}\n"
+        f"Bağlı ödeme: {ozet.get('bagli_odeme') or 'yok'}\n\n"
+        f"Etkilenecekler:\n- " + "\n- ".join(ozet.get("etkilenecek") or []) + "\n\n"
+        + (
+            ("Korunacaklar:\n- " + "\n- ".join(korunan) + "\n\n")
+            if korunan
+            else ""
+        )
+        + "Bu işlem IPTAL/arşiv değildir; kayıt veritabanından kalıcı silinir.\n"
+        "Bankadaki gerçek kart çekimi iptal olmaz."
+    )
+    n = _kalici_sil_uyari_penceresi(
+        parent, baslik="Gideri Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+    )
+    if not n:
+        return False
+    try:
+        gk.gider_fisi_kalici_sil(int(gider_fisi_id), n)
+    except (ValueError, PermissionError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return False
+    messagebox.showinfo(
+        "Kalıcı silindi",
+        f"{ozet['belge_no']} veritabanından silindi. Bağlı ödeme korunur.",
+        parent=parent,
+    )
+    return True
+
+
+def kk_odeme_kalici_sil_ui(parent, *, belge_no: str) -> bool:
+    """Ödeme evrakı kalıcı silme uyarı + DB DELETE; bağlı gider korunur."""
+    from database import gider_kart_odeme_service as gk
+    from database.access import yetki_var
+
+    if not yetki_var("finans_duzenleme", "iptal"):
+        messagebox.showerror("Yetki", "Ödeme silme yetkiniz yok.", parent=parent)
+        return False
+    try:
+        ozet = gk.kk_odeme_silme_ozeti(kk_odeme_belge_no=(belge_no or "").strip())
+    except (ValueError, TypeError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return False
+    tarih_yazi = ozet["tarih"].strftime("%d.%m.%Y") if ozet.get("tarih") else "—"
+    metin = (
+        f"Evrak türü: Kredi kartı ödemesi\n"
+        f"Belge: {ozet['belge_no']} — {tarih_yazi} — {_para(ozet['tutar'])} — "
+        f"{ozet.get('taksit_sayisi') or 1} taksit\n"
+        f"Bağlı gider: {ozet.get('bagli_gider') or 'yok'}\n\n"
+        f"Etkilenecekler:\n- " + "\n- ".join(ozet.get("etkilenecek") or []) + "\n\n"
+        f"Korunacaklar:\n- " + "\n- ".join(ozet.get("korunan") or []) + "\n\n"
+        "Bankadaki gerçek çekim iptal olmaz; yalnız program kaydı silinir."
+    )
+    n = _kalici_sil_uyari_penceresi(
+        parent, baslik="Ödemeyi Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+    )
+    if not n:
+        return False
+    try:
+        gk.kk_odeme_kalici_sil(kk_odeme_belge_no=ozet["belge_no"], neden=n)
+    except (ValueError, PermissionError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return False
+    messagebox.showinfo(
+        "Kalıcı silindi",
+        f"{ozet['belge_no']} silindi. Bağlı gider korunur.",
+        parent=parent,
+    )
     return True
 
 
@@ -370,6 +652,201 @@ def _cari_ve_pos_yenile(parent) -> None:
                     fn()
                 except Exception:
                     pass
+
+
+def _pos_evrak_secici(parent, adaylar: list[dict]) -> dict | None:
+    """Birden fazla bağlı evrak varsa kullanıcıya seçtirir."""
+    if not adaylar:
+        return None
+    if len(adaylar) == 1:
+        return adaylar[0]
+    win = tk.Toplevel(parent)
+    win.title("Bağlı evraklar")
+    win.transient(parent)
+    win.grab_set()
+    from ui_pencere import pencere_os_krom_ac
+
+    pencere_os_krom_ac(win)
+    secim: dict = {"kayit": None}
+    ttk.Label(
+        win,
+        text="Bu satıra birden fazla evrak bağlı. Açılacak kaydı seçin:",
+        wraplength=420,
+    ).pack(anchor="w", padx=12, pady=(12, 6))
+    liste = tk.Listbox(win, height=min(8, len(adaylar) + 1), width=64)
+    liste.pack(fill="both", expand=True, padx=12, pady=4)
+    for a in adaylar:
+        liste.insert("end", a.get("etiket") or a.get("belge_no") or "—")
+    liste.selection_set(0)
+
+    def _ac(_e=None):
+        ix = liste.curselection()
+        if not ix:
+            return
+        secim["kayit"] = adaylar[int(ix[0])]
+        win.destroy()
+
+    def _vazgec():
+        secim["kayit"] = None
+        win.destroy()
+
+    liste.bind("<Double-1>", _ac)
+    alt = ttk.Frame(win, padding=10)
+    alt.pack(fill="x")
+    vazgec = ttk.Button(alt, text="Vazgeç", command=_vazgec)
+    vazgec.pack(side="right")
+    ttk.Button(alt, text="Aç", command=_ac).pack(side="right", padx=(0, 8))
+    vazgec.focus_set()
+    parent.wait_window(win)
+    return secim["kayit"]
+
+
+def pos_fisi_ac(
+    parent,
+    *,
+    belge_no: str | None = None,
+    pos_valor_id=None,
+    cari_id=None,
+) -> bool:
+    """Program genelinde ortak POS tahsilat fişi açma / düzenleme.
+
+    Makbuza bağlı kayıtta makbuz düzenleme ekranına yönlendirir.
+    """
+    from database.finans_service import FinansService
+
+    belge_no = (belge_no or "").strip() or None
+    try:
+        if pos_valor_id is not None:
+            kayit = FinansService.pos_valor_aktif_bul(pos_valor_id=pos_valor_id)
+        elif belge_no:
+            kayit = FinansService.pos_valor_aktif_bul(belge_no, cari_id=cari_id)
+        else:
+            return False
+    except Exception as hata:
+        messagebox.showerror("POS fişi", str(hata), parent=parent)
+        return True
+    if not kayit:
+        return False
+    if kayit.get("makbuz_bagli") and kayit.get("makbuz_belge_no"):
+        messagebox.showinfo(
+            "POS fişi",
+            (
+                f"{kayit['belge_no']} makbuza bağlı POS tahsilatıdır.\n"
+                f"Düzenleme için makbuz açılıyor: {kayit['makbuz_belge_no']}"
+            ),
+            parent=parent,
+        )
+        return bool(kasa_makbuz_duzenle(parent, kayit["makbuz_belge_no"]))
+    from finans_ui import BankaIslemPosTahsilatDialog
+
+    dialog = BankaIslemPosTahsilatDialog(
+        parent,
+        belge_no=kayit["belge_no"],
+        pos_valor_id=int(kayit["id"]),
+    )
+    if dialog.winfo_exists():
+        parent.wait_window(dialog)
+    if getattr(dialog, "result", None):
+        _cari_ve_pos_yenile(parent)
+    return True
+
+
+def pos_fisi_sil(
+    parent,
+    *,
+    belge_no: str | None = None,
+    pos_valor_id=None,
+    cari_id=None,
+) -> bool:
+    """Ortak POS silme: uyarı (varsayılan Vazgeç) → mevcut iptal mekanizması."""
+    from database.access import yetki_var
+    from database.finans_service import FinansService
+
+    if not yetki_var("finans_duzenleme", "iptal"):
+        messagebox.showerror("Yetki", "POS tahsilatı silme yetkiniz yok.", parent=parent)
+        return False
+    belge_no = (belge_no or "").strip() or None
+    try:
+        if pos_valor_id is None and belge_no:
+            hedef = FinansService.pos_valor_aktif_bul(belge_no, cari_id=cari_id)
+            if not hedef:
+                raise ValueError(f"{belge_no} için aktif POS tahsilatı bulunamadı.")
+            pos_valor_id = hedef["id"]
+        ozet = FinansService.pos_silme_ozeti(int(pos_valor_id))
+    except (ValueError, TypeError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return False
+    if ozet.get("makbuz_bagli"):
+        messagebox.showinfo(
+            "Silinemedi",
+            "Bu POS kaydı tahsilat makbuzuna bağlı; makbuz kartındaki Sil ile iptal edin.",
+            parent=parent,
+        )
+        return False
+
+    win = tk.Toplevel(parent)
+    win.title("POS tahsilatını sil")
+    win.transient(parent)
+    win.grab_set()
+    from ui_pencere import pencere_os_krom_ac
+
+    pencere_os_krom_ac(win)
+    onay: dict = {"ok": False}
+    govde = ttk.Frame(win, padding=14)
+    govde.pack(fill="both", expand=True)
+    ttk.Label(govde, text="POS tahsilatı silinsin mi?", style="Baslik.TLabel").pack(
+        anchor="w", pady=(0, 8)
+    )
+    satirlar = [
+        f"Belge: {ozet['belge_no']}",
+        f"Tarih: {_tarih(ozet['tarih'])}",
+        f"Cari: {ozet['cari']}",
+        f"Brüt tutar: {_para(ozet['brut'])}",
+        f"POS hesabı: {ozet['pos_hesap']}",
+        f"Komisyon: {_para(ozet['komisyon'])} · Net: {_para(ozet['net'])}",
+        "",
+        "Etkilenecek bağlı kayıtlar:",
+    ]
+    for b in ozet.get("baglilar") or []:
+        satirlar.append(f"• {b}")
+    satirlar.append("")
+    satirlar.append(
+        "Onaylanırsa cari / POS / banka aktarım etkileri mevcut iptal akışıyla geri alınır.\n"
+        "Banka veya POS sağlayıcısına otomatik iade talimatı gönderilmez."
+    )
+    ttk.Label(govde, text="\n".join(satirlar), justify="left", wraplength=480).pack(
+        anchor="w"
+    )
+    alt = ttk.Frame(win, padding=(14, 10))
+    alt.pack(fill="x")
+
+    def _sil():
+        onay["ok"] = True
+        win.destroy()
+
+    def _vazgec():
+        onay["ok"] = False
+        win.destroy()
+
+    vazgec = ttk.Button(alt, text="Vazgeç", command=_vazgec)
+    vazgec.pack(side="right")
+    ttk.Button(alt, text="Sil", command=_sil).pack(side="right", padx=(0, 8))
+    vazgec.focus_set()
+    win.bind("<Escape>", lambda _e: _vazgec())
+    parent.wait_window(win)
+    if not onay["ok"]:
+        return False
+    try:
+        FinansService.tahsilat_detay_iptal(
+            pos_valor_id=int(ozet["id"]),
+            neden=f"POS tahsilat silindi {ozet['belge_no']}",
+        )
+    except (ValueError, PermissionError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return False
+    messagebox.showinfo("Silindi", f"{ozet['belge_no']} iptal edildi.", parent=parent)
+    _cari_ve_pos_yenile(parent)
+    return True
 
 
 def cari_islem_onizle(parent, belge_no: str, tur: str = "") -> bool:
@@ -460,12 +937,83 @@ def cari_islem_onizle(parent, belge_no: str, tur: str = "") -> bool:
             from database.access import yetki_var
             from database.finans_service import FinansService
 
+            cari_id = int(islem.cari_id) if islem.cari_id else None
+            pos_kaynak = None
+            try:
+                pos_kaynak = FinansService.pos_valor_aktif_bul(belge_no, cari_id=cari_id)
+            except Exception:
+                pos_kaynak = None
+            if pos_kaynak and not pos_kaynak.get("makbuz_bagli"):
+
+                def duzenle_komut():
+                    dlg = dialog_ref["dlg"]
+                    if dlg is None or not dlg.winfo_exists():
+                        return
+                    if pos_fisi_ac(
+                        dlg,
+                        belge_no=pos_kaynak["belge_no"],
+                        pos_valor_id=int(pos_kaynak["id"]),
+                        cari_id=cari_id,
+                    ):
+                        try:
+                            yeniler = CariService.islemler_belge_no_ile(belge_no)
+                            if yeniler:
+                                y = yeniler[0]
+                                yc = getattr(y, "cari", None)
+                                yt = y.alacak if float(y.alacak or 0) else y.borc
+                                dlg.alanlari_yenile(
+                                    [
+                                        ("Belge no", y.belge_no),
+                                        ("Tür", y.islem_turu or tur or "—"),
+                                        ("Tarih", _tarih(y.tarih)),
+                                        (
+                                            "Cari",
+                                            f"{yc.cari_kodu} — {yc.unvan}" if yc else "—",
+                                        ),
+                                        ("Hesap", y.hesap_adi or "—"),
+                                        ("Tutar", _para(yt)),
+                                        ("Borç", _para(y.borc) if float(y.borc or 0) else "—"),
+                                        (
+                                            "Alacak",
+                                            _para(y.alacak) if float(y.alacak or 0) else "—",
+                                        ),
+                                        ("Açıklama", y.aciklama or "—"),
+                                    ]
+                                )
+                        except Exception:
+                            pass
+
             if yetki_var("finans_duzenleme", "iptal"):
-                cari_id = int(islem.cari_id) if islem.cari_id else None
 
                 def sil_komut():
                     dlg = dialog_ref["dlg"]
                     if dlg is None or not dlg.winfo_exists():
+                        return
+                    # EVB-BNC/THS/ODM: cari-kart THS/ODM kimliği yok; kalıcı sil = evo_cari_hareket_sil
+                    # (iptal/ters hareket üretmez; eş banka EVB-BN + engel yazar).
+                    if belge_no.upper().startswith(("EVB-BNC-", "EVB-THS-", "EVB-ODM-")):
+                        n = _kalici_sil_uyari_penceresi(
+                            dlg,
+                            baslik="Kalıcı Sil",
+                            metin=(
+                                f"Belge: {belge_no}\n"
+                                f"Cari: {alanlar[3][1] if len(alanlar) > 3 else '—'}\n"
+                                f"Tutar: {_para(tutar)}\n\n"
+                                "Bu Evo aktarım tahsilat/ödeme satırı kalıcı silinsin mi?\n"
+                                "Bağlı açık kalem ve eş banka hareketi (EVB-BN) kaldırılır;\n"
+                                "yeniden aktarım engellenir. İptal/ters hareket üretilmez."
+                            ),
+                            onay_etiket="Kalıcı Sil",
+                        )
+                        if not n:
+                            return
+                        try:
+                            CariService.evo_cari_hareket_sil(int(islem.id), neden=n)
+                        except (ValueError, PermissionError) as hata:
+                            messagebox.showerror("Silinemedi", str(hata), parent=dlg)
+                            return
+                        _cari_ve_pos_yenile(parent)
+                        dlg.destroy()
                         return
                     try:
                         hedef = FinansService.tahsilat_detay_hedef_coz(
@@ -473,6 +1021,15 @@ def cari_islem_onizle(parent, belge_no: str, tur: str = "") -> bool:
                         )
                     except ValueError as hata:
                         messagebox.showerror("Silinemedi", str(hata), parent=dlg)
+                        return
+                    if hedef["tur"] == "pos_valor":
+                        if pos_fisi_sil(
+                            dlg,
+                            pos_valor_id=int(hedef["id"]),
+                            belge_no=hedef["belge_no"],
+                            cari_id=cari_id,
+                        ):
+                            dlg.destroy()
                         return
                     no_goster = hedef.get("makbuz_no") or hedef["belge_no"]
                     if not messagebox.askyesno(
@@ -490,14 +1047,13 @@ def cari_islem_onizle(parent, belge_no: str, tur: str = "") -> bool:
                             "Aktarılmış veya muhasebeleştirilmiş kayıtta ters kayıt uygulanır."
                         ),
                         parent=dlg,
+                        default=messagebox.NO,
                     ):
                         return
                     try:
                         kwargs = {"neden": f"Tahsilat silindi {hedef['belge_no']}"}
                         if hedef["tur"] == "makbuz":
                             kwargs["makbuz_id"] = hedef["id"]
-                        elif hedef["tur"] == "pos_valor":
-                            kwargs["pos_valor_id"] = hedef["id"]
                         else:
                             kwargs["cari_islem_id"] = hedef["id"]
                         FinansService.tahsilat_detay_iptal(**kwargs)
@@ -687,24 +1243,35 @@ def _kk_ekstre_odeme_ac(parent, belge_no: str) -> bool:
         }
 
     def _sil():
-        if not messagebox.askyesno(
-            "Ekstre ödeme iptal",
+        from tkinter import simpledialog
+
+        neden = simpledialog.askstring(
+            "Kalıcı Sil",
             f"Kaynak: {det['belge_no']} (id={det['id']})\n"
-            f"Tutar: {_para(det['tutar'])}\n"
-            "Kart ve ödeme hesabı bakiyeleri birlikte geri alınacak.\n\nDevam?",
+            f"Tutar: {_para(det['tutar'])}\n\n"
+            "Bu ödeme ve ona ait banka/kart mali hareketleri kalıcı silinecek.\n"
+            "İptal belgesi veya ters hareket oluşturulmaz.\n\nSilme nedeni:",
+            parent=parent,
+        )
+        if neden is None:
+            return
+        if not (neden or "").strip():
+            messagebox.showerror("Kalıcı Sil", "Silme nedeni yazın.", parent=parent)
+            return
+        if not messagebox.askyesno(
+            "Kalıcı Sil",
+            f"{det['belge_no']} kalıcı silinsin mi?\nTers hareket üretilmez.",
             parent=parent,
         ):
             return
         try:
             from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
-            KrediKartiEkstreService.odeme_iptal(
-                det["belge_no"], neden="Kullanıcı — banka hareketinden ekstre iptal"
-            )
+            KrediKartiEkstreService.odeme_kalici_sil(det["belge_no"], neden.strip())
         except Exception as exc:
-            messagebox.showerror("İptal", str(exc), parent=parent)
+            messagebox.showerror("Kalıcı Sil", str(exc), parent=parent)
             return
-        messagebox.showinfo("İptal", "Ekstre ödemesi iptal edildi.", parent=parent)
+        messagebox.showinfo("Kalıcı Sil", "Kalıcı silindi.", parent=parent)
         dialog.destroy()
 
     alanlar = [
@@ -716,12 +1283,13 @@ def _kk_ekstre_odeme_ac(parent, belge_no: str) -> bool:
         ("Durum", det["durum"]),
         ("Açıklama", det.get("aciklama") or "—"),
     ]
-    sil = _sil if str(det["durum"]).upper() != "IPTAL" else None
+    # IPTAL işaretli eski kayıt da kalıcı silinebilir (asıl+ters birlikte kalkar)
     dialog = BelgeOnizlemeDialog(
         parent,
         "KK Ekstre Ödemesi",
         alanlar,
-        sil_komut=sil,
+        sil_komut=_sil,
+        sil_etiket="Kalıcı Sil",
     )
     if dialog.winfo_exists():
         parent.wait_window(dialog)
@@ -758,6 +1326,40 @@ def _acilis_belge_ac(parent, belge_no: str, *, tur: str = "") -> bool:
     return True
 
 
+def _kk_odeme_formu_ac(parent, belge_no: str) -> bool:
+    """KrediKartiOdeme kaydını ortak formda açar (KKO / EVB-KKD / OMK-…-K1 / taksit -Tn).
+
+    True = kaynak bulundu ve form açıldı (veya kullanıcıya «bulunamadı» gösterildi).
+    False = bu belge KK ödeme tablosunda yok; başka çözücüye devam edilmeli.
+    """
+    from database.finans_service import FinansService
+    from finans_ui import KrediKartiOdemeDialog
+
+    bn = (belge_no or "").strip()
+    if not bn:
+        return False
+    try:
+        ana = FinansService.kk_odeme_belge_coz(bn)
+    except ValueError:
+        return False
+    dialog = KrediKartiOdemeDialog(parent, odeme_belge_no=ana)
+    if dialog.winfo_exists():
+        try:
+            dialog.lift()
+            dialog.focus_force()
+        except Exception:
+            pass
+        parent.wait_window(dialog)
+    return True
+
+
+def _makbuz_kart_satiri_mi(belge_no: str) -> bool:
+    """OMK-/TMK-…-K1 gibi makbuz satırından üretilmiş kart ödeme belge no'su."""
+    import re
+
+    return bool(re.match(r"^(OMK|TMK)-.+-K\d+$", (belge_no or "").strip(), re.I))
+
+
 def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
     """
     Finans / kasa / banka / cari fişlerini açar.
@@ -792,13 +1394,19 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
             parent.wait_window(dialog)
         return True
 
-    if belge_no.startswith("POS-"):
-        from finans_ui import BankaIslemPosTahsilatDialog
-
-        dialog = BankaIslemPosTahsilatDialog(parent, belge_no=belge_no)
-        if dialog.winfo_exists():
-            parent.wait_window(dialog)
-        return True
+    # POS tahsilat: prefix, hareket türü veya PosValorKaydi eşleşmesi (RAY-/TMK- dahil)
+    tur_u_pos = (tur or "").strip().upper()
+    if (
+        belge_no.startswith("POS-")
+        or tur_u_pos in ("POS TAHSİLAT", "POS TAHSILAT", "POS KOMİSYON", "POS KOMISYON")
+        or "POS TAHSİL" in tur_u_pos
+        or "POS TAHSIL" in tur_u_pos
+    ):
+        if pos_fisi_ac(parent, belge_no=belge_no):
+            return True
+        if belge_no.startswith("POS-"):
+            messagebox.showinfo("Belge", f"{belge_no} POS tahsilatı bulunamadı.", parent=parent)
+            return True
 
     if belge_no.startswith("PVA-") or (tur or "").upper().startswith("POS VALÖR"):
         from finans_ui import PosAktarimBelgeDialog
@@ -808,13 +1416,23 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
             parent.wait_window(dialog)
         return True
 
-    if belge_no.startswith("KKO-"):
-        from finans_ui import BankaIslemKkOdemeDialog
+    # Cari Tahsilat/Ödeme önizlemesi cari_islem_onizle içinde; POS varsa Düzenle → pos_fisi_ac
 
-        dialog = BankaIslemKkOdemeDialog(parent, belge_no=belge_no)
-        if dialog.winfo_exists():
-            parent.wait_window(dialog)
-        return True
+    # Kart ödeme / Evo devir taksit planı (KKO, EVB-KKD, OMK-…-K1, KK TAKSİT hareketi)
+    tur_u_kk = (tur or "").strip().upper()
+    kk_aday = (
+        belge_no.startswith("KKO-")
+        or belge_no.startswith("EVB-KKD-")
+        or _makbuz_kart_satiri_mi(belge_no)
+        or tur_u_kk in ("KK TAKSİT", "KK TAKSIT", "KK TAKSİT DETAY", "KK TAKSIT DETAY")
+        or "KK TAKS" in tur_u_kk
+    )
+    if kk_aday:
+        if _kk_odeme_formu_ac(parent, belge_no):
+            return True
+        if belge_no.startswith(("KKO-", "EVB-KKD-")) or _makbuz_kart_satiri_mi(belge_no):
+            messagebox.showinfo("Belge", f"{belge_no} kart ödeme / taksit planı bulunamadı.", parent=parent)
+            return True
 
     # Nakit avans: NAV = ana evrak, NAT = karta işlenen taksit hareketi → aynı kaynak form
     if belge_no.startswith(("NAV-", "NAT-")) or (tur or "").upper().startswith("KK NAKİT AVANS"):
@@ -921,9 +1539,20 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
         "TAHSILAT MAKBUZU",
         "ODEME MAKBUZU",
     ):
+        # Makbuz satırından üretilmiş kart ödemesi (…-K1) → kart formu; aksi halde makbuz.
+        if _makbuz_kart_satiri_mi(belge_no) and _kk_odeme_formu_ac(parent, belge_no):
+            return True
         # Çift tık / Belgeyi Aç → gerçek makbuz kaydı (düzenleme); çıktı ayrı menüde.
         # EVB-BNC / THS eski tahsilatlar aşağıda cari_islem yoluna düşer.
         if kasa_makbuz_duzenle(parent, belge_no):
+            return True
+        # Ana makbuz no (OMK-2026-0107) — satır eki -K1 düşülerek
+        import re
+
+        ana_m = re.sub(r"-K\d+$", "", belge_no, flags=re.I)
+        if ana_m != belge_no and kasa_makbuz_duzenle(parent, ana_m):
+            return True
+        if _kk_odeme_formu_ac(parent, belge_no):
             return True
         messagebox.showinfo(
             "Belge",
@@ -1027,7 +1656,103 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
             parent.wait_window(dialog)
         return True
 
+    # EvoBulut banka hareketi (EVB-BN-*): native fiş yoksa önizleme + kalıcı sil
+    if belge_no.upper().startswith("EVB-BN-") and not belge_no.upper().startswith("EVB-BNC-"):
+        if evo_banka_hareket_onizle(parent, belge_no, tur=tur):
+            return True
+
+    # Son çare: belge no kredi_karti_odemeleri'nde ise ortak kart formu (prefix bağımsız)
+    if _kk_odeme_formu_ac(parent, belge_no):
+        return True
+
+    # Prefix bağımsız: BANKA GİRİŞ/ÇIKIŞ EVB satırları (belge no değişmiş olsa da)
+    tur_banka = (tur or "").strip().upper()
+    if tur_banka in ("BANKA GİRİŞ", "BANKA GIRIS", "BANKA ÇIKIŞ", "BANKA CIKIS", "BANKA GİRİŞİ", "BANKA ÇIKIŞI"):
+        if evo_banka_hareket_onizle(parent, belge_no, tur=tur):
+            return True
+
     return False
+
+
+def evo_banka_hareket_onizle(parent, belge_no: str, tur: str = "", *, hareket_id: int | None = None) -> bool:
+    """Aktarım banka hareketi önizleme; native AHV/BVR formu yoksa da açılır / silinir."""
+    from database.evo_banka_hareket_service import (
+        evo_banka_hareket_onizleme,
+        evo_banka_hareket_sil,
+    )
+
+    oniz = evo_banka_hareket_onizleme(hareket_id=hareket_id, belge_no=belge_no)
+    if not oniz.get("bulundu"):
+        return False
+    har = oniz["hareket"]
+    bagli_metin = "—"
+    if oniz.get("bagli"):
+        bagli_metin = "; ".join(
+            f"{b.get('tur')} {b.get('belge_no') or b.get('id')}" for b in oniz["bagli"]
+        )
+    alanlar = [
+        ("Belge no", har.get("belge_no") or "—"),
+        ("Tür", har.get("hareket_turu") or tur or "—"),
+        ("Tarih", _tarih(har.get("tarih"))),
+        ("Banka", har.get("banka_adi") or "—"),
+        ("Hesap", har.get("hesap_adi") or "—"),
+        ("Alt hesap", har.get("alt_hesap_turu") or "—"),
+        ("Tutar", _para(har.get("tutar"))),
+        ("Açıklama", har.get("aciklama") or "—"),
+        ("Bağlı kayıtlar", bagli_metin),
+        ("Hareket id", str(har.get("id") or "—")),
+    ]
+    dialog_ref: dict = {"dlg": None}
+
+    def sil_komut():
+        dlg = dialog_ref["dlg"]
+        if dlg is None or not dlg.winfo_exists():
+            return
+        n = _kalici_sil_uyari_penceresi(
+            dlg,
+            baslik="Evrakı Sil",
+            metin=(
+                f"Banka: {har.get('banka_adi') or '—'}\n"
+                f"Hesap: {har.get('hesap_adi') or '—'}\n"
+                f"Belge: {har.get('belge_no') or '—'}\n"
+                f"Tarih: {_tarih(har.get('tarih'))}\n"
+                f"Tür: {har.get('hareket_turu') or '—'}\n"
+                f"Tutar: {_para(har.get('tutar'))}\n"
+                f"Bağlı: {bagli_metin}\n\n"
+                "Bu banka hareketi kalıcı silinsin mi?\n"
+                "Eş cari EVB-BNC (varsa) ve açık kalem bağlantıları kaldırılır;\n"
+                "yeniden aktarım engellenir. İptal/ters hareket üretilmez."
+            ),
+            onay_etiket="Evrakı Sil",
+        )
+        if not n:
+            return
+        try:
+            evo_banka_hareket_sil(
+                hareket_id=int(har["id"]),
+                neden=n,
+                virman_karsiyi_de_sil=False,
+            )
+        except (ValueError, PermissionError) as hata:
+            messagebox.showerror("Silinemedi", str(hata), parent=dlg)
+            return
+        messagebox.showinfo("Silindi", f"Belge silindi: {har.get('belge_no')}", parent=dlg)
+        dlg.destroy()
+
+    from database.access import yetki_var
+
+    dlg = BelgeOnizlemeDialog(
+        parent,
+        baslik=har.get("hareket_turu") or "Banka Hareketi",
+        alanlar=alanlar,
+        dipnot="EvoBulut aktarım kaydı — native fiş formu yok; önizleme ve kalıcı silme.",
+        sil_komut=sil_komut if yetki_var("finans_duzenleme", "iptal") else None,
+        sil_etiket="Evrakı Sil",
+    )
+    dialog_ref["dlg"] = dlg
+    if dlg.winfo_exists():
+        parent.wait_window(dlg)
+    return True
 
 
 def belge_id_ile_ac(parent, *, belge_id: int | None, belge_turu: str | None = None,
@@ -1090,6 +1815,50 @@ def hareket_belgeyi_ac(parent, tur: str, belge_no: str) -> bool:
     tur = (tur or "").strip()
     if not belge_no:
         return False
+
+    # Aynı numarada birden fazla kaynak varsa önce seçtir (POS + satış faturası vb.)
+    tur_cf = (tur or "").casefold()
+    coklu_aday = tur_cf in {
+        "satış",
+        "satis",
+        "tahsilat",
+        "cari tahsilat",
+    } or belge_no.startswith(("RAY-", "SRAY", "SF-", "POS-", "TMK-"))
+    if coklu_aday:
+        try:
+            from database.finans_service import FinansService
+
+            baglilar = FinansService.pos_bagli_evraklar(belge_no)
+        except Exception:
+            baglilar = []
+        if len(baglilar) > 1:
+            sec = _pos_evrak_secici(parent, baglilar)
+            if sec is None:
+                return True
+            if sec.get("tur") == "pos_tahsilat":
+                return pos_fisi_ac(
+                    parent,
+                    belge_no=sec.get("belge_no"),
+                    pos_valor_id=sec.get("pos_valor_id"),
+                )
+            if sec.get("tur") == "makbuz":
+                return bool(kasa_makbuz_duzenle(parent, sec.get("belge_no") or belge_no))
+            if sec.get("tur") == "satis_faturasi" and sec.get("belge_id"):
+                return belge_id_ile_ac(
+                    parent, belge_id=int(sec["belge_id"]), belge_turu="satis"
+                )
+        elif (
+            len(baglilar) == 1
+            and baglilar[0].get("tur") == "pos_tahsilat"
+            and tur_cf not in {"tahsilat", "cari tahsilat", "ödeme", "odeme", "cari ödeme"}
+        ):
+            # Satış satırı değilse ve tek kaynak POS ise doğrudan fiş formu
+            if not tur_cf.startswith("sat"):
+                return pos_fisi_ac(
+                    parent,
+                    belge_no=baglilar[0].get("belge_no"),
+                    pos_valor_id=baglilar[0].get("pos_valor_id"),
+                )
 
     if finans_belge_ac(parent, tur, belge_no):
         return True

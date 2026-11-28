@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import tkinter as tk
+from decimal import Decimal
 from tkinter import ttk
 from typing import Any, Callable
 
@@ -29,6 +30,7 @@ def cari_ara(
     limit: int = AZAMI_SONUC,
     *,
     min_harf: int = MIN_HARF,
+    sadece_aktif: bool = True,
 ) -> list[Any]:
     from database.search_service import SearchService, tokenize_query
 
@@ -39,7 +41,11 @@ def cari_ara(
     # Belge seçici: boş/None → EVRAK (tüm gerçek cari türleri)
     tur = (cari_turu or "EVRAK").strip() or "EVRAK"
     sonuc = SearchService.search_customers(
-        ham, limit=limit, cari_turu=tur, sadece_aktif=True, min_blok_len=min_harf
+        ham,
+        limit=limit,
+        cari_turu=tur,
+        sadece_aktif=bool(sadece_aktif),
+        min_blok_len=min_harf,
     )
     return [x["cari"] for x in sonuc if x.get("cari") is not None]
 
@@ -63,33 +69,78 @@ def _ek_bilgi(cari) -> str:
     return " · ".join(parcalar)
 
 
+def _kolonlar(*, kod_goster: bool, bakiye_goster: bool) -> tuple[tuple[str, str, int, bool], ...]:
+    kolonlar: list[tuple[str, str, int, bool]] = []
+    if kod_goster:
+        kolonlar.append(("kod", "Kod", 90, False))
+    kolonlar.append(("unvan", "Ünvan", 280 if bakiye_goster else 320, True))
+    if bakiye_goster:
+        kolonlar.append(("bakiye", "Cari Bakiye", 100, False))
+        kolonlar.append(("yon", "Bakiye Yönü", 90, False))
+    kolonlar.append(("ek", "Ek Bilgi", 200 if bakiye_goster else 240, True))
+    return tuple(kolonlar)
+
+
 class CariAramaAlani:
     """Entry'ye bağlanan otomatik cari arama listesi.
 
     ``on_secim(cari)`` kart seçildiğinde, ``on_temizle()`` seçili kartın adı elle
     değiştirildiğinde (eski kimlik bağlı kalmasın diye) çağrılır.
+    Bakiye sütunları ``liste_bakiyeleri`` ile toplu yüklenir; seçim kaydı bozulmaz.
     """
 
-    KOLONLAR = (
-        ("kod", "Kod", 90, False),
-        ("unvan", "Ünvan", 300, True),
-        ("ek", "Ek Bilgi", 220, True),
-    )
+    KOLONLAR = _kolonlar(kod_goster=True, bakiye_goster=True)
     ILK_SONUC_SECILI = True
 
     def _sorgu(self, metin: str) -> list[Any]:
-        kayitlar = cari_ara(metin, self.cari_turu, min_harf=self.min_harf)
-        if not self.yalniz_unvan:
-            return kayitlar
-        from database.search_service import normalize_text
+        kayitlar = cari_ara(
+            metin,
+            self.cari_turu,
+            min_harf=self.min_harf,
+            sadece_aktif=self.sadece_aktif,
+        )
+        if self.yalniz_unvan:
+            from database.search_service import normalize_text
 
-        hedef = normalize_text(metin)
-        if not hedef:
-            return kayitlar
-        return [c for c in kayitlar if hedef in normalize_text(getattr(c, "unvan", None) or "")]
+            hedef = normalize_text(metin)
+            if hedef:
+                kayitlar = [
+                    c for c in kayitlar
+                    if hedef in normalize_text(getattr(c, "unvan", None) or "")
+                ]
+        self._bakiyeler = {}
+        if self.bakiye_goster and kayitlar:
+            try:
+                from database.cari_bakiye_service import liste_bakiyeleri
+
+                ids = [int(c.id) for c in kayitlar if getattr(c, "id", None) is not None]
+                self._bakiyeler = liste_bakiyeleri(ids) if ids else {}
+            except Exception as exc:  # noqa: BLE001
+                _LOG.warning("cari bakiye yüklenemedi: %s", exc)
+                self._bakiyeler = {}
+        return kayitlar
 
     def _satir(self, kayit) -> tuple:
-        return (kayit.cari_kodu or ""), (kayit.unvan or ""), _ek_bilgi(kayit)
+        unvan = kayit.unvan or ""
+        ek = _ek_bilgi(kayit)
+        degerler: list[str] = []
+        if self.kod_goster:
+            degerler.append(kayit.cari_kodu or "")
+        degerler.append(unvan)
+        if self.bakiye_goster:
+            from database.cari_bakiye_service import bakiye_bilgisi
+            from tutar_bicim import tr_tutar
+
+            cid = getattr(kayit, "id", None)
+            net = self._bakiyeler.get(cid, Decimal("0")) if cid is not None else Decimal("0")
+            bilgi = bakiye_bilgisi(
+                net,
+                tedarikci_modu=(getattr(kayit, "cari_turu", "") or "").strip() == "Tedarikçi",
+            )
+            degerler.append(tr_tutar(bilgi["tutar"]))
+            degerler.append(bilgi["yon"])
+        degerler.append(ek)
+        return tuple(degerler)
 
     def __init__(
         self,
@@ -105,6 +156,9 @@ class CariAramaAlani:
         arka_plan: bool = True,
         min_harf: int = MIN_HARF,
         yalniz_unvan: bool = False,
+        sadece_aktif: bool = True,
+        kod_goster: bool = True,
+        bakiye_goster: bool = True,
     ):
         self.dialog = dialog
         self.entry = entry
@@ -117,6 +171,10 @@ class CariAramaAlani:
         self.arka_plan = arka_plan
         self.min_harf = max(1, int(min_harf or MIN_HARF))
         self.yalniz_unvan = bool(yalniz_unvan)
+        self.sadece_aktif = bool(sadece_aktif)
+        self.kod_goster = bool(kod_goster)
+        self.bakiye_goster = bool(bakiye_goster)
+        self.KOLONLAR = _kolonlar(kod_goster=self.kod_goster, bakiye_goster=self.bakiye_goster)
         self.sonuclar: list[Any] = []
         self.secili = -1
         self.popup: tk.Toplevel | None = None
@@ -128,6 +186,7 @@ class CariAramaAlani:
         self._sonuc_metin = ""
         self._yedek_kayit: Any | None = None
         self._yedek_metin = ""
+        self._bakiyeler: dict[int, Decimal] = {}
         entry.bind("<KeyRelease>", self._tus, add="+")
         entry.bind("<Down>", self._asagi)
         entry.bind("<Up>", self._yukari)
@@ -135,6 +194,9 @@ class CariAramaAlani:
         entry.bind("<KP_Enter>", self._enter)
         entry.bind("<Escape>", self._esc)
         entry.bind("<FocusOut>", lambda _e: self.dialog.after(200, self._odak_kontrol), add="+")
+        entry.bind("<<Paste>>", self._yapistir, add="+")
+        entry.bind("<Control-v>", self._yapistir_ctrl, add="+")
+        entry.bind("<Control-V>", self._yapistir_ctrl, add="+")
         try:
             dialog.bind("<Configure>", lambda e: self._konumla() if e.widget is dialog else None, add="+")
             dialog.bind("<Unmap>", lambda e: self.kapat() if e.widget is dialog else None, add="+")
@@ -166,6 +228,62 @@ class CariAramaAlani:
             return None
         self._after = self.dialog.after(GECIKME_MS, lambda m=metin: self.ara(m))
         return None
+
+    def _yapistir(self, _event=None):
+        """Yapıştırma sonrası panoyu tek satır arama metnine indirger ve arar."""
+        self.dialog.after_idle(self._yapistir_sonrasi)
+        return None
+
+    def _yapistir_ctrl(self, event=None):
+        from evrak_pano import arama_metni_yapistir, coklu_yapistirma_mi, pano_metin_al
+
+        if str(self.entry.cget("state")) in ("disabled", "readonly"):
+            return None
+        ham = pano_metin_al(self.entry)
+        if not ham:
+            return None
+        if coklu_yapistirma_mi(ham):
+            metin = arama_metni_yapistir(ham)
+            try:
+                self.entry.delete(0, "end")
+                self.entry.insert(0, metin)
+                self.entry.icursor("end")
+            except tk.TclError:
+                return "break"
+            self.dialog.after_idle(self._yapistir_sonrasi)
+            return "break"
+        # Tek satır: varsayılan yapıştırmaya izin ver, sonra ara
+        self.dialog.after_idle(self._yapistir_sonrasi)
+        return None
+
+    def _yapistir_sonrasi(self) -> None:
+        from evrak_pano import arama_metni_yapistir
+
+        try:
+            if not self.entry.winfo_exists():
+                return
+            if str(self.entry.cget("state")) in ("disabled", "readonly"):
+                return
+        except tk.TclError:
+            return
+        ham = self.entry.get() or ""
+        temiz = arama_metni_yapistir(ham) if ("\t" in ham or "\n" in ham or "\r" in ham) else ham.strip()
+        if temiz != ham:
+            try:
+                self.entry.delete(0, "end")
+                self.entry.insert(0, temiz)
+                self.entry.icursor("end")
+            except tk.TclError:
+                return
+        secili = (self.secili_ad() or "").strip()
+        if secili and temiz != secili:
+            self.on_temizle()
+        self._iptal()
+        if len(temiz) < self.min_harf:
+            self._seq += 1
+            self.kapat()
+            return
+        self.ara(temiz)
 
     def _iptal(self):
         if self._after is not None:
@@ -304,7 +422,7 @@ class CariAramaAlani:
             self.entry.update_idletasks()
             x = self.entry.winfo_rootx()
             y = self.entry.winfo_rooty() + self.entry.winfo_height()
-            genislik = max(self.entry.winfo_width(), 560)
+            genislik = max(self.entry.winfo_width(), 720 if self.bakiye_goster else 560)
             self.popup.update_idletasks()
             yukseklik = self.popup.winfo_reqheight()
             ekran_h = self.entry.winfo_screenheight()

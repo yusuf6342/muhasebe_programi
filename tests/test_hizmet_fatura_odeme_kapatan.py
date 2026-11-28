@@ -323,6 +323,98 @@ class HizmetFaturaOdemeKapatanTest(unittest.TestCase):
         self.assertEqual(bil["satirlar"][0]["odeme_sekli"], "Tahsilat")
         self.assertEqual(bil["satirlar"][0]["hesap"], "Test Kasa")
 
+    def test_fatura_odemesi_hareketi_fatura_ici_gorunur(self):
+        """CariKapatma yokken FATURA ÖDEMESİ hareketi BILINMIYOR yerine FATURA_ICI satırı olur."""
+        from database.database import get_session
+        from database.hizmet_faturasi_service import HizmetFaturasiService
+        from database.kapatma_izleme_service import evrak_kapatma_detayi
+        from database.models.finans import FinansHareketi, FinansHesabi
+
+        with get_session() as s:
+            cari = Cari(
+                cari_kodu="T-HF-ICI",
+                unvan="Test Tedarikçi İçi",
+                cari_turu="Tedarikçi",
+                aktif=True,
+            )
+            s.add(cari)
+            s.flush()
+            hesap = FinansHesabi(
+                hesap_adi="Test KK İçi Ödeme",
+                hesap_turu="KREDİ KARTI",
+                acilis_bakiyesi=D("0"),
+                para_birimi="TRY",
+                aktif=True,
+            )
+            s.add(hesap)
+            s.flush()
+            f = HizmetFaturasi(
+                fatura_no="HAG-ICI-2103",
+                fatura_turu="GIDER",
+                fatura_tarihi=date(2026, 10, 20),
+                vade_tarihi=date(2026, 10, 20),
+                cari_id=cari.id,
+                odeme_tutari=D("2103.11"),
+                odeme_sekli="KREDİ KARTIYLA ÖDEME",
+                odeme_hesabi=hesap.hesap_adi,
+                durum="KAPALI",
+                tl_genel_toplam=D("2103.11"),
+            )
+            f.satirlar.append(
+                HizmetFaturasiSatiri(
+                    hizmet_kodu="IGZ",
+                    hizmet_adi="Elektrik",
+                    miktar=D("1"),
+                    birim="Adet",
+                    birim_fiyat=D("2103.11"),
+                    kdv_orani=D("0"),
+                    tl_birim_fiyat=D("2103.11"),
+                    tl_tutar=D("2103.11"),
+                )
+            )
+            s.add(f)
+            s.flush()
+            s.add(
+                SatisHareketi(
+                    cari_id=cari.id,
+                    satis_tarihi=date(2026, 10, 20),
+                    belge_no="HAG-ICI-2103",
+                    satis_tutari=D("-2103.11"),
+                    kalan_acik_tutar=D("0"),
+                )
+            )
+            s.add(
+                FinansHareketi(
+                    hesap_id=hesap.id,
+                    tarih=date(2026, 10, 20),
+                    hareket_turu="FATURA ÖDEMESİ",
+                    belge_no="HAG-ICI-2103",
+                    tutar=D("2103.11"),
+                    aciklama="KREDİ KARTIYLA ÖDEME",
+                )
+            )
+            s.flush()
+            fid = f.id
+            cid = cari.id
+
+        d = evrak_kapatma_detayi("HAG-ICI-2103", cid)
+        self.assertEqual(d["kapanan"], D("2103.11"))
+        self.assertEqual(d["kalan"], D("0"))
+        kaynaklar = {r["kaynak"] for r in d["kapatanlar"]}
+        self.assertIn("FATURA_ICI", kaynaklar)
+        self.assertNotIn("BILINMIYOR", kaynaklar)
+        ici = next(r for r in d["kapatanlar"] if r["kaynak"] == "FATURA_ICI")
+        self.assertEqual(ici["belge_no"], "HAG-ICI-2103")
+        self.assertEqual(ici["pay"], D("2103.11"))
+        self.assertEqual(ici["hesap"], "Test KK İçi Ödeme")
+
+        bil = HizmetFaturasiService.kapatan_odemeleri(fid)
+        self.assertFalse(bil["eksik_baglanti"])
+        self.assertEqual(bil["satirlar"][0]["kaynak"], "FATURA_ICI")
+        sync = HizmetFaturasiService.odeme_durumunu_senkronla(fid)
+        self.assertEqual(sync["durum"], "KAPALI")
+        self.assertEqual(Decimal(str(sync["odeme_tutari"])), D("2103.11"))
+
 
 if __name__ == "__main__":
     unittest.main()
