@@ -109,12 +109,13 @@ IADE_GECMIS_BASLIKLARI = (
 )
 SATIS_FATURA_LISTE_KOLONLARI = (
     "no", "tarih", "saat", "vade", "musteri", "bakiye", "siparis", "irsaliye", "depo",
-    "toplam", "tahsilat", "kalan", "odeme", "satis_personeli", "islem_yapan", "onaylayan", "durum", "onay",
+    "toplam", "tahsilat", "kalan", "odeme", "kapanma", "satis_personeli", "islem_yapan",
+    "onaylayan", "durum", "onay",
 )
 SATIS_FATURA_LISTE_BASLIKLARI = (
     "Evrak No", "Tarih", "Saat", "Vade Tarihi", "Cari Ünvanı", "Cari Bakiye", "Sipariş No", "İrsaliye No",
-    "Depo", "Toplam", "Kapanan", "Kalan", "Ödeme Durumu", "Satış Personeli", "İşlemi Yapan",
-    "Onaylayan", "Evrak Durumu", "Onay",
+    "Depo", "Toplam", "Kapanan", "Kalan", "Ödeme Durumu", "Tahsilat / Kapanma Şekli",
+    "Satış Personeli", "İşlemi Yapan", "Onaylayan", "Evrak Durumu", "Onay",
 )
 
 
@@ -568,9 +569,23 @@ class SiparisTahsilatiDialog(tk.Toplevel):
         odeme_sekilleri=None,
         max_tutar=None,
         varsayilan_tutar=None,
+        *,
+        duzenleme_index=None,
     ):
         super().__init__(parent)
         self.result = None
+        self._kayit_isleniyor = False
+        self._duzenleme_index = duzenleme_index
+        self._mevcut_id = None
+        if isinstance(veri, dict) and veri.get("id") not in (None, ""):
+            try:
+                self._mevcut_id = int(veri["id"])
+            except (TypeError, ValueError):
+                self._mevcut_id = None
+        # Onaylı kayıtlı faturada Ekle taslak bırakmaz; pencere kalıcı kaydı tamamlar
+        self._kalici_kaydet = callable(
+            getattr(parent, "_tahsilat_dialogdan_kalici_kaydet", None)
+        ) and bool(getattr(parent, "_tahsilat_dialog_kalici_mi", lambda: False)())
         self.title("Tahsilat")
         self.transient(parent)
         self.grab_set()
@@ -655,9 +670,10 @@ class SiparisTahsilatiDialog(tk.Toplevel):
             ).grid(row=bilgi_satir, column=0, columnspan=2, padx=12, pady=(0, 2), sticky="w")
             bilgi_satir += 1
         ttk.Button(self, text="İptal", command=self.destroy).grid(row=bilgi_satir, column=0, padx=12, pady=12)
-        ttk.Button(self, text="Ekle", command=self.kaydet).grid(
-            row=bilgi_satir, column=1, padx=12, pady=12, sticky="e"
-        )
+        kaydet_yazi = "Tahsilatı Kaydet" if self._kalici_kaydet else "Ekle"
+        self._kaydet_btn = ttk.Button(self, text=kaydet_yazi, command=self.kaydet)
+        self._kaydet_btn.grid(row=bilgi_satir, column=1, padx=12, pady=12, sticky="e")
+        self.bind("<Return>", lambda _e: self.kaydet())
         try:
             from ui_pencere import evrak_penceresi_boyutlandir
 
@@ -686,6 +702,8 @@ class SiparisTahsilatiDialog(tk.Toplevel):
             self.girdiler["hesap"].set("")
 
     def kaydet(self):
+        if self._kayit_isleniyor:
+            return
         veri = {alan: widget.get().strip() for alan, widget in self.girdiler.items()}
         if not veri["odeme_sekli"]:
             messagebox.showwarning("Eksik bilgi", "Ödeme şekli seçin.", parent=self)
@@ -709,6 +727,30 @@ class SiparisTahsilatiDialog(tk.Toplevel):
             veri["tutar"] = tutar
         except ValueError as hata:
             messagebox.showerror("Geçersiz tahsilat", str(hata), parent=self)
+            return
+        if self._mevcut_id is not None:
+            veri["id"] = self._mevcut_id
+        if self._kalici_kaydet:
+            self._kayit_isleniyor = True
+            try:
+                self._kaydet_btn.configure(state="disabled")
+            except tk.TclError:
+                pass
+            self.update_idletasks()
+            try:
+                ok = self.master._tahsilat_dialogdan_kalici_kaydet(
+                    veri, self._duzenleme_index
+                )
+            finally:
+                self._kayit_isleniyor = False
+                try:
+                    if self.winfo_exists():
+                        self._kaydet_btn.configure(state="normal")
+                except tk.TclError:
+                    pass
+            if ok:
+                self.result = veri
+                self.destroy()
             return
         self.result = veri
         self.destroy()
@@ -935,6 +977,21 @@ class CariTahsilatOdemeDialog(tk.Toplevel):
         except Exception:
             pass
         self.destroy()
+
+    def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
+        grab_guvenli_birak(self)
+        try:
+            super().destroy()
+        except tk.TclError:
+            pass
+        ust_pencereyi_geri_yukle(ust)
 
 
 class CariVirmanDialog(tk.Toplevel):
@@ -2657,12 +2714,21 @@ class SatisSiparisiDialog(tk.Toplevel):
         return "break"
 
     def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
         self._siparis_stok_poll_durdur()
         try:
             self.unbind_all("<F1>")
         except tk.TclError:
             pass
+        grab_guvenli_birak(self)
         super().destroy()
+        ust_pencereyi_geri_yukle(ust)
 
     def _siparis_stok_poll_baslat(self):
         """Açık siparişte stok durumunu ≤1 sn aralıkla tazele (ürünlerle sınırlı)."""
@@ -3643,9 +3709,15 @@ class SatisSiparisiDialog(tk.Toplevel):
         sil_btn.bind("<ButtonPress-1>", _sil_bas)
         sil_btn.bind("<ButtonRelease-1>", _sil_birak)
         sil_btn.pack(side="left")
+        ftema.tk_buton(
+            butonlar,
+            "Hizmet Ekle",
+            self.hizmet_satiri_ekle_ac,
+            rol="vurgu",
+        ).pack(side="left", padx=(8, 0))
         ttk.Label(
             butonlar,
-            text="Ürün seçilince satıra eklenir · Adet / fiyat / iskonto: çift tık veya F2",
+            text="Ürün/hizmet seçilince satıra eklenir · Adet / fiyat / iskonto: çift tık veya F2",
             font=("Segoe UI", 8),
         ).pack(side="left", padx=12)
         self.satir_tutar = ttk.Label(butonlar, text="")
@@ -3901,6 +3973,22 @@ class SatisSiparisiDialog(tk.Toplevel):
                 self.barkod_okut_entry.focus_set()
             except Exception:
                 pass
+
+    def hizmet_satiri_ekle_ac(self):
+        """Normal belge satırına HizmetKarti ekle (tüm türler; stok yok)."""
+        from hizmet_fatura_ui import HizmetSecDialog
+
+        dlg = HizmetSecDialog(self, hizmet_turu=None, tum_turler=True)
+        self.wait_window(dlg)
+        hizmet = getattr(dlg, "result", None)
+        if not hizmet:
+            return
+        from fatura_urun_aktar_service import hizmet_kartindan_aktar
+
+        try:
+            hizmet_kartindan_aktar(self, hizmet)
+        except Exception as exc:
+            messagebox.showerror("Hizmet satırı", str(exc), parent=self)
 
     def satir_fiyat_secimi_ac(self, _event):
         kod = self.satir_girdileri["urun_kodu"].get().strip()
@@ -5703,6 +5791,7 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         self.after(80, self._fatura_ilk_musteri_odak)
 
     def destroy(self):
+        # Üst ekran geri yükleme: app.SatisSiparisiDialog.destroy (super → ui_kapanis)
         if hasattr(self, "_satis_stok_renk_poll_durdur"):
             try:
                 self._satis_stok_renk_poll_durdur()
@@ -5717,10 +5806,6 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         try:
             if hasattr(self, "canvas"):
                 self.canvas.unbind_all("<MouseWheel>")
-        except Exception:
-            pass
-        try:
-            self.grab_release()
         except Exception:
             pass
         super().destroy()
@@ -6154,7 +6239,7 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         self._tahsilat_makbuzu_btn.pack(side="left", padx=2, in_=sag)
         self._tooltip_bagla(
             self._tahsilat_makbuzu_btn,
-            "Bu faturaya bağlı yeni tahsilat makbuzu (kalan tutar önerilir)",
+            "Kalan tutar varsa yeni bağlı makbuz; kalan yoksa mevcut kayıtlı tahsilat/makbuz çıktısına yönlendirir",
         )
         self._fatura_mahsup_btn = ftema.oval_buton(
             bp, "Fatura ile Kapat", self._fatura_ile_kapat_ac, rol="yardimci", grup="dis"
@@ -6892,11 +6977,11 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
             _onay_gorunum(onayli_durum=False, aktif=False)
             _btn_state(getattr(self, "yeni_btn", None), True)
         elif onayli:
-            # Satır düzenleme kilitli; tahsilat kaydı ayrı yoldan (Tahsilatı Kaydet)
-            _btn_state(getattr(self, "kaydet_btn", None), True)
+            # Satır düzenleme kilitli; tahsilat kalıcı kaydı Tahsilat penceresinden yapılır
+            _btn_state(getattr(self, "kaydet_btn", None), False)
             try:
                 if getattr(self, "kaydet_btn", None) is not None:
-                    self.kaydet_btn.configure(text="Tahsilatı Kaydet (F1)")
+                    self.kaydet_btn.configure(text="Kaydet (F1)")
             except tk.TclError:
                 pass
             _onay_gorunum(onayli_durum=True, aktif=False)
@@ -10494,6 +10579,63 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         except ValueError as hata:
             messagebox.showerror("Tahsilat Makbuzu", str(hata), parent=self)
 
+    def _bagli_makbuz_yazdir(self, makbuz_id=None):
+        """Seçili bağlı makbuzun çıktısı — yeni tahsilat/makbuz kaydı üretmez."""
+        if makbuz_id is None:
+            tablo = getattr(self, "_bagli_makbuz_tablo", None)
+            secim = tablo.selection() if tablo is not None else ()
+            if not secim:
+                messagebox.showinfo(
+                    "Makbuz Yazdır", "Yazdırmak için bağlı makbuz listesinden bir satır seçin.", parent=self
+                )
+                return
+            makbuz_id = int(secim[0])
+        from makbuz_cikti_ui import makbuz_ciktisi_ac
+
+        makbuz_ciktisi_ac(self, [int(makbuz_id)], bekle=False)
+
+    def _fatura_ici_tahsilat_makbuz_yazdir(self):
+        """Kayıtlı fatura içi tahsilat → makbuz çıktısı (yeni mali kayıt yok)."""
+        tablo = getattr(self, "tahsilat_tablosu", None)
+        if tablo is None:
+            return
+        secim = tablo.selection()
+        if not secim:
+            messagebox.showinfo(
+                "Makbuz Yazdır",
+                "Yazdırmak için fatura içi tahsilat listesinden bir satır seçin.",
+                parent=self,
+            )
+            return
+        try:
+            index = int(secim[0])
+        except (TypeError, ValueError):
+            return
+        if index < 0 or index >= len(self.tahsilatlar):
+            return
+        th = self.tahsilatlar[index]
+        if not self.fatura or not getattr(self.fatura, "id", None) or not th.get("id"):
+            messagebox.showinfo(
+                "Makbuz Yazdır",
+                "Bu tahsilat henüz faturayla kaydedilmedi.\n"
+                "Önce faturayı kaydedin; ardından makbuz çıktısı alınabilir.",
+                parent=self,
+            )
+            return
+        from makbuz_cikti import fatura_ici_tahsilat_cikti_verisi
+        from makbuz_cikti_ui import makbuz_ciktisi_ac
+
+        musteri = self._secili_musteri() if hasattr(self, "_secili_musteri") else None
+        cari = getattr(self.fatura, "cari", None) or musteri
+        veri = fatura_ici_tahsilat_cikti_verisi(
+            fatura_no=str(getattr(self.fatura, "fatura_no", "") or ""),
+            fatura_id=int(self.fatura.id),
+            cari_kodu=str(getattr(cari, "cari_kodu", "") or ""),
+            cari_unvan=str(getattr(cari, "unvan", "") or ""),
+            tahsilat=th,
+        )
+        makbuz_ciktisi_ac(self, [], veriler=[veri], bekle=False)
+
     def _fatura_tahsilat_makbuzu_ac(self):
         """Kayıtlı faturaya bağlı yeni tahsilat makbuzu; kaydedilmemiş faturada önce kayıt istenir."""
         if self.fatura is not None and (self.fatura.durum or "") == "İPTAL":
@@ -10516,6 +10658,47 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                 return
             if not self._kaydet_kapatmadan() or self.fatura is None:
                 return
+        # Kalan yoksa yeni makbuz açmak ikinci tahsilatı teşvik eder — mevcut kaydı yazdır
+        try:
+            from database.finans_service import FinansService
+
+            oz = FinansService.fatura_tahsilat_ozeti(int(self.fatura.id))
+        except Exception:
+            oz = None
+        if oz is not None and Decimal(str(oz.get("kalan") or 0)) <= Decimal("0.005"):
+            bagli = [m for m in (oz.get("makbuzlar") or []) if m.get("durum") != "IPTAL"]
+            if bagli:
+                if messagebox.askyesno(
+                    "Kalan tutar yok",
+                    "Bu faturanın kalan tutarı yok; yeni tahsilat makbuzu gerekmez.\n\n"
+                    "Mevcut bağlı makbuzun çıktısı açılsın mı?",
+                    parent=self,
+                ):
+                    self._bagli_makbuz_yazdir(int(bagli[-1]["makbuz_id"]))
+                return
+            kayitli_ici = [t for t in self.tahsilatlar if t.get("id")]
+            if kayitli_ici:
+                if messagebox.askyesno(
+                    "Kalan tutar yok",
+                    "Bu faturanın tahsilatı fatura içi kayıt olarak mevcut; kalan tutar yok.\n\n"
+                    "Yeni makbuz açılmaz. Kayıtlı tahsilatın makbuz çıktısı açılsın mı?\n"
+                    "(Yeni tahsilat / numara üretilmez.)",
+                    parent=self,
+                ):
+                    tablo = getattr(self, "tahsilat_tablosu", None)
+                    if tablo is not None:
+                        try:
+                            tablo.selection_set(str(self.tahsilatlar.index(kayitli_ici[-1])))
+                        except Exception:
+                            pass
+                    self._fatura_ici_tahsilat_makbuz_yazdir()
+                return
+            messagebox.showinfo(
+                "Tahsilat Makbuzu",
+                "Faturanın kalan tutarı yok; yeni tahsilat makbuzu açılamaz.",
+                parent=self,
+            )
+            return
         from kasa_makbuz_ui import KasaMakbuzDialog
 
         try:
@@ -13554,6 +13737,8 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                     "manuel_fiyat": bool(getattr(satir, "manuel_fiyat", False)),
                     "dagitima_kapali": bool(getattr(satir, "dagitima_kapali", False)),
                     "referans_birim_fiyat": getattr(satir, "referans_birim_fiyat", None),
+                    "hizmet_satiri": bool(getattr(satir, "hizmet_satiri", False)),
+                    "hizmet_id": getattr(satir, "hizmet_id", None),
                     "satir_para_birimi": fatura_pb,
                     "para_birimi": fatura_pb,
                     "kur": str(getattr(fatura, "kur", 1) or 1) if fatura_pb != "TRY" else "1",
@@ -13570,6 +13755,7 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
             if fatura.tahsilatlar:
                 self.tahsilatlar[:] = [
                     {
+                        "id": int(th.id) if getattr(th, "id", None) else None,
                         "tahsilat_tarihi": th.tahsilat_tarihi,
                         "tutar": th.tutar,
                         "odeme_sekli": th.odeme_sekli or ODEME_SEKILLERI[0],
@@ -13804,6 +13990,49 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                 )
             )
 
+    def _tahsilat_dialog_kalici_mi(self) -> bool:
+        """Onaylı ve kalıcı fatura: tahsilat penceresi doğrudan kaydeder."""
+        fatura = getattr(self, "fatura", None)
+        return bool(
+            fatura
+            and getattr(fatura, "id", None)
+            and getattr(fatura, "onaylandi", False)
+            and (getattr(fatura, "durum", None) or "") != "İPTAL"
+        )
+
+    def _tahsilatlari_modelden_yukle(self, fatura=None) -> None:
+        fatura = fatura or getattr(self, "fatura", None)
+        if fatura is None:
+            self.tahsilatlar = []
+            return
+        self.tahsilatlar[:] = [
+            {
+                "id": int(th.id) if getattr(th, "id", None) else None,
+                "tahsilat_tarihi": th.tahsilat_tarihi,
+                "tutar": th.tutar,
+                "odeme_sekli": th.odeme_sekli or ODEME_SEKILLERI[0],
+                "hesap": th.hesap or "",
+                "aciklama": th.aciklama or "",
+            }
+            for th in (fatura.tahsilatlar or [])
+        ]
+
+    def _tahsilat_dialogdan_kalici_kaydet(self, veri: dict, duzenleme_index=None) -> bool:
+        """Tahsilat penceresinden gelen satırı ekle/güncelle ve onaylı faturada kalıcılaştır."""
+        if not self._tahsilat_dialog_kalici_mi():
+            return False
+        satir = dict(veri)
+        if duzenleme_index is None:
+            self.tahsilatlar.append(satir)
+        else:
+            idx = int(duzenleme_index)
+            eski = self.tahsilatlar[idx] if 0 <= idx < len(self.tahsilatlar) else {}
+            if eski.get("id") not in (None, "") and satir.get("id") in (None, ""):
+                satir["id"] = eski["id"]
+            self.tahsilatlar[idx] = satir
+        self._tahsilat_listesini_yenile()
+        return self._tahsilatlari_kaydet_onayli(bildirim=True)
+
     def tahsilat_ekle(self):
         kalan = self._tahsilat_kalan()
         if not self.satirlar or self._fatura_genel_toplam() <= 0:
@@ -13827,7 +14056,7 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
             varsayilan_tutar=kalan,
         )
         self.wait_window(dialog)
-        if dialog.result:
+        if dialog.result and not self._tahsilat_dialog_kalici_mi():
             self.tahsilatlar.append(dialog.result)
             self._tahsilat_listesini_yenile()
 
@@ -13844,11 +14073,23 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
             self.tahsilatlar[index],
             odeme_sekilleri=ODEME_SEKILLERI,
             max_tutar=kalan,
+            duzenleme_index=index,
         )
         self.wait_window(dialog)
-        if dialog.result:
+        if dialog.result and not self._tahsilat_dialog_kalici_mi():
             self.tahsilatlar[index] = dialog.result
             self._tahsilat_listesini_yenile()
+
+    def tahsilat_kaldir(self):
+        secim = self.tahsilat_tablosu.selection()
+        if not secim:
+            return
+        if not messagebox.askyesno("Tahsilat kaldır", "Seçili tahsilat kaldırılsın mı?", parent=self):
+            return
+        self.tahsilatlar.pop(int(secim[0]))
+        self._tahsilat_listesini_yenile()
+        if self._tahsilat_dialog_kalici_mi():
+            self._tahsilatlari_kaydet_onayli(bildirim=True)
 
     def _satir_editorlerini_uygula(self):
         """Kaydet öncesi açık hücre değerini yaz; giriş satırındaki arama metni kaydedilmez."""
@@ -14304,13 +14545,14 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                 except Exception:
                     pass
 
-    def _tahsilatlari_kaydet_onayli(self):
-        """Onaylı faturada satır açmadan tahsilatları kalıcılaştırır."""
+    def _tahsilatlari_kaydet_onayli(self, *, bildirim: bool = True) -> bool:
+        """Onaylı faturada satır açmadan tahsilatları kalıcılaştırır. Başarıda True."""
         if not (self.fatura and getattr(self.fatura, "id", None)):
-            return
+            return False
         if getattr(self, "_kayit_isleniyor", False):
-            return
+            return False
         self._kayit_isleniyor = True
+        basarili = False
         try:
             if hasattr(self, "_satis_stok_renk_poll_durdur"):
                 try:
@@ -14330,7 +14572,7 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                 self.fatura = self.result or SatisFaturasiService.getir(self.fatura.id)
             except ValueError as hata:
                 messagebox.showerror("Tahsilat kaydedilemedi", str(hata), parent=self)
-                return
+                return False
             except Exception as hata:
                 import logging
 
@@ -14341,32 +14583,53 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                     messagebox.showerror("Bağlantı meşgul", timeout_mesaji(hata), parent=self)
                 else:
                     messagebox.showerror("Tahsilat kaydedilemedi", str(hata), parent=self)
-                return
+                return False
             self._fatura_form_kirli = False
+            self._tahsilatlari_modelden_yukle(self.fatura)
             self._tahsilat_listesini_yenile()
+            try:
+                self._bagli_makbuz_ozeti_getir()
+                self._bagli_makbuz_panelini_ciz()
+            except Exception:
+                pass
             self._musteri_bakiyeleri = {}
             try:
                 self._bakiye_guncelle()
             except Exception:
                 pass
-            messagebox.showinfo(
-                "Tahsilat kaydedildi",
-                "Tahsilatlar cariye ve finans hesabına işlendi.\n"
-                "Stok onayı değişmedi.",
-                parent=self,
-            )
+            try:
+                self._toplamlari_guncelle()
+            except Exception:
+                pass
+            basarili = True
+            if bildirim:
+                messagebox.showinfo(
+                    "Tahsilat kaydedildi",
+                    "Tahsilatlar cariye ve finans hesabına işlendi.\n"
+                    "Stok onayı değişmedi.",
+                    parent=self,
+                )
+            return True
         finally:
             self._kayit_isleniyor = False
             try:
-                btn = getattr(self, "_btn_kaydet", None)
-                if btn is not None:
-                    btn.configure(state="normal")
+                # Onaylıda üst Kaydet kapalı kalır; tahsilat penceresinden kaydedilir
                 self._onay_butonu_guncelle()
             except tk.TclError:
                 pass
             if hasattr(self, "_satis_stok_renk_poll_baslat") and self.winfo_exists():
                 try:
                     self.after(200, self._satis_stok_renk_poll_baslat)
+                except Exception:
+                    pass
+            if not basarili and self._tahsilat_dialog_kalici_mi():
+                # Hata sonrası ekranı DB ile hizala (kısmi bellek sapması olmasın)
+                try:
+                    guncel = SatisFaturasiService.getir(int(self.fatura.id))
+                    if guncel is not None:
+                        self.fatura = guncel
+                        self._tahsilatlari_modelden_yukle(guncel)
+                        self._tahsilat_listesini_yenile()
                 except Exception:
                     pass
 
@@ -17982,7 +18245,9 @@ class MuhasebeApp(tk.Tk):
         stok_paket_sayfasi_goster(self)
 
     def toplu_fiyat_degisikligi_goster(self):
-        toplu_fiyat_sayfasi_goster(self)
+        from stok_fiyat_bilgi_guncelleme_ui import stok_fiyat_bilgi_guncelleme_goster
+
+        stok_fiyat_bilgi_guncelleme_goster(self)
 
     def stok_barkod_basimi_goster(self):
         barkod_basim_sayfasini_ac(self)
@@ -20361,6 +20626,7 @@ tr.detay td{{color:#333;background:#fafafa}}
             "tahsilat": (110, "e"),
             "kalan": (100, "e"),
             "odeme": (100, "center"),
+            "kapanma": (160, "w"),
             "satis_personeli": (130, "w"),
             "islem_yapan": (120, "w"),
             "onaylayan": (120, "w"),
@@ -20407,6 +20673,7 @@ tr.detay td{{color:#333;background:#fafafa}}
                 "kalan": TIP_SAYI,
                 "bakiye": TIP_SAYI,
                 "odeme": TIP_METIN,
+                "kapanma": TIP_METIN,
                 "durum": TIP_METIN,
                 "onay": TIP_METIN,
             }
@@ -20523,6 +20790,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         tahsilat = o.get("kapanan_tutar", o["tahsilat_tutari"]) or Decimal("0")
         kalan = o.get("acik_tutar", toplam - tahsilat)
         odeme = o.get("odeme_durumu") or ""
+        kapanma = o.get("kapanma_sekli") or ""
         evrak_durumu = o.get("evrak_durumu") or o.get("durum") or ""
         onayli = bool(o.get("onaylandi"))
         onay_metin = "Onaylı" if onayli else "Onaysız"
@@ -20559,6 +20827,7 @@ tr.detay td{{color:#333;background:#fafafa}}
                 para_goster(tahsilat),
                 para_goster(kalan),
                 odeme,
+                kapanma,
                 satis_personeli,
                 islem_yapan,
                 onaylayan,
@@ -20579,6 +20848,7 @@ tr.detay td{{color:#333;background:#fafafa}}
                 Decimal(tahsilat),
                 Decimal(kalan),
                 odeme.casefold(),
+                kapanma.casefold(),
                 satis_personeli.casefold(),
                 islem_yapan.casefold(),
                 onaylayan.casefold(),

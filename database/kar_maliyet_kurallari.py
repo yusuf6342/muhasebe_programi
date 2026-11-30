@@ -16,7 +16,8 @@ Kurallar (özet)
 5. Satış Kâr Analizi, Gelir Tablosu SMM/brüt ve bu modülün dönem özetleri
    aynı motoru kullanır (SatisKarAnalizService).
 6. Faaliyet / finansman giderleri belge etkili tarihine göre dönem aralığında
-   toplanır; brüt + hizmet − O − F → yönetim / net kâr-zarar.
+   toplanır. Hizmet satış geliri brüt kâr içinde (KA 1.3+); yönetim =
+   brüt − O − F (hizmet ayrıca eklenmez).
 7. Geçmişe etkili kayıt değişince sonuç kaynaklardan yeniden üretilir;
    ``ozet_karsilastir`` önceki/yeni farkı izlenebilir kılar. Hatalı rakam
    sabitlenmez.
@@ -33,7 +34,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 # Sürüm: maliyet sınıflama / dönem sabiti / GT köprüsü kurallarının kimliği
-HESAPLAMA_SURUM = "1.2"
+# 1.3: hizmet satış faturaları net satış + brüt kâra dahil (maliyet 0; çift sayım yok)
+HESAPLAMA_SURUM = "1.3"
 
 SIFIR = Decimal("0")
 _K = Decimal("0.01")
@@ -120,17 +122,16 @@ def donem_kar_zarar_ozeti(
     brut = donem_brut_kar_ozeti(baslangic, bitis, maliyet_yontemi=maliyet_yontemi)
     satirlar = GiderRaporService.kaynak_satirlari(baslangic, bitis)
     g = GiderRaporService._grupla(satirlar)
-    # Hizmet gelir: GT ile aynı kapsam (onaylı gelir hizmet faturaları dönem tarihi)
+    # Bilgi: hizmet neti (KA brüt/net satışa zaten dahil; buraya tekrar eklenmez)
     hizmet = _hizmet_gelir_net(baslangic, bitis)
     O = _q2(g.get("O"))
     F = _q2(g.get("F"))
     E = _q2(g.get("E"))
     B = _q2(brut.get("brut_kar"))
     I = _q2(hizmet)
-    # Faaliyet sonucu ≈ brüt + diğer faaliyet geliri − faaliyet giderleri
-    faaliyet = _q2(B + I - O)
-    # Net / vergi öncesi yönetim ≈ faaliyet − finansman (+ diğer J yoksa 0)
-    net = _q2(B + I - O - F)
+    # Brüt (stok + hizmet) − faaliyet giderleri; hizmet ikinci kez eklenmez
+    faaliyet = _q2(B - O)
+    net = _q2(B - O - F)
     return {
         "hesaplama_surum": HESAPLAMA_SURUM,
         "baslangic": baslangic,

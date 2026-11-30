@@ -525,7 +525,7 @@ class CariVirmanEkranTest(unittest.TestCase):
 
         with patch.object(self.cikti_ui, "MakbuzCiktiDialog") as pencere:
             d.yazdir()
-        pencere.assert_called_once_with(d, [f"V{d.makbuz_id}"], mc.A5)
+        pencere.assert_called_once_with(d, [f"V{d.makbuz_id}"], None, veriler=None)
 
         with patch.object(self.ui.messagebox, "askyesno", return_value=True) as soru:
             d.iptal_et()

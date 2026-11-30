@@ -47,9 +47,9 @@ def kart_turleri_gruplari_goster(app, geri_fn=None) -> None:
 
 
 def _stok_grup_ac(app, geri_fn):
-    from stok_grup_ui import stok_grup_yonetimi_goster
+    from stok_tur_grup_yonetim_ui import stok_tur_grup_yonetimi_goster
 
-    stok_grup_yonetimi_goster(app)
+    stok_tur_grup_yonetimi_goster(app, sekme="grup")
 
 
 def _tur_yonetim(app, kapsam: str, geri_fn) -> None:
@@ -61,8 +61,12 @@ def _tur_yonetim(app, kapsam: str, geri_fn) -> None:
     ttk.Button(
         ust, text="← Kart Türleri", command=lambda: kart_turleri_gruplari_goster(app, geri_fn)
     ).pack(side="right")
+    _tur_yonetim_icerik(app, kapsam, app.icerik)
 
-    govde = ttk.Panedwindow(app.icerik, orient="horizontal")
+
+def _tur_yonetim_icerik(app, kapsam: str, parent) -> None:
+    """Tür listesi gövdesi — notebook veya tam sayfa parent içine kurulur."""
+    govde = ttk.Panedwindow(parent, orient="horizontal")
     govde.pack(fill="both", expand=True, padx=12, pady=10)
 
     sol = ttk.LabelFrame(govde, text="Ana Kart Türleri", padding=6)
@@ -207,6 +211,13 @@ def _tur_yonetim(app, kapsam: str, geri_fn) -> None:
             KartTuruService.pasife_al_ana(int(sel[0]))
             ana_doldur()
 
+    def ana_aktif():
+        sel = ana_tv.selection()
+        if not sel:
+            return
+        KartTuruService.aktife_al_ana(int(sel[0]))
+        ana_doldur()
+
     def alt_pasif():
         sel = alt_tv.selection()
         if not sel:
@@ -215,11 +226,116 @@ def _tur_yonetim(app, kapsam: str, geri_fn) -> None:
             KartTuruService.pasife_al_alt(int(sel[0]))
             alt_doldur()
 
+    def alt_aktif():
+        sel = alt_tv.selection()
+        if not sel:
+            return
+        KartTuruService.aktife_al_alt(int(sel[0]))
+        alt_doldur()
+
+    def ana_kalici_sil():
+        sel = ana_tv.selection()
+        if not sel:
+            return
+        aid = int(sel[0])
+        ana = KartTuruService.ana_getir(aid)
+        if not ana:
+            return
+        bagli = KartTuruService.bagli_kart_sayisi(ana_id=aid)
+        hedef_id = None
+        if bagli > 0:
+            diger = [
+                a
+                for a in KartTuruService.ana_turleri_listele(kapsam, sadece_aktif=False)
+                if int(a.id) != aid
+            ]
+            if not diger:
+                messagebox.showerror(
+                    "Kalıcı Sil",
+                    f"«{ana.ad}» türüne bağlı {bagli} kart var ve aktarılacak başka tür yok.\n"
+                    "Önce yeni bir tür oluşturun veya kartları başka türe bağlayın.",
+                    parent=app,
+                )
+                return
+            # Basit hedef seçimi
+            win = tk.Toplevel(app)
+            win.title("Tür aktarımı")
+            win.transient(app)
+            win.grab_set()
+            ttk.Label(
+                win,
+                text=f"«{ana.ad}» silinecek. {bagli} stok şu türe aktarılsın:",
+                wraplength=360,
+            ).pack(padx=12, pady=8)
+            sec = tk.StringVar(value=diger[0].ad)
+            cb = ttk.Combobox(
+                win,
+                textvariable=sec,
+                values=[a.ad for a in diger],
+                state="readonly",
+                width=36,
+            )
+            cb.pack(padx=12, pady=4)
+            ad_map = {a.ad: int(a.id) for a in diger}
+            sonuc = {"ok": False}
+
+            def tamam():
+                sonuc["ok"] = True
+                sonuc["hedef"] = ad_map.get(sec.get())
+                win.destroy()
+
+            bf = ttk.Frame(win)
+            bf.pack(pady=10)
+            ttk.Button(bf, text="Aktar ve Sil", command=tamam).pack(side="left", padx=4)
+            ttk.Button(bf, text="Vazgeç", command=win.destroy).pack(side="left")
+            win.wait_window()
+            if not sonuc.get("ok"):
+                return
+            hedef_id = sonuc.get("hedef")
+        else:
+            if not messagebox.askyesno(
+                "Kalıcı Sil",
+                f"«{ana.ad}» ana türü kalıcı silinsin mi?\n"
+                "Bu işlem geri alınamaz; pasife alma değildir.",
+                parent=app,
+            ):
+                return
+        try:
+            KartTuruService.kalici_sil_ana(aid, hedef_ana_id=hedef_id)
+            secili_ana["id"] = None
+            ana_doldur()
+            alt_doldur()
+            messagebox.showinfo("Kalıcı Sil", "Tür silindi.", parent=app)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Kalıcı Sil", str(exc), parent=app)
+
+    def alt_kalici_sil():
+        sel = alt_tv.selection()
+        if not sel:
+            return
+        xid = int(sel[0])
+        alt = KartTuruService.alt_getir(xid)
+        if not alt:
+            return
+        bagli = KartTuruService.bagli_kart_sayisi(alt_id=xid)
+        msg = (
+            f"«{alt.ad}» alt türü kalıcı silinsin mi?"
+            + (f"\nBağlı {bagli} stokta alt tür bağlantısı kaldırılacak." if bagli else "")
+            + "\nPasife alma değildir; kayıt fiziksel silinir."
+        )
+        if not messagebox.askyesno("Kalıcı Sil", msg, parent=app):
+            return
+        try:
+            KartTuruService.kalici_sil_alt(xid)
+            alt_doldur()
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Kalıcı Sil", str(exc), parent=app)
+
     btn_sol = ttk.Frame(sol)
     btn_sol.pack(fill="x")
     # Cari ana türler sabittir (5 tür); yeni ana tür eklenemez — alt tür serbest
     if kapsam != KAPSAM_CARI:
-        ttk.Button(btn_sol, text="Ana Tür Ekle", command=lambda: ana_form()).pack(side="left")
+        ttk.Button(btn_sol, text="Yeni Tür", command=lambda: ana_form()).pack(side="left")
     else:
         ttk.Label(
             btn_sol,
@@ -229,6 +345,8 @@ def _tur_yonetim(app, kapsam: str, geri_fn) -> None:
     ttk.Button(btn_sol, text="Düzenle", command=ana_duzenle).pack(side="left", padx=4)
     if kapsam != KAPSAM_CARI:
         ttk.Button(btn_sol, text="Pasife Al", command=ana_pasif).pack(side="left")
+        ttk.Button(btn_sol, text="Aktife Al", command=ana_aktif).pack(side="left", padx=4)
+        ttk.Button(btn_sol, text="Kalıcı Sil", command=ana_kalici_sil).pack(side="left")
 
     btn_sag = ttk.Frame(sag)
     btn_sag.pack(fill="x")
@@ -237,6 +355,9 @@ def _tur_yonetim(app, kapsam: str, geri_fn) -> None:
     alt_ekle_btn.state(["disabled"])
     ttk.Button(btn_sag, text="Düzenle", command=alt_duzenle).pack(side="left", padx=4)
     ttk.Button(btn_sag, text="Pasife Al", command=alt_pasif).pack(side="left")
+    if kapsam != KAPSAM_CARI:
+        ttk.Button(btn_sag, text="Aktife Al", command=alt_aktif).pack(side="left", padx=4)
+        ttk.Button(btn_sag, text="Kalıcı Sil", command=alt_kalici_sil).pack(side="left")
 
     ana_doldur()
 

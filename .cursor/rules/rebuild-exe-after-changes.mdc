@@ -1,25 +1,31 @@
 ---
-description: After app code changes, always rebuild CinMuhasebe.exe before finishing
+description: EXE rebuild only when user explicitly requests packaging/EXE
 alwaysApply: true
 ---
 
 # Rebuild EXE After App Changes
 
-After completing any code change that affects the running desktop app (Python UI, services, branding, assets, `main.py`, `*_ui.py`, etc.), rebuild `CinMuhasebe.exe` before finishing the task.
+EXE / kurulum / USB / dağıtım paketi üretimi **varsayılan olarak yapılmaz**.
+Öncelik: `.cursor/rules/t1-kaynak-canli-kontrol.mdc` (kaynak kod + T1 canlı kontrol).
 
-## Required steps
+## Ne zaman EXE üret
 
-1. If `CinMuhasebe.exe` is running and locking the file, kill it first.
-2. Rebuild with:
+Yalnız kullanıcı bu turda açıkça istediğinde (ör. “EXE üret”, “kurulumu güncelle”,
+“USB paket hazırla”):
+
+1. Çalışan `CinMuhasebe.exe` kilidi varsa önce kapat.
+2. Rebuild:
    `.venv\Scripts\python.exe -m PyInstaller --noconfirm CinMuhasebe.spec`
-3. In the completion summary, mention the new EXE path: `dist\CinMuhasebe\CinMuhasebe.exe` (onedir; and size if useful).
+3. Özetde yolu belirt: `dist\CinMuhasebe\CinMuhasebe.exe` (onedir; boyut varsa).
 
-## Exceptions — skip rebuild only when
+## Ne zaman atla
 
-- The user explicitly says not to rebuild the EXE, or
-- The task was docs-only / git-only with no app code change
+- Kullanıcı EXE/kurulum/USB istemediyse (veya T1 kaynak canlı kontrol talimatı
+  geçerliyse)
+- Docs-only / git-only, uygulama kodu değişmediyse
 
-## Do not
+## Yapma
 
-- Commit `dist/` unless the user asks
-- Skip the rebuild after UI/service/branding changes just because the Python script still runs
+- Kullanıcı istemeden `dist/` commit etme
+- Eski EXE’yi “son değişiklik doğrulandı” diye sunma
+- Kaynak `pythonw main.py` çalışıyor diye sessizce EXE üretmeye geçme

@@ -537,6 +537,15 @@ def detay_kur(dialog) -> dict | None:
     ekle.pack(side="left")
     _kucuk_buton(sol_bas, "Düzenle", dialog.tahsilat_duzenle).pack(side="left", padx=(4, 0))
     _kucuk_buton(sol_bas, "Kaldır", dialog.tahsilat_kaldir).pack(side="left", padx=(4, 0))
+    if hasattr(dialog, "_fatura_ici_tahsilat_makbuz_yazdir"):
+        yaz_ici = _kucuk_buton(
+            sol_bas, "Makbuz Yazdır", dialog._fatura_ici_tahsilat_makbuz_yazdir, rol="petrol"
+        )
+        yaz_ici.pack(side="left", padx=(4, 0))
+        _ipucu_bagla(
+            yaz_ici,
+            "Seçili fatura içi tahsilatın kayıtlı makbuz çıktısı (yeni tahsilat oluşturmaz)",
+        )
     _ipucu_bagla(ekle, "Faturayla birlikte kaydedilen tahsilat (fatura kaydında işlenir)")
     sol_govde = tk.Frame(tab_tah, bg=ftema.BEYAZ)
     sol_govde.grid(row=1, column=0, sticky="nsew", padx=(2, 6), pady=(0, 2))
@@ -548,6 +557,11 @@ def detay_kur(dialog) -> dict | None:
     tablo.pack(in_=sol_govde, side="left", fill="both", expand=True)
     tablo_kay.pack(side="right", fill="y")
     tablo.lift()
+    if hasattr(dialog, "_fatura_ici_tahsilat_makbuz_yazdir"):
+        try:
+            tablo.bind("<Double-1>", lambda _e: dialog._fatura_ici_tahsilat_makbuz_yazdir())
+        except tk.TclError:
+            pass
 
     sag_bas = tk.Frame(tab_tah, bg=ftema.BEYAZ)
     sag_bas.grid(row=0, column=1, sticky="ew", padx=(6, 2), pady=(3, 2))
@@ -558,6 +572,10 @@ def detay_kur(dialog) -> dict | None:
     _kucuk_buton(sag_bas, "Makbuzu Aç", lambda: _secili_makbuzu_ac(dialog)).pack(
         side="left", padx=(4, 0)
     )
+    if hasattr(dialog, "_bagli_makbuz_yazdir"):
+        yaz_bag = _kucuk_buton(sag_bas, "Makbuz Yazdır", dialog._bagli_makbuz_yazdir, rol="petrol")
+        yaz_bag.pack(side="left", padx=(4, 0))
+        _ipucu_bagla(yaz_bag, "Seçili bağlı makbuzun çıktısı (yeni kayıt üretmez)")
     sag_govde = tk.Frame(tab_tah, bg=ftema.BEYAZ)
     sag_govde.grid(row=1, column=1, sticky="nsew", padx=(6, 2), pady=(0, 2))
     kutu = getattr(dialog, "_bagli_makbuz_kutu", None)

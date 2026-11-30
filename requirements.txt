@@ -5,6 +5,9 @@ pypdf>=5.0,<7.0
 pdfplumber>=0.11,<0.12
 pytesseract>=0.3.10,<0.4
 opencv-python-headless>=4.8,<5
+# PDF makbuz/önizleme (Windows: wheel içi mupdfcpp64.dll zorunlu; eksikse
+# "_extra: DLL load failed" — aynı venv'te:
+#   .venv\Scripts\python.exe -m pip install --force-reinstall --no-cache-dir "PyMuPDF>=1.24,<2"
 PyMuPDF>=1.24,<2
 # Yerel ağ (PostgreSQL) — sunucu/terminal; SQLite ağ dosyası kullanılmaz
 psycopg[binary]>=3.2,<4

@@ -187,17 +187,21 @@ if ($usbKok -and -not $UsbYok) {
     $usbCmd = Join-Path $usbKok "GUNCELLE.cmd"
     Copy-Item -Force (Join-Path $PSScriptRoot "GUNCELLE.cmd") $usbCmd
     Copy-Item -Force (Join-Path $PSScriptRoot "GUNCELLE_PAKET_SEC.ps1") (Join-Path $usbKok "GUNCELLE_PAKET_SEC.ps1")
+    Copy-Item -Force (Join-Path $PSScriptRoot "ANA_MAKINE_KOLAY_GUNCELLE.cmd") (Join-Path $usbKok "ANA_MAKINE_KOLAY_GUNCELLE.cmd")
+    Copy-Item -Force (Join-Path $PSScriptRoot "TERMINAL2_KOLAY_GUNCELLE.cmd") (Join-Path $usbKok "TERMINAL2_KOLAY_GUNCELLE.cmd")
     # Sürüm satırını CMD'ye gömmek için küçük not
     $usbOkun = @"
 Cin Muhasebe USB — $AppVersion ($Stamp)
 =====================================
-GUNCELLE.cmd → rol seç → güncelle/kur
+KOLAY:
+  ANA_MAKINE_KOLAY_GUNCELLE.cmd   → Ana Makine
+  TERMINAL2_KOLAY_GUNCELLE.cmd    → Terminal 2
+  GUNCELLE.cmd                    → rol menüsü ([1]/[2]/[3])
 Aktif paket : SonGuncelleme\paket
 Arsiv       : Surumler\$surumAd
 EXE SHA256  : $sha
 
-Ana Makine / Terminal 2: GUNCELLE.cmd → [2] veya [3]
-Terminal 1 (bu uretim PC): masaüstü kısayolu veya [1] Otomatik
+Terminal 1 (uretim PC): masaüstü kısayolu veya GUNCELLE.cmd [1]
 "@
     Set-Content (Join-Path $usbKok "OKU_BENI.txt") -Value $usbOkun -Encoding UTF8
     Write-Host "USB aktif: $usbAktif"
@@ -205,6 +209,23 @@ Terminal 1 (bu uretim PC): masaüstü kısayolu veya [1] Otomatik
 } elseif (-not $UsbYok) {
     Write-Warning "USB CinMuhasebe klasoru bulunamadi — yerel paket hazir: $CiktiZip"
 }
+
+# Yerel dağıtım: C:\RayCalisma\Dagitim\<surum>
+$dagitimKok = "C:\RayCalisma\Dagitim"
+$dagitimSurum = Join-Path $dagitimKok ("CinMuhasebe_" + $AppVersion + "_" + $Stamp)
+New-Item -ItemType Directory -Force -Path $dagitimSurum | Out-Null
+$rcD = (Start-Process robocopy.exe -ArgumentList @("`"$StageApp`"", "`"$dagitimSurum`"", "/E", "/R:1", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS") -Wait -PassThru -NoNewWindow).ExitCode
+if ($rcD -ge 8) { Write-Warning "Dagitim robocopy exit $rcD" }
+Copy-Item -Force (Join-Path $PSScriptRoot "ANA_MAKINE_KOLAY_GUNCELLE.cmd") (Join-Path $dagitimSurum "ANA_MAKINE_KOLAY_GUNCELLE.cmd")
+Copy-Item -Force (Join-Path $PSScriptRoot "TERMINAL2_KOLAY_GUNCELLE.cmd") (Join-Path $dagitimSurum "TERMINAL2_KOLAY_GUNCELLE.cmd")
+Copy-Item -Force (Join-Path $PSScriptRoot "GUNCELLE.cmd") (Join-Path $dagitimSurum "GUNCELLE.cmd") -ErrorAction SilentlyContinue
+@"
+Cin Muhasebe Dagitim — $AppVersion
+ANA_MAKINE_KOLAY_GUNCELLE.cmd / TERMINAL2_KOLAY_GUNCELLE.cmd
+Paket klasoru: $dagitimSurum
+EXE SHA256: $sha
+"@ | Set-Content (Join-Path $dagitimSurum "OKU_BENI.txt") -Encoding UTF8
+Write-Host "DAGITIM: $dagitimSurum"
 
 $son = @{
     format = "d2-guncelle-paket-son-v2"

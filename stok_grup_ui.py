@@ -332,51 +332,45 @@ class StokGrupTopluTasiDialog(tk.Toplevel):
 
 
 def stok_grup_yonetimi_goster(app) -> None:
-    app._icerigi_temizle()
+    """Eski kısayol → birleşik Stok Türü ve Grup Yönetimi (grup sekmesi)."""
+    from stok_tur_grup_yonetim_ui import stok_tur_grup_yonetimi_goster
+
+    stok_tur_grup_yonetimi_goster(app, sekme="grup")
+
+
+def stok_grup_yonetimi_icerik(app, parent) -> None:
+    """Grup ağacı gövdesi — notebook sekmesi veya gömülü panel."""
     stil_uygula(root=app)
-    try:
-        app.icerik.configure(bg=ACIK_BG)
-    except tk.TclError:
-        pass
-    for anahtar, dugme in getattr(app, "menu_dugmeleri", {}).items():
-        dugme.configure(
-            style="SeciliMenu.TButton" if anahtar == "stoklar" else "Menu.TButton"
-        )
-
-    kok = tk.Frame(app.icerik, bg=ACIK_BG)
-    kok.pack(fill="both", expand=True)
-    hub_ust_baslik(
-        kok,
-        baslik="STOK GRUBU YÖNETİMİ",
-        alt_baslik="Ana Grup → Tali Grup → Alt Grup",
-        app=app,
-        geri_komut=lambda: app.sayfa_goster("stoklar"),
-        geri_metin="← Stoklar",
-    )
-
-    ust = tk.Frame(kok, bg=ACIK_BG)
-    ust.pack(fill="x", padx=16, pady=(8, 4))
-    tk.Label(ust, text="Ara", bg=ACIK_BG, fg=IKINCIL).pack(side="left")
-    arama = ttk.Entry(ust, width=28)
+    kok = parent
+    # Araç çubuğu: dar pencerede iki satır; Kalıcı Sil / Toplu düğmeler kesilmesin
+    arac = tk.Frame(kok, bg=ACIK_BG)
+    arac.pack(fill="x", padx=16, pady=(8, 4))
+    satir1 = tk.Frame(arac, bg=ACIK_BG)
+    satir1.pack(fill="x")
+    satir2 = tk.Frame(arac, bg=ACIK_BG)
+    satir2.pack(fill="x", pady=(6, 0))
+    tk.Label(satir1, text="Ara", bg=ACIK_BG, fg=IKINCIL).pack(side="left")
+    arama = ttk.Entry(satir1, width=28)
     arama.pack(side="left", padx=(6, 10))
-    tk_buton(ust, "Yenile", lambda: _yenile(), rol="ara").pack(side="left")
-    tk_buton(ust, "Yeni Ana Grup", lambda: _yeni(SEVIYE_ANA), rol="yeni").pack(
+    tk_buton(satir1, "Yenile", lambda: _yenile(), rol="ara").pack(side="left")
+    tk_buton(satir1, "Yeni Ana Grup", lambda: _yeni(SEVIYE_ANA), rol="yeni").pack(
         side="left", padx=(12, 0)
     )
-    tk_buton(ust, "Yeni Tali Grup", lambda: _yeni(SEVIYE_TALI), rol="yeni").pack(
+    tk_buton(satir1, "Yeni Tali Grup", lambda: _yeni(SEVIYE_TALI), rol="yeni").pack(
         side="left", padx=(6, 0)
     )
-    tk_buton(ust, "Yeni Alt Grup", lambda: _yeni(SEVIYE_ALT), rol="yeni").pack(
+    tk_buton(satir1, "Yeni Alt Grup", lambda: _yeni(SEVIYE_ALT), rol="yeni").pack(
         side="left", padx=(6, 0)
     )
-    tk_buton(ust, "Düzenle", lambda: _duzenle(), rol="ikincil").pack(side="left", padx=(12, 0))
-    tk_buton(ust, "Taşı", lambda: _tasi_grup(), rol="ikincil").pack(side="left", padx=(6, 0))
-    tk_buton(ust, "Pasife Al", lambda: _pasife(), rol="ikincil").pack(side="left", padx=(6, 0))
-    tk_buton(ust, "Sil", lambda: _sil(), rol="tehlike").pack(side="left", padx=(6, 0))
-    tk_buton(ust, "Toplu Stok Ata", lambda: _toplu_eslestir_ac(), rol="kaydet").pack(
+    tk_buton(satir2, "Düzenle", lambda: _duzenle(), rol="ikincil").pack(side="left")
+    tk_buton(satir2, "Taşı", lambda: _tasi_grup(), rol="ikincil").pack(side="left", padx=(6, 0))
+    tk_buton(satir2, "Pasife Al", lambda: _pasife(), rol="ikincil").pack(side="left", padx=(6, 0))
+    tk_buton(satir2, "Aktife Al", lambda: _aktife(), rol="ikincil").pack(side="left", padx=(6, 0))
+    tk_buton(satir2, "Kalıcı Sil", lambda: _sil(), rol="tehlike").pack(side="left", padx=(6, 0))
+    tk_buton(satir2, "Toplu Stok Ata", lambda: _toplu_eslestir_ac(), rol="kaydet").pack(
         side="left", padx=(12, 0)
     )
-    tk_buton(ust, "Toplu Stok Taşı", lambda: _toplu_stok(), rol="ikincil").pack(
+    tk_buton(satir2, "Toplu Stok Taşı", lambda: _toplu_stok(), rol="ikincil").pack(
         side="left", padx=(6, 0)
     )
 
@@ -596,13 +590,24 @@ def stok_grup_yonetimi_goster(app) -> None:
         except Exception as exc:
             messagebox.showerror("Pasife Al", str(exc), parent=app)
 
+    def _aktife():
+        g = _secili()
+        if not g:
+            return
+        try:
+            StokGrupService.aktife_al(g["id"])
+            _yenile()
+        except Exception as exc:
+            messagebox.showerror("Aktife Al", str(exc), parent=app)
+
     def _sil():
         g = _secili()
         if not g:
             return
         if not messagebox.askyesno(
-            "Sil",
-            f"«{g.get('kod')} / {g.get('ad')}» silinsin mi?",
+            "Kalıcı Sil",
+            f"«{g.get('kod')} / {g.get('ad')}» kalıcı silinsin mi?\n"
+            "Pasife alma değildir; kayıt fiziksel silinir.",
             parent=app,
         ):
             return
@@ -648,7 +653,8 @@ def stok_grup_yonetimi_goster(app) -> None:
         menu.add_command(label="Düzenle", command=_duzenle)
         menu.add_command(label="Taşı", command=_tasi_grup)
         menu.add_command(label="Pasife Al", command=_pasife)
-        menu.add_command(label="Sil", command=_sil)
+        menu.add_command(label="Aktife Al", command=_aktife)
+        menu.add_command(label="Kalıcı Sil", command=_sil)
         menu.add_separator()
         menu.add_command(label="Toplu Stok Ata", command=_toplu_eslestir_ac)
         menu.add_command(label="Toplu Stok Taşı", command=_toplu_stok)
@@ -663,4 +669,6 @@ def stok_grup_yonetimi_goster(app) -> None:
     arama.bind("<Return>", lambda _e: _yenile())
     _yenile()
     if hasattr(app, "nav_sayfa_isaretle"):
-        app.nav_sayfa_isaretle(lambda: stok_grup_yonetimi_goster(app))
+        from stok_tur_grup_yonetim_ui import stok_tur_grup_yonetimi_goster as _birlesik
+
+        app.nav_sayfa_isaretle(lambda: _birlesik(app, sekme="grup"))

@@ -246,22 +246,24 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         rapor = date(2026, 10, 13)
         islemler = [
             _mock_islem(1, date(2026, 10, 10), "THS-1", alacak=10000),
+            # T sonrası tahsilat kesime girmez (talimat §4.4)
             _mock_islem(2, date(2026, 10, 20), "THS-2", alacak=5000),
         ]
         _tam, acik_b, _dil, acik_a = fifo_valor_paketi_hesapla(
             [], islemler, cari_turu="Müşteri", referans=rapor
         )
         self.assertEqual(acik_b, [])
-        self.assertEqual(len(acik_a), 2)
-        self.assertTrue(all(d.get("valor_uygulanamaz") for d in acik_a))
+        self.assertEqual(len(acik_a), 1)
+        self.assertEqual(acik_a[0]["alacak_belge_no"], "THS-1")
+        self.assertTrue(acik_a[0].get("valor_uygulanamaz"))
         from database.cari_ortalama_valor_service import _sonuc_olustur
 
-        sonuc = _sonuc_olustur(Decimal("-15000"), acik_b, acik_a, rapor)
+        sonuc = _sonuc_olustur(Decimal("-10000"), acik_b, acik_a, rapor)
         self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
         self.assertIsNone(sonuc["ortalama_valor_gun"])
         self.assertIsNone(sonuc["ortalama_valor_tarihi"])
-        # (10000×3 + 5000×(-7)) / 15000 = -0.333… → ağırlıklı yaş (valöre kopyalanmaz)
-        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], -0.3333, delta=0.01)
+        # 10.10 → 13.10 = 3 gün bekleme yaşı (valöre kopyalanmaz)
+        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], 3.0, places=2)
         self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
         self.assertIn("avans", (sonuc.get("uyari") or "").casefold())
         self.assertTrue(sonuc.get("hesaplama_sebep"))
@@ -537,6 +539,488 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         self.assertEqual(acik + kap, Decimal("15000.00"))
         self.assertEqual(acik, Decimal("12000.00"))
         self.assertEqual(dilimler[0]["borc_belge_no"], "EVB-AK-DEV")
+
+    # --- Talimat 27.11.2026: T01–T16 bağımsız beklenen sonuçlar ---
+
+    def _excel_fifo_hareket_islem(self):
+        """Bölüm 6 müşteri Borç yönü: satış SH + tahsilat CI."""
+        hareketler = [
+            _mock_hareket(1, date(2026, 1, 1), "SF-0101", 35000),
+            _mock_hareket(2, date(2026, 2, 1), "SF-0201", 15000),
+            _mock_hareket(3, date(2026, 2, 15), "SF-0215", 32000),
+        ]
+        islemler = [
+            _mock_islem(1, date(2026, 1, 28), "THS-0128", alacak=15000),
+            _mock_islem(2, date(2026, 2, 1), "THS-0201", alacak=20000),
+            _mock_islem(3, date(2026, 2, 28), "THS-0228", alacak=12000),
+            _mock_islem(4, date(2026, 3, 31), "THS-0331", alacak=15000),
+        ]
+        return hareketler, islemler
+
+    def test_t01_excel_fifo_referans(self):
+        """T01: 5 kapanma parçası, 62000/2051000 → 33,08; açık 20000 × 285."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 11, 27)
+        hareketler, islemler = self._excel_fifo_hareket_islem()
+        _tam, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=referans
+        )
+        beklenen = [
+            ("SF-0101", date(2026, 1, 28), Decimal("15000.00"), 27),
+            ("SF-0101", date(2026, 2, 1), Decimal("20000.00"), 31),
+            ("SF-0201", date(2026, 2, 28), Decimal("12000.00"), 27),
+            ("SF-0201", date(2026, 3, 31), Decimal("3000.00"), 58),
+            ("SF-0215", date(2026, 3, 31), Decimal("12000.00"), 44),
+        ]
+        self.assertEqual(len(dilimler), 5)
+        for d, (borc, p, tutar, gun) in zip(dilimler, beklenen):
+            self.assertEqual(d["borc_belge_no"], borc)
+            self.assertEqual(d["odeme_tarihi"], p)
+            self.assertEqual(d["tutar"], tutar)
+            self.assertEqual(d["kapanan_valor_gun"], gun)
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertEqual(ozet["kapanan_tutar"], Decimal("62000.00"))
+        pay = sum(float(d["tutar"]) * int(d["kapanan_valor_gun"]) for d in dilimler)
+        self.assertEqual(pay, 2051000.0)
+        # Ham oran 33,080645…; gösterim 2 ondalık
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 33.08, places=2)
+        self.assertEqual(len(acik_b), 1)
+        self.assertEqual(acik_b[0]["borc_belge_no"], "SF-0215")
+        self.assertEqual(acik_b[0]["tutar"], Decimal("20000.00"))
+        self.assertEqual(acik_b[0]["gun"], 285)
+        sonuc = _sonuc_olustur(Decimal("20000"), acik_b, _a, referans)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 285.0, places=2)
+
+    def test_t02_yon_tersleme_tedarikci_ayna(self):
+        """T02: Borç/Alacak ters → kapanan 33,08 / açık 285; yön ALACAK."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 11, 27)
+        # Tedarikçi: negatif SH = alış; CI borc = ödeme
+        hareketler = [
+            _mock_hareket(1, date(2026, 1, 1), "AF-0101", -35000),
+            _mock_hareket(2, date(2026, 2, 1), "AF-0201", -15000),
+            _mock_hareket(3, date(2026, 2, 15), "AF-0215", -32000),
+        ]
+        islemler = [
+            _mock_islem(1, date(2026, 1, 28), "ODM-0128", borc=15000, tur="Ödeme"),
+            _mock_islem(2, date(2026, 2, 1), "ODM-0201", borc=20000, tur="Ödeme"),
+            _mock_islem(3, date(2026, 2, 28), "ODM-0228", borc=12000, tur="Ödeme"),
+            _mock_islem(4, date(2026, 3, 31), "ODM-0331", borc=15000, tur="Ödeme"),
+        ]
+        _tam, acik_b, dilimler, acik_a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Tedarikçi", referans=referans
+        )
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertEqual(ozet["kapanan_tutar"], Decimal("62000.00"))
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 33.08, places=2)
+        # Tedarikçi açık alış → acik_alacak
+        self.assertEqual(acik_b, [])
+        self.assertEqual(len(acik_a), 1)
+        self.assertEqual(acik_a[0]["tutar"], Decimal("20000.00"))
+        self.assertEqual(acik_a[0]["gun"], 285)
+        sonuc = _sonuc_olustur(Decimal("-20000"), acik_b, acik_a, referans)
+        self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 285.0, places=2)
+
+    def test_t03_cari_turleri_parametrik(self):
+        """T03: Ortak motor; tür adı yönü değiştirmez — aynı SH/CI aynı açık gün."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        hareketler = [_mock_hareket(1, date(2026, 1, 1), "SF-X", 1000)]
+        for tur in (
+            "Müşteri",
+            "Personel",
+            "Resmi Kurumlar",
+            "Düzenleyici Hesaplar",
+            "",
+            None,
+        ):
+            _t, acik_b, _d, _a = fifo_valor_paketi_hesapla(
+                hareketler, [], cari_turu=tur, referans=referans
+            )
+            self.assertEqual(acik_b[0]["gun"], 30, msg=tur)
+            sonuc = _sonuc_olustur(Decimal("1000"), acik_b, _a, referans)
+            self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 30.0, places=2)
+
+    def test_t04_gercek_agirlikli_ortalama(self):
+        """T04: (1000×10+9000×30)/10000 = 28,00; aritmetik 20 değildir."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        dilimler = [
+            {
+                "tutar": Decimal("1000"),
+                "kapanan_valor_gun": 10,
+                "odeme_tarihi": date(2026, 1, 11),
+                "borc_tarihi": date(2026, 1, 1),
+            },
+            {
+                "tutar": Decimal("9000"),
+                "kapanan_valor_gun": 30,
+                "odeme_tarihi": date(2026, 2, 1),
+                "borc_tarihi": date(2026, 1, 2),
+            },
+        ]
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 28.0, places=2)
+        referans = date(2026, 2, 1)
+        acik = [
+            {
+                "tutar": Decimal("1000"),
+                "gun": 10,
+                "yas_gun": 10,
+                "kalem_turu": "FATURA",
+                "borc_tarihi": date(2026, 1, 22),  # T−I = 10
+            },
+            {
+                "tutar": Decimal("9000"),
+                "gun": 30,
+                "yas_gun": 30,
+                "kalem_turu": "FATURA",
+                "borc_tarihi": date(2026, 1, 2),  # T−I = 30
+            },
+        ]
+        sonuc = _sonuc_olustur(Decimal("10000"), acik, [], referans)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 28.0, places=2)
+
+    def test_t05_kismi_odeme_yas_sifirlanmaz(self):
+        """T05: 10000 kısmi 4000; T=31.01 → kapanan 10g, açık 6000×30g."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        hareketler = [_mock_hareket(1, date(2026, 1, 1), "SF-1", 10000)]
+        islemler = [_mock_islem(1, date(2026, 1, 11), "THS-1", alacak=4000)]
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=referans
+        )
+        self.assertEqual(dilimler[0]["tutar"], Decimal("4000.00"))
+        self.assertEqual(dilimler[0]["kapanan_valor_gun"], 10)
+        self.assertEqual(acik_b[0]["tutar"], Decimal("6000.00"))
+        self.assertEqual(acik_b[0]["gun"], 30)
+        self.assertAlmostEqual(
+            kapanan_valor_ortalama(dilimler)["odenen_ortalama_valor_gun"], 10.0, places=2
+        )
+        sonuc = _sonuc_olustur(Decimal("6000"), acik_b, _a, referans)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 30.0, places=2)
+
+    def test_t06_birden_coga_ve_coktan_bire(self):
+        """T06: Bir ödeme iki belgeye; bir belge iki ödemeye bölünür."""
+        hareketler = [
+            _mock_hareket(1, date(2026, 1, 1), "SF-A", 1000),
+            _mock_hareket(2, date(2026, 1, 10), "SF-B", 1000),
+        ]
+        islemler = [
+            _mock_islem(1, date(2026, 1, 20), "THS-1", alacak=1500),
+            _mock_islem(2, date(2026, 1, 25), "THS-2", alacak=500),
+        ]
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=date(2026, 1, 31)
+        )
+        self.assertEqual(acik_b, [])
+        # SF-A: 1000@20g; SF-B: 500@10g + 500@15g
+        self.assertEqual(len(dilimler), 3)
+        tutarlar = sorted((d["borc_belge_no"], d["tutar"], d["kapanan_valor_gun"]) for d in dilimler)
+        self.assertEqual(
+            tutarlar,
+            [
+                ("SF-A", Decimal("1000.00"), 19),
+                ("SF-B", Decimal("500.00"), 10),
+                ("SF-B", Decimal("500.00"), 15),
+            ],
+        )
+        # Çift sayım yok
+        self.assertEqual(sum((d["tutar"] for d in dilimler), Decimal("0")), Decimal("2000.00"))
+
+    def test_t07_manuel_kapatma_fifo_ezilmez(self):
+        """T07: MANUEL bağ 01.02 belgesine → kapanan 28g; açık 01.01 → 60g."""
+        from types import SimpleNamespace
+
+        from database.cari_ortalama_valor_service import (
+            _sonuc_olustur,
+            fifo_valor_paketi_oturumdan,
+        )
+
+        referans = date(2026, 3, 2)
+        h1 = _mock_hareket(1, date(2026, 1, 1), "SF-0101", 10000)
+        h2 = _mock_hareket(2, date(2026, 2, 1), "SF-0201", 10000)
+        # Aynı belge no'lu 0 tutarlı CI → sessiz defter yolu session'sız
+        islemler = [
+            _mock_islem(10, date(2026, 1, 1), "SF-0101", alacak=0),
+            _mock_islem(11, date(2026, 2, 1), "SF-0201", alacak=0),
+            _mock_islem(3, date(2026, 3, 1), "THS-0301", alacak=10000),
+        ]
+        bagli = [
+            SimpleNamespace(
+                hedef_hareket_id=2,
+                kaynak_belge_no="THS-0301",
+                tutar=Decimal("10000"),
+                yontem="MANUEL",
+            )
+        ]
+        _tam, acik_b, dilimler, _a = fifo_valor_paketi_oturumdan(
+            None,
+            0,
+            cari_turu="Müşteri",
+            referans=referans,
+            hareketler=[h1, h2],
+            islemler=islemler,
+            bagli_kapatmalar=bagli,
+            onaysiz_haric=set(),
+            alis_nolar=set(),
+            vade_harita={},
+        )
+        self.assertEqual(len(dilimler), 1)
+        self.assertEqual(dilimler[0]["borc_belge_no"], "SF-0201")
+        self.assertEqual(dilimler[0]["kapanan_valor_gun"], 28)
+        self.assertEqual(dilimler[0]["yontem"], "MANUEL")
+        self.assertEqual(len(acik_b), 1)
+        self.assertEqual(acik_b[0]["borc_belge_no"], "SF-0101")
+        self.assertEqual(acik_b[0]["gun"], 60)
+        self.assertAlmostEqual(
+            kapanan_valor_ortalama(dilimler)["odenen_ortalama_valor_gun"], 28.0, places=2
+        )
+        sonuc = _sonuc_olustur(Decimal("10000"), acik_b, _a, referans)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 60.0, places=2)
+
+    def test_t08_acik_havuz_yok_kapanan_korunur(self):
+        """T08: Tam kapanmış → açık yok; kapanan valör kalır."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        hareketler = [_mock_hareket(1, date(2026, 1, 1), "SF-1", 1000)]
+        islemler = [_mock_islem(1, date(2026, 1, 11), "THS-1", alacak=1000)]
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=date(2026, 1, 31)
+        )
+        self.assertEqual(acik_b, [])
+        self.assertEqual(dilimler[0]["kapanan_valor_gun"], 10)
+        sonuc = _sonuc_olustur(Decimal("0"), acik_b, _a, date(2026, 1, 31))
+        self.assertIsNone(sonuc["ortalama_valor_gun"])
+        self.assertAlmostEqual(
+            kapanan_valor_ortalama(dilimler)["odenen_ortalama_valor_gun"], 10.0, places=2
+        )
+
+    def test_t09_kapanan_havuz_yok(self):
+        """T09: Hiç kapatma yok → kapanan None; açık doğru."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        hareketler = [_mock_hareket(1, date(2026, 1, 1), "SF-1", 5000)]
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, [], cari_turu="Müşteri", referans=referans
+        )
+        self.assertEqual(dilimler, [])
+        self.assertIsNone(kapanan_valor_ortalama(dilimler)["odenen_ortalama_valor_gun"])
+        self.assertEqual(acik_b[0]["gun"], 30)
+        sonuc = _sonuc_olustur(Decimal("5000"), acik_b, _a, referans)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 30.0, places=2)
+
+    def test_t10_ayni_gun_sifir_vs_yokluk(self):
+        """T10: Aynı gün 0,00 geçerli; yokluk ayrı."""
+        hareketler = [_mock_hareket(1, date(2026, 1, 1), "SF-1", 1000)]
+        islemler = [_mock_islem(1, date(2026, 1, 1), "THS-1", alacak=1000)]
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=date(2026, 1, 1)
+        )
+        self.assertEqual(dilimler[0]["kapanan_valor_gun"], 0)
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertEqual(ozet["odenen_ortalama_valor_gun"], 0.0)
+        self.assertEqual(ozet["kapanan_tutar"], Decimal("1000.00"))
+        # Açık aynı gün
+        _t2, acik2, d2, _a2 = fifo_valor_paketi_hesapla(
+            hareketler, [], cari_turu="Müşteri", referans=date(2026, 1, 1)
+        )
+        self.assertEqual(acik2[0]["gun"], 0)
+        self.assertIsNone(kapanan_valor_ortalama(d2)["odenen_ortalama_valor_gun"])
+
+    def test_t11_on_odeme_negatif_gun(self):
+        """T11: 01.01 ödeme → 11.01 fatura → −10 gün (abs/0 yok)."""
+        from types import SimpleNamespace
+
+        from database.cari_ortalama_valor_service import fifo_valor_paketi_oturumdan
+
+        h = _mock_hareket(1, date(2026, 1, 11), "SF-0111", 1000)
+        islemler = [
+            _mock_islem(10, date(2026, 1, 11), "SF-0111", alacak=0),
+            _mock_islem(2, date(2026, 1, 1), "THS-0101", alacak=1000),
+        ]
+        bagli = [
+            SimpleNamespace(
+                hedef_hareket_id=1,
+                kaynak_belge_no="THS-0101",
+                tutar=Decimal("1000"),
+                yontem="MANUEL",
+            )
+        ]
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_oturumdan(
+            None,
+            0,
+            cari_turu="Müşteri",
+            referans=date(2026, 1, 31),
+            hareketler=[h],
+            islemler=islemler,
+            bagli_kapatmalar=bagli,
+            onaysiz_haric=set(),
+            alis_nolar=set(),
+            vade_harita={},
+        )
+        self.assertEqual(acik_b, [])
+        self.assertEqual(dilimler[0]["kapanan_valor_gun"], -10)
+        self.assertEqual(dilimler[0]["kalem_turu"], "ON_ODEME")
+        self.assertAlmostEqual(
+            kapanan_valor_ortalama(dilimler)["odenen_ortalama_valor_gun"], -10.0, places=2
+        )
+
+    def test_t12_net_sifir_iki_yon_acik(self):
+        """T12: Eşleşmemiş borç+alacak; net 0 ama her iki açık valör ayrı."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        # Borç açık fatura + alacak avans; FIFO yok (ödeme değil, ayrı havuz)
+        hareketler = [_mock_hareket(1, date(2026, 1, 1), "SF-1", 1000)]
+        islemler = [_mock_islem(1, date(2026, 1, 11), "AV-1", alacak=1000)]
+        # Ödeme faturayı kapatır — T12 için eşleştirmeyi kapatmamak gerekir.
+        # Avans-only + fatura-only ayrı sonuçlarla:
+        _t, acik_b, dil, acik_a = fifo_valor_paketi_hesapla(
+            hareketler, [], cari_turu="Müşteri", referans=referans
+        )
+        _t2, _b2, _d2, acik_av = fifo_valor_paketi_hesapla(
+            [], islemler, cari_turu="Müşteri", referans=referans
+        )
+        self.assertEqual(acik_b[0]["gun"], 30)
+        self.assertTrue(acik_av)
+        self.assertEqual(acik_av[0]["yas_gun"], 20)
+        # Birlikte net 0 simülasyonu: borc açık + alacak açık (avans valor_uygulanamaz)
+        sonuc = _sonuc_olustur(Decimal("0"), acik_b, acik_av, referans)
+        # Bakiye kapalı etiketi — açık kalemler ayrıntıda durur; üst valör YOK
+        self.assertEqual(sonuc["valor_turu"], "YOK")
+        self.assertIsNone(sonuc["ortalama_valor_gun"])
+        # Dilimler bağımsız açık günleri korur
+        self.assertEqual(acik_b[0]["gun"], 30)
+        self.assertEqual(acik_av[0]["yas_gun"], 20)
+        _ = dil
+
+    def test_t13_tarihsel_kesim_excel(self):
+        """T13: T=28.02 → kapanan 28,70; açık 14,20; 31.03 ödemesi yok."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 2, 28)
+        hareketler, islemler = self._excel_fifo_hareket_islem()
+        _t, acik_b, dilimler, _a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=referans
+        )
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertEqual(ozet["kapanan_tutar"], Decimal("47000.00"))
+        pay = sum(float(d["tutar"]) * int(d["kapanan_valor_gun"]) for d in dilimler)
+        self.assertEqual(pay, 1349000.0)
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 28.70, places=2)
+        # Açık: SF-0201 kalan 3000×27 + SF-0215 32000×13 = 497000 / 35000 = 14,20
+        self.assertEqual(sum((d["tutar"] for d in acik_b), Decimal("0")), Decimal("35000.00"))
+        sonuc = _sonuc_olustur(Decimal("35000"), acik_b, _a, referans)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 14.20, places=2)
+
+    def test_t14_gun_degisimi_acik_arti_bir(self):
+        """T14: T→T+1 açık +1; kapanan sabit."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        hareketler, islemler = self._excel_fifo_hareket_islem()
+        t0, t1 = date(2026, 11, 27), date(2026, 11, 28)
+        _a0, acik0, dil0, _x0 = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=t0
+        )
+        _a1, acik1, dil1, _x1 = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Müşteri", referans=t1
+        )
+        s0 = _sonuc_olustur(Decimal("20000"), acik0, _x0, t0)
+        s1 = _sonuc_olustur(Decimal("20000"), acik1, _x1, t1)
+        self.assertAlmostEqual(s1["ortalama_valor_gun"] - s0["ortalama_valor_gun"], 1.0, places=2)
+        self.assertAlmostEqual(
+            kapanan_valor_ortalama(dil0)["odenen_ortalama_valor_gun"],
+            kapanan_valor_ortalama(dil1)["odenen_ortalama_valor_gun"],
+            places=5,
+        )
+
+    def test_t16_teknik_acilis_kapanan_haric(self):
+        """T16: Açılış aktarımı kapanan valöre girmez; P<I tek başına hariç değil."""
+        # DEVIREN + açılış BORÇ → ACILIS_AKTARIM (mevcut test_16b ile aynı sözleşme)
+        dilimler = [
+            {
+                "tutar": Decimal("10000"),
+                "kapanan_valor_gun": -76,
+                "kalem_turu": "ACILIS_AKTARIM",
+                "kapanan_valor_haric": True,
+            },
+            {
+                "tutar": Decimal("1000"),
+                "kapanan_valor_gun": -10,
+                "kalem_turu": "ON_ODEME",
+                "kapanan_valor_haric": False,
+            },
+        ]
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertEqual(ozet["acilis_aktarim_haric_tutar"], Decimal("10000.00"))
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], -10.0, places=2)
+        self.assertEqual(ozet["kapanan_tutar"], Decimal("1000.00"))
+
+    def test_t17_t00074_acilis_self_close_degil_deviren(self):
+        """T17/T00074: Açılış BORÇ kendi SH'sine değil DEVIREN'e teknik mahsup; ödemeler faturaya.
+
+        Net 0 iken açık fatura şişmesi ve sahte 55g valörün kök nedeni.
+        """
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 11, 27)
+        hareketler = [
+            _mock_hareket(334, date(2026, 4, 6), "EVB-AK-1943-36889", 92120),
+            _mock_hareket(6104, date(2026, 8, 31), "EVB-AK-1943-DEVIREN", 92120),
+            _mock_hareket(1552, date(2026, 9, 11), "EVB-AF-12866", -4800),
+            _mock_hareket(1490, date(2026, 10, 7), "EVB-AF-13891", -5250),
+            _mock_hareket(1452, date(2026, 10, 19), "EVB-AF-14397", -4950),
+            _mock_hareket(1435, date(2026, 10, 23), "EVB-AF-14615", -8160),
+            _mock_hareket(6511, date(2026, 11, 20), "ARAY000061", -11800),
+            _mock_hareket(6723, date(2026, 11, 26), "ARAY000080", -20480),
+        ]
+        islemler = [
+            _mock_islem(334, date(2026, 4, 6), "EVB-AK-1943-36889", borc=92120, tur="Açılış"),
+            _mock_islem(3747, date(2026, 8, 31), "EVB-AK-1943-DEVIREN", alacak=92120, tur="AÇILIŞ"),
+            _mock_islem(2625, date(2026, 9, 22), "EVB-BNC-19964", borc=4800, tur="Ödeme"),
+            _mock_islem(2879, date(2026, 10, 7), "EVB-BNC-20620", borc=5000, tur="Ödeme"),
+            _mock_islem(1729, date(2026, 10, 8), "OMK-2026-0045", borc=250, tur="Ödeme"),
+            _mock_islem(1904, date(2026, 10, 19), "OMK-2026-0058", borc=4950, tur="Ödeme"),
+            _mock_islem(3156, date(2026, 10, 23), "EVB-BNC-21390", borc=8160, tur="Ödeme"),
+            _mock_islem(4127, date(2026, 11, 21), "OMK-2026-0104", borc=11800, tur="Ödeme"),
+            _mock_islem(4183, date(2026, 11, 27), "GHV-2026-0001", borc=20480, tur="Ödeme"),
+        ]
+        _tam, acik_b, dilimler, acik_a = fifo_valor_paketi_hesapla(
+            hareketler, islemler, cari_turu="Tedarikçi", referans=referans
+        )
+        # Teknik açılış → DEVIREN
+        teknik = [d for d in dilimler if d.get("kalem_turu") == "ACILIS_AKTARIM"]
+        self.assertTrue(teknik)
+        self.assertEqual(teknik[0]["borc_belge_no"], "EVB-AK-1943-DEVIREN")
+        self.assertEqual(teknik[0]["tutar"], Decimal("92120.00"))
+        # Açılış kendi belgesine self-close olmamalı
+        self.assertFalse(
+            any(
+                d.get("borc_belge_no") == "EVB-AK-1943-36889"
+                and d.get("odeme_belge_no") == "EVB-AK-1943-36889"
+                for d in dilimler
+            )
+        )
+        # Net kapalı: açık fatura kalmamalı
+        self.assertEqual(acik_b, [])
+        fatura_acik = [d for d in acik_a if not d.get("valor_uygulanamaz")]
+        self.assertEqual(fatura_acik, [])
+        ozet = kapanan_valor_ortalama(dilimler)
+        self.assertEqual(ozet["acilis_aktarim_haric_tutar"], Decimal("92120.00"))
+        # Gerçek ödemeler alış faturalarına (FIFO); kapanan valör teknik hariç
+        self.assertEqual(ozet["kapanan_tutar"], Decimal("55440.00"))
+        self.assertIsNotNone(ozet["odenen_ortalama_valor_gun"])
+        # Eski hatalı ekran 55,50/55,57 değil; açık yok
+        sonuc = _sonuc_olustur(Decimal("0"), acik_b, acik_a, referans)
+        self.assertEqual(sonuc["valor_turu"], "YOK")
+        self.assertIsNone(sonuc["ortalama_valor_gun"])
 
 
 class OrtalamaValorDbTest(unittest.TestCase):

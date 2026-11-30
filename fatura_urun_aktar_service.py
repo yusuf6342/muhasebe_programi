@@ -502,3 +502,66 @@ def urun_seciminden_aktar(dialog, degerler, *, merkezi_fiyat: bool = False) -> i
         product_id=product_id,
     )
     return urunu_faturaya_aktar(dialog, sablon, miktar_ekle=Decimal("1"), birlestir=True)
+
+
+def hizmet_kartindan_aktar(dialog, hizmet) -> int:
+    """HizmetKarti → normal belge satırı (stok/FIFO yok; maliyet 0).
+
+    Tüm hizmet türleri (GELIR/GIDER) seçilebilir; belge yönü tutarı belirler.
+    """
+    if hizmet is None:
+        raise ValueError("Hizmet seçilmedi.")
+    kod = (getattr(hizmet, "hizmet_kodu", None) or "").strip()
+    if not kod:
+        raise ValueError("Hizmet kodu boş.")
+    ad = (getattr(hizmet, "hizmet_adi", None) or "").strip() or kod
+    birim = (getattr(hizmet, "birim", None) or "Adet").strip() or "Adet"
+    tur = (getattr(hizmet, "hizmet_turu", None) or "").upper()
+    # Satış belgesinde satış fiyatı; alışta alış fiyatı; bilinmiyorsa 0 geçerli
+    alis_mi = bool(getattr(dialog, "_alis_karti_mi", False)) or "Alis" in type(dialog).__name__
+    if alis_mi:
+        fiyat = _d(getattr(hizmet, "alis_fiyati", 0))
+    else:
+        fiyat = _d(getattr(hizmet, "satis_fiyati", 0))
+    kdv = _d(getattr(hizmet, "kdv_orani", 20), Decimal("20"))
+    pb, kur = fatura_pb_ve_kur(dialog)
+    depo = ""
+    try:
+        depo = (dialog.depo.get() or "").strip()
+    except Exception:
+        depo = ""
+    hid = getattr(hizmet, "id", None)
+    sablon: dict[str, Any] = {
+        "urun_kodu": kod,
+        "urun_adi": ad,
+        "aciklama": f"Hizmet ({tur})" if tur else "Hizmet",
+        "miktar": "1",
+        "birim": birim,
+        "birim_satis_fiyati": str(fiyat),
+        "birim_fiyat": str(fiyat),
+        "iskonto_orani": "0",
+        "iskonto_orani_2": "0",
+        "iskonto_orani_3": "0",
+        "kdv_orani": str(kdv),
+        "barkod": "",
+        "lot_no": "",
+        "lot_cikisi": "Hizmet — stok yok",
+        "depo": depo,
+        "satir_para_birimi": pb,
+        "para_birimi": pb,
+        "kur": str(kur),
+        "manuel_fiyat": False,
+        "irsaliyelenen_miktar": 0,
+        "faturalanan_miktar": 0,
+        "fifo_birim_maliyeti": "0",
+        "son_alis_birim_maliyeti": "0",
+        "ortalama_birim_maliyeti": "0",
+        "agirlikli_ortalama_birim_maliyeti": "0",
+        "temel_miktar": "1",
+        "hizmet_satiri": True,
+        "hizmet_id": int(hid) if hid not in (None, "") else None,
+        "line_type": "SERVICE",
+    }
+    urun_secim_seridini_doldur(dialog, "", kod, ad)
+    # Hizmet satırları stok satırıyla birleşmesin
+    return urunu_faturaya_aktar(dialog, sablon, miktar_ekle=Decimal("1"), birlestir=False)

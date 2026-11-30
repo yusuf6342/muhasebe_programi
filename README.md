@@ -71,5 +71,8 @@ python main.py
 ## Gereksinimler
 
 - Python 3.10+
-- `SQLAlchemy`, `openpyxl` (`requirements.txt`)
+- `SQLAlchemy`, `openpyxl`, `PyMuPDF` (`requirements.txt`)
 - Tkinter (Windows/macOS’ta Python ile birlikte gelir)
+- Windows makbuz/PDF önizleme: kurulum sonrası `.venv\Lib\site-packages\pymupdf\mupdfcpp64.dll` bulunmalı.
+  Eksikse (`DLL load failed while importing _extra`): aynı venv’te
+  `.venv\Scripts\python.exe -m pip install --force-reinstall --no-cache-dir "PyMuPDF>=1.24,<2"`

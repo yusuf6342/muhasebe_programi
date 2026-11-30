@@ -364,6 +364,18 @@ class TeklifDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _e: self.destroy())
         self.protocol("WM_DELETE_WINDOW", self.destroy)
 
+    def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
+        grab_guvenli_birak(self)
+        super().destroy()
+        ust_pencereyi_geri_yukle(ust)
+
     def _toolbar_kur(self):
         ust = tk.Frame(self, bg=LACIVERT, height=56)
         ust.pack(fill="x")

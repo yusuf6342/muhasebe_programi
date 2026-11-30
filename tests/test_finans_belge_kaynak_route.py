@@ -56,6 +56,9 @@ class FinansBelgeKaynakRouteTest(unittest.TestCase):
             self.assertTrue(bou.finans_belge_ac(None, "KK TAKSİT", "EVB-KKD-15122-T5"))
             self.assertTrue(bou.finans_belge_ac(None, "FİNANS", "KKO-2026-0021"))
             self.assertTrue(bou.finans_belge_ac(None, "ÖDEME MAKBUZU", "OMK-2026-0107-K1"))
+            # Tür kaybolmadan: KK ÖDEME / PLANLI TAKSİT (prefix bağımsız belge)
+            self.assertTrue(bou.finans_belge_ac(None, "KK ÖDEME", "XYZ-TEST-NO"))
+            self.assertTrue(bou.finans_belge_ac(None, "PLANLI TAKSİT", "PLAN-ROW-1"))
 
         self.assertEqual(
             calls,
@@ -64,8 +67,19 @@ class FinansBelgeKaynakRouteTest(unittest.TestCase):
                 "EVB-KKD-15122-T5",
                 "KKO-2026-0021",
                 "OMK-2026-0107-K1",
+                "XYZ-TEST-NO",
+                "PLAN-ROW-1",
             ],
         )
+
+    def test_kk_hareket_turu_mu(self):
+        import belge_onizleme_ui as bou
+
+        self.assertTrue(bou._kk_hareket_turu_mu("KK ÖDEME"))
+        self.assertTrue(bou._kk_hareket_turu_mu("KK TAKSİT"))
+        self.assertTrue(bou._kk_hareket_turu_mu("PLANLI TAKSİT"))
+        self.assertFalse(bou._kk_hareket_turu_mu("BANKA GİRİŞ"))
+        self.assertFalse(bou._kk_hareket_turu_mu("FİNANS"))
 
     def test_makbuz_kart_satiri_mi(self):
         import belge_onizleme_ui as bou

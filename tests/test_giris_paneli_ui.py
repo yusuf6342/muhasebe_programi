@@ -135,9 +135,84 @@ class GirisPaneliUITest(unittest.TestCase):
         self.assertEqual(satirlar[-1][kap_ix], para_tr(D("0")))
         self.assertEqual(satirlar[-1][acik_ix], para_tr(D("1200")))
         self.assertIn("Toplam Kapanan", pencere._ozet_lbl.cget("text"))
+        self.assertIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, pencere._aciklama_lbl.cget("text"))
         # Saat belgeden gelir; yoksa None (tahmini yazılmaz)
         if kalem.get("islem_saati"):
             self.assertRegex(str(kalem["islem_saati"]), r"^\d{2}:\d{2}(:\d{2})?$")
+
+    def test_net_satis_ayrinti_hizmet_faturasi_haric(self):
+        """Özet ve ayrıntı belge_turu=hizmet_gelir dışlar; kart = liste."""
+        from database.hizmet_faturasi_service import HizmetFaturasiService
+        from database.hizmet_service import HizmetService
+
+        self.o.alis(10, 10, date.today() - timedelta(days=30))
+        self.fatura(1000)  # KDV dahil 1200
+        HizmetService._schema_hazir = False
+        HizmetService.ensure_schema()
+        HizmetService.kaydet(
+            {
+                "hizmet_kodu": "HZM-T",
+                "hizmet_adi": "Test Hizmet",
+                "hizmet_turu": "GELIR",
+                "birim": "Adet",
+                "satis_fiyati": D("100"),
+                "kdv_orani": 20,
+                "aktif": True,
+            }
+        )
+        hf = HizmetFaturasiService.kaydet(
+            {
+                "fatura_turu": "GELIR",
+                "fatura_tarihi": date.today(),
+                "vade_tarihi": date.today(),
+                "cari_id": self.o.mus_id,
+                "odeme_tutari": D("0"),
+            },
+            [
+                {
+                    "hizmet_kodu": "HZM-T",
+                    "hizmet_adi": "Test Hizmet",
+                    "miktar": D("1"),
+                    "birim": "Adet",
+                    "birim_fiyat": D("100"),
+                    "iskonto_orani": D("0"),
+                    "kdv_orani": D("20"),
+                }
+            ],
+        )
+        self.assertTrue((hf.fatura_no or "").startswith("HSG"))
+        go.onbellegi_temizle()
+        p = self.panel()
+        ham = [
+            x
+            for x in (p._sonuc["satis"]["kalemler"] or [])
+            if go._icinde(x["tarih"], go.donemler(p._sonuc["tarih"])["bugun"])
+        ]
+        self.assertFalse(
+            any(x.get("belge_turu") == "hizmet_gelir" for x in ham),
+            "Özet hizmet gelirini içermemeli",
+        )
+        kart_net = p._sonuc["satis"]["satirlar"]["bugun"]["net"]
+        self.assertEqual(kart_net, D("1200.00"))
+        self.assertEqual(kart_net, gp._toplam(ham))
+        self.assertEqual(p._sonuc["satis"]["satirlar"]["bugun"]["belge_adedi"], 1)
+        self.assertIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, " ".join(p._sonuc["satis"].get("notlar") or []))
+        self.assertIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, p.kartlar[0]["alt"].cget("text"))
+        p.kartlar[0]["cmd"]()
+        pencere = self._pencereler()[-1]
+        self.assertFalse(
+            any(x.get("belge_turu") == "hizmet_gelir" for x in pencere._kalemler)
+        )
+        liste_net = gp._toplam(pencere._kalemler)
+        self.assertEqual(liste_net, kart_net)
+        self.assertIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, pencere._aciklama_lbl.cget("text"))
+        self.assertTrue(any(x.get("belge_turu") == "satis" for x in pencere._kalemler))
+        self.assertEqual(
+            gp.net_satis_ayrinti_kalemleri(
+                [{"belge_turu": "satis", "kaynak": "Hizmet satış", "tutar": 1}]
+            ),
+            [{"belge_turu": "satis", "kaynak": "Hizmet satış", "tutar": 1}],
+        )
 
     def test_ayrinti_belge_id_ile_acar_ve_yeniler(self):
         """Belge kimliğiyle açılır; kayıt sonrası liste/toplam yenilenir (kopya yok)."""

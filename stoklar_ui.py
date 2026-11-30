@@ -26,7 +26,7 @@ from satis_tema import (
 STOKLAR_HUB_KARTLARI: tuple[tuple[str, str, str], ...] = (
     ("STOK KARTI", "Boş yeni stok kartı; ada göre arayıp mevcut kartı da açabilirsiniz", "kart"),
     ("STOK UYARILARI / SİPARİŞ İHTİYACI", "Tükenen ve kritik ürünler, öneri ve taslak sipariş", "uyari"),
-    ("STOK GRUBU YÖNETİMİ", "Ana / Tali / Alt grup ağacı ve toplu taşıma", "grup"),
+    ("STOK TÜRÜ VE GRUP YÖNETİMİ", "Kart türleri ve Ana / Tali / Alt raporlama grupları (bağımsız)", "grup"),
     ("TOPLU GRUP EŞLEŞTİRME", "Çoklu stok seçimi, ön izleme ve güvenli atama", "toplu_grup"),
     ("STOK GİRİŞ", "Manuel stok giriş fişi", "giris"),
     ("DEPOLAR", "Depo kartları ve depo bakiyeleri", "depo"),
@@ -36,7 +36,7 @@ STOKLAR_HUB_KARTLARI: tuple[tuple[str, str, str], ...] = (
     ("BARKOD / BİRİM", "Barkod basımı ve birim dönüştürücü", "barkod"),
     ("BİRİM DÖNÜŞTÜRÜCÜ", "Ürün seçip birim, fiyat ve barkod tanımları", "birim_donusturucu"),
     ("ETİKET BEKLEYENLER", "Lot etiket baskı kuyruğu ve yeniden basım", "etiket_bekleyen"),
-    ("FİYAT VE MALİYET", "Toplu fiyat güncelleme", "fiyat"),
+    ("FİYAT VE BİLGİ GÜNCELLEME", "Manuel / formül fiyat, bilgi, muhasebe kodları, Excel", "fiyat"),
     ("STOK BİRLEŞTİR", "Kaynak stoğu hedefe güvenli aktarma", "birlestir"),
     ("STOK PAKET", "Paket tanımlama ve üretim", "paket"),
     ("ÜRETİM", "Reçete, emir, sarf ve mamul girişi", "uretim"),
@@ -193,7 +193,9 @@ def _hub_komutlar(app) -> dict[str, Callable]:
         "kart": app.yeni_stok,
         "liste": app.stok_kartlari_goster,
         "uyari": lambda: __import__("stok_uyari_ui", fromlist=["stok_uyari_goster"]).stok_uyari_goster(app),
-        "grup": lambda: __import__("stok_grup_ui", fromlist=["stok_grup_yonetimi_goster"]).stok_grup_yonetimi_goster(app),
+        "grup": lambda: __import__(
+            "stok_tur_grup_yonetim_ui", fromlist=["stok_tur_grup_yonetimi_goster"]
+        ).stok_tur_grup_yonetimi_goster(app, sekme="grup"),
         "toplu_grup": lambda: __import__(
             "stok_grup_toplu_ui", fromlist=["stok_grup_toplu_eslestirme_goster"]
         ).stok_grup_toplu_eslestirme_goster(app),
@@ -211,7 +213,9 @@ def _hub_komutlar(app) -> dict[str, Callable]:
         "etiket_bekleyen": lambda: __import__(
             "lot_etiket_ui", fromlist=["etiket_bekleyenler_goster"]
         ).etiket_bekleyenler_goster(app),
-        "fiyat": app.toplu_fiyat_degisikligi_goster,
+        "fiyat": lambda: __import__(
+            "stok_fiyat_bilgi_guncelleme_ui", fromlist=["stok_fiyat_bilgi_guncelleme_goster"]
+        ).stok_fiyat_bilgi_guncelleme_goster(app),
         "birlestir": app.stok_birlestir_goster,
         "paket": app.stok_paket_tanimlama_goster,
         "uretim": lambda: __import__("uretim_ui", fromlist=["uretim_hub_goster"]).uretim_hub_goster(app),

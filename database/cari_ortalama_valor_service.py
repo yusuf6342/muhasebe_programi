@@ -3,15 +3,18 @@
 Salt okunur: cari hareket yazmaz.
 Net bakiye: borç − alacak (pozitif → Borçlu, negatif → Alacaklı).
 
-Tanımlar (talimat 13.11.2026):
+Tanımlar (talimat 13.11.2026 + 27.11.2026):
   T = hesap tarihi, I = belge/işlem tarihi, V = vade, P = ödeme/tahsilat tarihi
   Açık valör (kart özeti) = T − I  (ağırlık: kalan açık tutar; belge yaşı)
-  Kapanan valör = P − I (ağırlık: eşleşen tutar m; aynı gün → 0)
+  Kapanan valör = P − I (ağırlık: eşleşen tutar m; aynı gün → 0; ön ödeme → negatif)
   Vade gecikmesi T−V / P−V dilimde ayrıca tutulabilir; kart özeti P−I kullanır.
   Eşleştirme: doğrulanmış CariKapatma bağlantısı önce; kalan tutar FIFO
   (I → belge_no → id). Aynı belgedeki borç+alacak önce kendi içinde kapanır.
+  Teknik açılış/DEVIREN aktarımı (acilis_aktarim) kapanan valör pay/paydasına girmez;
+  geçerli ön ödemenin P<I günü abs/0'a çevrilmez.
 
   Tedarikçi: alış ``satis_tutari<0`` ve açılış alacağı kuyruk; ödeme (borç) FIFO düşer.
+  Yazılı yönerge: docs/CARI_VALOR_HESAPLAMA_YONERGESI.md
 """
 
 from __future__ import annotations
@@ -391,8 +394,23 @@ def fifo_valor_paketi_hesapla(
     alis_nolar = alis_nolar or set()
 
     tedarikci = (cari_turu or "").casefold().startswith("tedarik")
-    hareketler_sirali = sorted(hareketler, key=_fifo_anahtar_hareket)
-    islemler_sirali = sorted(islemler, key=_fifo_anahtar_islem)
+    # T sonrası ekonomik hareketler bu hesaba girmez (talimat 27.11.2026 §4.4)
+    hareketler_sirali = sorted(
+        [
+            h
+            for h in hareketler
+            if (getattr(h, "satis_tarihi", None) or date.min) <= bugun
+        ],
+        key=_fifo_anahtar_hareket,
+    )
+    islemler_sirali = sorted(
+        [
+            i
+            for i in islemler
+            if (getattr(i, "tarih", None) or date.min) <= bugun
+        ],
+        key=_fifo_anahtar_islem,
+    )
 
     # Borç kuyruğu: SatisHareketi asıl kaynak. Aynı belgede CariIslem olsa bile SH
     # düşülmez (EVB açılış/devir hem SH hem CI borç yazar; SH'yi atlamak ~bakiye kadar
@@ -403,11 +421,16 @@ def fifo_valor_paketi_hesapla(
     # Aynı belgede CI alacağı olan pozitif SH, bakiyede CI üzerinden yansır; kuyruğa alma
     # (çift sayım / TMK tahsilat SH+CI).
     ci_alacak_belgeleri: set[str] = set()
+    # Tedarikçi açılış BORÇ belgesinin pozitif SH'si kuyruğa girmez; CI açılış ödeme
+    # gibi DEVIREN'e mahsup edilir (self-close / T00074 şişkin açık önlemi).
+    tedarikci_acilis_borc_belgeleri: set[str] = set()
     if tedarikci:
         for islem in islemler_sirali:
             no_i = (islem.belge_no or "").strip()
             if no_i and _kurus(getattr(islem, "alacak", None)) > 0:
                 ci_alacak_belgeleri.add(no_i)
+            if no_i and CariService._tedarikci_acilis_borc_mu(islem):
+                tedarikci_acilis_borc_belgeleri.add(no_i)
 
     for h in hareketler_sirali:
         raw = _kurus(h.satis_tutari)
@@ -419,6 +442,8 @@ def fifo_valor_paketi_hesapla(
             elif raw > 0:
                 no_h = (h.belge_no or "").strip()
                 if no_h and no_h in ci_alacak_belgeleri:
+                    continue
+                if no_h and no_h in tedarikci_acilis_borc_belgeleri:
                     continue
                 tutar = raw
             else:
@@ -533,17 +558,28 @@ def fifo_valor_paketi_hesapla(
         esas, vade_kaynak, ozgun_eksik = _esas_vade_ve_kaynak(
             vade if not vade_eksik else None, belge_tarih
         )
-        # Ham P−I: açılış BORÇ → sonraki DEVIREN teknik aktarım (P<I) valör dışı
+        # Ham P−I (talimat 27.11.2026): gerçek ön ödemede negatif gün korunur.
+        # Teknik açılış/DEVIREN aktarımı yalnız acilis_aktarim=True iken valör dışı.
+        # P<I tek başına teknik sayılmaz (aksi halde geçerli avans kapanması kaybolur).
         ham_gun = None
         if odeme_tarih is not None and belge_tarih is not None:
             ham_gun = (odeme_tarih - belge_tarih).days
-        teknik_acilis = bool(acilis_aktarim) or (ham_gun is not None and ham_gun < 0)
-        # Kart kapanan valör = P − I; aynı gün → 0. Teknik açılış pay/paydada yok.
+        teknik_acilis = bool(acilis_aktarim)
+        # Kart kapanan valör = P − I; aynı gün → 0; ön ödeme → negatif.
         if ham_gun is None:
             kapanan_gun = None
         else:
-            kapanan_gun = max(0, ham_gun)
+            kapanan_gun = int(ham_gun)
         vade_farki = (odeme_tarih - esas).days if esas and odeme_tarih else None
+        if teknik_acilis:
+            kalem_turu = "ACILIS_AKTARIM"
+            kapanis_yaz = "ACILIS_AKTARIM"
+        elif kapanan_gun is not None and kapanan_gun < 0:
+            kalem_turu = "ON_ODEME"
+            kapanis_yaz = kapanis_turu
+        else:
+            kalem_turu = "KAPAMA"
+            kapanis_yaz = kapanis_turu
         kapanan_dilimler.append(
             {
                 "odeme_belge_no": odeme_belge,
@@ -561,8 +597,8 @@ def fifo_valor_paketi_hesapla(
                 "odeme_suresi_gun": kapanan_gun,
                 "yon": "BORC",
                 "yontem": yontem,
-                "kapanis_turu": "ACILIS_AKTARIM" if teknik_acilis else kapanis_turu,
-                "kalem_turu": "ACILIS_AKTARIM" if teknik_acilis else "KAPAMA",
+                "kapanis_turu": kapanis_yaz,
+                "kalem_turu": kalem_turu,
                 "kapanan_valor_haric": teknik_acilis,
             }
         )
@@ -614,8 +650,11 @@ def fifo_valor_paketi_hesapla(
                     )
                     kalan_odeme = _kurus(kalan_odeme - dilim)
 
-            # 1) Aynı belge içi kapama (RAY-00026 borç+alacak vb.) — 0 gün / P−I
-            if odeme_no:
+            # 1) Aynı belge içi kapama (RAY-00026 borç+alacak vb.) — 0 gün / P−I.
+            # Açılış BORÇ kendi pozitif SH belgesine mahsup olmasın; DEVIREN/alışa
+            # teknik aktarım olarak gitsin (T00074: aksi halde sahte self-close +
+            # açık faturalar şişer, net bakiye 0 iken valör bozulur).
+            if odeme_no and not acilis_kredi:
                 ayni = [
                     i
                     for i in range(len(kuyruk))
@@ -652,7 +691,7 @@ def fifo_valor_paketi_hesapla(
                     vade if not vade_eksik else None, belge_tarih
                 )
                 kapanan_gun = (
-                    max(0, (son_odeme - belge_tarih).days)
+                    (son_odeme - belge_tarih).days
                     if belge_tarih and son_odeme
                     else None
                 )
@@ -1014,7 +1053,8 @@ def kapanan_valor_ortalama(kapanan_dilimler: list[dict[str, Any]]) -> dict[str, 
         if g is None:
             haric += tutar
         else:
-            gecerli.append({"tutar": tutar, "gun": float(max(0, int(g)))})
+            # Negatif gün (ön ödeme) korunur; abs/0'a çevrilmez
+            gecerli.append({"tutar": tutar, "gun": float(int(g))})
         vf = d.get("vade_farki_gun")
         if vf is None:
             p = d.get("odeme_tarihi") or d.get("kapanma_tarihi")
@@ -1311,8 +1351,8 @@ def fifo_valor_paketi_oturumdan(
         p = odeme.tarih  # mali ödeme tarihi; kapatma.tarih değil
         i_tar = h.satis_tarihi
         esas, vade_kaynak, ozgun_eksik = _esas_vade_ve_kaynak(vade, i_tar)
-        # Kart kapanan valör = P − I; P<I → 0 (vade farkı P−V negatif kalabilir)
-        kapanan_gun = max(0, (p - i_tar).days) if p and i_tar else None
+        # Kart kapanan valör = P − I (ön ödemede negatif; talimat 27.11.2026)
+        kapanan_gun = (p - i_tar).days if p and i_tar else None
         vade_farki = (p - esas).days if esas and p else None
         if not sadece_acik:
             yontem = (k.yontem or "BAGLI").upper()
@@ -1334,6 +1374,11 @@ def fifo_valor_paketi_oturumdan(
                     "yon": "BORC",
                     "yontem": yontem,
                     "kapanis_turu": yontem,
+                    "kalem_turu": (
+                        "ON_ODEME"
+                        if kapanan_gun is not None and kapanan_gun < 0
+                        else "KAPAMA"
+                    ),
                 }
             )
 

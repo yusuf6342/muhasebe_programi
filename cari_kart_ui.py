@@ -1173,6 +1173,20 @@ class CariDialog(tk.Toplevel):
         )
         self._hizli_islem_btn.pack(side="left", padx=3)
         ToolTip(self._hizli_islem_btn, "Sipariş, fatura, tahsilat ve diğer cari işlemler")
+        self._analiz_btn = tk_buton(btn_satir, "Analiz", self.musteri_analiz_ac, rol="vurgu")
+        self._analiz_btn.pack(side="left", padx=3)
+        ToolTip(
+            self._analiz_btn,
+            "Müşteri satış / kârlılık analizi (salt okunur). Yeni kaydedilmemiş kartta pasif.",
+        )
+        self._acilis_bakiye_btn = tk_buton(
+            btn_satir, "Açılış Bakiyesi", self.acilis_bakiyesi_ac, rol="vurgu"
+        )
+        self._acilis_bakiye_btn.pack(side="left", padx=3)
+        ToolTip(
+            self._acilis_bakiye_btn,
+            "Hedef açılış bakiyesi / fark kaydı (kasa-banka veya gelir-gider üretmez)",
+        )
         if getattr(self, "tedarikci_modu", False):
             self._haftalik_odeme_btn = tk_buton(
                 btn_satir, "Haftalık Ödeme", self.haftalik_odeme_ac, rol="vurgu"
@@ -2391,6 +2405,8 @@ class CariDialog(tk.Toplevel):
             ("Alış Evrakları", self.alis_evraklari_ac, None),
             ("Tahsilat", self.tahsilat_gir, ("finans_duzenleme", "cari_duzenleme")),
             ("Ödeme Gir", self.odeme_gir, ("finans_duzenleme", "cari_duzenleme")),
+            ("Borç Dekontu", self.borc_dekontu_ac, ("cari_duzenleme",)),
+            ("Alacak Dekontu", self.alacak_dekontu_ac, ("cari_duzenleme",)),
             ("Cari Virman", self.cari_virman_ac, ("finans_duzenleme", "cari_duzenleme")),
             ("Müşteriden Tedarikçiye", self.kk_cekimi_ac, ("finans_duzenleme", "cari_duzenleme")),
         )
@@ -2400,6 +2416,7 @@ class CariDialog(tk.Toplevel):
             )
         ek = (
             ("Alt Hesap Ekle", self.alt_hesap_ekle, ("cari_duzenleme", "yeni_kayit")),
+            ("Analiz", self.musteri_analiz_ac, ("maliyet_gorma", "kar_gorma")),
             ("Stok Detaylı Cari Ekstre", self.stok_detayli_ekstre_ac, None),
             ("Bekleyen Siparişler", self.bekleyen_siparisler_ac, None),
             ("Açık Kalemler", self.acik_kalemler_ac, None),
@@ -2490,18 +2507,40 @@ class CariDialog(tk.Toplevel):
             self._hizli_menu_acik = False
 
     def _hizli_dugmeleri_ayarla(self):
-        """Kayıtlı cariye göre üst Hızlı İşlemler düğmesini aç/kapat."""
+        """Kayıtlı cariye göre üst Hızlı İşlemler / Analiz düğmelerini aç/kapat."""
         kayitli = bool(self.cari and getattr(self.cari, "id", None))
         btn = getattr(self, "_hizli_islem_btn", None)
-        if btn is None:
-            return
-        try:
-            btn.configure(
-                state="normal",
-                cursor="hand2" if kayitli else "arrow",
-            )
-        except tk.TclError:
-            pass
+        if btn is not None:
+            try:
+                btn.configure(
+                    state="normal",
+                    cursor="hand2" if kayitli else "arrow",
+                )
+            except tk.TclError:
+                pass
+        analiz = getattr(self, "_analiz_btn", None)
+        if analiz is not None:
+            # Tedarikçi kartında satış kâr analizi anlamsız; müşteri kartında kayıtlı + yetki
+            yetki_ok = _izin_var("maliyet_gorma", "kar_gorma")
+            etkin = bool(kayitli and yetki_ok and not getattr(self, "tedarikci_modu", False))
+            try:
+                analiz.configure(
+                    state="normal" if etkin else "disabled",
+                    cursor="hand2" if etkin else "arrow",
+                )
+            except tk.TclError:
+                pass
+            try:
+                if not kayitli:
+                    ToolTip(analiz, "Analiz: önce müşteri kartını kaydedin (kaydedilmemiş alanlar otomatik kaydedilmez).")
+                elif getattr(self, "tedarikci_modu", False):
+                    ToolTip(analiz, "Analiz müşteri kartlarında kullanılır.")
+                elif not yetki_ok:
+                    ToolTip(analiz, "Analiz için maliyet ve kâr görme yetkisi gerekir.")
+                else:
+                    ToolTip(analiz, "Müşteri satış / kârlılık analizi (salt okunur).")
+            except Exception:
+                pass
 
     def _hareket_yukseklik_ayarla(self, _event=None):
         """Pencere yüksekliğine göre hareket tablosu satır sayısını büyüt."""
@@ -2663,6 +2702,9 @@ class CariDialog(tk.Toplevel):
                 "Alış",
                 "Tahsilat",
                 "Ödeme",
+                "Açılış",
+                "Borç Dekontu",
+                "Alacak Dekontu",
                 "Cari Virman",
                 "KK Çekimi",
                 "Satış İadesi",
@@ -3987,6 +4029,23 @@ class CariDialog(tk.Toplevel):
                 for h in genel_set
                 if h.get("genisletilebilir") and h.get("fatura_id")
             ]
+        elif tur == "Açılış":
+            gorunen = [
+                h
+                for h in genel_set
+                if (h.get("tur") or "").startswith(("Açılış", "Devir"))
+                or str(h.get("belge_no") or "").upper().startswith(
+                    ("EVB-ACL-", "EVB-AK-", "EVB-DEVIR", "CAB-")
+                )
+            ]
+        elif tur == "Borç Dekontu":
+            gorunen = [
+                h for h in genel_set if "Borç Dekontu" in (h.get("tur") or "")
+            ]
+        elif tur == "Alacak Dekontu":
+            gorunen = [
+                h for h in genel_set if "Alacak Dekontu" in (h.get("tur") or "")
+            ]
         elif tur and tur != "Tümü":
             gorunen = [h for h in genel_set if (h.get("tur") or "") == tur]
         else:
@@ -5250,6 +5309,27 @@ class CariDialog(tk.Toplevel):
         arka_planda(self, _is, on_ok=_ok, on_err=_err)
 
     # ─── Hızlı işlem açıcıları ────────────────────────────────────
+    def musteri_analiz_ac(self):
+        """Müşteri satış/kârlılık analizi — kaydedilmemiş kart alanlarını yazmaz."""
+        if getattr(self, "tedarikci_modu", False):
+            messagebox.showinfo(
+                "Analiz",
+                "Müşteri kârlılık analizi satış carileri içindir.",
+                parent=self,
+            )
+            return
+        if not self.cari or not getattr(self.cari, "id", None):
+            messagebox.showwarning(
+                "Analiz",
+                "Analiz için önce müşteri kartını kaydedin.\n"
+                "Kaydedilmemiş alanlar Analiz açılınca otomatik kaydedilmez.",
+                parent=self,
+            )
+            return
+        from musteri_analiz_ui import musteri_analiz_ac
+
+        musteri_analiz_ac(self, self.cari)
+
     def stok_detayli_ekstre_ac(self):
         if not self.cari:
             messagebox.showwarning("Cari", "Önce cari kartı kaydedin.", parent=self)
@@ -5394,6 +5474,57 @@ class CariDialog(tk.Toplevel):
         finally:
             self._makbuz_acik = False
         if getattr(dialog, "result", None) and self.cari is not None and int(self.cari.id) == cari_id:
+            self.yenile()
+
+    def acilis_bakiyesi_ac(self):
+        """Tüm cari türleri — hedef açılış / fark kaydı."""
+        if not self.cari or not getattr(self.cari, "id", None):
+            messagebox.showinfo(
+                "Açılış Bakiyesi",
+                "Önce cari kartını kaydedin.",
+                parent=self,
+            )
+            return
+        from cari_acilis_ui import CariAcilisBakiyesiDialog
+
+        dialog = CariAcilisBakiyesiDialog(self, self.cari)
+        self.wait_window(dialog)
+        if getattr(dialog, "result", None):
+            self.yenile()
+
+    def borc_dekontu_ac(self):
+        self._dekont_ac("BORC")
+
+    def alacak_dekontu_ac(self):
+        self._dekont_ac("ALACAK")
+
+    def _dekont_ac(self, tur: str):
+        if not self.cari or not getattr(self.cari, "id", None):
+            messagebox.showinfo("Dekont", "Önce cari kartını kaydedin.", parent=self)
+            return
+        # Finans özel kartları: kasa/banka hareketini dekonttan ikinci kez üretme
+        kod = (getattr(self.cari, "cari_kodu", None) or "").upper()
+        unvan = (getattr(self.cari, "unvan", None) or "").casefold()
+        if any(x in unvan for x in ("kasa", "banka", "pos ")) or kod.startswith(("KASA", "BNK", "POS")):
+            if not messagebox.askyesno(
+                "Özel kart",
+                "Bu kart kasa/banka/POS benzeri görünebilir.\n"
+                "Dekont nakit hareketi üretmez; finans modülündeki ilgili ekranı kullanın.\n"
+                "Yine de cari dekont devam edilsin mi?",
+                parent=self,
+            ):
+                return
+        from cari_dekont_ui import CariDekontDialog
+
+        try:
+            dialog = CariDekontDialog(self, self.cari, dekont_tur=tur)
+        except Exception as exc:
+            messagebox.showerror("Dekont açılamadı", str(exc), parent=self)
+            return
+        if not getattr(dialog, "winfo_exists", lambda: False)() or not dialog.winfo_exists():
+            return
+        self.wait_window(dialog)
+        if getattr(dialog, "result", None):
             self.yenile()
 
     def cari_virman_ac(self):
@@ -5816,33 +5947,12 @@ class CariDialog(tk.Toplevel):
     @staticmethod
     def _ana_uygulamayi_geri_yukle(app, *, satislar: bool) -> None:
         """Kart kapandıktan sonra bir kez: görünür + Satışlar (müşteri)."""
-        if app is None:
-            return
-        try:
-            if not app.winfo_exists():
-                return
-        except tk.TclError:
-            return
-        try:
-            if str(app.state()) == "iconic":
-                app.deiconify()
-        except tk.TclError:
-            pass
-        try:
-            app.lift()
-            app.focus_force()
-        except tk.TclError:
-            pass
-        if satislar and hasattr(app, "sayfa_goster"):
-            try:
-                app.sayfa_goster("satislar", ust_duzey=True)
-            except Exception:
-                pass
-        try:
-            app.lift()
-            app.focus_force()
-        except tk.TclError:
-            pass
+        from ui_kapanis import ust_pencereyi_geri_yukle
+
+        ust_pencereyi_geri_yukle(
+            app,
+            sayfa="satislar" if satislar else None,
+        )
 
     def _f1_kaydet(self, _event=None):
         try:

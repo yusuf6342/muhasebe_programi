@@ -427,6 +427,22 @@ class StokGrupService:
             return {"pasif_adet": len(pasif_idler)}
 
     @staticmethod
+    def aktife_al(grup_id: int) -> None:
+        yazma_zorunlu("stok_duzenleme", "stok_grup_yonetme", "duzenleme")
+        with get_session() as session:
+            g = session.get(StokGrubu, int(grup_id))
+            if g is None:
+                raise ValueError("Grup bulunamadı.")
+            g.aktif = True
+            g.guncelleme_tarihi = datetime.now()
+            audit_document(
+                "stok_grup_aktife",
+                modul="stok",
+                kayit_id=str(g.id),
+                yeni={"aktif": True},
+            )
+
+    @staticmethod
     def sil(grup_id: int) -> None:
         yazma_zorunlu("stok_duzenleme", "stok_grup_yonetme", "silme")
         with get_session() as session:

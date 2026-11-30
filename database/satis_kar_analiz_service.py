@@ -596,10 +596,18 @@ class SatisKarAnalizService:
                 }
                 for satir in fatura.satirlar:
                     stok = stok_map.get(satir.urun_kodu)
+                    hizmet_sat = bool(
+                        getattr(satir, "hizmet_satiri", False) or getattr(satir, "hizmet_id", None)
+                    )
                     if not SatisKarAnalizService._stok_uygun(stok, satir, filtre, urun_f, marka_f, grup_f):
                         continue
                     ek_mal: dict[str, Any] = {}
-                    if motor is not None:
+                    if hizmet_sat:
+                        ek_mal["hizmet_satiri"] = True
+                        ek_mal["maliyet_sinif"] = VERIFIED_ZERO
+                        ek_mal["ana_grup"] = ek_mal.get("ana_grup") or "Hizmet"
+                        mb, kaynak = SIFIR, "hizmet — maliyet aranmaz"
+                    elif motor is not None:
                         mb, kaynak = motor.birim_maliyet(
                             filtre.maliyet_yontemi, stok, fatura.fatura_tarihi,
                             satis_belge_nolari(session, fatura, satir))
@@ -669,9 +677,9 @@ class SatisKarAnalizService:
                             ek={
                                 "satir_id": satir.id,
                                 "sube_id": fatura.sube_id,
-                                "kanal": kanal,
-                                **ek_mal,
+                                "kanal": "Hizmet Fatura" if hizmet_sat else kanal,
                                 **SatisKarAnalizService._stok_meta(stok, grup_ad),
+                                **ek_mal,
                                 **kur_bilgi,
                             },
                         )
@@ -777,6 +785,88 @@ class SatisKarAnalizService:
                                 },
                             )
                         )
+
+            # Hizmet satış faturaları (GELIR / GELIR_IADE): net satış + brüt kâr; maliyet 0
+            if kanal_f not in ("hizli", "fatura"):
+                from types import SimpleNamespace
+
+                from database.models.hizmet_faturasi import HizmetFaturasi
+
+                hq = (
+                    select(HizmetFaturasi)
+                    .where(
+                        HizmetFaturasi.fatura_tarihi >= filtre.baslangic,
+                        HizmetFaturasi.fatura_tarihi <= filtre.bitis,
+                        HizmetFaturasi.durum != "İPTAL",
+                        HizmetFaturasi.fatura_turu.in_(("GELIR", "GELIR_IADE")),
+                    )
+                    .options(
+                        selectinload(HizmetFaturasi.satirlar),
+                        selectinload(HizmetFaturasi.cari),
+                    )
+                )
+                if filtre.cari_id:
+                    hq = hq.where(HizmetFaturasi.cari_id == int(filtre.cari_id))
+                for hf in session.scalars(hq).all():
+                    tur = (hf.fatura_turu or "").upper()
+                    isaret_h = 1 if tur == "GELIR" else -1
+                    belge_turu_h = "SATIS" if tur == "GELIR" else "IADE"
+                    cari_h = hf.cari
+                    mgrup = (cari_h.musteri_grubu if cari_h else "") or ""
+                    if mgrup_f and mgrup_f not in turkce_normalize(mgrup):
+                        continue
+                    kur_bilgi = {
+                        "para_birimi": (hf.para_birimi or "TRY").upper(),
+                        "kur": _d(hf.kur) if hf.kur is not None else None,
+                        "kur_tarihi": hf.kur_tarihi,
+                        "kur_kaynagi": hf.kur_kaynagi or "",
+                    }
+                    for hs in hf.satirlar or []:
+                        kod = (hs.hizmet_kodu or "").strip()
+                        ad = (hs.hizmet_adi or "").strip()
+                        if urun_f and urun_f not in turkce_normalize(f"{kod} {ad}"):
+                            continue
+                        if depo_f:
+                            continue  # hizmet faturalarında depo yok
+                        proxy = SimpleNamespace(
+                            miktar=hs.miktar,
+                            birim_fiyat=hs.birim_fiyat,
+                            iskonto_orani=getattr(hs, "iskonto_orani", 0) or 0,
+                            iskonto_orani_2=0,
+                            iskonto_orani_3=0,
+                            urun_kodu=kod,
+                            urun_adi=ad,
+                            birim=hs.birim or "Adet",
+                            birim_carpani=Decimal("1"),
+                            fifo_birim_maliyeti=SIFIR,
+                        )
+                        out.append(
+                            SatisKarAnalizService._satir_analiz(
+                                belge_turu=belge_turu_h,
+                                belge_id=int(hf.id),
+                                belge_no=hf.fatura_no or "",
+                                tarih=hf.fatura_tarihi,
+                                cari=cari_h,
+                                satir=proxy,
+                                stok=None,
+                                depo="",
+                                alan="fifo_birim_maliyeti",
+                                yontem=filtre.maliyet_yontemi,
+                                dusuk_esik=filtre.dusuk_marj_esigi,
+                                personel="",
+                                isaret=isaret_h,
+                                maliyet=(SIFIR, "hizmet — maliyet aranmaz"),
+                                ek={
+                                    "satir_id": int(hs.id) if hs.id else None,
+                                    "kanal": "Hizmet Fatura",
+                                    "hizmet_satiri": True,
+                                    "maliyet_sinif": VERIFIED_ZERO,
+                                    "ana_grup": "Hizmet",
+                                    "rapor_grubu": "Hizmet",
+                                    **kur_bilgi,
+                                },
+                            )
+                        )
         return out
 
     @staticmethod
@@ -815,11 +905,21 @@ class SatisKarAnalizService:
             ham_maliyet, maliyet_kaynagi = getattr(satir, alan, None), f"satır.{alan}"
         else:
             ham_maliyet, maliyet_kaynagi = maliyet
-        hizmet = "hizmet" in str(getattr(stok, "kart_turu", "") or "").casefold()
+        hizmet = bool(ek.get("hizmet_satiri")) or "hizmet" in str(
+            getattr(stok, "kart_turu", "") or ""
+        ).casefold()
+        # Normal fatura satırında HizmetKarti / işaret
+        if not hizmet and getattr(satir, "hizmet_satiri", False):
+            hizmet = True
         sinif_ek = ek.get("maliyet_sinif")
         maliyet_kodu = None
         birim_maliyet: Decimal | None
-        if sinif_ek == MISSING_COST:
+        if hizmet:
+            # Maliyet arama yok; boş/NULL/0 geçerli — brüt kâr = net satış
+            maliyet_kodu = None
+            birim_maliyet = SIFIR
+            maliyet_kaynagi = maliyet_kaynagi or "hizmet — maliyet aranmaz"
+        elif sinif_ek == MISSING_COST:
             maliyet_kodu = MISSING_COST
             birim_maliyet = None
         elif sinif_ek == VERIFIED_ZERO or (hizmet and ham_maliyet is not None and _d(ham_maliyet) == 0):

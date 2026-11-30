@@ -251,41 +251,13 @@ class KartTuruService:
 
     @staticmethod
     def baslangic_tanimlarini_yaz() -> dict[str, int]:
+        """Cari sabit ana türleri yazar. Stok tür/grup örnekleri EKLENMEZ
+        (talimat 26.11.2026: kullanıcı manuel oluşturur; mevcut stok kayıtları korunur).
+        """
         eklenen = {"stok_ana": 0, "stok_alt": 0, "cari_ana": 0, "cari_alt": 0, "sektor": 0}
         with get_session() as session:
-            for kod, ad, sira in _STOK_ANA_SEED:
-                if KartTuruService._ana_bul(session, KAPSAM_STOK, kod=kod, ad=ad):
-                    continue
-                session.add(
-                    KartAnaTuru(
-                        kapsam=KAPSAM_STOK,
-                        kod=kod,
-                        ad=ad,
-                        sira=sira,
-                        sistem=True,
-                        aktif=True,
-                    )
-                )
-                eklenen["stok_ana"] += 1
-            session.flush()
-
-            for ana_kod, altlar in _STOK_ALT_SEED.items():
-                ana = KartTuruService._ana_bul(session, KAPSAM_STOK, kod=ana_kod)
-                if not ana:
-                    continue
-                for akod, aad in altlar:
-                    if KartTuruService._alt_bul(session, ana.id, kod=akod, ad=aad):
-                        continue
-                    session.add(
-                        KartAltTuru(
-                            ana_tur_id=ana.id,
-                            kod=akod,
-                            ad=aad,
-                            sistem=True,
-                            aktif=True,
-                        )
-                    )
-                    eklenen["stok_alt"] += 1
+            # Stok ana/alt seed bilinçli olarak devre dışı — boş kurulumda stok tür listesi boş kalır.
+            _ = (_STOK_ANA_SEED, _STOK_ALT_SEED)
 
             for kod, ad, rol, sira in _CARI_ANA_SEED:
                 mevcut = KartTuruService._ana_bul(session, KAPSAM_CARI, kod=kod, ad=ad)
@@ -633,6 +605,127 @@ class KartTuruService:
                 raise ValueError("Alt tür bulunamadı.")
             k.aktif = False
             k.guncelleme_tarihi = datetime.now()
+
+    @staticmethod
+    def aktife_al_ana(ana_id: int) -> None:
+        yazma_zorunlu("sistem_ayarlari", "stok_duzenleme", "cari_duzenleme")
+        with get_session() as session:
+            k = session.get(KartAnaTuru, int(ana_id))
+            if not k:
+                raise ValueError("Ana tür bulunamadı.")
+            k.aktif = True
+            k.guncelleme_tarihi = datetime.now()
+
+    @staticmethod
+    def aktife_al_alt(alt_id: int) -> None:
+        yazma_zorunlu("sistem_ayarlari", "stok_duzenleme", "cari_duzenleme")
+        with get_session() as session:
+            k = session.get(KartAltTuru, int(alt_id))
+            if not k:
+                raise ValueError("Alt tür bulunamadı.")
+            k.aktif = True
+            k.guncelleme_tarihi = datetime.now()
+
+    @staticmethod
+    def kalici_sil_ana(
+        ana_id: int, *, hedef_ana_id: int | None = None
+    ) -> dict[str, Any]:
+        """Stok ana türünü fiziksel sil. Bağlı stok varsa hedef_ana_id zorunlu.
+
+        Grup alanlarına dokunulmaz. Cari kapsamındaki ana türler silinmez.
+        """
+        yazma_zorunlu("sistem_ayarlari", "stok_duzenleme")
+        from database.models.stok import StokKarti
+
+        with get_session() as session:
+            k = session.get(KartAnaTuru, int(ana_id))
+            if not k:
+                raise ValueError("Ana tür bulunamadı.")
+            if (k.kapsam or "") != KAPSAM_STOK:
+                raise ValueError("Yalnız stok kart türleri kalıcı silinebilir.")
+            # Stok türleri kullanıcı sözlüğüdür; eski seed «sistem» bayrağı silmeyi engellemez.
+            bagli = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(StokKarti)
+                    .where(StokKarti.ana_kart_turu_id == int(ana_id))
+                )
+                or 0
+            )
+            alt_say = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(KartAltTuru)
+                    .where(KartAltTuru.ana_tur_id == int(ana_id))
+                )
+                or 0
+            )
+            if bagli > 0:
+                if not hedef_ana_id:
+                    raise ValueError(
+                        f"Bu türe bağlı {bagli} stok var. Önce mevcut başka bir türe aktarın."
+                    )
+                hedef = session.get(KartAnaTuru, int(hedef_ana_id))
+                if not hedef or (hedef.kapsam or "") != KAPSAM_STOK:
+                    raise ValueError("Geçerli hedef stok türü seçin.")
+                if int(hedef.id) == int(ana_id):
+                    raise ValueError("Hedef tür silinen tür ile aynı olamaz.")
+                # Aktarım: yalnız tür kimliği; gruplar korunur
+                for sk in session.scalars(
+                    select(StokKarti).where(StokKarti.ana_kart_turu_id == int(ana_id))
+                ).all():
+                    sk.ana_kart_turu_id = int(hedef.id)
+                    sk.kart_turu = hedef.ad or sk.kart_turu
+                    # Eski alt tür bu ana altında değilse temizle
+                    if sk.alt_kart_turu_id:
+                        alt = session.get(KartAltTuru, int(sk.alt_kart_turu_id))
+                        if not alt or int(alt.ana_tur_id) != int(hedef.id):
+                            sk.alt_kart_turu_id = None
+            if alt_say > 0:
+                for alt in list(
+                    session.scalars(
+                        select(KartAltTuru).where(KartAltTuru.ana_tur_id == int(ana_id))
+                    ).all()
+                ):
+                    session.delete(alt)
+            session.flush()
+            ad = k.ad
+            session.delete(k)
+            return {"silinen_ad": ad, "aktarilan_stok": bagli, "silinen_alt": alt_say}
+
+    @staticmethod
+    def kalici_sil_alt(alt_id: int, *, hedef_alt_id: int | None = None) -> dict[str, Any]:
+        """Stok alt türünü fiziksel sil. Bağlı stok varsa hedef veya bağlantı temizliği."""
+        yazma_zorunlu("sistem_ayarlari", "stok_duzenleme")
+        from database.models.stok import StokKarti
+
+        with get_session() as session:
+            k = session.get(KartAltTuru, int(alt_id))
+            if not k:
+                raise ValueError("Alt tür bulunamadı.")
+            ana = session.get(KartAnaTuru, int(k.ana_tur_id))
+            if not ana or (ana.kapsam or "") != KAPSAM_STOK:
+                raise ValueError("Yalnız stok alt türleri kalıcı silinebilir.")
+            bagli = KartTuruService._alt_bagli_sayisi(session, int(alt_id))
+            if bagli > 0:
+                if hedef_alt_id:
+                    hedef = session.get(KartAltTuru, int(hedef_alt_id))
+                    if not hedef or int(hedef.ana_tur_id) != int(k.ana_tur_id):
+                        raise ValueError("Hedef alt tür aynı ana tür altında olmalı.")
+                    if int(hedef.id) == int(alt_id):
+                        raise ValueError("Hedef alt tür silinen ile aynı olamaz.")
+                    for sk in session.scalars(
+                        select(StokKarti).where(StokKarti.alt_kart_turu_id == int(alt_id))
+                    ).all():
+                        sk.alt_kart_turu_id = int(hedef.id)
+                else:
+                    for sk in session.scalars(
+                        select(StokKarti).where(StokKarti.alt_kart_turu_id == int(alt_id))
+                    ).all():
+                        sk.alt_kart_turu_id = None
+            ad = k.ad
+            session.delete(k)
+            return {"silinen_ad": ad, "aktarilan_stok": bagli}
 
     @staticmethod
     def sektor_listele(*, sadece_aktif: bool = True, sektor_listesinde: bool = True) -> list[dict]:

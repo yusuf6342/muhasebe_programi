@@ -143,6 +143,9 @@ class SatisFaturasiSatiri(Base):
     dagitima_kapali: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Hızlı Satış Yeni Toplam öncesi birim fiyat; NULL → birim_fiyat referansla aynı (eski kayıtlar)
     referans_birim_fiyat: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    # HizmetKarti satırı (stok/FIFO yok; maliyet 0)
+    hizmet_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    hizmet_satiri: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     fatura: Mapped["SatisFaturasi"] = relationship("SatisFaturasi", back_populates="satirlar")
 

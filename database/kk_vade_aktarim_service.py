@@ -276,6 +276,12 @@ class KkVadeAktarimService:
         kesim: date,
         son_odeme: date | None,
     ) -> KrediKartiEkstre:
+        # Kartın kesim günü varsa günlük/geçersiz kesimde yeni ekstre üretme
+        if (
+            KrediKartiEkstreService.kesim_gunu(kart) is not None
+            and not KrediKartiEkstreService.kesim_gecerli_mi(kesim, kart)
+        ):
+            kesim = KrediKartiEkstreService.sahte_kesimi_duzelt(kesim, kart)
         ekstre = session.scalar(
             select(KrediKartiEkstre).where(
                 KrediKartiEkstre.kredi_karti_id == int(kart.id),

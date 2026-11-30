@@ -1,4 +1,4 @@
-"""Tahsilat makbuzu çıktısı: A5 / A4 ikili PDF ve Word, dosya adı, üzerine yazmama, önizleme ekranı.
+"""Tahsilat makbuzu çıktısı: A4 yarım / A5 / A4 ikili PDF ve Word, dosya adı, üzerine yazmama, önizleme ekranı.
 
 Yalnız geçici test veritabanı kullanır (TahsilatMakbuzuTest kurulumu); çıktı almak kayıt değiştirmemelidir.
 """
@@ -124,6 +124,52 @@ class MakbuzCiktiTest(_Ornekler, unittest.TestCase):
                     self.assertLessEqual(y1, r.y1 - 3 * MM, span["text"])
 
     # —— PDF ——
+    def test_a4_yarim_pdf_ust_yariya_sigar(self):
+        doc = self._pdf(self.veriler[:1], mc.A4_YARIM)
+        self.assertEqual(len(doc), 1)
+        page = doc[0]
+        self.assertAlmostEqual(page.rect.width, 210 * MM, places=1)
+        self.assertAlmostEqual(page.rect.height, 297 * MM, places=1)
+        metin = page.get_text()
+        for beklenen in (
+            FIRMA["unvan"],
+            "TAHSİLAT MAKBUZU",
+            "MKB-00001",
+            "1.250,50 ₺",
+            "Yalnız Bin İki Yüz Elli Türk Lirası Elli Kuruştur.",
+            "NAKİT / KASA",
+            "TEST KASA",
+            "FİRMA KAŞESİ",
+        ):
+            self.assertIn(beklenen, metin)
+        self._sinir_icinde(page)
+        ust = page.get_text(clip=_fitz().Rect(0, 0, 210 * MM, 148.5 * MM))
+        alt = page.get_text(clip=_fitz().Rect(0, 148.5 * MM + 2, 210 * MM, 297 * MM))
+        self.assertIn("MKB-00001", ust)
+        self.assertIn("1.250,50 ₺", ust)
+        self.assertNotIn("MKB-00001", alt)
+        self.assertNotIn("1.250,50", alt)
+
+    def test_a4_yarim_cok_satir_tek_sayfa_ve_ust_yari(self):
+        satirlar = [
+            {"odeme_sekli": "NAKİT / KASA", "finans_hesap_id": self.kasa_id, "tutar": str(100 + i)}
+            for i in range(9)
+        ]
+        m = self._kaydet(satirlar, "Çok satırlı A4 yarım")
+        veriler = mc.makbuz_cikti_verileri([m.id], firma=self.firma)
+        doc = self._pdf(veriler, mc.A4_YARIM)
+        self.assertEqual(len(doc), 1)
+        page = doc[0]
+        metin = page.get_text()
+        self.assertIn("Diğer", metin)
+        self.assertIn(mc.para(m.tutar), metin)
+        for blok in page.get_text("dict")["blocks"]:
+            for satir in blok.get("lines", []):
+                for span in satir["spans"]:
+                    if not span["text"].strip():
+                        continue
+                    self.assertLessEqual(span["bbox"][3], 148.5 * MM + 1.5, span["text"])
+
     def test_a5_pdf_boyutu_ve_zorunlu_alanlar(self):
         doc = self._pdf(self.veriler[:1], mc.A5)
         self.assertEqual(len(doc), 1)
@@ -231,6 +277,15 @@ class MakbuzCiktiTest(_Ornekler, unittest.TestCase):
         from docx import Document
         from docx.oxml.ns import qn
 
+        yarim = Document(BytesIO(mc.docx_uret(self.veriler[:1], mc.A4_YARIM)))
+        s = yarim.sections[0]
+        self.assertAlmostEqual(s.page_width.mm, 210, delta=0.2)
+        self.assertAlmostEqual(s.page_height.mm, 297, delta=0.2)
+        self.assertAlmostEqual(s.bottom_margin.mm, 148.5, delta=0.3)
+        metin_y = "\n".join(p.text for t in yarim.tables for r in t.rows for c in r.cells for p in c.paragraphs)
+        for beklenen in ("TAHSİLAT MAKBUZU", "MKB-00001", "1.250,50 ₺", "FİRMA KAŞESİ"):
+            self.assertIn(beklenen, metin_y)
+
         tek = Document(BytesIO(mc.docx_uret(self.veriler[:1], mc.A5)))
         s = tek.sections[0]
         self.assertAlmostEqual(s.page_width.mm, 148, delta=0.2)
@@ -257,6 +312,10 @@ class MakbuzCiktiTest(_Ornekler, unittest.TestCase):
     def test_dosya_adi_makbuz_numarasiyla(self):
         self.assertEqual(mc.dosya_adi(self.veriler[:1], mc.A5, "pdf"), "Tahsilat_Makbuzu_MKB-00001.pdf")
         self.assertEqual(
+            mc.dosya_adi(self.veriler[:1], mc.A4_YARIM, "pdf"),
+            "Tahsilat_Makbuzu_MKB-00001_A4_yarim.pdf",
+        )
+        self.assertEqual(
             mc.dosya_adi(self.veriler, mc.A4_IKILI, "docx"),
             "Tahsilat_Makbuzlari_MKB-00001_MKB-00003_3_adet_A4_ikili.docx",
         )
@@ -277,7 +336,7 @@ class MakbuzCiktiTest(_Ornekler, unittest.TestCase):
     def test_cikti_almak_kayit_ve_bakiye_degistirmez(self):
         once = self._durum_ozeti()
         bakiye = FinansService.cari_bakiye_ozeti(self.musteri_id)
-        for yer in (mc.A5, mc.A4_IKILI):
+        for yer in (mc.A4_YARIM, mc.A5, mc.A4_IKILI):
             veriler = mc.makbuz_cikti_verileri(self.idler)
             mc.pdf_kaydet(veriler, self.klasor / f"a_{yer}.pdf", yer)
             mc.docx_kaydet(veriler, self.klasor / f"a_{yer}.docx", yer)
@@ -337,6 +396,8 @@ class MakbuzCiktiEkranTest(_Ornekler, unittest.TestCase):
         d = self.ui.MakbuzCiktiDialog(self.root, self.idler)
         self.root.update()
         d._ciz()
+        self.assertEqual(d.yerlesim, mc.A4_YARIM)
+        self.assertIn("Yarım", d.ipucu_lbl.cget("text"))
         self.assertEqual(d.sayfa_sayisi, 3)
         self.assertEqual(d.sayfa_lbl.cget("text"), "Sayfa 1 / 3")
         self.assertIsNotNone(d._resim)
@@ -400,7 +461,7 @@ class MakbuzCiktiEkranTest(_Ornekler, unittest.TestCase):
         ) as pencere:
             d.yazdir()
         self.assertEqual(d.mod, "goruntule")
-        pencere.assert_called_once_with(d, [d.makbuz_id], mc.A5)
+        pencere.assert_called_once_with(d, [d.makbuz_id], None, veriler=None)
         self.assertEqual(self._durum_ozeti()[0], once[0] + 1)
 
         with patch.object(self.ui, "MakbuzCiktiDialog") as pencere:

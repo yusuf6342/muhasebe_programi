@@ -67,6 +67,7 @@ class SatisFaturaBaslikGorunurTest(unittest.TestCase):
             "Kapanan",
             "Kalan",
             "Ödeme Durumu",
+            "Tahsilat / Kapanma Şekli",
             "Satış Personeli",
             "İşlemi Yapan",
         ):

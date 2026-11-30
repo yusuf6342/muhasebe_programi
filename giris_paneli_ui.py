@@ -108,6 +108,21 @@ def _toplam(kalemler) -> Decimal:
     return sum((Decimal(str(k["tutar"])) for k in kalemler), Decimal("0"))
 
 
+NET_SATIS_AYRINTI_ACIKLAMA = "Hizmet faturaları hariç"
+
+
+def net_satis_ayrinti_kalemleri(kalemler: list[dict] | None) -> list[dict]:
+    """Net satış özet/ayrıntı: ``belge_turu=hizmet_gelir`` dışlar (çift güvenlik).
+
+    Ana kaynak ``satis_bolumu`` hizmeti zaten katmaz. Satış faturası içinde hizmet
+    satırı olsa bile ``belge_turu=satis`` kalır ve listede kalır.
+    """
+    return [
+        x for x in (kalemler or [])
+        if (x.get("belge_turu") or "") != "hizmet_gelir"
+    ]
+
+
 def _toplam_alan(kalemler, alan: str) -> Decimal:
     """None olmayan alanları topla (iade satırlarında kapanan/açık boş olabilir)."""
     top = Decimal("0")
@@ -755,7 +770,8 @@ class AyrintiPenceresi(tk.Toplevel):
                 d = sonuc["tarih"]
                 dn = go.donemler(d)
                 aralik = dn["bugun"] if "bugün" in baslik else dn["ay"]
-                return [x for x in (bolum.get("kalemler") or []) if go._icinde(x["tarih"], aralik)], None
+                sec = [x for x in (bolum.get("kalemler") or []) if go._icinde(x["tarih"], aralik)]
+                return net_satis_ayrinti_kalemleri(sec), None
             if baslik.startswith("Likit varlıklar"):
                 bolum = sonuc.get("likit") or {}
                 if bolum.get("durum") == go.HATA:
@@ -1465,7 +1481,17 @@ class GirisPaneli(tk.Frame):
 
     # --- ayrıntı ---
     def _ac(self, baslik, kalemler, aciklama=""):
-        AyrintiPenceresi(self, baslik, list(kalemler), aciklama=aciklama, panel=self)
+        liste = list(kalemler)
+        not_metin = aciklama or ""
+        if (baslik or "").startswith("Net satış"):
+            liste = net_satis_ayrinti_kalemleri(liste)
+            if NET_SATIS_AYRINTI_ACIKLAMA not in not_metin:
+                not_metin = (
+                    f"{not_metin} · {NET_SATIS_AYRINTI_ACIKLAMA}".strip(" ·")
+                    if not_metin
+                    else NET_SATIS_AYRINTI_ACIKLAMA
+                )
+        AyrintiPenceresi(self, baslik, liste, aciklama=not_metin, panel=self)
 
     def _hucre(self, tutar, baslik, kalemler, *, kalin=False, aciklama="", renk=None):
         h = {"m": _tl(tutar), "kalin": kalin}
@@ -1517,12 +1543,23 @@ class GirisPaneli(tk.Frame):
             for i, ad, onceki in ((0, "bugun", "önceki ay aynı gün"), (1, "ay", "önceki ay aynı dönem")):
                 r = sat["satirlar"][ad]
                 kal = [x for x in sat["kalemler"] if go._icinde(x["tarih"], dn[ad])]
-                alt = (f"{sayi_tr(r['belge_adedi'])} belge · {onceki}: {para_tr(r['onceki_net'])} · "
-                       f"{_yuzde(r['yuzde'], r['yuzde_mesaj'])}")
+                alt = (
+                    f"{sayi_tr(r['belge_adedi'])} belge · {NET_SATIS_AYRINTI_ACIKLAMA} · "
+                    f"{onceki}: {para_tr(r['onceki_net'])} · "
+                    f"{_yuzde(r['yuzde'], r['yuzde_mesaj'])}"
+                )
                 rozet = "Gün devam ediyor" if sat.get("gun_devam") else ""
-                self._kart_yaz(i, para_tr(r["net"]), alt, rozet,
-                               cmd=lambda k=kal, a=ad: self._ac(f"Net satış — {'bugün' if a == 'bugun' else 'bu ay'}",
-                                                                 k))
+                self._kart_yaz(
+                    i,
+                    para_tr(r["net"]),
+                    alt,
+                    rozet,
+                    cmd=lambda k=kal, a=ad: self._ac(
+                        f"Net satış — {'bugün' if a == 'bugun' else 'bu ay'}",
+                        k,
+                        aciklama=NET_SATIS_AYRINTI_ACIKLAMA,
+                    ),
+                )
         v = s["likit"]
         engel = self._kullanilamaz(v)
         if engel:
@@ -1620,6 +1657,8 @@ class GirisPaneli(tk.Frame):
         _tablo(k.govde, ["", f"Bugün ({_tarih_tr(d)})", f"Bu ay ({_tarih_tr(dn['ay'][0])}–{_tarih_tr(d)})"],
                satirlar, toplam_satirlari=(4,))
         notlar = list(sat["notlar"])
+        if NET_SATIS_AYRINTI_ACIKLAMA not in " ".join(notlar):
+            notlar.insert(0, NET_SATIS_AYRINTI_ACIKLAMA)
         if any(x["kdv_haric"] is None for x in kal):
             notlar.append("KDV bilgisi eksik belge(ler) KDV hariç toplama katılmadı.")
         # Net ≈ KDV hariç + Net KDV (bilinmeyen KDV'li belgeler hariç)

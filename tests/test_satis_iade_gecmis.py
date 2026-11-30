@@ -147,7 +147,17 @@ class DurumAkisiTest(IadeTemel):
             [m[0] for m in app.SATIS_FATURA_MENU_SIRASI],
             ["HIZLI FATURA", "SATIŞ FATURA LİSTESİ", "SATIŞ İADE FATURALARI", "FATURA GÖRSELİ İÇE AKTAR"],
         )
-        for baslik in ("Tarih", "Evrak No", "Cari Ünvanı", "Evrak Durumu", "Toplam", "Kapanan", "Kalan", "Ödeme Durumu"):
+        for baslik in (
+            "Tarih",
+            "Evrak No",
+            "Cari Ünvanı",
+            "Evrak Durumu",
+            "Toplam",
+            "Kapanan",
+            "Kalan",
+            "Ödeme Durumu",
+            "Tahsilat / Kapanma Şekli",
+        ):
             self.assertIn(baslik, app.SATIS_FATURA_LISTE_BASLIKLARI)
 
 

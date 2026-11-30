@@ -3945,9 +3945,105 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 "tutar": Decimal(str(h.tutar or 0)),
             }
 
+    _BANKA_VIRMAN_HAREKET_TURLERI = frozenset({
+        "BANKA VİRMAN ÇIKIŞ",
+        "BANKA VİRMAN GİRİŞ",
+        "BANKA VİRMAN MASRAF",
+    })
+    _KARSI_HESAP_EKSIK = "Karşı hesap bilgisi eksik"
+    _ALT_HESAP_GOSTERIM = {
+        "MEVDUAT": "Mevduat",
+        "VADELI": "Vadeli",
+        "KMH": "KMH",
+        "MEVDUAT_KMH": "Mevduat",
+        "KMH/MEVDUAT": "Mevduat",
+        "KMH_MEVDUAT": "Mevduat",
+        "KMH-MEVDUAT": "Mevduat",
+    }
+
+    @staticmethod
+    def banka_hesap_cari_banka_metni(hesap) -> str:
+        """Cari / Banka sütunu: «Banka ana kartı — alt hesap — PB»."""
+        if hesap is None:
+            return FinansService._KARSI_HESAP_EKSIK
+        kart = getattr(hesap, "banka_karti", None)
+        banka = ((getattr(kart, "banka_adi", None) or "") if kart else "").strip()
+        hesap_adi = (getattr(hesap, "hesap_adi", None) or "").strip()
+        alt = ""
+        if banka and " — " in hesap_adi:
+            onek, _, geri = hesap_adi.partition(" — ")
+            if onek.strip().casefold() == banka.casefold():
+                alt = geri.strip()
+        if not alt and " — " in hesap_adi:
+            alt = hesap_adi.split(" — ", 1)[-1].strip()
+        if not alt:
+            tur = (getattr(hesap, "alt_hesap_turu", None) or "").strip().upper()
+            alt = FinansService._ALT_HESAP_GOSTERIM.get(tur) or tur or hesap_adi
+        if not banka:
+            banka = hesap_adi.split(" — ", 1)[0].strip() if hesap_adi else ""
+        pb = FinansService.hesap_pb(hesap)
+        parcalar = [p for p in (banka, alt, pb) if p]
+        return " — ".join(parcalar) if parcalar else FinansService._KARSI_HESAP_EKSIK
+
+    @staticmethod
+    def _virman_karsi_hesap_idleri(session, belge_nolar: set[str]) -> dict[str, dict]:
+        """belge_no → {cikis_id, giris_id, masraf_idler} — tek toplu sorgu."""
+        if not belge_nolar:
+            return {}
+        satirlar = session.execute(
+            select(
+                FinansHareketi.belge_no,
+                FinansHareketi.hareket_turu,
+                FinansHareketi.hesap_id,
+            ).where(
+                FinansHareketi.belge_no.in_(belge_nolar),
+                FinansHareketi.hareket_turu.in_(
+                    tuple(FinansService._BANKA_VIRMAN_HAREKET_TURLERI)
+                ),
+            )
+        ).all()
+        sonuc: dict[str, dict] = {}
+        for belge_no, tur, hesap_id in satirlar:
+            if not belge_no or hesap_id is None:
+                continue
+            kayit = sonuc.setdefault(
+                belge_no, {"cikis_id": None, "giris_id": None, "masraf_idler": []}
+            )
+            hid = int(hesap_id)
+            if tur == "BANKA VİRMAN ÇIKIŞ":
+                kayit["cikis_id"] = hid
+            elif tur == "BANKA VİRMAN GİRİŞ":
+                kayit["giris_id"] = hid
+            elif tur == "BANKA VİRMAN MASRAF":
+                kayit["masraf_idler"].append(hid)
+        return sonuc
+
+    @staticmethod
+    def _virman_satir_karsi_hesap_id(tur: str, bu_hesap_id: int, esleme: dict | None):
+        """Çıkış→hedef, giriş→kaynak; masrafta diğer bacak. İlişki yoksa None."""
+        if not esleme:
+            return None
+        cikis_id = esleme.get("cikis_id")
+        giris_id = esleme.get("giris_id")
+        if tur == "BANKA VİRMAN ÇIKIŞ":
+            return giris_id
+        if tur == "BANKA VİRMAN GİRİŞ":
+            return cikis_id
+        if tur == "BANKA VİRMAN MASRAF":
+            if cikis_id is not None and int(bu_hesap_id) == int(cikis_id):
+                return giris_id
+            if giris_id is not None and int(bu_hesap_id) == int(giris_id):
+                return cikis_id
+            return giris_id or cikis_id
+        return None
+
     @staticmethod
     def mevduat_hareketleri(mevduat_hesap_id, limit=500):
-        """Mevduat hesabının tüm hareketleri (giriş/çıkış/bakiye + cari)."""
+        """Mevduat hesabının tüm hareketleri (giriş/çıkış/bakiye + Cari / Banka).
+
+        Cari bağlantılı satırlarda cari kodu-unvan; banka virmanında karşı banka
+        alt hesabı (belge kaynak/hedef ilişkisi). Açıklama parçalanmaz.
+        """
         from database.models.cari import Cari, CariIslem
 
         with get_session() as session:
@@ -3957,12 +4053,13 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             if not hesap:
                 return []
             acilis = Decimal(str(hesap.acilis_bakiyesi or 0))
+            bu_hesap_id = int(mevduat_hesap_id)
 
             # Bakiye için eskiden yeniye
             tum = list(
                 session.scalars(
                     select(FinansHareketi)
-                    .where(FinansHareketi.hesap_id == int(mevduat_hesap_id))
+                    .where(FinansHareketi.hesap_id == bu_hesap_id)
                     .order_by(FinansHareketi.tarih.asc(), FinansHareketi.id.asc())
                 ).all()
             )
@@ -3979,6 +4076,30 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     if belge_no not in cari_map:
                         cari_map[belge_no] = f"{kod} - {unvan}"
 
+            virman_belgeler = {
+                h.belge_no
+                for h in tum
+                if h.belge_no
+                and (h.hareket_turu or "") in FinansService._BANKA_VIRMAN_HAREKET_TURLERI
+            }
+            virman_esleme = FinansService._virman_karsi_hesap_idleri(
+                session, virman_belgeler
+            )
+            karsi_hesap_idler = set()
+            for esleme in virman_esleme.values():
+                if esleme.get("cikis_id"):
+                    karsi_hesap_idler.add(int(esleme["cikis_id"]))
+                if esleme.get("giris_id"):
+                    karsi_hesap_idler.add(int(esleme["giris_id"]))
+            hesap_map: dict[int, FinansHesabi] = {}
+            if karsi_hesap_idler:
+                for h in session.scalars(
+                    select(FinansHesabi)
+                    .where(FinansHesabi.id.in_(karsi_hesap_idler))
+                    .options(selectinload(FinansHesabi.banka_karti))
+                ).all():
+                    hesap_map[int(h.id)] = h
+
             bakiye = acilis
             sonuc_eski_yeni = []
             for har in tum:
@@ -3986,12 +4107,25 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 giris = Decimal(str(har.tutar)) if isaret > 0 else Decimal("0")
                 cikis = Decimal(str(har.tutar)) if isaret < 0 else Decimal("0")
                 bakiye = bakiye + giris - cikis
+                tur = har.hareket_turu or ""
+                cari_metin = cari_map.get(har.belge_no, "")
+                if tur in FinansService._BANKA_VIRMAN_HAREKET_TURLERI:
+                    # Virman: cari sahte bağlanmaz; karşı banka alt hesabı gösterilir
+                    karsi_id = FinansService._virman_satir_karsi_hesap_id(
+                        tur, bu_hesap_id, virman_esleme.get(har.belge_no)
+                    )
+                    if karsi_id and int(karsi_id) in hesap_map:
+                        cari_metin = FinansService.banka_hesap_cari_banka_metni(
+                            hesap_map[int(karsi_id)]
+                        )
+                    else:
+                        cari_metin = FinansService._KARSI_HESAP_EKSIK
                 sonuc_eski_yeni.append({
                     "id": har.id,
                     "tarih": har.tarih,
                     "hareket_turu": har.hareket_turu,
                     "belge_no": har.belge_no,
-                    "cari": cari_map.get(har.belge_no, ""),
+                    "cari": cari_metin,
                     "tutar": Decimal(str(har.tutar)),
                     "giris": giris,
                     "cikis": cikis,
@@ -8148,26 +8282,37 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         raise ValueError("KK ödeme fişi bulunamadı.")
 
     @staticmethod
-    def kredi_karti_odeme_getir(belge_no: str) -> dict:
+    def kredi_karti_odeme_getir(belge_no: str, *, yalniz_acik: bool = False) -> dict:
+        """Kart ödeme / EVB-KKD plan kaydını getir.
+
+        Varsayılan: durum filtresiz (ekstre kesilmiş / iptal kayıt da açılır).
+        ``yalniz_acik=True`` yalnız AÇIK kayıt (liste/özet için).
+        """
         from database.models.cari import Cari
 
         belge_no = FinansService.kk_odeme_belge_coz(belge_no)
         with get_session() as session:
-            o = session.scalar(
+            q = (
                 select(KrediKartiOdeme)
-                .where(
-                    KrediKartiOdeme.belge_no == belge_no,
-                    KrediKartiOdeme.durum == "AÇIK",
-                )
+                .where(KrediKartiOdeme.belge_no == belge_no)
                 .options(
                     selectinload(KrediKartiOdeme.kredi_karti),
                     selectinload(KrediKartiOdeme.taksitler),
                 )
             )
+            if yalniz_acik:
+                q = q.where(KrediKartiOdeme.durum == "AÇIK")
+            o = session.scalar(q)
             if not o:
-                raise ValueError("KK ödeme fişi bulunamadı.")
+                raise ValueError(
+                    f"KK ödeme fişi bulunamadı (belge={belge_no}"
+                    + (", yalnız AÇIK" if yalniz_acik else "")
+                    + ")."
+                )
             cari = session.get(Cari, o.cari_id) if (o.kaynak_turu or "CARI") == "CARI" else None
             return {
+                "id": int(o.id),
+                "durum": (o.durum or "").strip() or "AÇIK",
                 "kaynak_turu": o.kaynak_turu or "CARI",
                 "belge_no": o.belge_no,
                 "tarih": o.tarih,

@@ -1,0 +1,37 @@
+---
+description: T1 kaynak çalıştırma; EXE/kurulum/USB yalnız açık talepte
+alwaysApply: true
+---
+
+# T1 Kaynak Canlı Kontrol — EXE Yok (varsayılan)
+
+Kullanıcı kararı (2026-11-30 ön talimat): Bu aşamada düzeltmeler kaynak kodda
+tamamlanır; canlı kontrol T1’de son kaynak ile yapılır. EXE / kurulum / USB /
+dağıtım paketi **yalnız kullanıcı ayrıca istediğinde**.
+
+## Zorunlu iş akışı
+
+1. İstenen düzeltmeleri kaynak kodda tamamla; gerekli kontrolleri yap.
+2. Paketleme, kurulum, EXE üretimi/güncellemesi veya USB hazırlığı ile zaman
+   harcama — önceki talimatlarda istenmiş olsa bile bu aşamada uygulama.
+3. İş bitince son kodu T1’de mevcut firma ve veritabanı bağlantısını koruyarak
+   çalıştır (geliştirme yöntemi):
+   - `.venv\Scripts\pythonw.exe main.py` veya
+   - `.venv\Scripts\python.exe main.py`
+4. Açılan programın gerçekten son değişiklikleri içerdiğini doğrula.
+5. Canlı kontrol için ilgili ekranı aç ve programı açık bırak.
+6. T1’de doğrudan çalıştırma imkânı yoksa engeli açıkça bildir; kullanıcının
+   uygulayacağı en kısa başlatma adımını ver. Eski EXE’yi doğrulama sayma;
+   kendiliğinden EXE/kurulum hazırlığına geçme.
+
+## İş sonu kısa bilgi
+
+- Neler tamamlandı?
+- T1’de son kod çalıştırıldı mı?
+- Hangi ekranda, neyi kontrol etmeliyim?
+
+## EXE / kurulum / USB
+
+- Varsayılan: **yapma**.
+- Yalnız kullanıcı bu turda açıkça istediğinde yap.
+- Bu kural, `rebuild-exe-after-changes` ile çelişirse **bu kural geçerlidir**.

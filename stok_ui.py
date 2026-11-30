@@ -1270,11 +1270,20 @@ class StokBirimlerDialog(tk.Toplevel):
         # None = Vazgeç — ekranda kal
 
     def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
         try:
             self.unbind_all("<F1>")
         except tk.TclError:
             pass
+        grab_guvenli_birak(self)
         super().destroy()
+        ust_pencereyi_geri_yukle(ust)
 
 
 class StokResimlerDialog(tk.Toplevel):
@@ -2949,51 +2958,64 @@ class StokKartiDialog(tk.Toplevel):
                 side="left", padx=(2, 0)
             )
 
-        # Tür + Ana/Tali/Alt grup — tek satır, dört alan yan yana
-        tur_grup = ttk.LabelFrame(
-            tab_genel, text="Stok Kart Türü ve Gruplar", padding=3, style="StokKartKompakt.TLabelframe"
-        )
-        tur_grup.pack(fill="x", padx=6, pady=(1, 1))
-        for c in range(12):
-            tur_grup.columnconfigure(c, weight=1 if c % 3 == 1 else 0)
+        # Stok Kart Türü (bağımsız) + Raporlama Grupları (bağımsız) — aynı satır, ayrı başlıklar
         self._grup_id_map = {"ana": {}, "tali": {}, "alt": {}}
         self.grup_alanlari = {}
-
-        form_etiket(tur_grup, "Stok Kart Türü", zorunlu=True, genislik=14).grid(
-            row=0, column=0, sticky="e", padx=ETIKET_PADX, pady=SATIR_PADY
-        )
-        self.alanlar["ana_kart_turu"] = ttk.Combobox(
-            tur_grup, width=16, state="readonly", style="StokKart.TCombobox"
-        )
-        self.alanlar["ana_kart_turu"].grid(row=0, column=1, sticky="ew", padx=(0, 2), pady=SATIR_PADY)
-        stok_tk_buton(tur_grup, "Yönet", self._stok_ana_tur_yonet, rol="yeni", kompakt=True).grid(
-            row=0, column=2, padx=(0, 8), pady=SATIR_PADY
-        )
-        # Gizli uyumluluk: alt tür UI yok; eski kayıt değeri korunur
-        self.alanlar["alt_kart_turu"] = ttk.Combobox(tur_grup)
-        self._stok_tur_uyari = tk.Label(tur_grup, text="", bg=BEYAZ, fg="#C62828", font=sktema.font(8, root=self))
-        self.alanlar["ana_kart_turu"].bind("<<ComboboxSelected>>", lambda _e: self._stok_ana_tur_degisti())
-        # Tür/grup DB listeleri — ilk boyamadan sonra (açılışı kilitlemesin)
         self._stok_ana_tur_map = {}
         self._stok_alt_tur_map = {}
 
+        tur_cerceve = ttk.LabelFrame(
+            tab_genel, text="Stok Kart Türü", padding=3, style="StokKartKompakt.TLabelframe"
+        )
+        tur_cerceve.pack(fill="x", padx=6, pady=(1, 0))
+        tur_cerceve.columnconfigure(1, weight=1)
+        form_etiket(tur_cerceve, "Tür", zorunlu=True, genislik=10).grid(
+            row=0, column=0, sticky="e", padx=ETIKET_PADX, pady=SATIR_PADY
+        )
+        self.alanlar["ana_kart_turu"] = ttk.Combobox(
+            tur_cerceve, width=18, state="readonly", style="StokKart.TCombobox"
+        )
+        self.alanlar["ana_kart_turu"].grid(row=0, column=1, sticky="ew", padx=(0, 2), pady=SATIR_PADY)
+        stok_tk_buton(
+            tur_cerceve, "Yeni Tür", self._stok_ana_tur_yonet, rol="yeni", kompakt=True
+        ).grid(row=0, column=2, padx=(0, 4), pady=SATIR_PADY)
+        stok_tk_buton(
+            tur_cerceve, "Türleri Yönet", self._stok_turleri_yonet_ac, rol="ikincil", kompakt=True
+        ).grid(row=0, column=3, padx=(0, 4), pady=SATIR_PADY)
+        # Gizli uyumluluk: alt tür UI yok; eski kayıt değeri korunur
+        self.alanlar["alt_kart_turu"] = ttk.Combobox(tur_cerceve)
+        self._stok_tur_uyari = tk.Label(
+            tur_cerceve, text="", bg=BEYAZ, fg="#C62828", font=sktema.font(8, root=self)
+        )
+        self.alanlar["ana_kart_turu"].bind(
+            "<<ComboboxSelected>>", lambda _e: self._stok_ana_tur_degisti()
+        )
+
+        grup_cerceve = ttk.LabelFrame(
+            tab_genel, text="Raporlama Grupları", padding=3, style="StokKartKompakt.TLabelframe"
+        )
+        grup_cerceve.pack(fill="x", padx=6, pady=(1, 1))
+        for c in range(12):
+            grup_cerceve.columnconfigure(c, weight=1 if c % 3 == 1 else 0)
         for col0, (etiket, anahtar) in enumerate(
-            (("Ana Grup", "ana"), ("Tali Grup", "tali"), ("Alt Grup", "alt")), start=1
+            (("Ana Grup", "ana"), ("Tali Grup", "tali"), ("Alt Grup", "alt")), start=0
         ):
             c_et = col0 * 3
-            form_etiket(tur_grup, etiket, genislik=9).grid(
+            form_etiket(grup_cerceve, etiket, genislik=9).grid(
                 row=0, column=c_et, sticky="e", padx=ETIKET_PADX, pady=SATIR_PADY
             )
-            cb = ttk.Combobox(tur_grup, width=14, style="StokKart.TCombobox")
+            cb = ttk.Combobox(grup_cerceve, width=14, style="StokKart.TCombobox")
             cb.grid(row=0, column=c_et + 1, sticky="ew", padx=(0, 2), pady=SATIR_PADY)
             self.grup_alanlari[anahtar] = cb
             stok_tk_buton(
-                tur_grup, "+", lambda a=anahtar: self._grup_yeni_ekle(a), rol="yeni", kompakt=True
+                grup_cerceve, "+", lambda a=anahtar: self._grup_yeni_ekle(a), rol="yeni", kompakt=True
             ).grid(row=0, column=c_et + 2, padx=(0, 6), pady=SATIR_PADY)
+        stok_tk_buton(
+            grup_cerceve, "Grupları Yönet", self._stok_gruplari_yonet_ac, rol="ikincil", kompakt=True
+        ).grid(row=0, column=9, padx=(4, 2), pady=SATIR_PADY)
         self.grup_pasif_lbl = tk.Label(
-            tur_grup, text="", bg=BEYAZ, fg="#C62828", font=sktema.font(8, root=self)
+            grup_cerceve, text="", bg=BEYAZ, fg="#C62828", font=sktema.font(8, root=self)
         )
-        # Boş uyarı satırı yer kaplamasın; metin gelince grid edilir
         self.grup_alanlari["ana"].bind("<<ComboboxSelected>>", lambda _e: self._grup_ana_degisti())
         self.grup_alanlari["tali"].bind("<<ComboboxSelected>>", lambda _e: self._grup_tali_degisti())
         self.grup_alanlari["ana"].bind("<KeyRelease>", lambda _e: self._grup_filtre_yaz("ana"))
@@ -4853,12 +4875,19 @@ class StokKartiDialog(tk.Toplevel):
                 if ad.casefold() == (self.stok.kart_turu or "").strip().casefold():
                     sec_ana = ad
                     break
-        if not sec_ana and "Ticari Mal" in self._stok_ana_tur_map:
-            sec_ana = "Ticari Mal"
-        elif not sec_ana and vals:
-            sec_ana = vals[0]
+        # Talimat: ilk satırı otomatik seçme; boş listede varsayılan tür üretme
         if sec_ana:
             self.alanlar["ana_kart_turu"].set(sec_ana)
+        else:
+            self.alanlar["ana_kart_turu"].set("")
+            if not vals and hasattr(self, "_stok_tur_uyari"):
+                self._stok_tur_uyari.configure(
+                    text="Önce tür tanımlayın (Yeni Tür veya Türleri Yönet)."
+                )
+                try:
+                    self._stok_tur_uyari.grid(row=1, column=0, columnspan=4, sticky="w", padx=4)
+                except tk.TclError:
+                    pass
         # Alt tür UI kaldırıldı; harita boş tutulur, kayıtta mevcut ID korunur
         self._stok_alt_tur_map = {}
 
@@ -4867,8 +4896,39 @@ class StokKartiDialog(tk.Toplevel):
         return
 
     def _stok_ana_tur_degisti(self):
+        # Tür değişimi grup seçimlerini etkilemez (talimat §5)
         if hasattr(self, "_stok_tur_uyari"):
             self._stok_tur_uyari.configure(text="")
+
+    def _stok_turleri_yonet_ac(self):
+        """Ana uygulama içeriğinde tür sekmesini aç (kart diyaloğu açık kalır)."""
+        try:
+            app = self.master
+            while app and not hasattr(app, "sayfa_goster"):
+                app = getattr(app, "master", None)
+            if app is None:
+                self._stok_ana_tur_yonet()
+                return
+            from stok_tur_grup_yonetim_ui import stok_tur_grup_yonetimi_goster
+
+            stok_tur_grup_yonetimi_goster(app, sekme="tur")
+        except Exception:
+            self._stok_ana_tur_yonet()
+
+    def _stok_gruplari_yonet_ac(self):
+        try:
+            app = self.master
+            while app and not hasattr(app, "sayfa_goster"):
+                app = getattr(app, "master", None)
+            if app is None:
+                return
+            from stok_tur_grup_yonetim_ui import stok_tur_grup_yonetimi_goster
+
+            stok_tur_grup_yonetimi_goster(app, sekme="grup")
+        except Exception as exc:
+            from tkinter import messagebox
+
+            messagebox.showerror("Gruplar", str(exc), parent=self)
 
     def _stok_ana_tur_yonet(self):
         from kart_turleri_gruplari_ui import hizli_tanim_penceresi
@@ -4894,7 +4954,7 @@ class StokKartiDialog(tk.Toplevel):
         alt_id = None
         if self.stok and getattr(self.stok, "alt_kart_turu_id", None):
             alt_id = int(self.stok.alt_kart_turu_id)
-        return ana_id, alt_id, ana_ad or "Ticari Mal"
+        return ana_id, alt_id, ana_ad
 
     def _sekme_yukseklik_sinirla(self, _event=None):
         """Seçili olmayan sekmeleri daralt — Notebook max-yükseklik boşluğu bırakmasın."""
@@ -5305,6 +5365,21 @@ class StokKartiDialog(tk.Toplevel):
             self._alis_fiyat_token = int(getattr(self, "_alis_fiyat_token", 0) or 0) + 1
             self.destroy()
 
+    def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        # Kart değiştirirken yeni kart hemen açılır — üstü zorla öne alma
+        donus = not bool(getattr(self, "_kart_degistiriliyor", False))
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
+        grab_guvenli_birak(self)
+        super().destroy()
+        if donus:
+            ust_pencereyi_geri_yukle(ust)
+
     def _karti_degistir(self, stok=None) -> bool:
         """Bu pencereyi kapatıp verilen stoğu (None → boş yeni kart) temiz bir kartta açar."""
         if not self._kaydedilmemis_onay():
@@ -5312,6 +5387,7 @@ class StokKartiDialog(tk.Toplevel):
         parent = self.master
         self._pencere_boyut_kaydet()
         self._kapaniyor = True
+        self._kart_degistiriliyor = True
         self._ozet_token = int(getattr(self, "_ozet_token", 0) or 0) + 1
         self._depo_token = int(getattr(self, "_depo_token", 0) or 0) + 1
         self._hareket_yukle_token = int(getattr(self, "_hareket_yukle_token", 0) or 0) + 1
@@ -6883,7 +6959,15 @@ class StokKartiDialog(tk.Toplevel):
             return False
         ana_id, alt_id, ana_ad = self._stok_tur_secili_idler()
         if not ana_id:
-            messagebox.showerror("Stok", "Stok Kart Türü seçin.", parent=self)
+            if not self._stok_ana_tur_map:
+                messagebox.showerror(
+                    "Stok",
+                    "Hiç stok kart türü tanımlı değil.\n"
+                    "Önce «Yeni Tür» veya «Türleri Yönet» ile tür oluşturun.",
+                    parent=self,
+                )
+            else:
+                messagebox.showerror("Stok", "Stok Kart Türü seçin.", parent=self)
             return False
         from database.kart_turu_service import KartTuruService
 

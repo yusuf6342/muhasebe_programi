@@ -473,7 +473,7 @@ class HesapEkstresiDialog(tk.Toplevel):
                 ("tarih", "Tarih", 90, "center"),
                 ("tur", "Hareket / Evrak", 160, "w"),
                 ("belge", "Belge No", 110, "w"),
-                ("cari", "Cari", 160, "w"),
+                ("cari", "Cari / Banka", 240, "w"),
                 ("giris", "Giriş", 100, "e"),
                 ("cikis", "Çıkış", 100, "e"),
                 ("bakiye", "Bakiye", 110, "e"),

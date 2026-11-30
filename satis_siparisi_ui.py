@@ -1546,12 +1546,21 @@ class SatisSiparisiKarti(tk.Toplevel):
         self.destroy()
 
     def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
         self._siparis_stok_poll_durdur()
         try:
             self.unbind_all("<MouseWheel>")
         except tk.TclError:
             pass
+        grab_guvenli_birak(self)
         super().destroy()
+        ust_pencereyi_geri_yukle(ust)
 
     def _siparis_stok_poll_baslat(self):
         """Açık siparişte stok durumunu ≤1 sn aralıkla tazele."""

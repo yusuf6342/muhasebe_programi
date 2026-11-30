@@ -200,6 +200,19 @@ class _AlisSatirGirisi:
     # True: "isk" hücresi 3 kademeli (10+5+2) iskonto girişi yapar (alış siparişi)
     _uclu_iskonto = False
 
+    def destroy(self):
+        """Sipariş / irsaliye Toplevel kapanışında ana ekranı geri yükle."""
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
+        grab_guvenli_birak(self)
+        super().destroy()
+        ust_pencereyi_geri_yukle(ust)
+
     def _alis_siparis_kilitli(self) -> bool:
         """İptal / tamamen faturalı siparişte satır düzenleme kapalı."""
         try:
@@ -2178,9 +2191,18 @@ class AlisFaturasiDialog(tk.Toplevel):
             aciklama = self.girdiler["aciklama"].get().strip()
             if notlar:
                 aciklama = f"{aciklama}\n{notlar}".strip() if aciklama else notlar
+            gelis_tarihi = None
+            gelis_metin = ""
+            try:
+                gelis_metin = (self.girdiler.get("gelis_tarihi") and self.girdiler["gelis_tarihi"].get() or "").strip()
+            except (tk.TclError, KeyError, AttributeError):
+                gelis_metin = ""
+            if gelis_metin:
+                gelis_tarihi = datetime.strptime(gelis_metin, "%d.%m.%Y").date()
             veriler = {
                 "fatura_no": self.girdiler["fatura_no"].get().strip(),
                 "fatura_tarihi": fatura_tarihi,
+                "gelis_tarihi": gelis_tarihi,
                 "islem_saati": islem_saati,
                 "vade_tarihi": vade_tarihi,
                 "cari_id": tedarikci.id,
@@ -2299,11 +2321,20 @@ class AlisFaturasiDialog(tk.Toplevel):
         self._faturayi_doldur()
 
     def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
         try:
             self.unbind_all("<F1>")
         except tk.TclError:
             pass
+        grab_guvenli_birak(self)
         super().destroy()
+        ust_pencereyi_geri_yukle(ust)
 
     def _alis_escape(self, _event=None):
         """Önce açık takvimi kapat; fatura Esc ile kapanmasın."""
@@ -2416,6 +2447,8 @@ class AlisFaturasiDialog(tk.Toplevel):
             bp, "Onayı Kaldır", self.onay_kaldir, rol="yardimci", grup="dis"
         )
         # Onayı Kaldır yalnız onaylı belgede pack edilir (_toolbar_guncelle)
+        # İşlemler: Kaydet/Onayla hemen yanında — dar şeritte ikinci satıra inse de erken sırada kalır
+        self._alis_islemler_menu_kur(bp, _pack)
         onizleme_btn = ftema.oval_buton(bp, "Önizleme", self._alis_onizleme_ac, rol="yardimci", grup="dis")
         _pack(onizleme_btn)
         pdf_btn = ftema.oval_buton(bp, "PDF", self._alis_pdf_kaydet, rol="yardimci", grup="dis")
@@ -2439,10 +2472,12 @@ class AlisFaturasiDialog(tk.Toplevel):
         )
         _pack(sevk_btn)
         self._tooltip_bagla(sevk_btn, "Sevkiyat ve Teslimat Bilgileri")
+        self._sevkiyat_btn = sevk_btn
         aktar_btn = ftema.oval_buton(
             bp, "Dosyadan Aktar", self._fatura_dosyadan_aktar, rol="yardimci", grup="dis"
         )
         _pack(aktar_btn)
+        self._dosyadan_aktar_btn = aktar_btn
         self.iptal_btn = ftema.oval_buton(bp, "İptal Et", self.faturayi_iptal_et, rol="sil", grup="dis")
         _pack(self.iptal_btn)
         kalici_btn = ftema.oval_buton(
@@ -2463,6 +2498,156 @@ class AlisFaturasiDialog(tk.Toplevel):
             arac_cubugu_sigdir_kur(self)
         except Exception:
             pass
+
+    def _alis_islemler_menu_kur(self, parent, pack_fn):
+        """İşlemler ▾ — Çoğalt alt menüsü + Toplu Fiyat Güncelle."""
+        from database.alis_fatura_islem_service import cogalt_hedefleri
+
+        menu = tk.Menu(parent, tearoff=0)
+        cogalt = tk.Menu(menu, tearoff=0)
+        for hedef in cogalt_hedefleri():
+            kod = hedef["kod"]
+            etiket = hedef["etiket"]
+            if hedef.get("destek"):
+                cogalt.add_command(
+                    label=etiket,
+                    command=lambda k=kod: self._alis_cogalt(k),
+                )
+            else:
+                neden = (hedef.get("neden") or "Desteklenmiyor")[:80]
+                cogalt.add_command(label=f"{etiket} — {neden}", state="disabled")
+        menu.add_cascade(label="Çoğalt", menu=cogalt)
+        menu.add_separator()
+        menu.add_command(label="Toplu Fiyat Güncelle", command=self._alis_toplu_fiyat_ac)
+        mb = ftema.oval_buton(parent, "İşlemler ▾", rol="yardimci", menu=menu, grup="dis")
+        pack_fn(mb)
+        self._tooltip_bagla(
+            mb,
+            "Çoğalt → yeni taslak (kaynak değişmez)\n"
+            "Toplu Fiyat Güncelle → stok satış fiyatı önizlemesi (fatura tutarı değişmez)",
+        )
+        self._islemler_mb = mb
+        self._islemler_menu = menu
+        # Dar/kısa şeritte ikincil gizleme listesine alınmaz (_sevkiyat/_aktar gizlenebilir)
+
+    def _alis_kaynak_hazir_mi(self, islem_adi: str) -> bool:
+        """Kayıtlı kaynak + kirli form uyarısı. True = devam."""
+        if self.fatura is None or not getattr(self.fatura, "id", None):
+            messagebox.showwarning(
+                islem_adi,
+                "Önce alış faturasını kaydedin. Kaydedilmemiş belgeden işlem yapılamaz.",
+                parent=self,
+            )
+            return False
+        if self._fatura_kirli_mi():
+            secim = messagebox.askyesnocancel(
+                islem_adi,
+                "Kaydedilmemiş değişiklikler var.\n\n"
+                "Evet = Kaydet ve devam et\nHayır = Kaydetmeden devam et\nİptal = Vazgeç",
+                parent=self,
+            )
+            if secim is None:
+                return False
+            if secim is True:
+                if not self._kaydet_kapatmadan():
+                    return False
+        return True
+
+    def _alis_cogalt(self, hedef_kod: str):
+        if getattr(self, "_cogalt_isleniyor", False):
+            return
+        if not self._alis_kaynak_hazir_mi("Çoğalt"):
+            return
+        from database.alis_fatura_islem_service import cogalt_taslak
+
+        self._cogalt_isleniyor = True
+        try:
+            try:
+                taslak = cogalt_taslak(int(self.fatura.id), hedef_kod)
+            except ValueError as hata:
+                messagebox.showerror("Çoğalt", str(hata), parent=self)
+                return
+            for uyari in taslak.get("uyarilar") or []:
+                messagebox.showwarning("Çoğalt", uyari, parent=self)
+            if hedef_kod == "ALIS_FATURA":
+                self._alis_cogalt_alis_fatura_ac(taslak)
+            elif hedef_kod == "ALIS_IADE":
+                self._alis_cogalt_alis_iade_ac(taslak)
+            else:
+                messagebox.showinfo(
+                    "Çoğalt",
+                    "Bu hedef henüz bağlı değil.",
+                    parent=self,
+                )
+        finally:
+            self._cogalt_isleniyor = False
+
+    def _alis_cogalt_alis_fatura_ac(self, taslak: dict):
+        """Yeni Alış Faturası taslağı — kullanıcı Kaydet demeden kalıcı kayıt yok."""
+        parent = self.master
+        cari = taslak.get("cari")
+        dlg = AlisFaturasiDialog(parent, cari=cari)
+        try:
+            dlg._fatura_yukleniyor = True
+            dlg.fatura = None
+            dlg.kaynak_siparis = None
+            dlg.kaynak_irsaliye = None
+            dlg._readonly_yaz("fatura_no", "")
+            dlg._entry_yaz("fatura_tarihi", tarih_goster(taslak["fatura_tarihi"]))
+            dlg._entry_yaz("vade_tarihi", tarih_goster(taslak["vade_tarihi"]))
+            dlg.girdiler["vade_gunu"].delete(0, "end")
+            dlg.girdiler["vade_gunu"].insert(0, "0")
+            if taslak.get("depo"):
+                dlg.depo.set(taslak["depo"])
+            dlg._entry_yaz("aciklama", taslak.get("aciklama") or "")
+            dlg._entry_yaz("tedarikci_fatura_no", "")
+            dlg.siparis_no.delete(0, "end")
+            dlg.irsaliye_no.delete(0, "end")
+            dlg.satirlar.clear()
+            for s in taslak.get("satirlar") or []:
+                dlg.satirlar.append(dict(s))
+            dlg.odemeler.clear()
+            if hasattr(dlg, "_doviz_para_birimi") and taslak.get("para_birimi"):
+                try:
+                    dlg._doviz_para_birimi.set(taslak["para_birimi"])
+                except Exception:
+                    pass
+            dlg._bakiye_guncelle()
+            dlg._satir_listesini_yenile()
+            dlg._odeme_listesini_yenile()
+            dlg._toplamlari_guncelle()
+            dlg._toolbar_guncelle()
+            dlg._fatura_form_kirli = True
+        finally:
+            dlg._fatura_yukleniyor = False
+        try:
+            dlg.lift()
+            dlg.focus_force()
+        except tk.TclError:
+            pass
+
+    def _alis_cogalt_alis_iade_ac(self, taslak: dict):
+        """Alış iade — kaynak fatura ile yeni iade penceresi (mevcut iade UI)."""
+        from alis_iade_ui import AlisIadeFaturasiPenceresi
+
+        try:
+            kaynak = AlisFaturasiService.getir(int(taslak["kaynak_fatura_id"]))
+            if kaynak is None:
+                raise ValueError("Kaynak alış faturası bulunamadı.")
+            AlisIadeFaturasiPenceresi(self.master, kaynak_fatura=kaynak)
+        except Exception as hata:
+            messagebox.showerror("Çoğalt", str(hata), parent=self)
+
+    def _alis_toplu_fiyat_ac(self):
+        if not self._alis_kaynak_hazir_mi("Toplu Fiyat Güncelle"):
+            return
+        from alis_toplu_fiyat_ui import alis_toplu_fiyat_ac
+
+        alis_toplu_fiyat_ac(
+            self,
+            int(self.fatura.id),
+            fatura_no=getattr(self.fatura, "fatura_no", "") or "",
+        )
 
     def _sevkiyat_kaynak_irsaliye(self):
         """Faturanın bağlı olduğu irsaliye (yeni faturada kaynak, kayıtlıda irsaliye_id)."""
@@ -2961,7 +3146,7 @@ class AlisFaturasiDialog(tk.Toplevel):
         self._alis_ust_fatura = p_fat
         p_fat.columnconfigure(1, weight=1)
         p_fat.columnconfigure(3, weight=1)
-        _satir_yuva(p_fat, 5)
+        _satir_yuva(p_fat, 6)
 
         # Yeni belgede numara idle'da alınır — açılışta DB max sorgusu UI kurulumunu bloklamasın
         fatura_no = self.fatura.fatura_no if self.fatura else "…"
@@ -3005,9 +3190,24 @@ class AlisFaturasiDialog(tk.Toplevel):
         e_saat.grid(row=2, column=3, padx=0, pady=py, sticky="ew")
         self.girdiler["islem_saati"] = e_saat
 
-        # Satır 3: Vade Tarihi | Vade Günü
-        ttk.Label(p_fat, text="Vade Tarihi", style="AlisUst.TLabel").grid(
+        # Satır 3: Fatura Geliş Tarihi (stok fiyat/bilgi filtresi; fatura tarihinden ayrı)
+        ttk.Label(p_fat, text="Geliş Tarihi", style="AlisUst.TLabel").grid(
             row=3, column=0, padx=(0, 6), pady=py, sticky="w"
+        )
+        e_gel = ttk.Entry(p_fat, width=12, style="FaturaUst.TEntry")
+        gelis_mevcut = getattr(self.fatura, "gelis_tarihi", None) if self.fatura else None
+        if gelis_mevcut:
+            e_gel.insert(0, tarih_goster(gelis_mevcut))
+        takvim_entry_bagla(e_gel)
+        e_gel.grid(row=3, column=1, padx=(0, 8), pady=py, sticky="ew")
+        self.girdiler["gelis_tarihi"] = e_gel
+        ttk.Label(
+            p_fat, text="(işletmeye geliş)", style="AlisUst.TLabel"
+        ).grid(row=3, column=2, columnspan=2, padx=(0, 6), pady=py, sticky="w")
+
+        # Satır 4: Vade Tarihi | Vade Günü
+        ttk.Label(p_fat, text="Vade Tarihi", style="AlisUst.TLabel").grid(
+            row=4, column=0, padx=(0, 6), pady=py, sticky="w"
         )
         e_vt = ttk.Entry(p_fat, width=12, style="FaturaUst.TEntry")
         e_vt.insert(
@@ -3017,22 +3217,22 @@ class AlisFaturasiDialog(tk.Toplevel):
             else date.today().strftime("%d.%m.%Y"),
         )
         takvim_entry_bagla(e_vt, on_select=self.vade_tarih_degisti)
-        e_vt.grid(row=3, column=1, padx=(0, 8), pady=py, sticky="ew")
+        e_vt.grid(row=4, column=1, padx=(0, 8), pady=py, sticky="ew")
         self.girdiler["vade_tarihi"] = e_vt
         ttk.Label(p_fat, text="Vade Günü", style="AlisUst.TLabel").grid(
-            row=3, column=2, padx=(0, 6), pady=py, sticky="w"
+            row=4, column=2, padx=(0, 6), pady=py, sticky="w"
         )
         e_vg = ttk.Entry(p_fat, width=7, style="FaturaUst.TEntry")
         e_vg.insert(0, str(self.fatura.vade_gunu if self.fatura else 0))
-        e_vg.grid(row=3, column=3, padx=0, pady=py, sticky="ew")
+        e_vg.grid(row=4, column=3, padx=0, pady=py, sticky="ew")
         self.girdiler["vade_gunu"] = e_vg
         e_ft.bind("<FocusOut>", self.vade_gun_degisti)
         e_vt.bind("<FocusOut>", self.vade_tarih_degisti)
         e_vg.bind("<KeyRelease>", self.vade_gun_degisti)
 
-        # Satır 4: Durum | Onay
+        # Satır 5: Durum | Onay
         ttk.Label(p_fat, text="Durum", style="AlisUst.TLabel").grid(
-            row=4, column=0, padx=(0, 6), pady=py, sticky="w"
+            row=5, column=0, padx=(0, 6), pady=py, sticky="w"
         )
         self.durum = ttk.Combobox(
             p_fat,
@@ -3041,14 +3241,14 @@ class AlisFaturasiDialog(tk.Toplevel):
             width=10,
             style="FaturaUst.TCombobox",
         )
-        self.durum.grid(row=4, column=1, padx=(0, 8), pady=py, sticky="ew")
+        self.durum.grid(row=5, column=1, padx=(0, 8), pady=py, sticky="ew")
         self.durum.set(self.fatura.durum if self.fatura else "AÇIK")
         self.durum.configure(state="disabled")
         ttk.Label(p_fat, text="Onay", style="AlisUst.TLabel").grid(
-            row=4, column=2, padx=(0, 6), pady=py, sticky="w"
+            row=5, column=2, padx=(0, 6), pady=py, sticky="w"
         )
         self._onay_bilgi_lbl = ttk.Label(p_fat, text="", style="AlisUst.TLabel")
-        self._onay_bilgi_lbl.grid(row=4, column=3, padx=0, pady=py, sticky="w")
+        self._onay_bilgi_lbl.grid(row=5, column=3, padx=0, pady=py, sticky="w")
 
         # H referansı: Kayıt No kutusu
         try:

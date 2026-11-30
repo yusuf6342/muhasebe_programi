@@ -5722,10 +5722,25 @@ class StokService:
         return t.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
     @staticmethod
-    def toplu_fiyat_stoklari_filtrele(rapor_grubu="", ad_baslangic="", ad_bitis="", stok_filtre=""):
+    def toplu_fiyat_stoklari_filtrele(
+        rapor_grubu="",
+        ad_baslangic="",
+        ad_bitis="",
+        stok_filtre="",
+        *,
+        ad_icerir: str = "",
+        marka: str = "",
+        aktiflik: str = "aktif",
+        fatura_gelis_bas=None,
+        fatura_gelis_bit=None,
+        tarih_esasi: str = "gelis_tarihi",
+        return_uyari: bool = False,
+    ):
         """
-        Rapor grubu / stok adı aralığı / serbest arama.
-        Boş kriter = tüm aktif stoklar (sonra diğer filtreler AND).
+        Rapor grubu / stok adı / kod / fatura tarih filtresi; filtreler AND.
+        tarih_esasi: gelis_tarihi | fatura_tarihi — seçilen alana göre filtre (DB'ye tarih yazılmaz).
+        Tarih aralığı varken stoklar fatura satır kodlarından yüklenir (500 kart limiti yok).
+        return_uyari=True → (stoklar, uyari_dict)
         """
         rapor = (rapor_grubu or "").strip()
         if rapor in ("", "(Tümü)"):
@@ -5737,20 +5752,511 @@ class StokService:
         if ad_bit in ("", "(Tümü)"):
             ad_bit = ""
         ara = (stok_filtre or "").strip()
+        ad_ic = (ad_icerir or "").strip()
+        marka_f = (marka or "").strip()
+        if marka_f in ("", "(Tümü)"):
+            marka_f = ""
+        aktiflik = (aktiflik or "aktif").strip().casefold()
+        esasi = StokService._tarih_esasi_normalize(tarih_esasi)
 
-        stoklar = StokService.stoklari_ara(ara)
+        tarih_filtre = fatura_gelis_bas is not None or fatura_gelis_bit is not None
+        uyari = {
+            "tarih_esasi": esasi,
+            "gelis_dolu_fatura": 0,
+            "gelis_bos_fatura_ornek": [],
+            "gelis_bos_fatura_adet": 0,
+            "fatura_tarihi_ref_stok": 0,
+            "eslesen_fatura": 0,
+            "eslesen_stok": 0,
+        }
+        fatura_kodlari: set[str] | None = None
+        if tarih_filtre:
+            fatura_kodlari, uyari = StokService._alis_fatura_filtre_kodlari_ve_uyari(
+                fatura_gelis_bas, fatura_gelis_bit, tarih_esasi=esasi
+            )
+
+        with get_session() as session:
+            q = select(StokKarti).where(
+                or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None))
+            )
+            if aktiflik == "pasif":
+                q = q.where(StokKarti.aktif.is_(False))
+            elif aktiflik not in ("tümü", "tumu", "hepsi"):
+                q = q.where(StokKarti.aktif.is_(True))
+
+            if fatura_kodlari is not None:
+                if not fatura_kodlari:
+                    return ([], uyari) if return_uyari else []
+                q = q.where(StokKarti.stok_kodu.in_(sorted(fatura_kodlari)))
+            elif ara:
+                like = f"%{ara}%"
+                try:
+                    from database.models.stok import StokBarkod
+
+                    q = q.outerjoin(StokBarkod, StokBarkod.stok_id == StokKarti.id)
+                    q = q.where(
+                        or_(
+                            StokKarti.stok_kodu.ilike(like),
+                            StokKarti.stok_adi.ilike(like),
+                            StokBarkod.barkod.ilike(like),
+                        )
+                    )
+                except Exception:
+                    q = q.where(
+                        or_(
+                            StokKarti.stok_kodu.ilike(like),
+                            StokKarti.stok_adi.ilike(like),
+                        )
+                    )
+            if ad_ic:
+                q = q.where(StokKarti.stok_adi.ilike(f"%{ad_ic}%"))
+            if marka_f:
+                q = q.where(StokKarti.marka.ilike(marka_f))
+            if rapor:
+                q = q.where(StokKarti.rapor_grubu.ilike(rapor))
+            # Tüm stoklar: makul üst sınır (tarih/kod filtresi yoksa)
+            if fatura_kodlari is None and not ara and not ad_ic:
+                q = q.limit(5000)
+            q = q.options(selectinload(StokKarti.fiyatlar)).order_by(StokKarti.stok_adi)
+            stoklar = list(session.scalars(q).unique().all())
+
+        # Kod araması: SearchService ile birleştir (Türkçe / çoklu blok)
+        if ara and fatura_kodlari is None:
+            try:
+                ekstra = StokService.stoklari_ara(ara, limit=200)
+                id_map = {s.id: s for s in stoklar}
+                for s in ekstra:
+                    id_map.setdefault(s.id, s)
+                stoklar = list(id_map.values())
+            except Exception:
+                pass
+
         sonuc = []
         for stok in stoklar:
-            if rapor and (stok.rapor_grubu or "").strip().upper() != rapor.upper():
-                continue
             ad = (stok.stok_adi or "").strip()
             ad_cmp = ad.casefold()
             if ad_bas and ad_cmp < ad_bas.casefold():
                 continue
             if ad_bit and ad_cmp > ad_bit.casefold():
                 continue
+            # rapor/marka/ad_ic SQL'de; AND tutarlılığı için tekrar
+            if rapor and (stok.rapor_grubu or "").strip().upper() != rapor.upper():
+                continue
+            if ad_ic and ad_ic.casefold() not in ad_cmp:
+                continue
+            if marka_f and (stok.marka or "").strip().casefold() != marka_f.casefold():
+                continue
+            if fatura_kodlari is not None:
+                kod = (stok.stok_kodu or "").strip()
+                if kod not in fatura_kodlari:
+                    continue
             sonuc.append(stok)
-        return sonuc
+        sonuc.sort(key=lambda s: ((s.stok_adi or "").casefold(), s.stok_kodu or ""))
+        return (sonuc, uyari) if return_uyari else sonuc
+
+    @staticmethod
+    def _tarih_esasi_normalize(esasi: str | None) -> str:
+        e = (esasi or "gelis_tarihi").strip().casefold()
+        if e in ("fatura_tarihi", "fatura", "fatura tarihi"):
+            return "fatura_tarihi"
+        return "gelis_tarihi"
+
+    @staticmethod
+    def _alis_fatura_filtre_kodlari_ve_uyari(
+        bas, bit, *, tarih_esasi: str = "gelis_tarihi"
+    ) -> tuple[set[str], dict]:
+        """
+        Seçilen tarih esasına göre aralıktaki alış faturalarının stok kodları.
+        gelis_tarihi esasında: yalnız gelis dolu faturalar filtreye girer; gelis boş
+        ama fatura_tarihi aralıkta olanlar uyarıya yazılır (DB'ye tarih yazılmaz).
+        """
+        from database.models.alis_faturasi import AlisFaturasi, AlisFaturasiSatiri
+
+        bas_d = bas if isinstance(bas, date) else None
+        bit_d = bit if isinstance(bit, date) else None
+        esasi = StokService._tarih_esasi_normalize(tarih_esasi)
+        uyari = {
+            "tarih_esasi": esasi,
+            "gelis_dolu_fatura": 0,
+            "gelis_bos_fatura_ornek": [],
+            "gelis_bos_fatura_adet": 0,
+            "fatura_tarihi_ref_stok": 0,
+            "eslesen_fatura": 0,
+            "eslesen_stok": 0,
+        }
+        with get_session() as session:
+            tarih_kolon = (
+                AlisFaturasi.gelis_tarihi
+                if esasi == "gelis_tarihi"
+                else AlisFaturasi.fatura_tarihi
+            )
+            q = (
+                select(AlisFaturasiSatiri.urun_kodu, AlisFaturasi.id, AlisFaturasi.fatura_no)
+                .join(AlisFaturasi, AlisFaturasi.id == AlisFaturasiSatiri.fatura_id)
+                .where(
+                    tarih_kolon.is_not(None),
+                    ~AlisFaturasi.durum.in_(("İPTAL", "IPTAL", "TASLAK")),
+                    AlisFaturasiSatiri.hizmet_satiri.is_(False),
+                )
+            )
+            if bas_d is not None:
+                q = q.where(tarih_kolon >= bas_d)
+            if bit_d is not None:
+                q = q.where(tarih_kolon <= bit_d)
+            kodlar: set[str] = set()
+            fid_eslesen: set[int] = set()
+            for kod, fid, _fno in session.execute(q).all():
+                k = (kod or "").strip()
+                if k:
+                    kodlar.add(k)
+                if fid is not None:
+                    fid_eslesen.add(int(fid))
+            uyari["eslesen_fatura"] = len(fid_eslesen)
+            uyari["eslesen_stok"] = len(kodlar)
+            if esasi == "gelis_tarihi":
+                uyari["gelis_dolu_fatura"] = len(fid_eslesen)
+                # Aynı aralıkta fatura_tarihi olan ama gelis boş → uyarı
+                q2 = (
+                    select(
+                        AlisFaturasi.id,
+                        AlisFaturasi.fatura_no,
+                        AlisFaturasi.fatura_tarihi,
+                        AlisFaturasiSatiri.urun_kodu,
+                    )
+                    .join(AlisFaturasiSatiri, AlisFaturasiSatiri.fatura_id == AlisFaturasi.id)
+                    .where(
+                        AlisFaturasi.gelis_tarihi.is_(None),
+                        ~AlisFaturasi.durum.in_(("İPTAL", "IPTAL", "TASLAK")),
+                        AlisFaturasiSatiri.hizmet_satiri.is_(False),
+                    )
+                )
+                if bas_d is not None:
+                    q2 = q2.where(AlisFaturasi.fatura_tarihi >= bas_d)
+                if bit_d is not None:
+                    q2 = q2.where(AlisFaturasi.fatura_tarihi <= bit_d)
+                bos_fid: set[int] = set()
+                ref_stok: set[str] = set()
+                ornek: list[str] = []
+                for fid, fno, ft, kod in session.execute(q2).all():
+                    k = (kod or "").strip()
+                    if k:
+                        ref_stok.add(k)
+                    if fid is None:
+                        continue
+                    fid_i = int(fid)
+                    if fid_i in bos_fid:
+                        continue
+                    bos_fid.add(fid_i)
+                    if len(ornek) < 8:
+                        ornek.append(
+                            f"{fno} (fatura tar. {ft.strftime('%d.%m.%Y') if ft else '—'})"
+                        )
+                uyari["gelis_bos_fatura_adet"] = len(bos_fid)
+                uyari["gelis_bos_fatura_ornek"] = ornek
+                uyari["fatura_tarihi_ref_stok"] = len(ref_stok)
+        return kodlar, uyari
+
+    @staticmethod
+    def _alis_fatura_stok_kodlari(bas, bit, *, tarih_esasi: str = "gelis_tarihi") -> set[str]:
+        kodlar, _ = StokService._alis_fatura_filtre_kodlari_ve_uyari(
+            bas, bit, tarih_esasi=tarih_esasi
+        )
+        return kodlar
+
+    @staticmethod
+    def _alis_fatura_stok_meta(
+        bas=None,
+        bit=None,
+        *,
+        stok_kodlari: list[str] | None = None,
+        tarih_esasi: str = "gelis_tarihi",
+    ) -> dict[str, dict]:
+        """
+        stok_kodu → fatura_adet, son_gelis, son_net_alis (KDV hariç), fatura_no, ...
+        Tarih aralığı varsa seçilen esasa göre faturalar.
+        gelis_tarihi esasında: gelis boş faturaların neti, tarih filtresi yokken
+        fiyata dahil edilebilir; son_gelis alanına fatura_tarihi yazılmaz.
+        """
+        from database.models.alis_faturasi import AlisFaturasi, AlisFaturasiSatiri
+        from database.models.cari import Cari
+        from database.alis_stok_fiyat_service import satir_net_birim_ana
+
+        bas_d = bas if isinstance(bas, date) else None
+        bit_d = bit if isinstance(bit, date) else None
+        tarih_filtre = bas_d is not None or bit_d is not None
+        esasi = StokService._tarih_esasi_normalize(tarih_esasi)
+        kod_filtre = None
+        if stok_kodlari is not None:
+            kod_filtre = {(k or "").strip() for k in stok_kodlari if (k or "").strip()}
+            if not kod_filtre:
+                return {}
+
+        with get_session() as session:
+            q = (
+                select(AlisFaturasiSatiri, AlisFaturasi, Cari.unvan)
+                .join(AlisFaturasi, AlisFaturasi.id == AlisFaturasiSatiri.fatura_id)
+                .outerjoin(Cari, Cari.id == AlisFaturasi.cari_id)
+                .where(
+                    ~AlisFaturasi.durum.in_(("İPTAL", "IPTAL", "TASLAK")),
+                    AlisFaturasiSatiri.hizmet_satiri.is_(False),
+                )
+            )
+            if tarih_filtre:
+                tarih_kolon = (
+                    AlisFaturasi.gelis_tarihi
+                    if esasi == "gelis_tarihi"
+                    else AlisFaturasi.fatura_tarihi
+                )
+                q = q.where(tarih_kolon.is_not(None))
+                if bas_d is not None:
+                    q = q.where(tarih_kolon >= bas_d)
+                if bit_d is not None:
+                    q = q.where(tarih_kolon <= bit_d)
+            if kod_filtre is not None:
+                q = q.where(AlisFaturasiSatiri.urun_kodu.in_(sorted(kod_filtre)))
+
+            grup: dict[tuple[int, str], dict] = {}
+            for satir, fatura, unvan in session.execute(q).all():
+                kod = (satir.urun_kodu or "").strip()
+                if not kod:
+                    continue
+                key = (int(fatura.id), kod)
+                g = grup.setdefault(
+                    key,
+                    {
+                        "fatura": fatura,
+                        "tedarikci": (unvan or "").strip(),
+                        "satirlar": [],
+                    },
+                )
+                g["satirlar"].append(satir)
+
+            sonuc: dict[str, dict] = {}
+            for (fid, kod), g in grup.items():
+                fatura = g["fatura"]
+                gelis = getattr(fatura, "gelis_tarihi", None)
+                fatura_t = fatura.fatura_tarihi
+                # Sıralama tarihi (fiyat seçimi); gösterim ayrı
+                if esasi == "fatura_tarihi":
+                    sira_tarih = fatura_t
+                    goster_tarih = fatura_t
+                    goster_kaynak = "fatura_tarihi"
+                else:
+                    sira_tarih = gelis if gelis is not None else fatura_t
+                    # Sessizce fatura tarihini geliş gibi gösterme
+                    goster_tarih = gelis
+                    goster_kaynak = "gelis_tarihi" if gelis is not None else None
+                if sira_tarih is None:
+                    continue
+                toplam_tutar = Decimal("0")
+                toplam_miktar = Decimal("0")
+                for sat in g["satirlar"]:
+                    net = satir_net_birim_ana(sat, fatura, kdv_dahil=False)
+                    if net is None:
+                        continue
+                    carpan = Decimal(str(getattr(sat, "birim_carpani", None) or 1))
+                    if carpan <= 0:
+                        carpan = Decimal("1")
+                    miktar_ana = Decimal(str(sat.miktar or 0)) * carpan
+                    if miktar_ana <= 0:
+                        continue
+                    toplam_tutar += net * miktar_ana
+                    toplam_miktar += miktar_ana
+                net_birim = (
+                    (toplam_tutar / toplam_miktar).quantize(Decimal("0.0001"))
+                    if toplam_miktar > 0
+                    else None
+                )
+                kayit = sonuc.setdefault(
+                    kod,
+                    {
+                        "fatura_adet": 0,
+                        "son_gelis": None,
+                        "son_net_alis": None,
+                        "son_fatura_no": None,
+                        "son_fatura_id": None,
+                        "son_gelis_kaynak": None,
+                        "net_alis_kaynak": None,
+                        "net_alis_kaynak_etiket": None,
+                        "faturalar": [],
+                        "_fid": set(),
+                        "_sira": None,
+                    },
+                )
+                if fid not in kayit["_fid"]:
+                    kayit["_fid"].add(fid)
+                    kayit["fatura_adet"] += 1
+                    kayit["faturalar"].append(
+                        {
+                            "id": fid,
+                            "fatura_no": fatura.fatura_no,
+                            "gelis_tarihi": gelis,
+                            "fatura_tarihi": fatura_t,
+                            "sira_tarih": sira_tarih,
+                            "tedarikci": g["tedarikci"],
+                            "net_alis": net_birim,
+                        }
+                    )
+                onceki_sira = kayit.get("_sira")
+                onceki_id = kayit["son_fatura_id"] or 0
+                daha_yeni = onceki_sira is None or sira_tarih > onceki_sira or (
+                    sira_tarih == onceki_sira and fid > onceki_id
+                )
+                if daha_yeni and net_birim is not None:
+                    kayit["_sira"] = sira_tarih
+                    kayit["son_gelis"] = goster_tarih
+                    kayit["son_net_alis"] = net_birim
+                    kayit["son_fatura_no"] = fatura.fatura_no
+                    kayit["son_fatura_id"] = fid
+                    kayit["son_gelis_kaynak"] = goster_kaynak
+                    kayit["net_alis_kaynak"] = "alis_faturasi"
+                    kayit["net_alis_kaynak_etiket"] = "Alış Faturası"
+            for kayit in sonuc.values():
+                kayit.pop("_fid", None)
+                kayit.pop("_sira", None)
+            return sonuc
+
+    @staticmethod
+    def _devir_alis_net_map(stok_kodlari: list[str] | set[str]) -> dict[str, Decimal]:
+        """Kart ALIŞ FİYATI → KDV hariç net (devir/açılış aktarımı fiyat referansı).
+
+        Satış fiyatı veya tahmini maliyet kullanılmaz. Para birimi TRY varsayılır.
+        """
+        from database.models.stok import StokFiyati, VARSAYILAN_KDV_ORANI
+
+        kodlar = sorted({(k or "").strip() for k in stok_kodlari if (k or "").strip()})
+        if not kodlar:
+            return {}
+        with get_session() as session:
+            kartlar = {
+                (k.stok_kodu or "").strip(): k
+                for k in session.scalars(
+                    select(StokKarti)
+                    .options(selectinload(StokKarti.fiyatlar))
+                    .where(StokKarti.stok_kodu.in_(kodlar))
+                ).all()
+            }
+            sonuc: dict[str, Decimal] = {}
+            for kod in kodlar:
+                kart = kartlar.get(kod)
+                if kart is None:
+                    continue
+                fiyat = next(
+                    (
+                        f
+                        for f in (kart.fiyatlar or [])
+                        if (f.fiyat_adi or "").strip().upper() == "ALIŞ FİYATI"
+                    ),
+                    None,
+                )
+                if fiyat is None or fiyat.tutar is None:
+                    continue
+                tutar = Decimal(str(fiyat.tutar))
+                if tutar <= 0:
+                    continue
+                pb = (getattr(fiyat, "para_birimi", None) or "TL").upper()
+                if pb not in ("TL", "TRY", "TRL", ""):
+                    continue
+                kdv_durum = (getattr(fiyat, "kdv_durumu", None) or "").upper()
+                if kdv_durum in ("DAHIL", "KDV DAHIL", "KDV_DAHIL"):
+                    kdv = Decimal(str(getattr(kart, "kdv_orani", None) or VARSAYILAN_KDV_ORANI))
+                    if kdv < 0:
+                        kdv = Decimal("0")
+                    net = tutar / (Decimal("1") + kdv / Decimal("100")) if kdv > 0 else tutar
+                else:
+                    # HARIC / boş → zaten net kabul
+                    net = tutar
+                sonuc[kod] = net.quantize(Decimal("0.0001"))
+            return sonuc
+
+    @staticmethod
+    def son_net_alis_meta_tamamla(
+        meta: dict[str, dict],
+        stok_kodlari: list[str] | None = None,
+    ) -> dict[str, dict]:
+        """Alış faturası neti yoksa devir (kart ALIŞ FİYATI) ile tamamla; fatura adedi/tarih dokunulmaz."""
+        kodlar = list(stok_kodlari or [])
+        if not kodlar:
+            kodlar = list(meta.keys())
+        eksik = [
+            k
+            for k in kodlar
+            if (meta.get(k) or {}).get("son_net_alis") is None
+        ]
+        devir_map = StokService._devir_alis_net_map(eksik) if eksik else {}
+        for kod in kodlar:
+            kayit = meta.setdefault(
+                kod,
+                {
+                    "fatura_adet": 0,
+                    "son_gelis": None,
+                    "son_net_alis": None,
+                    "son_fatura_no": None,
+                    "son_fatura_id": None,
+                    "son_gelis_kaynak": None,
+                    "net_alis_kaynak": None,
+                    "net_alis_kaynak_etiket": None,
+                    "faturalar": [],
+                },
+            )
+            if kayit.get("son_net_alis") is not None:
+                kayit["net_alis_kaynak"] = kayit.get("net_alis_kaynak") or "alis_faturasi"
+                kayit["net_alis_kaynak_etiket"] = (
+                    kayit.get("net_alis_kaynak_etiket") or "Alış Faturası"
+                )
+                continue
+            d = devir_map.get(kod)
+            if d is not None and d > 0:
+                kayit["son_net_alis"] = d
+                kayit["net_alis_kaynak"] = "devir"
+                kayit["net_alis_kaynak_etiket"] = "Devir"
+                # Fatura adedi / son geliş / fatura no dokunulmaz (sahte geliş üretme)
+            else:
+                kayit["net_alis_kaynak"] = "yok"
+                kayit["net_alis_kaynak_etiket"] = "Bulunamadı"
+        return meta
+
+    @staticmethod
+    def son_net_alis_ozet(meta: dict[str, dict]) -> dict[str, int]:
+        a = d = y = 0
+        for m in meta.values():
+            k = m.get("net_alis_kaynak")
+            if k == "alis_faturasi":
+                a += 1
+            elif k == "devir":
+                d += 1
+            else:
+                y += 1
+        return {"alis_faturasi": a, "devir": d, "bulunamadi": y}
+
+    @staticmethod
+    def fiyat_hesap_ham(baz, islem: str, deger) -> Decimal:
+        """
+        Formül ara sonucu (yuvarlamadan). islem: yuzde_artir|yuzde_azalt|sabit_ekle|
+        sabit_cikar|carp|bol|kopyala|sabit_ata
+        """
+        b = decimal(baz, "Baz", Decimal("0"))
+        islem = (islem or "").strip().lower()
+        if islem == "kopyala":
+            return b
+        if islem == "sabit_ata":
+            return decimal(deger, "Hedef", Decimal("0"))
+        d = decimal(deger, "Değer", Decimal("0"))
+        if islem == "yuzde_artir":
+            return b * (Decimal("1") + d / Decimal("100"))
+        if islem == "yuzde_azalt":
+            return b * (Decimal("1") - d / Decimal("100"))
+        if islem == "sabit_ekle":
+            return b + d
+        if islem == "sabit_cikar":
+            return b - d
+        if islem == "carp":
+            return b * d
+        if islem == "bol":
+            if d == 0:
+                raise ValueError("Sıfıra bölme yapılamaz.")
+            return b / d
+        raise ValueError(f"Bilinmeyen işlem: {islem}")
 
     @staticmethod
     def toplu_fiyat_onizle(
@@ -5765,12 +6271,20 @@ class StokService:
         yontem: str = "yuzde",
         islem_yonu: str = "zam",
         tutarlar: dict | None = None,
+        ad_icerir: str = "",
+        marka: str = "",
+        aktiflik: str = "aktif",
+        fatura_gelis_bas=None,
+        fatura_gelis_bit=None,
+        tarih_esasi: str = "gelis_tarihi",
+        net_alis_meta: dict | None = None,
     ) -> list[dict]:
         """
         baz_fiyat_adi: ALIŞ FİYATI, SATIŞ FİYATI n, MEVCUT SATIŞ FİYATI, SON NET ALIŞ
         yuzdeler: { "SATIŞ FİYATI 1": Decimal("20"), ... }  (yontem=yuzde)
         tutarlar: aynı anahtarlarla sabit TL (yontem=sabit); yön islem_yonu ile
         stok_idler: verilirse yalnızca bu stoklar (önizleme sonrası seçim).
+        SON NET ALIŞ: liste ile aynı kaynak (alış faturası → devir kart ALIŞ).
         """
         baz_adi = (baz_fiyat_adi or "").strip()
         if not baz_adi:
@@ -5792,28 +6306,66 @@ class StokService:
             if not id_set:
                 return []
 
+        esasi = StokService._tarih_esasi_normalize(tarih_esasi)
         stoklar = StokService.toplu_fiyat_stoklari_filtrele(
             rapor_grubu=rapor_grubu,
             ad_baslangic=ad_baslangic,
             ad_bitis=ad_bitis,
             stok_filtre=stok_filtre,
+            ad_icerir=ad_icerir,
+            marka=marka,
+            aktiflik=aktiflik,
+            fatura_gelis_bas=fatura_gelis_bas,
+            fatura_gelis_bit=fatura_gelis_bit,
+            tarih_esasi=esasi,
         )
+        if net_alis_meta is None:
+            kodlar = [(s.stok_kodu or "").strip() for s in stoklar]
+            net_alis_meta = StokService._alis_fatura_stok_meta(
+                fatura_gelis_bas,
+                fatura_gelis_bit,
+                stok_kodlari=kodlar,
+                tarih_esasi=esasi,
+            )
+            StokService.son_net_alis_meta_tamamla(net_alis_meta, kodlar)
+
         sonuc = []
         for stok in stoklar:
             if id_set is not None and stok.id not in id_set:
                 continue
             fiyat_map = {(f.fiyat_adi or "").strip(): Decimal(str(f.tutar)) for f in stok.fiyatlar}
-            son_alis = StokService.son_alis_fiyati(stok.stok_kodu, Decimal("0"))
+            kod = (stok.stok_kodu or "").strip()
+            m = (net_alis_meta or {}).get(kod) or {}
+            son_alis = m.get("son_net_alis")
+            net_kaynak = m.get("net_alis_kaynak_etiket") or m.get("net_alis_kaynak")
             ortak_baz = None
+            atlama = None
             if baz_adi == "SON NET ALIŞ":
-                ortak_baz = son_alis if son_alis and son_alis > 0 else None
+                ortak_baz = son_alis
+                if ortak_baz is None:
+                    atlama = "Kaynak SON NET ALIŞ yok"
             elif baz_adi == "MEVCUT SATIŞ FİYATI":
                 ortak_baz = None  # her hedef kendi eski fiyatını kullanır
             else:
                 ortak_baz = fiyat_map.get(baz_adi)
                 if ortak_baz is not None and ortak_baz <= 0:
                     ortak_baz = None
+                if ortak_baz is None:
+                    atlama = f"Baz fiyat yok: {baz_adi}"
             if baz_adi not in ("MEVCUT SATIŞ FİYATI",) and ortak_baz is None:
+                sonuc.append({
+                    "stok_id": stok.id,
+                    "stok_kodu": stok.stok_kodu,
+                    "stok_adi": stok.stok_adi,
+                    "rapor_grubu": stok.rapor_grubu or "",
+                    "baz_fiyat": None,
+                    "baz_adi": baz_adi,
+                    "son_alis": son_alis,
+                    "net_alis_kaynak": m.get("net_alis_kaynak"),
+                    "net_alis_kaynak_etiket": net_kaynak,
+                    "degisimler": [],
+                    "atlandi": atlama or "Kaynak fiyat yok",
+                })
                 continue
             degisimler = []
             for satis_adi, deger in hedef_map.items():
@@ -5860,8 +6412,24 @@ class StokService:
                     "rapor_grubu": stok.rapor_grubu or "",
                     "baz_fiyat": ortak_baz if ortak_baz is not None else degisimler[0]["baz_kullanilan"],
                     "baz_adi": baz_adi,
-                    "son_alis": son_alis if son_alis and son_alis > 0 else None,
+                    "son_alis": son_alis,
+                    "net_alis_kaynak": m.get("net_alis_kaynak"),
+                    "net_alis_kaynak_etiket": net_kaynak,
                     "degisimler": degisimler,
+                })
+            elif baz_adi == "MEVCUT SATIŞ FİYATI":
+                sonuc.append({
+                    "stok_id": stok.id,
+                    "stok_kodu": stok.stok_kodu,
+                    "stok_adi": stok.stok_adi,
+                    "rapor_grubu": stok.rapor_grubu or "",
+                    "baz_fiyat": None,
+                    "baz_adi": baz_adi,
+                    "son_alis": son_alis,
+                    "net_alis_kaynak": m.get("net_alis_kaynak"),
+                    "net_alis_kaynak_etiket": net_kaynak,
+                    "degisimler": [],
+                    "atlandi": "Mevcut satış fiyatı yok / sıfır",
                 })
         return sonuc
 
@@ -5878,6 +6446,11 @@ class StokService:
         yontem: str = "yuzde",
         islem_yonu: str = "zam",
         tutarlar: dict | None = None,
+        ad_icerir: str = "",
+        marka: str = "",
+        aktiflik: str = "aktif",
+        fatura_gelis_bas=None,
+        fatura_gelis_bit=None,
     ) -> dict:
         """Önizleme sonucunu stok kartlarına yazar (fiyat geçmişi dahil)."""
         onizleme = StokService.toplu_fiyat_onizle(
@@ -5891,6 +6464,11 @@ class StokService:
             yontem=yontem,
             islem_yonu=islem_yonu,
             tutarlar=tutarlar,
+            ad_icerir=ad_icerir,
+            marka=marka,
+            aktiflik=aktiflik,
+            fatura_gelis_bas=fatura_gelis_bas,
+            fatura_gelis_bit=fatura_gelis_bit,
         )
         if not onizleme:
             raise ValueError("Uygulanacak stok bulunamadı (seçim yok veya baz fiyatı olan kart yok).")
@@ -5898,6 +6476,8 @@ class StokService:
         guncellenen = 0
         with get_session() as session:
             for kayit in onizleme:
+                if kayit.get("atlandi") or not (kayit.get("degisimler") or []):
+                    continue
                 stok = StokService._stok_yukle(session, stok_id=kayit["stok_id"])
                 if not stok:
                     continue
@@ -5931,6 +6511,139 @@ class StokService:
                 guncellenen += 1
             session.flush()
         return {"stok_adet": guncellenen, "satir": onizleme}
+
+    @staticmethod
+    def toplu_manuel_fiyat_uygula(degisimler: list[dict]) -> dict:
+        """
+        Manuel hücre değişiklikleri: [{stok_id, fiyat_adi, yeni_tutar}, ...]
+        Yalnız değişen alanlar; negatif reddedilir.
+        """
+        if not degisimler:
+            raise ValueError("Uygulanacak fiyat değişikliği yok.")
+        guncellenen = 0
+        with get_session() as session:
+            for kayit in degisimler:
+                stok = StokService._stok_yukle(session, stok_id=int(kayit["stok_id"]))
+                if not stok:
+                    continue
+                ad = (kayit.get("fiyat_adi") or "").strip()
+                if not ad:
+                    continue
+                yeni = decimal(kayit.get("yeni_tutar"), f"{ad}", Decimal("0"))
+                if yeni < 0:
+                    raise ValueError(f"Negatif fiyat kabul edilmez: {stok.stok_kodu} / {ad}")
+                yeni = StokService.fiyat_yuvarla(yeni)
+                mevcut = {f.fiyat_adi: f for f in list(stok.fiyatlar)}
+                eski_f = mevcut.get(ad)
+                eski = eski_f.tutar if eski_f else None
+                if eski_f is None:
+                    stok.fiyatlar.append(
+                        StokFiyati(fiyat_adi=ad, tutar=yeni, para_birimi="TL")
+                    )
+                else:
+                    if Decimal(str(eski_f.tutar)) == yeni:
+                        continue
+                    eski_f.tutar = yeni
+                session.add(
+                    StokFiyatGecmisi(
+                        stok_id=stok.id,
+                        fiyat_adi=ad,
+                        eski_tutar=eski,
+                        yeni_tutar=yeni,
+                        degisim_tarihi=datetime.now(),
+                    )
+                )
+                guncellenen += 1
+            session.flush()
+        return {"stok_adet": guncellenen}
+
+    @staticmethod
+    def toplu_bilgi_uygula(stok_idler: list[int], alanlar: dict) -> dict:
+        """
+        Bilgi alanlarını toplu güncelle.
+        alanlar anahtarları (yalnız verilenler yazılır):
+          aktif: True|False|"temizle" yok — bool
+          kdv_orani, iskonto_1, marka, model, rapor_grubu
+          marka/model/rapor_grubu için None = temizle
+        """
+        idler = [int(i) for i in (stok_idler or [])]
+        if not idler:
+            raise ValueError("Uygulanacak stok seçin.")
+        if not alanlar:
+            raise ValueError("Değiştirilecek alan seçin.")
+        izinli = {
+            "aktif",
+            "kdv_orani",
+            "iskonto_1",
+            "marka",
+            "model",
+            "rapor_grubu",
+        }
+        yazilacak = {k: v for k, v in alanlar.items() if k in izinli}
+        if not yazilacak:
+            raise ValueError("Geçerli alan yok.")
+        if "iskonto_1" in yazilacak:
+            oran = decimal(yazilacak["iskonto_1"], "İndirim", Decimal("0"))
+            if oran < 0 or oran > 100:
+                raise ValueError("İndirim oranı 0–100 arasında olmalı.")
+            yazilacak["iskonto_1"] = oran
+        if "kdv_orani" in yazilacak:
+            yazilacak["kdv_orani"] = decimal(yazilacak["kdv_orani"], "KDV", Decimal("0"))
+        guncellenen = 0
+        with get_session() as session:
+            for sid in idler:
+                stok = StokService._stok_yukle(session, stok_id=sid)
+                if not stok:
+                    continue
+                for alan, deger in yazilacak.items():
+                    if alan == "aktif":
+                        stok.aktif = bool(deger)
+                    elif alan in ("marka", "model", "rapor_grubu"):
+                        metin = (str(deger).strip() if deger is not None else "") or None
+                        setattr(stok, alan, metin)
+                    else:
+                        setattr(stok, alan, deger)
+                guncellenen += 1
+            session.flush()
+        return {"stok_adet": guncellenen}
+
+    MUHASEBE_ALANLARI = (
+        "muhasebe_alis_kodu",
+        "muhasebe_satis_kodu",
+        "muhasebe_stok_kodu",
+        "muhasebe_maliyet_kodu",
+        "muhasebe_kdv_alis_kodu",
+        "muhasebe_kdv_satis_kodu",
+    )
+
+    @staticmethod
+    def toplu_muhasebe_uygula(stok_idler: list[int], kodlar: dict) -> dict:
+        """Altı muhasebe hesap kodunu toplu eşleştir. Boş string = temizle; anahtar yoksa dokunma."""
+        idler = [int(i) for i in (stok_idler or [])]
+        if not idler:
+            raise ValueError("Uygulanacak stok seçin.")
+        yazilacak = {}
+        for alan in StokService.MUHASEBE_ALANLARI:
+            if alan not in kodlar:
+                continue
+            deger = kodlar[alan]
+            if deger is None:
+                yazilacak[alan] = None
+            else:
+                yazilacak[alan] = (str(deger).strip() or None)
+        if not yazilacak:
+            raise ValueError("En az bir muhasebe hesabı seçin.")
+        guncellenen = 0
+        with get_session() as session:
+            for sid in idler:
+                stok = StokService._stok_yukle(session, stok_id=sid)
+                if not stok:
+                    continue
+                for alan, deger in yazilacak.items():
+                    setattr(stok, alan, deger)
+                guncellenen += 1
+            session.flush()
+        return {"stok_adet": guncellenen}
 
 
 # Stok hareketi kesinleşen her işlemde ihtiyaç kaydını aynı işlem içinde güncelleyen olaylar.

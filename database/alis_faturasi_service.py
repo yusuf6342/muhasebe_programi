@@ -505,6 +505,8 @@ class AlisFaturasiService:
                 session.add(fatura)
             fatura.fatura_tarihi, fatura.vade_tarihi = tarih, vade
             fatura.vade_gunu = (vade - tarih).days
+            gelis = veriler.get("gelis_tarihi")
+            fatura.gelis_tarihi = gelis if isinstance(gelis, date) else None
             fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or datetime.now().strftime("%H:%M")
             for alan in ("cari_id", "siparis_id", "irsaliye_id", "depo", "odeme_sekli", "odeme_hesabi", "aciklama", "dokuman_yolu"):
                 setattr(fatura, alan, veriler.get(alan) or (("ANA DEPO" if alan == "depo" else None)))
@@ -610,8 +612,9 @@ class AlisFaturasiService:
                 # Stok ve FIFO lotu temel birimde: 2 Koli (×12) → 24 Adet, maliyet koli fiyatı / 12
                 temel_maliyet = (stok_maliyeti / carpan).quantize(Decimal("0.0001"))
                 konsinye_sid = veri.get("konsinye_teslim_satiri_id")
-                # Konsinye kesin alımda stok/sahiplik zaten oluştu — tekrar giriş yok
-                if hareket_yaz and not konsinye_sid:
+                # Hizmet satırı / konsinye: stok girişi yok
+                hizmet_sat = bool(veri.get("hizmet_satiri") or veri.get("hizmet_id"))
+                if hareket_yaz and not konsinye_sid and not hizmet_sat:
                     stok_girisi = StokService.fatura_girisi(
                         session,
                         fatura.fatura_no,
@@ -657,6 +660,12 @@ class AlisFaturasiService:
                         tl_tutar=(miktar * stok_maliyeti).quantize(Decimal("0.01")),
                         # Anlam: Fiyatlara Dağıt kilidi (satışla aynı). Kaynakta yok → False (açık).
                         dagitima_kapali=bool(veri.get("dagitima_kapali") or False),
+                        hizmet_id=(
+                            int(veri["hizmet_id"])
+                            if veri.get("hizmet_id") not in (None, "")
+                            else None
+                        ),
+                        hizmet_satiri=hizmet_sat,
                     )
                 )
 
@@ -1114,6 +1123,9 @@ class AlisFaturasiService:
             fatura.tedarikci_fatura_no = ted_no
             fatura.aciklama = veriler.get("aciklama") or None
             fatura.dokuman_yolu = veriler.get("dokuman_yolu") or None
+            if "gelis_tarihi" in veriler:
+                gelis = veriler.get("gelis_tarihi")
+                fatura.gelis_tarihi = gelis if isinstance(gelis, date) else None
             for s, v in zip(fatura.satirlar, satir_verileri):
                 s.aciklama = v.get("aciklama") or None
             fatura.row_version = mevcut_v + 1

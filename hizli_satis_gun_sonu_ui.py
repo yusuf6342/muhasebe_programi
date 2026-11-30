@@ -236,18 +236,18 @@ class HizliSatisGunSonuDialog(tk.Toplevel):
             "tarih_saat": "Tarih / Saat",
             "musteri": "Müşteri",
             "kullanici": "İşlemi Yapan",
-            "odeme": "Ödeme / Açık Hesap",
+            "odeme": "Tahsilat / Kapanma Şekli",
             "toplam": "Genel Toplam",
-            "durum": "Durum",
+            "durum": "Ödeme Durumu",
         }
         genislik = {
             "fatura_no": 110,
             "tarih_saat": 130,
-            "musteri": 200,
-            "kullanici": 130,
-            "odeme": 220,
+            "musteri": 180,
+            "kullanici": 120,
+            "odeme": 240,
             "toplam": 110,
-            "durum": 90,
+            "durum": 110,
         }
         for k in kolonlar:
             self.tablo.heading(k, text=basliklar[k])
@@ -339,9 +339,11 @@ class HizliSatisGunSonuDialog(tk.Toplevel):
         self._satirlar = list(paket.get("faturalar") or [])
         for s in self._satirlar:
             tarih_saat = f"{_tarih_metin(s.get('fatura_tarihi'))} {s.get('islem_saati') or ''}".strip()
-            durum = s.get("durum") or ""
+            # Ödeme durumu (Kapandı / Ödenmedi / Kısmen); evrak AÇIK ile karıştırma
             if s.get("iptal"):
                 durum = "İPTAL"
+            else:
+                durum = s.get("odeme_durumu") or s.get("durum") or ""
             tag = "iptal" if s.get("iptal") else "aktif"
             self.tablo.insert(
                 "",
@@ -352,7 +354,7 @@ class HizliSatisGunSonuDialog(tk.Toplevel):
                     tarih_saat,
                     s.get("musteri") or "",
                     s.get("kullanici") or "",
-                    s.get("odeme") or "",
+                    s.get("kapanma_sekli") or s.get("odeme") or "",
                     _para(s.get("genel_toplam")),
                     durum,
                 ),

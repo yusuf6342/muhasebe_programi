@@ -14,6 +14,8 @@ class AlisFaturasi(Base):
     fatura_no: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     tedarikci_fatura_no: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     fatura_tarihi: Mapped[date] = mapped_column(Date, nullable=False)
+    # İşletmeye geliş tarihi (fatura düzenleme / kayıt tarihinden ayrı; eski kayıtlarda boş kalabilir)
+    gelis_tarihi: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     islem_saati: Mapped[str | None] = mapped_column(String(8), nullable=True)
     vade_gunu: Mapped[int] = mapped_column(nullable=False, default=0)
     vade_tarihi: Mapped[date] = mapped_column(Date, nullable=False)
@@ -93,6 +95,8 @@ class AlisFaturasiSatiri(Base):
     tl_tutar: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     # Satış ile aynı anlam: Fiyatlara Dağıt kilidi; varsayılan açık (False)
     dagitima_kapali: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    hizmet_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    hizmet_satiri: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     fatura: Mapped["AlisFaturasi"] = relationship("AlisFaturasi", back_populates="satirlar")
 

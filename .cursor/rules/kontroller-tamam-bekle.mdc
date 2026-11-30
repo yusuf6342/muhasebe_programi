@@ -1,0 +1,24 @@
+# Kontroller Tamam — Sıra Kapısı
+
+Kullanıcı kararı (2026-11-30): Her iş bitince kısa özet + kontrol noktaları
+bildirilir; kullanıcı **KONTROLLER TAMAM** yazmadan sıradaki talimat
+uygulanmaz.
+
+## Zorunlu
+
+1. Bir işi (talimat / düzeltme) kaynakta tamamla; T1 canlı kontrol kuralına
+   uygun şekilde ilgili ekranı açıp bırak.
+2. İş sonunda kısaca bildir: ne yapıldı; kullanıcının kontrol edeceği noktalar.
+3. Bundan sonra **KONTROLLER TAMAM** mesajını bekle.
+4. Bu mesaj gelmeden yeni/sıradaki talimatı, dosyayı veya ekran görüntüsünü
+   uygulama izni sayma — okuyup beklemeye al; uygulamaya başlama.
+5. **KONTROLLER TAMAM** gelince: sırada açıkça verilmiş bir sonraki talimat
+   varsa onu uygula; yoksa yeni görev bekle.
+
+## Yapma
+
+- Kullanıcı kontrol ederken paralel olarak sıradaki docx/talimatı uygulamaya
+  başlama.
+- “Kontrol et” / dosya ekleme / yeni talimat metnini otomatik onay sayma.
+- Bu kuralı gerekçe göstererek yarım bırakılmış mevcut işi iptal etme;
+  mevcut iş önce tamamlanır, kural ondan sonra geçerli olur.

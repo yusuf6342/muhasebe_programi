@@ -689,11 +689,20 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
         self.destroy()
 
     def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
         try:
             self.unbind_all("<MouseWheel>")
         except tk.TclError:
             pass
+        grab_guvenli_birak(self)
         super().destroy()
+        ust_pencereyi_geri_yukle(ust)
 
     # --------------------------------------------------------------- müşteri
     def musteri_sec(self):

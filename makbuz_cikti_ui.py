@@ -17,6 +17,7 @@ import makbuz_cikti as mc
 from satis_tema import ACIK_BG, ACIK_SARI, BASARI, BEYAZ, CIZGI, IKINCIL, LACIVERT, SARI, UYARI, font, stil_uygula, tk_buton
 
 YAZDIRMA_IPUCU = {
+    mc.A4_YARIM: "Yazıcı penceresinde kâğıt: A4 · Yön: Dikey · Ölçek: Gerçek boyut (%100). Makbuz üst yarıda; alt yarı boş kalır.",
     mc.A5: "Yazıcı penceresinde kâğıt: A5 · Yön: Dikey · Ölçek: Gerçek boyut (%100).",
     mc.A4_IKILI: "Yazıcı penceresinde kâğıt: A4 · Yön: Yatay · Ölçek: Gerçek boyut (%100). Kesim çizgisinden ikiye ayırın.",
 }
@@ -37,10 +38,20 @@ def _varsayilan_klasor() -> Path:
 class MakbuzCiktiDialog(tk.Toplevel):
     son_klasor: Path | None = None
 
-    def __init__(self, parent, makbuz_ids, yerlesim: str = mc.A5, *, veriler: list[dict] | None = None):
+    def __init__(self, parent, makbuz_ids, yerlesim: str | None = None, *, veriler: list[dict] | None = None):
         super().__init__(parent)
         self.withdraw()
-        self.makbuz_ids = [i if mc.virman_id_coz(i) is not None else int(i) for i in makbuz_ids]
+        ids = list(makbuz_ids or [])
+        # Hazır verilerle (ör. fatura içi tahsilat) kimlik listesi boş olabilir
+        self.makbuz_ids = []
+        for i in ids:
+            if mc.virman_id_coz(i) is not None:
+                self.makbuz_ids.append(i)
+            else:
+                try:
+                    self.makbuz_ids.append(int(i))
+                except (TypeError, ValueError):
+                    self.makbuz_ids.append(i)
         if not self.makbuz_ids and not veriler:
             self.destroy()
             raise ValueError("Çıktı için en az bir makbuz seçin.")
@@ -49,7 +60,7 @@ class MakbuzCiktiDialog(tk.Toplevel):
         except Exception:
             self.destroy()
             raise
-        self.yerlesim = yerlesim if yerlesim in mc.YERLESIMLER else mc.A5
+        self.yerlesim = mc.yerlesim_normalize(yerlesim)
         self.sayfa = 0
         self._pdf: dict[str, bytes] = {}
         self._belge = None
@@ -181,12 +192,12 @@ class MakbuzCiktiDialog(tk.Toplevel):
         return len(self._belge) if self._belge is not None else 0
 
     def _yerlesim_secildi(self, _e=None):
-        kod = _ETIKET_YERLESIM.get(self.yerlesim_cb.get(), mc.A5)
+        kod = _ETIKET_YERLESIM.get(self.yerlesim_cb.get(), mc.DEFAULT_YERLESIM)
         if kod != self.yerlesim:
             self.yerlesim_degistir(kod)
 
     def yerlesim_degistir(self, yerlesim: str):
-        self.yerlesim = yerlesim if yerlesim in mc.YERLESIMLER else mc.A5
+        self.yerlesim = mc.yerlesim_normalize(yerlesim)
         self.yerlesim_cb.set(mc.YERLESIMLER[self.yerlesim])
         self._yerlesimi_uygula()
 
@@ -312,9 +323,17 @@ class MakbuzCiktiDialog(tk.Toplevel):
         return mc._yaz(Path(hedef), self.pdf(yerlesim), uzerine_yaz)
 
 
-def makbuz_ciktisi_ac(parent, makbuz_ids, yerlesim: str = mc.A5, *, bekle: bool = False) -> MakbuzCiktiDialog | None:
+def makbuz_ciktisi_ac(
+    parent,
+    makbuz_ids=None,
+    yerlesim: str | None = None,
+    *,
+    bekle: bool = False,
+    veriler: list[dict] | None = None,
+) -> MakbuzCiktiDialog | None:
+    """Kayıtlı makbuz id listesi veya hazır ``veriler`` ile çıktı önizlemesi (mali yazım yok)."""
     try:
-        dialog = MakbuzCiktiDialog(parent, makbuz_ids, yerlesim)
+        dialog = MakbuzCiktiDialog(parent, makbuz_ids or [], yerlesim, veriler=veriler)
     except Exception as hata:
         messagebox.showerror("Makbuz Çıktısı", f"Çıktı hazırlanamadı:\n{hata}", parent=parent)
         return None

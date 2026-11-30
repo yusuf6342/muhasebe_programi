@@ -567,6 +567,23 @@ def satis_bolumu(b: _Baglam) -> dict:
             acik_kalan_tutar=acik_kalan,
         ))
 
+    # Hizmet satış / hizmet iade faturaları giriş satış özetine katılmaz
+    # (belge_turu=hizmet_gelir; GELIR ve GELIR_IADE birlikte dışlanır — iade ürün
+    # satışından düşülmez). Kayıtlar silinmez; gelir tablosu / hizmet raporları ayrı.
+    from database.models.hizmet_faturasi import HizmetFaturasi
+
+    for hf in b.s.scalars(
+        select(HizmetFaturasi).where(
+            HizmetFaturasi.fatura_tarihi >= bas,
+            HizmetFaturasi.fatura_tarihi <= bit,
+            HizmetFaturasi.fatura_turu.in_(("GELIR", "GELIR_IADE")),
+        )
+    ).all():
+        if (hf.durum or "") == "İPTAL":
+            haric["iptal hizmet"] += 1
+            continue
+        haric["hizmet faturası (özet dışı)"] += 1
+
     iade_kayit = {(cid, tarih, bn): _d(a) for cid, tarih, bn, a in b.s.execute(
         select(CariIslem.cari_id, CariIslem.tarih, CariIslem.belge_no, func.sum(CariIslem.alacak)).where(
             CariIslem.islem_turu == "Satış İadesi", CariIslem.tarih >= bas, CariIslem.tarih <= bit)
@@ -643,11 +660,13 @@ def satis_bolumu(b: _Baglam) -> dict:
                         "yuzde_mesaj": mesaj, "aralik": dn[simdi], "onceki_aralik": dn[onceki],
                         "onceki": p}
     notlar = [
+        "Hizmet faturaları hariç.",
         f"Karşılaştırma: {dn['bugun'][0]:%d.%m.%Y} ↔ {dn['onceki_gun'][0]:%d.%m.%Y}; "
         f"{dn['ay'][0]:%d.%m.%Y}–{dn['ay'][1]:%d.%m.%Y} ↔ {dn['onceki_ay'][0]:%d.%m.%Y}–{dn['onceki_ay'][1]:%d.%m.%Y}.",
         "Net satış = satış − iade (KDV dahil, indirim sonrası). "
         "KDV hariç net = aynı belgelerin KDV hariç tutarları − iade KDV hariç. "
-        "Net KDV = net − KDV hariç net. İade kendi tarihinde düşülür.",
+        "Net KDV = net − KDV hariç net. İade kendi tarihinde düşülür. "
+        "Hizmet satış/iade belgeleri bu özete dahil edilmez.",
     ]
     if haric:
         notlar.append("Kapsam dışı: " + ", ".join(f"{v} {k}" for k, v in sorted(haric.items())) + " belge.")
@@ -912,6 +931,8 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
         "nakit/havale/kart satırında da varsa toplamda bir kez sayılır. Bir makbuz birden çok yöntemle "
         "ödenmişse her yöntem satırında görünür; Gerçek tahsilat adedi tekil belge sayısıdır. "
         "İç cari virman aktarımı, kredi kullanımı, POS'tan bankaya aktarım ve tedarikçi iadesi dahil edilmez. "
+        "Tahsilat / net satış oranı, hizmet faturaları hariç net satışa göre hesaplanır; "
+        "gerçek tahsilat tutarları bu kapsam nedeniyle azaltılmaz. "
         "Oran önceki borçlara gelen tahsilatlar nedeniyle %100'ü aşabilir."
     )
     tum = gercek + [x for x in satirlar if x["yontem"] not in GERCEK_YONTEMLER] + cek_alinan + virmanlar + mus_ted

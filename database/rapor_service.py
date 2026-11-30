@@ -1416,7 +1416,8 @@ class RaporService:
             # Maliyete aktarılan stokta; aynı tutar O içinde tekrar düşülür
             O = O - maliyete_aktarilan if O >= maliyete_aktarilan else sifir
             E = O + F
-            yonetim = brut_kar + hizmet_gelir - E
+            # Hizmet geliri KA net satış / brüt kâra dahil (1.3+); ikinci kez ekleme
+            yonetim = brut_kar - E
 
             return {
                 "baslangic": b0,
@@ -1602,12 +1603,13 @@ class RaporService:
         )
 
         if a["hizmet_gelir"] or (b and b["hizmet_gelir"]):
-            satirlar.append(_satir("DİĞER FAALİYET GELİRLERİ (I)", sifir, seviye="baslik"))
+            # Bilgi satırı: tutar net satış / brüt kâra dahil; yönetim hesabına tekrar eklenmez
             satirlar.append(
                 _satir(
-                    "Hizmet satış gelirleri",
+                    "Hizmet satışları (net satışa dahil, maliyet 0)",
                     a["hizmet_gelir"],
                     tutar_b=_b("hizmet_gelir"),
+                    seviye="detay",
                     kaynak="hizmet_gelir",
                 )
             )

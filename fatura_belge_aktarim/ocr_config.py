@@ -160,7 +160,7 @@ def ocr_durum_raporu() -> dict[str, Any]:
         "son_test_sonucu": ayar.get("son_test_sonucu"),
         "pytesseract_ok": _pytesseract_import_ok(),
         "opencv_ok": _pkg_ok("cv2"),
-        "pymupdf_ok": _pkg_ok("fitz"),
+        "pymupdf_ok": _pymupdf_ok(),
         "pillow_ok": _pkg_ok("PIL"),
     }
 
@@ -171,6 +171,22 @@ def _pkg_ok(name: str) -> bool:
         return True
     except ImportError:
         return False
+
+
+def _pymupdf_ok() -> bool:
+    """Import + Windows mupdfcpp64.dll (eksik DLL'yi 'paket var' sayma)."""
+    try:
+        from makbuz_cikti import pymupdf_hazir_mi
+
+        ok, _ = pymupdf_hazir_mi()
+        return ok
+    except Exception:
+        try:
+            import pymupdf  # noqa: F401
+
+            return True
+        except ImportError:
+            return _pkg_ok("fitz")
 
 
 def _pytesseract_import_ok() -> bool:

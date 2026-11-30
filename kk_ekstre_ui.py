@@ -838,21 +838,24 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         ozet = ttk.LabelFrame(ust, text="Özet", padding=6)
         ozet.pack(fill="x", pady=(6, 0))
         self._ozet_lbl: dict[str, ttk.Label] = {}
-        alanlar = (
-            ("kesim_tutari", "Dönem harcamaları"),
-            ("onceki_devir", "Önceki dönemden kalan bakiye"),
-            ("odenen", "Bu ekstreye ödenen"),
-            ("kalan", "Kalan"),
-            ("kullanilan_limit", "Kullanılan limit"),
-            ("hesap_bakiyesi", "Hesap bakiyesi"),
-            ("gelecek_kalan", "Gelecek taksitler"),
-        )
-        for i, (anahtar, baslik) in enumerate(alanlar):
+        self._ozet_baslik_lbl: dict[str, ttk.Label] = {}
+        self._ozet_varsayilan_baslik = {
+            "kesim_tutari": "Dönem harcamaları",
+            "onceki_devir": "Önceki dönemden kalan bakiye",
+            "odenen": "Bu ekstreye ödenen",
+            "kalan": "Kalan",
+            "kullanilan_limit": "Kullanılan limit",
+            "hesap_bakiyesi": "Hesap bakiyesi",
+            "gelecek_kalan": "Gelecek taksitler",
+        }
+        for i, (anahtar, baslik) in enumerate(self._ozet_varsayilan_baslik.items()):
             kutu = ttk.Frame(ozet)
             kutu.grid(row=0, column=i, padx=10, sticky="w")
-            ttk.Label(kutu, text=baslik, foreground="#555555").pack(anchor="w")
+            bl = ttk.Label(kutu, text=baslik, foreground="#555555")
+            bl.pack(anchor="w")
             lbl = ttk.Label(kutu, text="—", font=("Segoe UI", 10, "bold"))
             lbl.pack(anchor="w")
+            self._ozet_baslik_lbl[anahtar] = bl
             self._ozet_lbl[anahtar] = lbl
         self.lbl_kapsam = ttk.Label(ust, foreground="#1a2b4a", wraplength=1200, justify="left")
         self.lbl_kapsam.pack(anchor="w", pady=(6, 0))
@@ -903,10 +906,10 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         orta = ttk.Frame(self)
         orta.pack(fill="both", expand=True, padx=8, pady=6)
 
-        har_f = ttk.LabelFrame(orta, text="Dönem harcamaları — çift tık belge", padding=4)
-        har_f.pack(fill="both", expand=True)
+        self.har_f = ttk.LabelFrame(orta, text="Dönem harcamaları — çift tık belge", padding=4)
+        self.har_f.pack(fill="both", expand=True)
         self.tv = self._tablo_olustur(
-            har_f,
+            self.har_f,
             (
                 ("kaynak_tarihi", "Kaynak tarihi", 95, "center"),
                 ("yansima", "Yansıma", 95, "center"),
@@ -962,7 +965,7 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
                 "bakiye": "sayi",
             },
         )
-        self._filtre_ozet = ttk.Label(har_f, text="", foreground="#334")
+        self._filtre_ozet = ttk.Label(self.har_f, text="", foreground="#334")
         self._filtre_ozet.pack(anchor="w", pady=(2, 0))
         self.tv.bind("<Double-1>", lambda _e: self._belge_ac(self.tv, self._har_belge))
         self.tv.bind("<Return>", lambda _e: self._belge_ac(self.tv, self._har_belge))
@@ -1165,20 +1168,59 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         if not sec:
             return
         belge = (harita.get(sec[0]) or "").strip()
-        if not belge:
+        if not belge or belge in ("—", "-", "TOPLAM", "ARA TOPLAM", "DEVİR"):
+            messagebox.showinfo(
+                "Belge",
+                "Bu satır kaynak evrak değil (özet/devir/boş). Gerçek hareket satırını seçin.",
+                parent=self,
+            )
             return
+        # Tür: harcama satırında tablo values veya ödeme satırı için KK EKSTRE ÖDEME
+        tur = "FİNANS"
+        try:
+            vals = tablo.item(sec[0], "values") or ()
+            # harcama tablosu: tur sütunu varsa kullan
+            cols = list(tablo["columns"] or ())
+            if "tur" in cols and vals:
+                ix = cols.index("tur")
+                if ix < len(vals) and str(vals[ix]).strip():
+                    tur = str(vals[ix]).strip()
+            if tablo is getattr(self, "tv_odeme", None):
+                tur = "KK EKSTRE ÖDEME"
+        except Exception:
+            pass
+        # Belge önekinden tür çıkar (ekstre listesinde tur sütunu olmayabilir)
+        if tur in ("FİNANS", "", "—") or tur == belge:
+            if belge.upper().startswith("EVB-KKD-") or belge.upper().startswith("KKO-"):
+                tur = "KK TAKSİT"
+            elif belge.upper().startswith("KKE-"):
+                tur = "KK EKSTRE ÖDEME"
+            elif belge.upper().startswith(("OMK-", "TMK-")) and "-K" in belge.upper():
+                tur = "KK ÖDEME"
         try:
             from belge_onizleme_ui import finans_belge_ac
 
-            if not finans_belge_ac(self, "FİNANS", belge):
-                messagebox.showinfo("Belge", f"Belge açılamadı: {belge}", parent=self)
+            if not finans_belge_ac(self, tur, belge):
+                messagebox.showerror(
+                    "Belge açılamadı",
+                    (
+                        f"Kaynak belge: {belge}\n"
+                        f"Hareket türü: {tur}\n\n"
+                        "Bu belge için açılış yolu tanımlı değil veya kayıt bulunamadı."
+                    ),
+                    parent=self,
+                )
         except Exception as exc:
             import logging
 
             logging.getLogger("cin_muhasebe.belge").exception(
                 "Belge açılamadı: %s (%s)", belge, exc
             )
-            messagebox.showinfo("Belge", f"Belge açılamadı: {belge}", parent=self)
+            messagebox.showerror(
+                "Belge açılamadı",
+                f"Kaynak belge: {belge}\nHareket türü: {tur}\n\n{exc}",
+                parent=self,
+            )
 
     # ------------------------------------------------------------------ dönem gezinme
     def _secili_donem(self) -> dict:
@@ -1238,21 +1280,40 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         self._dagilimi_doldur(r)
 
     def _baslik_ozet_doldur(self, r: dict) -> None:
-        if r.get("mod") == self.MOD_TARIH:
+        tarih_modu = r.get("mod") == self.MOD_TARIH
+        if tarih_modu:
             tur = "İki tarih arası hareket raporu"
+            kesim_metin = "Bu modda uygulanmaz"
+            son_metin = "Bu modda uygulanmaz"
+            har_baslik = "Aralıktaki kart hareketleri — çift tık belge"
+            odeme_etiket = "Aralıktaki kart ödemesi"
         else:
             tur = "Kesilmiş ekstre" if r.get("kesin") else "Henüz kesilmemiş / hesaplanan dönem"
+            kesim_metin = _tarih(r.get("kesim_tarihi")) or "—"
+            son_metin = _tarih(r.get("son_odeme_tarihi")) or "tanımsız"
+            har_baslik = "Dönem harcamaları — çift tık belge"
+            odeme_etiket = "Bu ekstreye ödeme"
+        self._odeme_ana_etiket = odeme_etiket
         self.lbl_baslik.configure(
             text=f"{r.get('banka_adi')} / {r.get('kart_adi')} / {r.get('maskeli_no')}  ·  {tur}"
         )
         self.lbl_donem.configure(
             text=(
                 f"Dönem: {_tarih(r.get('donem_baslangic'))} – {_tarih(r.get('donem_bitis'))}  ·  "
-                f"Kesim: {_tarih(r.get('kesim_tarihi')) or '—'}  ·  "
-                f"Son ödeme: {_tarih(r.get('son_odeme_tarihi')) or 'tanımsız'}  ·  "
+                f"Kesim: {kesim_metin}  ·  "
+                f"Son ödeme: {son_metin}  ·  "
                 f"Rapor: {_tarih(r.get('rapor_tarihi'))}"
             )
         )
+        etiketler = r.get("ozet_etiketleri") or {}
+        for k, varsayilan in self._ozet_varsayilan_baslik.items():
+            bl = self._ozet_baslik_lbl.get(k)
+            if bl is not None:
+                bl.configure(text=etiketler.get(k) or varsayilan)
+        try:
+            self.har_f.configure(text=har_baslik)
+        except tk.TclError:
+            pass
         hb = r.get("hesap_bakiyesi")
         degerler = {
             "kesim_tutari": _para(r.get("kesim_tutari")),
@@ -1330,7 +1391,8 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
             parent = f"g{n}"
             asil = g.get("asıl_odeme_belgesi") or g.get("belge_no") or ""
             self._odeme_belge[parent] = asil
-            etiket = "Bu ekstreye ödeme" if not onceki_mi else "Önceki borç mahsubu"
+            ana = getattr(self, "_odeme_ana_etiket", None) or "Bu ekstreye ödeme"
+            etiket = ana if not onceki_mi else "Önceki borç mahsubu"
             self.tv_odeme.insert(
                 "",
                 "end",

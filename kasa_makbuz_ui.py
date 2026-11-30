@@ -2853,6 +2853,31 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.destroy()
         return True
 
+    def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        if getattr(self, "_kapanis_ust_yuklendi", False):
+            try:
+                super().destroy()
+            except tk.TclError:
+                pass
+            return
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
+        grab_guvenli_birak(self)
+        try:
+            self._kapanis_ust_yuklendi = True
+        except Exception:
+            pass
+        try:
+            super().destroy()
+        except tk.TclError:
+            pass
+        ust_pencereyi_geri_yukle(ust)
+
 
 def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
     """Makbuz listesi — arama, tarih/durum filtresi, görüntüle, yazdır, iptal (isteğe bağlı tür filtresi)."""

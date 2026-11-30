@@ -56,12 +56,14 @@ def _satir_toplam(satir) -> Decimal:
 
 
 class HizmetSecDialog(tk.Toplevel):
-    def __init__(self, parent, hizmet_turu="GIDER", arama=""):
+    def __init__(self, parent, hizmet_turu="GIDER", arama="", *, tum_turler: bool = False):
         super().__init__(parent)
         self.result = None
-        self.hizmet_turu = (hizmet_turu or "GIDER").upper()
-        self.title("Hizmet Seç")
-        self.geometry("640x420")
+        # tum_turler: normal belge satırı — GELIR/GIDER ayrımı engel değil
+        self.tum_turler = bool(tum_turler) or (hizmet_turu in (None, "", "TUMU", "ALL"))
+        self.hizmet_turu = None if self.tum_turler else (hizmet_turu or "GIDER").upper()
+        self.title("Hizmet Seç" + (" — tüm türler" if self.tum_turler else ""))
+        self.geometry("720x420")
         self.transient(parent)
         self.grab_set()
         from ui_pencere import pencere_os_krom_ac
@@ -79,19 +81,30 @@ class HizmetSecDialog(tk.Toplevel):
 
         cerceve = ttk.Frame(self, padding=8)
         cerceve.pack(fill="both", expand=True)
+        kolonlar = ("kod", "ad", "tur", "birim", "fiyat", "kdv") if self.tum_turler else (
+            "kod", "ad", "birim", "fiyat", "kdv"
+        )
         self.tablo = ttk.Treeview(
             cerceve,
-            columns=("kod", "ad", "birim", "fiyat", "kdv"),
+            columns=kolonlar,
             show="headings",
             selectmode="browse",
         )
-        for k, b, w in (
+        basliklar = (
+            ("kod", "Kod", 100),
+            ("ad", "Ad", 220),
+            ("tur", "Tür", 70),
+            ("birim", "Birim", 70),
+            ("fiyat", "Fiyat", 100),
+            ("kdv", "KDV %", 60),
+        ) if self.tum_turler else (
             ("kod", "Kod", 100),
             ("ad", "Ad", 240),
             ("birim", "Birim", 70),
             ("fiyat", "Fiyat", 100),
             ("kdv", "KDV %", 60),
-        ):
+        )
+        for k, b, w in basliklar:
             self.tablo.heading(k, text=b)
             self.tablo.column(k, width=w)
         kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=self.tablo.yview)
@@ -111,25 +124,31 @@ class HizmetSecDialog(tk.Toplevel):
     def yenile(self):
         for item in self.tablo.get_children():
             self.tablo.delete(item)
-        gider_mi = self.hizmet_turu == "GIDER"
         for h in HizmetService.listele(
             hizmet_turu=self.hizmet_turu,
             aktif_only=True,
             arama=self.arama.get().strip() or None,
         ):
-            fiyat = h.alis_fiyati if gider_mi else h.satis_fiyati
-            self.tablo.insert(
-                "",
-                "end",
-                iid=str(h.id),
-                values=(
+            tur = (h.hizmet_turu or "").upper()
+            fiyat = h.alis_fiyati if tur == "GIDER" else h.satis_fiyati
+            if self.tum_turler:
+                deger = (
+                    h.hizmet_kodu,
+                    h.hizmet_adi,
+                    tur or "—",
+                    h.birim or "",
+                    f"{float(fiyat or 0):g}",
+                    f"{float(h.kdv_orani or 0):g}",
+                )
+            else:
+                deger = (
                     h.hizmet_kodu,
                     h.hizmet_adi,
                     h.birim or "",
                     f"{float(fiyat or 0):g}",
                     f"{float(h.kdv_orani or 0):g}",
-                ),
-            )
+                )
+            self.tablo.insert("", "end", iid=str(h.id), values=deger)
 
     def sec(self):
         secim = self.tablo.selection()
@@ -450,6 +469,8 @@ class HizmetFaturaDialog(tk.Toplevel):
         from ui_pencere import pencere_os_krom_ac
 
         pencere_os_krom_ac(self)
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         self._secili_cari_id = None
         self._secili_cari_ad = ""
@@ -498,6 +519,18 @@ class HizmetFaturaDialog(tk.Toplevel):
             )
             baslik_guncelle(self, baslik, "hizmet_faturasi", self.fatura.id)
         ttk.Button(ust_btn, text="Kapat", command=self.destroy).pack(side="right", padx=4)
+
+    def destroy(self):
+        from ui_kapanis import grab_guvenli_birak, ust_pencereyi_geri_yukle
+
+        ust = None
+        try:
+            ust = self.master
+        except Exception:
+            ust = None
+        grab_guvenli_birak(self)
+        super().destroy()
+        ust_pencereyi_geri_yukle(ust)
 
     def _odeme_yap_menu_kur(self, parent):
         etiket = "Tahsilat Yap" if self.gelir_mi else "Ödeme Yap"

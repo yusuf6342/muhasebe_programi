@@ -2445,8 +2445,13 @@ class HizliSatisService:
 
         Bekleyen sepetleri dahil etmez. İptaller listede işaretli; satış toplamına girmez.
         Gün kapatmaz / kilitlemez — salt okunur liste + düzenleme için kimlikler.
+
+        Ödeme durumu Satış Faturaları listesiyle aynı kaynaktan (SatisHareketi kalan)
+        üretilir; evrak durumu AÇIK ile karıştırılmaz.
         """
         gun = tarih or date.today()
+        from database.satis_faturasi_service import kapanma_sekli_metni, odeme_durumu as _odeme_durumu
+
         with get_session() as session:
             kayitlar = session.scalars(
                 select(SatisFaturasi)
@@ -2461,6 +2466,28 @@ class HizliSatisService:
                     SatisFaturasi.id.desc(),
                 )
             ).all()
+
+            # Toplu açık kalan (listele_ozet ile aynı kaynak)
+            adaylar = [
+                f for f in kayitlar
+                if not getattr(f, "is_deleted", False)
+                and _hizli_satis_mi(f.aciklama)
+                and (f.onaylandi or f.durum == "İPTAL")
+            ]
+            acik_map: dict[tuple[int, str], Decimal] = {}
+            onayli_nolar = [f.fatura_no for f in adaylar if f.onaylandi and f.fatura_no]
+            for i in range(0, len(onayli_nolar), 500):
+                for cid, bno, kalan in session.execute(
+                    select(
+                        SatisHareketi.cari_id,
+                        SatisHareketi.belge_no,
+                        SatisHareketi.kalan_acik_tutar,
+                    ).where(
+                        SatisHareketi.belge_no.in_(onayli_nolar[i : i + 500]),
+                        SatisHareketi.satis_tutari > 0,
+                    )
+                ).all():
+                    acik_map[(int(cid), bno)] = Decimal(str(kalan or 0))
 
             faturalar: list[dict[str, Any]] = []
             aktif_ozet: list[dict[str, Any]] = []
@@ -2478,7 +2505,26 @@ class HizliSatisService:
                 ek, ek_kdv = SatisFaturasiService.ek_fon_bedeli(f)
                 genel = _kurus(toplam["genel_toplam"] + ek + ek_kdv)
                 iptal = f.durum == "İPTAL"
-                odeme = HizliSatisService._fatura_odeme_ozeti(f, genel)
+                th = _kurus(getattr(f, "tahsilat_tutari", 0) or 0)
+                if iptal:
+                    acik = Decimal("0")
+                elif f.onaylandi and f.cari_id and f.fatura_no and (int(f.cari_id), f.fatura_no) in acik_map:
+                    acik = max(Decimal("0"), acik_map[(int(f.cari_id), f.fatura_no)])
+                else:
+                    acik = max(Decimal("0"), genel - th)
+                kapanan = max(Decimal("0"), genel - acik) if not iptal else Decimal("0")
+                odeme_dur = "" if iptal or not f.onaylandi else _odeme_durumu(genel, kapanan)
+                kapanma = kapanma_sekli_metni(
+                    genel=genel,
+                    kapanan=kapanan,
+                    acik=acik,
+                    tahsilatlar=list(f.tahsilatlar or []),
+                    tahsilat_sekli=f.tahsilat_sekli,
+                    iptal=iptal,
+                    ayrintili=True,
+                )
+                # Geriye uyum: eski "odeme" metni = kapanma şekli
+                odeme = kapanma
                 satir = {
                     "fatura_id": int(f.id),
                     "fatura_no": f.fatura_no,
@@ -2489,12 +2535,18 @@ class HizliSatisService:
                     "musteri": (f.cari.unvan if f.cari else "") or "—",
                     "kullanici": HizliSatisService._fatura_kullanici_adi(f),
                     "odeme": odeme,
+                    "kapanma_sekli": kapanma,
                     "genel_toplam": genel,
                     "iskonto": _kurus(toplam["iskonto"]),
                     "kdv": _kurus(toplam["kdv"] + ek_kdv),
-                    "tahsilat_tutari": _kurus(getattr(f, "tahsilat_tutari", 0) or 0),
+                    "tahsilat_tutari": th,
+                    "kapanan_tutar": kapanan,
+                    "acik_tutar": acik,
                     "tahsilat_sekli": f.tahsilat_sekli,
-                    "durum": f.durum or ("İPTAL" if iptal else "AÇIK"),
+                    "odeme_durumu": odeme_dur,
+                    "evrak_durumu": f.durum or ("İPTAL" if iptal else "AÇIK"),
+                    # UI eski "durum" kolonunu ödeme durumuna bağlar
+                    "durum": odeme_dur or ("İPTAL" if iptal else ""),
                     "iptal": iptal,
                     "onaylandi": bool(f.onaylandi),
                     "satir_sayisi": len(f.satirlar or []),

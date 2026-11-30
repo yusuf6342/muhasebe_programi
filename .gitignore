@@ -62,3 +62,20 @@ entegrasyon/_banka_*.txt
 
 # Yerel inceleme dosyalari
 /inceleme/
+
+# Bağlantı / yerel ayar / geçici doğrulama
+baglanti_ayari.json
+kullanici_ayarlari.json
+ayarlar.json
+credentials.json
+evo_credentials.json
+evobulut_credentials.json
+Banka_Guncelleme_Yedek/
+_talimat_extract/
+tools/_tmp_*
+tools/_tmp*.txt
+_fiyat_tab_*.png
+kurulum/dnm_d2_20260901/rapor/D2_*YAZ*.json
+paket/_stage_d2_*/
+paket/D2_GUNCELLE_PAKET_SON.json
+paket/D2_SON_DAGITIM_*.json

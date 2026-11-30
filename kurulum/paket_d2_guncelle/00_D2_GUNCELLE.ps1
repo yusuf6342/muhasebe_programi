@@ -321,6 +321,24 @@ $script:LogFile = Join-Path $HedefKok "GUNCELLEME_LOG.txt"
 New-Item -ItemType Directory -Force -Path $HedefKok | Out-Null
 Write-Log "Basladi PaketKok=$PaketKok Hedef=$HedefKok SrcSha=$SrcSha Force=$Force DryRun=$DryRun"
 
+# VC++ çalışma zamanı (eksikse USB paketindeki vc_redist.x64.exe denenir)
+$vcOk = Test-Path (Join-Path $env:SystemRoot "System32\vcruntime140.dll")
+if (-not $vcOk) {
+    $vcSetup = Join-Path $PaketKok "kurulum\vc_redist.x64.exe"
+    if (-not (Test-Path $vcSetup)) { $vcSetup = Join-Path $PSScriptRoot "vc_redist.x64.exe" }
+    if (Test-Path $vcSetup) {
+        Write-Log "VC++ runtime eksik — sessiz kurulum: $vcSetup" "WARN"
+        if (-not $DryRun) {
+            $p = Start-Process -FilePath $vcSetup -ArgumentList "/install","/quiet","/norestart" -Wait -PassThru
+            Write-Log "VC++ kurulum exit=$($p.ExitCode)"
+        }
+    } else {
+        Write-Log "VC++ runtime (vcruntime140.dll) bulunamadi ve vc_redist.x64.exe paketde yok — EXE acilisinda DLL hatasi olabilir." "WARN"
+    }
+} else {
+    Write-Log "VC++ runtime OK (vcruntime140.dll)"
+}
+
 $KuruluVar = Test-Path $HedefExe
 $MevcutSha = $null
 if ($KuruluVar) {

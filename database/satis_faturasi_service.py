@@ -50,6 +50,86 @@ def odeme_durumu(toplam, kapanan) -> str:
     return _od(toplam, kapanan)
 
 
+def _kanal_etiket(sekil: str | None) -> str:
+    """Tahsilat ödeme şekli → listede gösterilecek kanal adı."""
+    ham = (sekil or "").strip()
+    if not ham:
+        return ""
+    s = ham.replace("İ", "I").replace("ı", "i").upper()
+    if "NAKIT" in s or "KASA" in s:
+        return "Nakit / Kasa"
+    if "POS" in s or "KART" in s or "KREDI" in s:
+        return "Kredi Kartı"
+    if "HAVALE" in s or "EFT" in s or "FAST" in s:
+        return "Havale / EFT / FAST"
+    if "AVANS" in s or "MAHSUP" in s or "VIRMAN" in s or "VİRM" in ham.upper():
+        return "Avans Mahsubu / Cari Mahsup"
+    if "IADE" in s:
+        return "İade / Mahsup"
+    return ham
+
+
+def kapanma_sekli_metni(
+    *,
+    genel,
+    kapanan,
+    acik,
+    tahsilatlar: list | None = None,
+    tahsilat_sekli: str | None = None,
+    iptal: bool = False,
+    ayrintili: bool = False,
+) -> str:
+    """Faturaya bağlı geçerli tahsilatlardan kapanma şekli (yapay kayıt üretmez).
+
+    ``tahsilatlar``: ``{odeme_sekli, tutar}`` veya ORM satırları.
+    """
+    from decimal import Decimal as _D
+
+    if iptal:
+        return "—"
+    genel_d = _D(str(genel or 0))
+    kapanan_d = _D(str(kapanan or 0))
+    acik_d = _D(str(acik or 0))
+
+    kanallar: dict[str, _D] = {}
+    for t in tahsilatlar or []:
+        if isinstance(t, dict):
+            sekil = t.get("odeme_sekli")
+            tutar = t.get("tutar")
+        else:
+            sekil = getattr(t, "odeme_sekli", None)
+            tutar = getattr(t, "tutar", None)
+        tut = _D(str(tutar or 0))
+        if tut <= 0:
+            continue
+        etiket = _kanal_etiket(sekil) or "Ödeme"
+        kanallar[etiket] = kanallar.get(etiket, _D("0")) + tut
+
+    if not kanallar and (tahsilat_sekli or "").strip() and kapanan_d > 0:
+        etiket = _kanal_etiket(tahsilat_sekli) or (tahsilat_sekli or "").strip()
+        kanallar[etiket] = kapanan_d
+
+    if len(kanallar) > 1:
+        sekil = "Karma"
+        if ayrintili:
+            parca = " · ".join(f"{k} {v:.2f}" for k, v in kanallar.items())
+            sekil = f"Karma ({parca})"
+    elif len(kanallar) == 1:
+        k, v = next(iter(kanallar.items()))
+        sekil = f"{k} {v:.2f}" if ayrintili else k
+    elif kapanan_d > 0:
+        sekil = "Kapalı; kapanış kaynağı doğrulanamadı"
+    else:
+        sekil = "Açık Hesap / Tahsilat Yok"
+
+    if acik_d > _D("0.009") and kapanan_d > 0 and len(kanallar) >= 1:
+        # Kısmi: kalan açık hesabı belirt
+        if ayrintili:
+            return f"{sekil} · Açık {acik_d:.2f}"
+        return f"{sekil} + Açık Hesap"
+    return sekil
+
+
 class SatisFaturasiService:
     @staticmethod
     def _miktar_metin(deger: Decimal) -> str:
@@ -100,6 +180,8 @@ class SatisFaturasiService:
         ham_satirlar: list[tuple[str, Any, Decimal]] = []
         for satir in fatura.satirlar:
             skip_stok = False
+            if getattr(satir, "hizmet_satiri", False) or getattr(satir, "hizmet_id", None):
+                continue
             if getattr(satir, "irsaliye_satiri_id", None):
                 from database.satis_irsaliyesi_service import stok_cikis_gerekli
 
@@ -363,6 +445,21 @@ class SatisFaturasiService:
                 ).all():
                     acik_map[(int(cid), bno)] = Decimal(str(kalan or 0))
 
+            # Toplu tahsilat satırları → kapanma şekli (satır başına N+1 yok)
+            tahsilat_map: dict[int, list[dict]] = {}
+            idler = [int(f.id) for f in faturalar]
+            for i in range(0, len(idler), 500):
+                for tid, sekil, tutar in session.execute(
+                    select(
+                        SatisFaturasiTahsilati.fatura_id,
+                        SatisFaturasiTahsilati.odeme_sekli,
+                        SatisFaturasiTahsilati.tutar,
+                    ).where(SatisFaturasiTahsilati.fatura_id.in_(idler[i:i + 500]))
+                ).all():
+                    tahsilat_map.setdefault(int(tid), []).append(
+                        {"odeme_sekli": sekil or "", "tutar": Decimal(str(tutar or 0))}
+                    )
+
             sonuc = []
             for f in faturalar:
                 genel = Decimal(str(getattr(f, "tl_genel_toplam", 0) or 0))
@@ -370,21 +467,32 @@ class SatisFaturasiService:
                     genel = toplam_map.get(f.id, Decimal("0"))
                 genel += sum(SatisFaturasiService.ek_fon_bedeli(f), Decimal("0"))
                 tahsilat = Decimal(str(f.tahsilat_tutari or 0))
-                if (f.durum or "") == "İPTAL":
+                iptal_mi = (f.durum or "") == "İPTAL"
+                if iptal_mi:
                     acik = Decimal("0")
                 elif f.onaylandi and (int(f.cari_id), f.fatura_no) in acik_map:
                     acik = max(Decimal("0"), acik_map[(int(f.cari_id), f.fatura_no)])
                 else:
                     acik = max(Decimal("0"), genel - tahsilat)
-                kapanan = max(Decimal("0"), genel - acik) if (f.durum or "") != "İPTAL" else Decimal("0")
+                kapanan = max(Decimal("0"), genel - acik) if not iptal_mi else Decimal("0")
+                kapanma = kapanma_sekli_metni(
+                    genel=genel,
+                    kapanan=kapanan,
+                    acik=acik,
+                    tahsilatlar=tahsilat_map.get(int(f.id)) or [],
+                    tahsilat_sekli=getattr(f, "tahsilat_sekli", None),
+                    iptal=iptal_mi,
+                    ayrintili=False,
+                )
                 sonuc.append({
                     "kapanan_tutar": kapanan,
                     "acik_tutar": acik,
                     "odeme_durumu": (
                         odeme_durumu(genel, kapanan)
-                        if f.onaylandi and (f.durum or "") != "İPTAL"
+                        if f.onaylandi and not iptal_mi
                         else ""
                     ),
+                    "kapanma_sekli": kapanma,
                     "evrak_durumu": evrak_durumu(f.durum, f.onaylandi),
                     "cari_id": f.cari_id,
                     "id": f.id,
@@ -798,6 +906,14 @@ class SatisFaturasiService:
                             else decimal(veri["referans_birim_fiyat"], "Referans fiyat", Decimal("0"))
                         ),
                         manuel_fiyat=bool(veri.get("manuel_fiyat")),
+                        hizmet_id=(
+                            int(veri["hizmet_id"])
+                            if veri.get("hizmet_id") not in (None, "")
+                            else None
+                        ),
+                        hizmet_satiri=bool(
+                            veri.get("hizmet_satiri") or veri.get("hizmet_id")
+                        ),
                         dagitima_kapali=bool(
                             veri.get("dagitima_kapali")
                             or veri.get("fiyat_kilitli")
@@ -1078,6 +1194,10 @@ class SatisFaturasiService:
             for satir in fatura.satirlar:
                 # İrsaliyeden stok çıkışı yapılmışsa fatura satırında tekrar çıkış yapma
                 skip_stok = False
+                if getattr(satir, "hizmet_satiri", False) or getattr(satir, "hizmet_id", None):
+                    satir.fifo_birim_maliyeti = Decimal("0")
+                    satir.lot_cikisi = satir.lot_cikisi or "Hizmet — stok yok"
+                    continue
                 if getattr(satir, "konsinye_teslim_satiri_id", None):
                     # Satış bildiriminde stok zaten çıktı; tekrar düşürme
                     skip_stok = True
@@ -1252,6 +1372,7 @@ class SatisFaturasiService:
                     selectinload(SatisFaturasi.satirlar),
                     selectinload(SatisFaturasi.tahsilatlar),
                 )
+                .with_for_update()
             )
             if not fatura:
                 raise ValueError("Fatura bulunamadı.")

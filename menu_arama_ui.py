@@ -114,6 +114,21 @@ EK_MENU_KAYITLARI: tuple[tuple[str, str, str, tuple[str, ...], str, tuple[str, .
         "fn:stok_raporlari_ui.yatirim_verimliligi_goster",
         ("stok_goruntuleme", "goruntuleme"),
     ),
+    (
+        "stok.fiyat_bilgi_guncelleme",
+        "Stok Fiyat ve Bilgi Güncelleme",
+        "Stoklar › Fiyat ve Bilgi Güncelleme",
+        (
+            "fiyat güncelleme",
+            "fiyat bilgi",
+            "toplu fiyat",
+            "stok fiyat",
+            "excel fiyat",
+            "muhasebe kodu stok",
+        ),
+        "fn:stok_fiyat_bilgi_guncelleme_ui.stok_fiyat_bilgi_guncelleme_goster",
+        ("stok_duzenleme", "stok_goruntuleme", "goruntuleme"),
+    ),
 )
 
 

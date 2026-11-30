@@ -1329,9 +1329,11 @@ def _acilis_belge_ac(parent, belge_no: str, *, tur: str = "") -> bool:
 def _kk_odeme_formu_ac(parent, belge_no: str) -> bool:
     """KrediKartiOdeme kaydını ortak formda açar (KKO / EVB-KKD / OMK-…-K1 / taksit -Tn).
 
-    True = kaynak bulundu ve form açıldı (veya kullanıcıya «bulunamadı» gösterildi).
+    True = kaynak bulundu ve form açıldı.
     False = bu belge KK ödeme tablosunda yok; başka çözücüye devam edilmeli.
     """
+    import logging
+
     from database.finans_service import FinansService
     from finans_ui import KrediKartiOdemeDialog
 
@@ -1343,13 +1345,29 @@ def _kk_odeme_formu_ac(parent, belge_no: str) -> bool:
     except ValueError:
         return False
     dialog = KrediKartiOdemeDialog(parent, odeme_belge_no=ana)
-    if dialog.winfo_exists():
-        try:
-            dialog.lift()
-            dialog.focus_force()
-        except Exception:
-            pass
-        parent.wait_window(dialog)
+    if not getattr(dialog, "winfo_exists", lambda: False)():
+        # Yükleme başarısız → destroy edilmiş; kaynak bulundu ama form açılamadı
+        logging.getLogger("cin_muhasebe.belge").warning(
+            "KK ödeme formu açılamadı: giriş=%s ana=%s", bn, ana
+        )
+        messagebox.showerror(
+            "Belge açılamadı",
+            (
+                f"Kaynak belge: {bn}\n"
+                f"Çözülen ödeme: {ana}\n"
+                f"Tür: kredi kartı ödemesi / taksit planı\n\n"
+                "Kayıt bulundu ancak form yüklenemedi. "
+                "Durum AÇIK değilse veya kart bağlantısı eksikse düzenleme engellenmiş olabilir."
+            ),
+            parent=parent,
+        )
+        return True  # yönlendirme bu belgeye aitti; başka çözücüye düşme
+    try:
+        dialog.lift()
+        dialog.focus_force()
+    except Exception:
+        pass
+    parent.wait_window(dialog)
     return True
 
 
@@ -1358,6 +1376,34 @@ def _makbuz_kart_satiri_mi(belge_no: str) -> bool:
     import re
 
     return bool(re.match(r"^(OMK|TMK)-.+-K\d+$", (belge_no or "").strip(), re.I))
+
+
+def _kk_hareket_turu_mu(tur: str) -> bool:
+    """Hareket türü kredi kartı ödeme / taksit / plan satırı mı?"""
+    u = (tur or "").strip().upper()
+    if not u:
+        return False
+    if u in (
+        "KK TAKSİT",
+        "KK TAKSIT",
+        "KK TAKSİT DETAY",
+        "KK TAKSIT DETAY",
+        "KK ÖDEME",
+        "KK ODEME",
+        "KK ÖDEME İPTAL",
+        "KK ODEME IPTAL",
+        "PLANLI TAKSİT",
+        "PLANLI TAKSIT",
+        "KK PLAN",
+        "EVO DEVİR",
+        "EVO DEVIR",
+    ):
+        return True
+    if "KK TAKS" in u or "KK ÖDEME" in u or "KK ODEME" in u:
+        return True
+    if "PLANLI TAKS" in u:
+        return True
+    return False
 
 
 def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
@@ -1418,20 +1464,36 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
 
     # Cari Tahsilat/Ödeme önizlemesi cari_islem_onizle içinde; POS varsa Düzenle → pos_fisi_ac
 
-    # Kart ödeme / Evo devir taksit planı (KKO, EVB-KKD, OMK-…-K1, KK TAKSİT hareketi)
-    tur_u_kk = (tur or "").strip().upper()
+    # Kart ödeme / Evo devir taksit planı (KKO, EVB-KKD, OMK-…-K1, KK ÖDEME / TAKSİT)
     kk_aday = (
         belge_no.startswith("KKO-")
         or belge_no.startswith("EVB-KKD-")
         or _makbuz_kart_satiri_mi(belge_no)
-        or tur_u_kk in ("KK TAKSİT", "KK TAKSIT", "KK TAKSİT DETAY", "KK TAKSIT DETAY")
-        or "KK TAKS" in tur_u_kk
+        or _kk_hareket_turu_mu(tur)
     )
     if kk_aday:
         if _kk_odeme_formu_ac(parent, belge_no):
             return True
-        if belge_no.startswith(("KKO-", "EVB-KKD-")) or _makbuz_kart_satiri_mi(belge_no):
-            messagebox.showinfo("Belge", f"{belge_no} kart ödeme / taksit planı bulunamadı.", parent=parent)
+        if (
+            belge_no.startswith(("KKO-", "EVB-KKD-"))
+            or _makbuz_kart_satiri_mi(belge_no)
+            or _kk_hareket_turu_mu(tur)
+        ):
+            import logging
+
+            logging.getLogger("cin_muhasebe.belge").warning(
+                "KK ödeme çözülemedi: belge=%s tur=%s", belge_no, tur
+            )
+            messagebox.showerror(
+                "Belge açılamadı",
+                (
+                    f"Kaynak belge: {belge_no}\n"
+                    f"Hareket türü: {tur or '—'}\n"
+                    f"Beklenen: kredi_karti_odemeleri / taksit planı\n\n"
+                    "Bağlı ödeme kaydı bulunamadı. Sahte evrak üretilmedi."
+                ),
+                parent=parent,
+            )
             return True
 
     # Nakit avans: NAV = ana evrak, NAT = karta işlenen taksit hareketi → aynı kaynak form

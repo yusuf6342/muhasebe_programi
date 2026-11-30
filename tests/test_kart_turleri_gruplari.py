@@ -34,10 +34,11 @@ class KartTurleriTest(unittest.TestCase):
         cls.ortam.kapat()
 
     def test_k01_seed_tanimlar(self):
-        stok = KartTuruService.ana_turleri_listele(KAPSAM_STOK)
+        """Cari seed kalır; stok tür seed eklenmez (talimat 26.11.2026 K1)."""
+        seed = KartTuruService.baslangic_tanimlarini_yaz()
+        self.assertEqual(seed.get("stok_ana", 0), 0)
+        self.assertEqual(seed.get("stok_alt", 0), 0)
         cari = KartTuruService.ana_turleri_listele(KAPSAM_CARI)
-        self.assertTrue(any(a.ad == "Ham Madde" for a in stok))
-        self.assertTrue(any(a.ad == "Paket Stok" for a in stok))
         self.assertTrue(any(a.ad == "Müşteri" for a in cari))
         self.assertTrue(any(a.ad == "Tedarikçi" for a in cari))
         sektor = KartTuruService.sektor_listele()
@@ -45,6 +46,29 @@ class KartTurleriTest(unittest.TestCase):
         self.assertIn("Mobilyacı", adlar)
         self.assertNotIn("Perakende Müşteri", adlar)
         self.assertNotIn("PERAKENDE MÜŞTERİ", adlar)
+
+    def _stok_tur_cift(self):
+        """Test için manuel iki stok ana tür + alt (seed yok)."""
+        stok = KartTuruService.ana_turleri_listele(KAPSAM_STOK, sadece_aktif=False)
+        ham = next((a for a in stok if a.kod == "HAM_MADDE"), None)
+        paket = next((a for a in stok if a.kod == "PAKET_STOK"), None)
+        if ham is None:
+            ham = KartTuruService.ana_kaydet(
+                {"kapsam": KAPSAM_STOK, "kod": "HAM_MADDE", "ad": "Ham Madde", "sira": 20}
+            )
+        if paket is None:
+            paket = KartTuruService.ana_kaydet(
+                {"kapsam": KAPSAM_STOK, "kod": "PAKET_STOK", "ad": "Paket Stok", "sira": 60}
+            )
+        if not KartTuruService.alt_turleri_listele(ham.id, sadece_aktif=False):
+            KartTuruService.alt_kaydet(
+                {"ana_tur_id": ham.id, "kod": "METAL_HM", "ad": "Metal Ham Madde"}
+            )
+        if not KartTuruService.alt_turleri_listele(paket.id, sadece_aktif=False):
+            KartTuruService.alt_kaydet(
+                {"ana_tur_id": paket.id, "kod": "SET", "ad": "Set"}
+            )
+        return ham, paket
 
     def test_k02_musteri_alt_tur_ekle(self):
         musteri = next(a for a in KartTuruService.ana_turleri_listele(KAPSAM_CARI) if a.kod == "MUSTERI")
@@ -57,8 +81,7 @@ class KartTurleriTest(unittest.TestCase):
         self.assertTrue(any(x.ad == ad for x in liste))
 
     def test_k03_alt_tur_yalniz_kendi_ana(self):
-        ham = next(a for a in KartTuruService.ana_turleri_listele(KAPSAM_STOK) if a.kod == "HAM_MADDE")
-        paket = next(a for a in KartTuruService.ana_turleri_listele(KAPSAM_STOK) if a.kod == "PAKET_STOK")
+        ham, paket = self._stok_tur_cift()
         ham_alt = KartTuruService.alt_turleri_listele(ham.id)
         paket_alt = KartTuruService.alt_turleri_listele(paket.id)
         ham_idler = {a.id for a in ham_alt}
@@ -66,8 +89,7 @@ class KartTurleriTest(unittest.TestCase):
             self.assertNotIn(a.id, ham_idler)
 
     def test_k05_uyumsuz_alt_engelle(self):
-        ham = next(a for a in KartTuruService.ana_turleri_listele(KAPSAM_STOK) if a.kod == "HAM_MADDE")
-        paket = next(a for a in KartTuruService.ana_turleri_listele(KAPSAM_STOK) if a.kod == "PAKET_STOK")
+        ham, paket = self._stok_tur_cift()
         paket_altlar = KartTuruService.alt_turleri_listele(paket.id)
         if not paket_altlar:
             self.skipTest("Paket alt tür yok")
@@ -75,6 +97,14 @@ class KartTurleriTest(unittest.TestCase):
         self.assertEqual(ana_id, ham.id)
         self.assertIsNone(alt_id)
         self.assertTrue(uyari)
+
+    def test_k21_kalici_sil_kullanilmayan_tur(self):
+        kayit = KartTuruService.ana_kaydet(
+            {"kapsam": KAPSAM_STOK, "kod": "TMP_SIL", "ad": "Geçici Sil Tür", "sira": 999}
+        )
+        aid = int(kayit.id)
+        KartTuruService.kalici_sil_ana(aid)
+        self.assertIsNone(KartTuruService.ana_getir(aid))
 
     def test_k11_perakende_alt_tur(self):
         musteri = next(a for a in KartTuruService.ana_turleri_listele(KAPSAM_CARI) if a.kod == "MUSTERI")

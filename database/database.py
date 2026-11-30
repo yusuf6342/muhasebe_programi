@@ -1343,12 +1343,22 @@ def cari_kart_schemasini_guncelle() -> None:
         for alan, tip in (
             ("onaylandi", "BOOLEAN DEFAULT 0 NOT NULL"),
             ("onay_tarihi", "DATETIME"),
+            ("gelis_tarihi", "DATE"),
         ):
             if alan not in alis_f_sutunlar:
                 with engine.begin() as connection:
                     connection.execute(
                         text(f'ALTER TABLE "alis_faturalari" ADD COLUMN "{alan}" {tip}')
                     )
+                alis_f_sutunlar.add(alan)
+        if "gelis_tarihi" in alis_f_sutunlar:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        'CREATE INDEX IF NOT EXISTS "ix_alis_faturalari_gelis_tarihi" '
+                        'ON "alis_faturalari" ("gelis_tarihi")'
+                    )
+                )
 
     # Mevcut satış faturaları zaten hareket üretmiş sayılır (DEFAULT 1).
     if inspect(engine).has_table("satis_faturalari"):
@@ -1913,6 +1923,18 @@ def doviz_schema_guncelle() -> None:
     _ekle("satis_iade_faturalari", fon_ek_bedel)
     _ekle("satis_faturasi_satirlari", satir_doviz)
     _ekle("satis_faturasi_satirlari", {"referans_birim_fiyat": "NUMERIC(18, 4)"})
+    # HizmetKarti satırı — stok hareketi yok; maliyet aranmaz
+    # PG: boolean default FALSE (0 integer mismatch)
+    _hizmet_satir = {
+        "hizmet_id": "INTEGER",
+        "hizmet_satiri": "BOOLEAN DEFAULT FALSE NOT NULL",
+    }
+    _ekle("satis_faturasi_satirlari", _hizmet_satir)
+    _ekle("alis_faturasi_satirlari", _hizmet_satir)
+    _ekle("satis_irsaliyesi_satirlari", _hizmet_satir)
+    _ekle("alis_irsaliyesi_satirlari", _hizmet_satir)
+    _ekle("satis_siparisi_satirlari", {"hizmet_id": "INTEGER"})
+    _ekle("alis_siparisi_satirlari", {**_hizmet_satir, "line_type": "VARCHAR(30) DEFAULT 'STOCK_PRODUCT' NOT NULL"})
     _ekle(
         "stok_fiyatlari",
         {

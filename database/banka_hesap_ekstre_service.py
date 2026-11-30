@@ -206,7 +206,16 @@ def rapor_verisi(
 TARIH_FORMAT = "DD.MM.YYYY"
 TUTAR_FORMAT = "#,##0.00"
 
-SUTUNLAR = ("Tarih", "Hareket / Evrak", "Belge No", "Cari", "Giriş", "Çıkış", "Bakiye", "Açıklama")
+SUTUNLAR = (
+    "Tarih",
+    "Hareket / Evrak",
+    "Belge No",
+    "Cari / Banka",
+    "Giriş",
+    "Çıkış",
+    "Bakiye",
+    "Açıklama",
+)
 
 
 def excel_kaydet(rapor: dict, yol: str | Path) -> Path:

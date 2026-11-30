@@ -3506,12 +3506,43 @@ class HizliSatisPencere(tk.Toplevel):
         except tk.TclError:
             self._satis_stok_renk_poll_aktif = False
 
+    def _kapatmadan_once_onay(self) -> bool:
+        """Dolu sepet: kapatmadan önce onay; kayıt sürüyorsa engelle."""
+        if getattr(self, "_kayit_devam", False):
+            messagebox.showwarning(
+                "Kayıt sürüyor",
+                "Ödeme / kayıt bitmeden Hızlı Satış kapatılamaz.",
+                parent=self,
+            )
+            return False
+        if not self.sepet_model.satirlar:
+            return True
+        return bool(
+            messagebox.askyesno(
+                "Sepet açık",
+                "Sepette ürün var. Kapatırsanız sepet bellekte kaybolur.\n"
+                "(Önce F8 ile bekletebilirsiniz.)\n\nYine de kapatılsın mı?",
+                parent=self,
+            )
+        )
+
     def _kapat(self) -> None:
-        self._satis_stok_renk_poll_durdur()
-        try:
-            parent = self.master
-            if getattr(parent, "_hizli_satis_pencere", None) is self:
-                parent._hizli_satis_pencere = None
-        except Exception:
-            pass
-        self.destroy()
+        from ui_kapanis import alt_pencereyi_kapat
+
+        def _temizlik_ve_yok_et() -> None:
+            self._satis_stok_renk_poll_durdur()
+            try:
+                parent = self.master
+                if getattr(parent, "_hizli_satis_pencere", None) is self:
+                    parent._hizli_satis_pencere = None
+            except Exception:
+                pass
+            # alt_pencereyi_kapat destroy + üst geri yükleme yapacak;
+            # burada yalnız yan etkileri temizledik — destroy aşağıda.
+
+        if getattr(self, "_kapanis_isleniyor", False):
+            return
+        if not self._kapatmadan_once_onay():
+            return
+        _temizlik_ve_yok_et()
+        alt_pencereyi_kapat(self, donus=True)

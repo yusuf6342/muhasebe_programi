@@ -712,7 +712,7 @@ _MEV_BASLIK = {
     "tarih": "Tarih",
     "tur": "Hareket / Evrak",
     "belge": "Belge No",
-    "cari": "Cari",
+    "cari": "Cari / Banka",
     "giris": "Giriş",
     "cikis": "Çıkış",
     "bakiye": "Bakiye",
@@ -723,7 +723,7 @@ _MEV_EXCEL_SUTUN = (
     ("Tarih", "tarih"),
     ("Hareket / Evrak", "metin"),
     ("Belge No", "metin"),
-    ("Cari", "metin"),
+    ("Cari / Banka", "metin"),
     ("Giriş", "sayi"),
     ("Çıkış", "sayi"),
     ("Bakiye", "sayi"),
@@ -4908,7 +4908,7 @@ class MevduatIslemleriDialog(tk.Toplevel):
                 ("tarih", "Tarih", 85),
                 ("tur", "Hareket / Evrak", 150),
                 ("belge", "Belge No", 110),
-                ("cari", "Cari", 170),
+                ("cari", "Cari / Banka", 240),
                 ("giris", "Giriş", 100),
                 ("cikis", "Çıkış", 100),
                 ("bakiye", "Bakiye", 110),
@@ -6148,6 +6148,8 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         for item in self.tablo.get_children():
             self.tablo.delete(item)
         self._hareket_belge.clear()
+        if hasattr(self, "_hareket_tur"):
+            self._hareket_tur.clear()
         self._hareket_ham = []
 
         # Yenileme mali evrak üretmez; planlı taksitler birleşik listede görünür.
@@ -6255,6 +6257,8 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
 
         self._hareket_planli = getattr(self, "_hareket_planli", {})
         self._hareket_planli.clear()
+        self._hareket_tur = getattr(self, "_hareket_tur", {})
+        self._hareket_tur.clear()
         for har in hareketler:
             if no != self._yenile_no:
                 return
@@ -6271,6 +6275,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             planli = bool(har.get("planli"))
             iid = har.get("virtual_id") if planli else f"h{har['id']}"
             self._hareket_belge[iid] = har.get("belge_no") or ""
+            self._hareket_tur[iid] = (har.get("hareket_turu") or "").strip()
             self._hareket_planli[iid] = planli
             tk_metin = ""
             if har.get("taksit_no"):
@@ -6346,17 +6351,25 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         secim = self.tablo.selection()
         if not secim:
             return
-        belge = self._hareket_belge.get(secim[0]) or ""
-        if not belge:
-            messagebox.showinfo("Belge", "Bu satırda belge numarası yok.", parent=self)
+        belge = (self._hareket_belge.get(secim[0]) or "").strip()
+        if not belge or belge in ("—", "-", "TOPLAM", "ARA TOPLAM", "DEVİR"):
+            messagebox.showinfo(
+                "Belge",
+                "Bu satır kaynak evrak değil (özet/devir/boş). Gerçek hareket satırını seçin.",
+                parent=self,
+            )
             return
         from belge_onizleme_ui import finans_belge_ac
 
-        tur = "FİNANS"
+        tur = (getattr(self, "_hareket_tur", {}) or {}).get(secim[0]) or "FİNANS"
         if not finans_belge_ac(self, tur, belge):
-            messagebox.showinfo(
-                "Belge",
-                f"Belge açılamadı: {belge}",
+            messagebox.showerror(
+                "Belge açılamadı",
+                (
+                    f"Kaynak belge: {belge}\n"
+                    f"Hareket türü: {tur}\n\n"
+                    "Bu belge için açılış yolu tanımlı değil veya kayıt bulunamadı."
+                ),
                 parent=self,
             )
         self.listeyi_yenile()
@@ -8239,11 +8252,13 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         # Ana belge kimliğini koru (taksit satırından gelinse bile)
         self._odeme_belge_no = o.get("belge_no") or self._odeme_belge_no
         self._kaynak_turu_mevcut = (o.get("kaynak_turu") or "CARI").upper()
+        self._odeme_durum = (o.get("durum") or "AÇIK").strip() or "AÇIK"
         kaynak = self._kaynak_turu_mevcut
+        durum_ek = "" if self._odeme_durum == "AÇIK" else f" [{self._odeme_durum}]"
         if kaynak == "EVO_DEVIR":
-            self.title(f"Kart taksit / devir planı — {o.get('belge_no') or ''}")
+            self.title(f"Kart taksit / devir planı — {o.get('belge_no') or ''}{durum_ek}")
         else:
-            self.title(f"Kredi Kartıyla Ödeme — Düzenle {o.get('belge_no') or ''}")
+            self.title(f"Kredi Kartıyla Ödeme — Düzenle {o.get('belge_no') or ''}{durum_ek}")
         if o.get("tarih"):
             self.tarih.delete(0, "end")
             self.tarih.insert(0, o["tarih"].strftime("%d.%m.%Y"))
@@ -9178,6 +9193,8 @@ class KredilerIslemleriDialog(tk.Toplevel):
             for item in tablo.get_children():
                 tablo.delete(item)
         self._hareket_belge.clear()
+        if hasattr(self, "_hareket_tur"):
+            self._hareket_tur.clear()
 
         kid = self._secili_kredi_id
         if kid is None:
@@ -9260,12 +9277,15 @@ class KredilerIslemleriDialog(tk.Toplevel):
             return
 
         eslesmesiz_n = 0
+        self._hareket_tur = getattr(self, "_hareket_tur", {})
+        self._hareket_tur.clear()
         for sira, har in enumerate(hareketler):
             if har.get("esleme_bekliyor"):
                 eslesmesiz_n += 1
             isaret = har["isaret"]
             iid = f"h{har['id']}"
             self._hareket_belge[iid] = har.get("belge_no") or ""
+            self._hareket_tur[iid] = (har.get("hareket_turu") or "").strip()
             self.tablo.insert(
                 "",
                 "end",
@@ -9327,14 +9347,27 @@ class KredilerIslemleriDialog(tk.Toplevel):
         secim = self.tablo.selection()
         if not secim:
             return
-        belge = self._hareket_belge.get(secim[0]) or ""
-        if not belge:
-            messagebox.showinfo("Belge", "Bu satırda belge numarası yok.", parent=self)
+        belge = (self._hareket_belge.get(secim[0]) or "").strip()
+        if not belge or belge in ("—", "-", "TOPLAM", "ARA TOPLAM", "DEVİR"):
+            messagebox.showinfo(
+                "Belge",
+                "Bu satır kaynak evrak değil (özet/devir/boş). Gerçek hareket satırını seçin.",
+                parent=self,
+            )
             return
         from belge_onizleme_ui import finans_belge_ac
 
-        if not finans_belge_ac(self, "FİNANS", belge):
-            messagebox.showinfo("Belge", f"Belge açılamadı: {belge}", parent=self)
+        tur = (getattr(self, "_hareket_tur", {}) or {}).get(secim[0]) or "FİNANS"
+        if not finans_belge_ac(self, tur, belge):
+            messagebox.showerror(
+                "Belge açılamadı",
+                (
+                    f"Kaynak belge: {belge}\n"
+                    f"Hareket türü: {tur}\n\n"
+                    "Bu belge için açılış yolu tanımlı değil veya kayıt bulunamadı."
+                ),
+                parent=self,
+            )
         self.listeyi_yenile()
 
     def _kullandir_ac(self):
