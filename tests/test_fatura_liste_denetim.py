@@ -103,6 +103,7 @@ class FaturaListeDenetimTest(unittest.TestCase):
             "fatura_iptal",
             "fatura_taslak_sil",
             "yeni_fatura",
+            "belgeden_satis_faturasi_olustur",
             "_fatura_filtreleri_temizle",
             "_fatura_yokla_baslat",
             "_fatura_yokla_durdur",

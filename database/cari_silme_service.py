@@ -413,13 +413,37 @@ def silme_engeli_yukselt(durum: CariSilmeDurumu) -> None:
     raise ValueError(durum.neden_metni)
 
 
+def birlesim_hedefi(session: Session, *, eski_id=None, eski_kod=None, evo_id=None) -> Cari | None:
+    """Fiziksel olarak kaldırılmış birleşim kartının doğrulanmış asıl kaydı."""
+    alan, deger = next(((a, v) for a, v in (
+        ("eski_cari_id", eski_id), ("eski_kod", eski_kod), ("evo_id", evo_id),
+    ) if v is not None and v != ""), (None, None))
+    if alan is None:
+        return None
+    from sqlalchemy import inspect
+
+    if not inspect(session.connection()).has_table("cari_birlesim_yonlendirme"):
+        return None
+    ids = session.execute(text(
+        f"select distinct hedef_cari_id from cari_birlesim_yonlendirme where {alan}=:v"
+    ), {"v": deger}).scalars().all()
+    if not ids and alan == "eski_kod":
+        ids = session.execute(text(
+            "select distinct hedef_cari_id from cari_birlesim_yonlendirme where onceki_kod=:v"
+        ), {"v": deger}).scalars().all()
+    if len(ids) > 1:
+        raise ValueError(f"Birleşim kaynağı birden fazla hedefe bağlı: {deger}")
+    hedef = session.get(Cari, ids[0]) if ids else None
+    return hedef if hedef is not None and not hedef.is_deleted else None
+
+
 def evo_id_ile_aktif_cari(session: Session, evo_id: str) -> Cari | None:
     """Aynı Evo cari id'sine sahip silinmemiş kart (yeniden aktarım koruması)."""
     eid = str(evo_id or "").strip()
     if not eid:
         return None
     for c in session.scalars(
-        select(Cari).where(or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)))
+        select(Cari).where(Cari.aktif.is_(True), or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)))
     ):
         m = EVO_ID_RE.search(c.ozel_notlar or "")
         if m and m.group(1) == eid:

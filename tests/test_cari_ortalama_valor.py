@@ -94,10 +94,10 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         from database.cari_ortalama_valor_service import _sonuc_olustur
 
         sonuc = _sonuc_olustur(Decimal("62670"), acik, _al, referans)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 38.19, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 39, places=2)
         # Ağırlıklı ortalama belge tarihi (I)
         self.assertEqual(sonuc["ortalama_valor_tarihi"], date(2026, 9, 19))
-        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], 38.19, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], 39, places=2)
         self.assertEqual(sonuc["olcu"], "acik_valor_T_eksi_I")
 
     def test_00b_vade_eksik_belge_tarihi_esas(self):
@@ -118,8 +118,8 @@ class OrtalamaValorBirimTest(unittest.TestCase):
 
         sonuc = _sonuc_olustur(Decimal("62670"), acik, _al, referans)
         # Valör günü = belge yaşı (özgün vade olmadığı için)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 38.19, places=2)
-        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], 38.19, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 39, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], 39, places=2)
 
     def test_00c_vade_yoksa_belge_tarihi_gecikme(self):
         """1 Kasım belgesi, vade boş → 11 Kasım’da 10 gün gecikmiş."""
@@ -260,13 +260,58 @@ class OrtalamaValorBirimTest(unittest.TestCase):
 
         sonuc = _sonuc_olustur(Decimal("-10000"), acik_b, acik_a, rapor)
         self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
+        # 10.10 → 13.10 = 3 gün; avans kendi işlem tarihinden açık valöre girer
+        self.assertEqual(sonuc["ortalama_valor_gun"], 3)
+        self.assertEqual(sonuc["ortalama_valor_tarihi"], date(2026, 10, 10))
+        self.assertEqual(sonuc["olcu"], "acik_valor_T_eksi_I")
+        self.assertIsNone(sonuc.get("hesaplama_sebep"))
+
+    def test_agirlik_1000_10_ve_9000_30(self):
+        """1.000×10 + 9.000×30 = 28; basit ortalama 20 değildir."""
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        acik = [
+            {"borc_belge_no": "A", "borc_tarihi": date(2026, 1, 21), "tutar": Decimal("1000"), "yon": "BORC"},
+            {"borc_belge_no": "B", "borc_tarihi": date(2026, 1, 1), "tutar": Decimal("9000"), "yon": "BORC"},
+        ]
+        sonuc = _sonuc_olustur(Decimal("10000"), acik, [], referans)
+        self.assertEqual(sonuc["ortalama_valor_gun"], 28)
+
+    def test_ayni_gun_sifir_ve_tarih_eksik(self):
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        sifir = _sonuc_olustur(
+            Decimal("-10"),
+            [],
+            [{"alacak_tarihi": referans, "tutar": Decimal("10"), "alacak_belge_no": "T"}],
+            referans,
+        )
+        self.assertEqual(sifir["ortalama_valor_gun"], 0)
+        eksik = _sonuc_olustur(
+            Decimal("-50"),
+            [],
+            [{"tutar": Decimal("50"), "alacak_belge_no": "X", "kalem_turu": "AVANS"}],
+            referans,
+        )
+        self.assertEqual(eksik["hesaplama_sebep"], "Tarih eksik")
+        self.assertIsNone(eksik["ortalama_valor_gun"])
+
+    def test_net_sifir_iki_yon_tek_gun_yok(self):
+        from database.cari_ortalama_valor_service import _sonuc_olustur
+
+        referans = date(2026, 1, 31)
+        borc = [{"borc_tarihi": date(2026, 1, 1), "borc_belge_no": "B", "tutar": Decimal("100"), "yon": "BORC"}]
+        alacak = [{"alacak_tarihi": date(2026, 1, 21), "alacak_belge_no": "A", "tutar": Decimal("100"), "yon": "ALACAK"}]
+        sonuc = _sonuc_olustur(Decimal("0"), borc, alacak, referans)
+        self.assertEqual(sonuc["hesaplama_sebep"], "İki yön açık")
         self.assertIsNone(sonuc["ortalama_valor_gun"])
-        self.assertIsNone(sonuc["ortalama_valor_tarihi"])
-        # 10.10 → 13.10 = 3 gün bekleme yaşı (valöre kopyalanmaz)
-        self.assertAlmostEqual(sonuc["ortalama_yas_gun"], 3.0, places=2)
-        self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
-        self.assertIn("avans", (sonuc.get("uyari") or "").casefold())
-        self.assertTrue(sonuc.get("hesaplama_sebep"))
+        self.assertEqual(sonuc["borc_acik_valor_gun"], 30)
+        self.assertEqual(sonuc["alacak_acik_valor_gun"], 10)
+        ertesi = _sonuc_olustur(Decimal("0"), borc, alacak, date(2026, 2, 1))
+        self.assertEqual(ertesi["borc_acik_valor_gun"], 31)
+        self.assertEqual(ertesi["alacak_acik_valor_gun"], 11)
 
     def test_02_borc_valor_belge_yasi(self):
         """Borçlu: açık valör T−I (belge yaşı)."""
@@ -400,9 +445,9 @@ class OrtalamaValorBirimTest(unittest.TestCase):
             },
         ]
         ozet = kapanan_valor_ortalama(dilimler)
-        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 16.25, places=2)
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 17, places=2)
         self.assertEqual(ozet["olcu"], "kapanan_valor_P_eksi_I")
-        self.assertAlmostEqual(ozet["ortalama_odeme_suresi_gun"], 16.25, places=2)
+        self.assertAlmostEqual(ozet["ortalama_odeme_suresi_gun"], 17, places=2)
         self.assertAlmostEqual(ozet["ortalama_vade_farki_gun"], 3.25, places=2)
 
     def test_07c_net_bakiye_acik_esitlik(self):
@@ -507,7 +552,7 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 12.0, places=2)
         ozet = kapanan_valor_ortalama(dilimler)
         # (400×5 + 200×10) / 600 = 6.666…
-        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 6.6666, places=2)
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 7, places=2)
         self.assertEqual(ozet["kapanan_tutar"], Decimal("600.00"))
 
     def test_07g_ayni_gun_kapama_sifir_gun(self):
@@ -583,8 +628,8 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         self.assertEqual(ozet["kapanan_tutar"], Decimal("62000.00"))
         pay = sum(float(d["tutar"]) * int(d["kapanan_valor_gun"]) for d in dilimler)
         self.assertEqual(pay, 2051000.0)
-        # Ham oran 33,080645…; gösterim 2 ondalık
-        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 33.08, places=2)
+        # Ham oran 33,080645…; gösterim tavan 34
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 34, places=2)
         self.assertEqual(len(acik_b), 1)
         self.assertEqual(acik_b[0]["borc_belge_no"], "SF-0215")
         self.assertEqual(acik_b[0]["tutar"], Decimal("20000.00"))
@@ -614,7 +659,7 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         )
         ozet = kapanan_valor_ortalama(dilimler)
         self.assertEqual(ozet["kapanan_tutar"], Decimal("62000.00"))
-        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 33.08, places=2)
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 34, places=2)
         # Tedarikçi açık alış → acik_alacak
         self.assertEqual(acik_b, [])
         self.assertEqual(len(acik_a), 1)
@@ -914,11 +959,11 @@ class OrtalamaValorBirimTest(unittest.TestCase):
         self.assertEqual(ozet["kapanan_tutar"], Decimal("47000.00"))
         pay = sum(float(d["tutar"]) * int(d["kapanan_valor_gun"]) for d in dilimler)
         self.assertEqual(pay, 1349000.0)
-        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 28.70, places=2)
+        self.assertAlmostEqual(ozet["odenen_ortalama_valor_gun"], 29, places=2)
         # Açık: SF-0201 kalan 3000×27 + SF-0215 32000×13 = 497000 / 35000 = 14,20
         self.assertEqual(sum((d["tutar"] for d in acik_b), Decimal("0")), Decimal("35000.00"))
         sonuc = _sonuc_olustur(Decimal("35000"), acik_b, _a, referans)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 14.20, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 15, places=2)
 
     def test_t14_gun_degisimi_acik_arti_bir(self):
         """T14: T→T+1 açık +1; kapanan sabit."""
@@ -1181,29 +1226,28 @@ class OrtalamaValorDbTest(unittest.TestCase):
         except Exception:
             pass
 
-    def test_08_hakan_avans_valor_yok_yas_var(self):
-        """Alacaklı avans: valör None; bekleme yaşı ayrı (yaş≠valör)."""
+    def test_08_hakan_avans_acik_valor(self):
+        """Alacaklı avans: açık valör T−I (10.10 → 13.10 = 3)."""
         rapor = date(2026, 10, 13)
         sonuc = calculate_account_average_value_date(
             self.alacakli_id, rapor_tarihi=rapor
         )
         self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
         self.assertEqual(sonuc["valor_turu"], "ALACAK")
-        self.assertIsNone(sonuc["ortalama_valor_gun"])
-        self.assertIsNotNone(sonuc["ortalama_yas_gun"])
-        self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
+        self.assertEqual(sonuc["ortalama_valor_gun"], 3)
+        self.assertEqual(sonuc["olcu"], "acik_valor_T_eksi_I")
         metrik = CariService.kart_ozet_metrikleri(self.alacakli_id, rapor_tarihi=rapor)
         self.assertEqual(metrik["valor_turu"], "ALACAK")
-        self.assertIsNone(metrik["bakiye_ortalama_valor_gun"])
+        self.assertEqual(metrik["bakiye_ortalama_valor_gun"], 3.0)
 
     def test_09_tedarikci_avans_valor(self):
         sonuc = calculate_account_average_value_date(
             self.tedarikci_id, rapor_tarihi=date(2026, 9, 11)
         )
         self.assertEqual(sonuc["bakiye_yonu"], "ALACAKLI")
-        self.assertIsNone(sonuc["ortalama_valor_gun"])
-        self.assertIsNotNone(sonuc["ortalama_yas_gun"])
-        self.assertEqual(sonuc["olcu"], "avans_bekleme_yasi_T_eksi_I")
+        # 01.09 → 11.09 = 10 gün
+        self.assertEqual(sonuc["ortalama_valor_gun"], 10)
+        self.assertEqual(sonuc["olcu"], "acik_valor_T_eksi_I")
 
     def test_10_borclu_kart_ozet_T_eksi_I(self):
         metrik = CariService.kart_ozet_metrikleri(
@@ -1231,7 +1275,7 @@ class OrtalamaValorDbTest(unittest.TestCase):
         self.assertEqual(acik[0]["tutar"], Decimal("600.00"))
         self.assertEqual(acik[1]["tutar"], Decimal("2000.00"))
         sonuc = _sonuc_olustur(Decimal("2600"), acik, _a, referans)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 8.62, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 9, places=2)
 
     def test_14_musteri_baglantili_tahsilat_9_69(self):
         """Aynı tahsilat 2. faturaya bağlıysa valör 9,69."""
@@ -1258,7 +1302,7 @@ class OrtalamaValorDbTest(unittest.TestCase):
         from database.cari_ortalama_valor_service import _sonuc_olustur
 
         sonuc = _sonuc_olustur(Decimal("2600"), acik, [], referans)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 9.69, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 10, places=2)
 
     def test_14b_tedarikci_pozitif_sh_tahsilat_borc_valor(self):
         """Tedarikçi pozitif SH (borç) + tahsilat alacağı → açık valör T−I; avans değil.
@@ -1311,7 +1355,7 @@ class OrtalamaValorDbTest(unittest.TestCase):
         from database.cari_ortalama_valor_service import _sonuc_olustur
 
         sonuc = _sonuc_olustur(Decimal("-42132.41"), [], acik_a, referans)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 9.25, places=2)
+        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 10, places=2)
 
     def test_16b_kapanan_valor_p_kucuk_i_sifir(self):
         """Açılış tarihi < DEVIREN belge tarihi → kapanan P−I = 0 (negatif değil)."""
@@ -1408,9 +1452,10 @@ class OrtalamaValorDbTest(unittest.TestCase):
             "kalem_turu": "AVANS",
             "yon": "ALACAK",
         }
-        sonuc = _sonuc_olustur(Decimal("-10491.56"), [], acik + [avans], referans)
-        self.assertAlmostEqual(sonuc["ortalama_valor_gun"], 5.41, places=2)
-        self.assertEqual(sonuc["valor_dahil_tutar"], Decimal("10491.56"))
+        sonuc = _sonuc_olustur(Decimal("-14491.56"), [], acik + [avans], referans)
+        # Faturalar 5,41 gün + avans 4.000×77 gün → 25,17; tavan 26
+        self.assertEqual(sonuc["ortalama_valor_gun"], 26)
+        self.assertEqual(sonuc["valor_dahil_tutar"], Decimal("14491.56"))
         _ = (hareketler, islemler)
 
     def test_11_tarihsel_kesim_sonraki_odeme_yok(self):

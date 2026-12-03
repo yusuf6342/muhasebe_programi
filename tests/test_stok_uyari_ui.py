@@ -82,7 +82,10 @@ class StokUyariEkranTest(unittest.TestCase):
         self.assertEqual(s["stok_kodu"], "U001")
         iid = str(s["id"])
         self.assertEqual(ekran.tablo.set(iid, "neden"), "Tükendi")
+        self.assertEqual(ekran.tablo.set(iid, "tukendigi_tarih"), T2.strftime("%d.%m.%Y"))
         self.assertEqual(ekran.tablo.set(iid, "oneri"), "Kullanıcı belirleyecek")
+        self.assertIn("tukendigi_tarih", ekran.tablo["displaycolumns"])
+        self.assertEqual(ekran.tablo.heading("tukendigi_tarih", "text"), "Tükendiği Tarih")
         self.assertIn("tukendi", ekran.tablo.item(iid, "tags"))
         self.assertIn("Etkin ihtiyaç: 1", ekran.ozet_lbl.cget("text"))
         self.assertIn("rezervasyon", ekran.not_lbl.cget("text").lower())
@@ -124,9 +127,36 @@ class StokUyariEkranTest(unittest.TestCase):
         ws = load_workbook(hedef).active
         satirlar = list(ws.iter_rows(values_only=True))
         self.assertIn("Ürün Adı", satirlar[3])
+        self.assertIn("Tükendiği Tarih", satirlar[3])
         self.assertEqual(satirlar[3][0], "Tedarikçi")
         self.assertIn("Dönem:", satirlar[4][0])
         self.assertEqual(len(satirlar), 6)
+
+    def test_kayitli_kolon_ayari_yeni_kolonu_gizlemez(self):
+        import json
+        from fatura_satir_kolon_prefs import EKRAN_STOK_UYARI, ayar_dosyasi, ayarlari_yukle
+
+        yol = ayar_dosyasi(EKRAN_STOK_UYARI)
+        yol.parent.mkdir(parents=True, exist_ok=True)
+        # Eski kayıt: tukendigi_tarih yok; diğerleri görünür
+        eski = {
+            "ekran": EKRAN_STOK_UYARI,
+            "sira": ["oncelik", "kod", "ad", "neden", "oneri"],
+            "kolonlar": {
+                "oncelik": {"genislik": 150, "gorunur": True},
+                "kod": {"genislik": 95, "gorunur": True},
+                "ad": {"genislik": 220, "gorunur": True},
+                "neden": {"genislik": 120, "gorunur": True},
+                "oneri": {"genislik": 130, "gorunur": True},
+            },
+        }
+        yol.write_text(json.dumps(eski), encoding="utf-8")
+        self.addCleanup(lambda: yol.exists() and yol.unlink())
+        ayar = ayarlari_yukle(EKRAN_STOK_UYARI)
+        self.assertIn("tukendigi_tarih", ayar["sira"])
+        self.assertTrue(ayar["kolonlar"]["tukendigi_tarih"]["gorunur"])
+        # Neden'den hemen sonra
+        self.assertEqual(ayar["sira"][ayar["sira"].index("neden") + 1], "tukendigi_tarih")
 
     def test_baslik_siralama_kimligi_korur(self):
         ekran = self._ekran()

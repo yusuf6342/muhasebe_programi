@@ -197,6 +197,20 @@ def _blok_sql_kosullari_stok(blok: str):
     return or_(alanlar, StokKarti.id.in_(barkod_alt))
 
 
+def _aktif_istenen(sadece_aktif: bool, aktif_durum: str | None) -> bool | None:
+    """None: aktif ve pasif. True: yalnız aktif. False: yalnız pasif."""
+    durum = (aktif_durum or "").strip().casefold()
+    if durum in {"tumu", "hepsi", "*"}:
+        return None
+    if durum in {"aktif", "active"}:
+        return True
+    if durum in {"pasif", "passive"}:
+        return False
+    if sadece_aktif:
+        return True
+    return None
+
+
 def _blok_sql_kosullari_cari(blok: str):
     from database.models.cari import Cari
 
@@ -444,6 +458,7 @@ class SearchService:
         cari_turu: str | None = "EVRAK",
         sadece_aktif: bool = True,
         min_blok_len: int = 2,
+        aktif_durum: str | None = None,
     ) -> list[dict[str, Any]]:
         """Cari çoklu blok arama. Dönüş: [{cari, kod, unvan}, ...]
 
@@ -460,6 +475,7 @@ class SearchService:
         bloklar = tokenize_query(ham, min_len=max(1, int(min_blok_len or 2)))
         if not bloklar:
             return []
+        istenen_aktif = _aktif_istenen(bool(sadece_aktif), aktif_durum)
 
         with _get_session() as session:
             # Tam kod / telefon / vergi (tek blok) — üstte
@@ -485,10 +501,9 @@ class SearchService:
                             or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)),
                         )
                     )
-                if tam is not None:
-                    if sadece_aktif and not tam.aktif:
-                        pass
-                    else:
+                if tam is not None and (
+                    istenen_aktif is None or bool(tam.aktif) is istenen_aktif
+                ):
                         ok = True
                         if cari_turu:
                             # Tür filtresi: mevcut yardımcıyı kullan
@@ -513,8 +528,10 @@ class SearchService:
             temel = [
                 or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)),
             ]
-            if sadece_aktif:
+            if istenen_aktif is True:
                 temel.append(Cari.aktif.is_(True))
+            elif istenen_aktif is False:
+                temel.append(Cari.aktif.is_(False))
 
             id_kume: set[int] | None = None
             for blok in bloklar:

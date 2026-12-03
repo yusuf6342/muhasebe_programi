@@ -112,6 +112,7 @@ def _odeme_grupla(
                 "toplu_odeme_tutari": SIFIR,
                 "mahsup_toplam": SIFIR,
                 "dagitilmamis": SIFIR,
+                "kullanilmayan": SIFIR,
                 "finans_hesap_id": s.get("finans_hesap_id"),
                 "aciklama": s.get("aciklama") or "",
                 "kaynak": s.get("kaynak") or "",
@@ -120,6 +121,7 @@ def _odeme_grupla(
             gruplar[anahtar] = g
         pay = _d(s.get("mahsup") if s.get("mahsup") is not None else s.get("tutar"))
         g["mahsup_toplam"] = _d(g["mahsup_toplam"] + pay)
+        g["kullanilmayan"] = _d(g["kullanilmayan"] + _d(s.get("fazla_odeme")))
         g["paylar"].append(s)
         if s.get("tarih") and (g["tarih"] is None or s["tarih"] < g["tarih"]):
             g["tarih"] = s["tarih"]
@@ -189,6 +191,10 @@ def _yuruyen_bakiye(satirlar: list[dict], *, acilis: Decimal) -> list[dict]:
     return out
 
 
+def _donem_mahsuplari(donem: dict) -> list[dict]:
+    return donem.get("mahsup_odemeleri", donem.get("odemeler")) or []
+
+
 def _onceki_devir(
     donemler: list[dict],
     *,
@@ -212,7 +218,7 @@ def _onceki_devir(
         # Dönem harcaması sabit; ödemeler as_of'a kadar
         harcama = _d(d.get("tl_tutar") or d.get("toplam_borc") or 0)
         odenen = SIFIR
-        for o in d.get("odemeler") or []:
+        for o in _donem_mahsuplari(d):
             if o.get("iptal"):
                 continue
             ot = o.get("tarih")
@@ -254,6 +260,10 @@ def _donem_dagilimi(kredi_karti_id: int, *, bugun: date) -> list[dict]:
             continue
         if not kesin:
             durum = "Henüz kesinleşmedi (planlanan taksitler)"
+        elif kalan <= 0 and _d(d.get("eslesme_bekleyen")) > 0:
+            durum = f"Ödendi · harcama eşleştirmesi bekliyor ({_d(d.get('eslesme_bekleyen'))})"
+        elif kalan <= 0 and d.get("banka_kapandi") and _d(d.get("pc_fark")) > 0:
+            durum = f"Banka ekstresi ödendi · PC farkı {_d(d.get('pc_fark'))} ödeme yükünde değil"
         elif kalan <= 0:
             durum = "Ödendi / kapandı"
         elif _d(d.get("odenen")) > 0:
@@ -287,6 +297,9 @@ def rapor_verisi(
     mod: str = "ekstre",
     baslangic: date | None = None,
     bitis: date | None = None,
+    onizleme_kesim: date | None = None,
+    onizleme_onceki: date | None = None,
+    onizleme_son_odeme: date | None = None,
 ) -> dict[str, Any]:
     """Salt okunur ekstre / tarih aralığı raporu; faiz tahakkuku ve mali evrak üretmez.
 
@@ -382,8 +395,26 @@ def rapor_verisi(
             "odemeler": [],
         }
 
+    from database.kk_kesim_ayari_service import KesimAyariHatasi, rapor_kesim_katmani
+
+    try:
+        detay = rapor_kesim_katmani(
+            int(kredi_karti_id),
+            detay,
+            tum_donemler,
+            onizleme_kesim=onizleme_kesim,
+            onizleme_onceki=onizleme_onceki,
+            onizleme_son_odeme=onizleme_son_odeme,
+        )
+    except KesimAyariHatasi:
+        raise
     kesim = detay.get("kesim_tarihi")
-    kesim_tutari = _d(detay.get("tl_tutar"))
+    gosterilen_kesim = detay.get("gosterilen_kesim") or kesim
+    kayitli_toplam = _d(detay.get("kayitli_ekstre_toplami") if detay.get("kayitli_ekstre_toplami") is not None else detay.get("tl_tutar"))
+    if detay.get("hesaplanan_donem_harcamasi") is not None:
+        kesim_tutari = _d(detay.get("hesaplanan_donem_harcamasi"))
+    else:
+        kesim_tutari = _d(detay.get("tl_tutar"))
     # Devir: yeni kesime kadar gerçekleşmiş ödemeler sonrası önceki kalan
     devir_kesimde, onceki_detay = _onceki_devir(
         tum_donemler, kesim=kesim if isinstance(kesim, date) else None, as_of=kesim or rapor_tarihi
@@ -408,7 +439,7 @@ def rapor_verisi(
     # Bu dönem ödemeleri: yalnız bu ekstreye gerçekten mahsup edilenler
     odeme_satirlari: list[dict] = []
     donem_odenen = SIFIR
-    for o in detay.get("odemeler") or []:
+    for o in _donem_mahsuplari(detay):
         if o.get("iptal"):
             continue
         tut = _d(o.get("tutar"))
@@ -424,7 +455,7 @@ def rapor_verisi(
             k = d.get("kesim_tarihi")
             if not isinstance(k, date) or k >= kesim:
                 continue
-            for o in d.get("odemeler") or []:
+            for o in _donem_mahsuplari(d):
                 if o.get("iptal"):
                     continue
                 ot = o.get("tarih")
@@ -573,10 +604,23 @@ def rapor_verisi(
         "para_birimi": pb,
         "kesin": bool(detay.get("kesin")),
         "gecici": not bool(detay.get("kesin")),
-        "kesim_tarihi": kesim,
+        "kesim_tarihi": gosterilen_kesim,
+        "planlanan_kesim": detay.get("planlanan_kesim") or detay.get("kesim_tarihi"),
+        "kesim_kaynak": (detay.get("kesim_katmani") or {}).get("kesim_kaynak") or "standart",
+        "onceki_gercek_kesim": (detay.get("kesim_katmani") or {}).get("onceki_kesim"),
+        "onceki_kesim_kaynak": (detay.get("kesim_katmani") or {}).get("onceki_kaynak"),
+        "kesim_uyari": " ".join(
+            p for p in (detay.get("kesim_uyari_mesaji"), detay.get("odeme_uyarisi")) if p
+        ),
+        "kayitli_ekstre_toplami": kayitli_toplam,
+        "hesaplanan_donem_harcamasi": detay.get("hesaplanan_donem_harcamasi"),
+        "eklenen_satir": detay.get("eklenen_satir"),
+        "cikan_satir": detay.get("cikan_satir"),
+        "kesim_version": (detay.get("kesim_katmani") or {}).get("version") or 0,
         "donem_baslangic": detay.get("donem_baslangic"),
         "donem_bitis": detay.get("donem_bitis"),
         "son_odeme_tarihi": detay.get("son_odeme_tarihi"),
+        "planlanan_son_odeme": detay.get("planlanan_son_odeme"),
         "donem_borc": kesim_tutari,
         "kesim_tutari": kesim_tutari,
         "donem_harcamalari": kesim_tutari,
@@ -894,6 +938,11 @@ def excel_kaydet(rapor: dict, yol: str | Path) -> Path:
             "Bu modda uygulanmaz" if tarih_modu else rapor.get("kesim_tarihi"),
         ),
         ("Dönem", f"{rapor.get('donem_baslangic') or '—'} – {rapor.get('donem_bitis') or '—'}"),
+        ("Planlanan kesim", rapor.get("planlanan_kesim")),
+        ("Önceki gerçek kesim", rapor.get("onceki_gercek_kesim")),
+        ("Kesim kaynağı", rapor.get("kesim_kaynak")),
+        ("Kayıtlı ekstre toplamı", rapor.get("kayitli_ekstre_toplami")),
+        ("Hesaplanan dönem harcaması", rapor.get("hesaplanan_donem_harcamasi")),
         (
             "Banka son ödeme",
             "Bu modda uygulanmaz" if tarih_modu else (rapor.get("son_odeme_tarihi") or "Tanımlanmadı"),
@@ -1032,6 +1081,8 @@ def pdf_kaydet(rapor: dict, yol: str | Path) -> Path:
     et_pdf = rapor.get("ozet_etiketleri") or {}
     satir(
         f"Kesim: {'Bu modda uygulanmaz' if pdf_tarih else (rapor.get('kesim_tarihi') or '—')}  ·  "
+        f"Planlanan: {rapor.get('planlanan_kesim') or '—'}  ·  "
+        f"Önceki: {rapor.get('onceki_gercek_kesim') or '—'}  ·  "
         f"Dönem: {rapor.get('donem_baslangic') or '—'} – {rapor.get('donem_bitis') or '—'}  ·  "
         f"Banka son ödeme: {'Bu modda uygulanmaz' if pdf_tarih else (rapor.get('son_odeme_tarihi') or 'Tanımlanmadı')}"
     )

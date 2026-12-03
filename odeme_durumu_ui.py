@@ -179,10 +179,20 @@ def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb):
         font=_FONT_TARIH,
     ).pack(side="left")
     gun = satir.get("kalan_gun")
-    gun_metin = f"  {gun} gün" if gun is not None and gun != "" else ""
+    etiket = _DURUM_ETIKET.get(durum, durum)
+    if durum == DURUM_GECIKMIS and Decimal(str(satir.get("odenen") or 0)) > 0:
+        etiket = "Kısmen ödendi"
+    if isinstance(gun, int) and gun < 0 and durum == DURUM_GECIKMIS:
+        gun_metin = f"  ·  {abs(gun)} gün gecikmiş"
+    elif isinstance(gun, int) and gun > 0:
+        gun_metin = f"  ·  {gun} gün"
+    elif isinstance(gun, int) and gun == 0:
+        gun_metin = "  ·  bugün"
+    else:
+        gun_metin = ""
     tk.Label(
         ust,
-        text=f"{_DURUM_ETIKET.get(durum, durum)}{gun_metin}",
+        text=f"{etiket}{gun_metin}",
         bg=bg,
         fg=durum_renk,
         font=_FONT_META,
@@ -219,10 +229,11 @@ def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb):
     if banka:
         tk.Label(meta, text=f" · {banka}", bg=bg, fg="#666", font=_FONT_META).pack(side="left")
     if odenebilir:
+        buton = "Öde" if satir.get("source_type") == KAYNAK_KREDI else "Aç"
         ttk.Button(
             meta,
-            text="Öde",
-            width=6,
+            text=buton,
+            width=8,
             command=lambda s=satir: odeme_ac_cb(s),
         ).pack(side="right", padx=(4, 0))
 
@@ -334,6 +345,25 @@ def _ay_karti(parent, ay_ozet: dict, *, odeme_ac_cb, sutun: int):
             fg="#c0392b" if etiket == "Gecikmiş" and (deger or 0) else _NAVY,
             font=("Segoe UI", 8, "bold"),
         ).pack(side="right")
+    fazla = Decimal(str(ay_ozet.get("fazla_odeme") or 0))
+    kapama = Decimal(str(ay_ozet.get("kapama_farki") or 0))
+    if fazla > 0 or kapama > 0:
+        notlar = []
+        if fazla > 0:
+            notlar.append(f"Borcu aşan ödeme {_para(fazla)} bu ayın planına eklenmez")
+        if kapama > 0:
+            notlar.append(
+                f"Banka kapaması {_para(kapama)} PC ekstresinden fazla; ödeme sayılmaz"
+            )
+        tk.Label(
+            kart,
+            text=" · ".join(notlar),
+            bg=bg,
+            fg="#8a5a00",
+            font=("Segoe UI", 8),
+            wraplength=220,
+            justify="left",
+        ).pack(fill="x", padx=8, pady=(0, 4))
 
     tk.Label(
         kart,
@@ -431,15 +461,21 @@ def odeme_durumu_sayfasi_goster(app):
     ).pack(side="right")
 
     ref = OdemeDurumuService.referans_tarih()
-    firma = getattr(oturum, "company_name", None) or getattr(oturum, "firma_adi", None) or "—"
-    donem = getattr(oturum, "donem_adi", None) or "—"
+    firma = (
+        getattr(oturum, "firma_unvan", None)
+        or getattr(oturum, "firma_kodu", None)
+        or "—"
+    )
+    donem = getattr(oturum, "donem_adi", None) or "muhasebe dönemi bu takvimde kullanılmıyor"
     ttk.Label(
         app.icerik,
         text=(
             f"Geçen ay + bu ay + gelecek 3 ay  |  Firma: {firma}  |  "
             f"Dönem: {donem}  |  Referans: {ref.strftime('%d.%m.%Y')}  |  "
-            f"Öde butonu veya çift tık ile ödeme evrakı"
+            "Kredi taksitinde Öde, diğer kayıtlarda Aç"
         ),
+        wraplength=1100,
+        justify="left",
     ).pack(anchor="w", pady=(6, 4))
 
     filtre = ttk.Frame(app.icerik)
@@ -610,6 +646,40 @@ def odeme_durumu_sayfasi_goster(app):
             return
 
         _kpi_serit(kpi_cerceve, rapor)
+        vadesiz = rapor.get("vadesiz_banka") or []
+        if vadesiz:
+            toplam_v = sum((Decimal(str(x.get("tutar") or 0)) for x in vadesiz), Decimal("0"))
+            adlar = ", ".join(
+                f"{x.get('hesap_adi') or x.get('hesap_id')} {_para(x.get('tutar'))}"
+                for x in vadesiz
+            )
+            tk.Label(
+                kpi_cerceve,
+                text=(
+                    f"Vadesiz banka borcu { _para(toplam_v) }: {adlar}. "
+                    "Ay sütunlarına ve 5 ay yükümlülüğe eklenmez."
+                ),
+                bg=_BG,
+                fg="#8a5a00",
+                font=("Segoe UI", 8),
+                wraplength=1100,
+                justify="left",
+            ).pack(fill="x", pady=(0, 4))
+        planlar = rapor.get("gerceklesmemis_avans") or []
+        if planlar:
+            toplam_p = sum((Decimal(str(x.get("tutar") or 0)) for x in planlar), Decimal("0"))
+            tk.Label(
+                kpi_cerceve,
+                text=(
+                    f"Henüz gerçekleşmemiş nakit avans planı {_para(toplam_p)} "
+                    f"({len(planlar)} taksit). Ay sütunlarına eklenmez."
+                ),
+                bg=_BG,
+                fg="#8a5a00",
+                font=("Segoe UI", 8),
+                wraplength=1100,
+                justify="left",
+            ).pack(fill="x", pady=(0, 4))
 
         aylar = rapor.get("aylar") or []
         for i, ay in enumerate(aylar):

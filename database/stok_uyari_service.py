@@ -401,6 +401,85 @@ class StokUyariService:
             StokHareketi.hareket_turu.in_(GIRIS_HAREKETLERI)).limit(1)) is not None
 
     @staticmethod
+    def _tukendigi_tarih_hareketlerden(hareketler: list[tuple], fiziksel: Decimal) -> date | None:
+        """Pozitiften ≤0'a düşen son (devam eden) tükenme hareketinin tarihi.
+
+        ``hareketler``: (tarih, hareket_turu, miktar) kronolojik; aynı gün girişler çıkışlardan önce.
+        Geçmiş yetersizse veya hiç pozitif bakiye görülmediyse ``None`` (Belirlenemedi).
+        Fiziksel > 0 iken çağrılmaz (üst katman «—» gösterir).
+        """
+        from database.stok_service import CIKIS_HAREKETLERI, GIRIS_HAREKETLERI
+
+        if fiziksel > 0:
+            return None
+        bakiye = SIFIR
+        son_tukenme: date | None = None
+        for tarih, tur, miktar in hareketler:
+            if tur in GIRIS_HAREKETLERI:
+                isaret = Decimal("1")
+            elif tur in CIKIS_HAREKETLERI:
+                isaret = Decimal("-1")
+            else:
+                continue
+            m = abs(_d(miktar))
+            if m == 0:
+                continue
+            onceki = bakiye
+            bakiye += isaret * m
+            if onceki > 0 and bakiye <= 0:
+                son_tukenme = tarih
+        # Hareket bakiyesi hâlâ pozitifken lot sıfırsa geçmiş eksik / tutarsız → uydurma.
+        if bakiye > 0:
+            return None
+        return son_tukenme
+
+    @staticmethod
+    def _tukendigi_tarihler_map(
+        session, ciftler: Iterable[tuple[int, int]],
+    ) -> dict[tuple[int, int], list[tuple]]:
+        """(stok_id, depo_id) → kronolojik (tarih, tur, miktar) listesi."""
+        from database.stok_service import GIRIS_HAREKETLERI
+        from sqlalchemy import case
+
+        cift_set = {(int(s), int(d)) for s, d in ciftler}
+        if not cift_set:
+            return {}
+        stok_ids = {s for s, _ in cift_set}
+        depo_ids = {d for _, d in cift_set}
+        giris_once = case((StokHareketi.hareket_turu.in_(GIRIS_HAREKETLERI), 0), else_=1)
+        rows = session.execute(
+            select(
+                StokHareketi.stok_id, StokHareketi.depo_id, StokHareketi.tarih,
+                StokHareketi.hareket_turu, StokHareketi.miktar,
+            )
+            .where(StokHareketi.stok_id.in_(stok_ids), StokHareketi.depo_id.in_(depo_ids))
+            .order_by(
+                StokHareketi.stok_id, StokHareketi.depo_id,
+                StokHareketi.tarih, giris_once, StokHareketi.id,
+            )
+        ).all()
+        sonuc: dict[tuple[int, int], list[tuple]] = {c: [] for c in cift_set}
+        for sid, did, tarih, tur, miktar in rows:
+            key = (int(sid), int(did))
+            if key in sonuc:
+                sonuc[key].append((tarih, tur, miktar))
+        return sonuc
+
+    @staticmethod
+    def tukendigi_gosterim(fiziksel: Decimal, nedenler: Iterable[str],
+                           hareketler: list[tuple] | None) -> tuple[date | None, str]:
+        """(ham_tarih, görünen metin). Stoğu olan kritikte «—»; giriş yok / yetersiz geçmişte «Belirlenemedi»."""
+        neden_set = set(nedenler or ())
+        if _d(fiziksel) > 0:
+            return None, "—"
+        if NEDEN_GIRIS_YOK in neden_set and NEDEN_TUKENDI not in neden_set:
+            return None, "Belirlenemedi"
+        tarih = StokUyariService._tukendigi_tarih_hareketlerden(hareketler or [], _d(fiziksel))
+        if tarih is None:
+            return None, "Belirlenemedi"
+        return tarih, tarih.strftime("%d.%m.%Y")
+
+    @staticmethod
     def _diger_depolar(session, stok_id: int, depo_id: int) -> list[tuple[str, Decimal]]:
         rows = session.execute(
             select(Depo.ad, func.sum(StokLotu.kalan_miktar))
@@ -1068,6 +1147,12 @@ class StokUyariService:
             cari_kayitlari = list(session.scalars(select(Cari)).all()) if kayitlar else []
             cariler = {c.id: c.unvan for c in cari_kayitlari}
             sistem_idler = {int(c.id) for c in cari_kayitlari if _sistem_tedarikci_mi(c)}
+            tukenme_ciftleri = [
+                (int(kart.id), int(depo.id))
+                for k, kart, depo in kayitlar
+                if _fiziksel_stok_karti(kart) and _d(k.fiziksel) <= 0
+            ]
+            hareket_map = StokUyariService._tukendigi_tarihler_map(session, tukenme_ciftleri)
             satirlar = []
             toplam_bedel: dict[str, Decimal] = {}
             bugun = date.today()
@@ -1123,6 +1208,10 @@ class StokUyariService:
                     oncelik, oncelik_neden = 4, ""
                 d_son_alis = (donem_alis.get(kart.stok_kodu) or [None])[0]
                 d_son_satis = (donem_satis.get(kart.stok_kodu) or [None])[0]
+                tuk_tarih, tuk_metin = StokUyariService.tukendigi_gosterim(
+                    _d(k.fiziksel), nedenler,
+                    hareket_map.get((int(kart.id), int(depo.id))),
+                )
                 satirlar.append({
                     "id": k.id, "stok_id": kart.id, "depo_id": depo.id, "row_version": k.row_version,
                     "stok_kodu": kart.stok_kodu, "stok_adi": kart.stok_adi, "marka": kart.marka or "",
@@ -1146,6 +1235,7 @@ class StokUyariService:
                     "tahmini_fiyat": fiyat if maliyet_goster else None,
                     "tahmini_bedel": bedel if maliyet_goster else None,
                     "musteri_talebi": _d(k.musteri_talebi), "diger_depo_stok": _d(k.diger_depo_stok),
+                    "tukendigi_tarih": tuk_tarih, "tukendigi_tarih_metin": tuk_metin,
                     "ilk_olusma": k.ilk_olusma, "son_degerlendirme": k.son_degerlendirme,
                     "erteleme_bitis": k.erteleme_bitis, "erteleme_nedeni": k.erteleme_nedeni,
                     "goruldu": bool(k.goruldu), "olay_no": k.olay_no, "kapanma_tarihi": k.kapanma_tarihi,

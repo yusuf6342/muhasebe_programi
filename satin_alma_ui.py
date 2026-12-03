@@ -1627,6 +1627,14 @@ _TB_KOLON_AYAR = {
 _TB_SAYISAL = frozenset({"bakiye", "ort", "agirlikli", "geciken"})
 
 
+def _tb_valor_gun_goster(deger) -> str:
+    """Ağırlıklı açık valör: küsurat varsa yukarı tam sayı. Boş → boş."""
+    from database.cari_ortalama_valor_service import valor_gun_tavan
+
+    n = valor_gun_tavan(deger)
+    return "" if n is None else str(n)
+
+
 def _tb_gun_goster(deger) -> str:
     """Görüntü biçimi: tam sayıysa ondalıksız; değilse en fazla 1 ondalık."""
     try:
@@ -1775,7 +1783,7 @@ def tedarikci_bakiye_durum_goster(app) -> None:
             kayit.get("unvan") or "",
             _tb_bakiye_goster(kayit.get("bakiye")),
             _tb_gun_goster(kayit.get("ortalama_gun")),
-            _tb_gun_goster(kayit.get("agirlikli_ortalama_gun")),
+            _tb_valor_gun_goster(kayit.get("agirlikli_ortalama_gun")),
             _tb_gun_goster(kayit.get("geciken_gun")),
         )
 

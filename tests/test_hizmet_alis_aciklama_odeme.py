@@ -112,7 +112,7 @@ class HizmetAlisAciklamaOdemeTest(unittest.TestCase):
     def test_aciklama_toplam_odeme_ve_hizmet_dogrulama(self):
         d = self._dialog()
         try:
-            self.assertEqual(d.cari_etiket, "Tedarikçi")
+            self.assertEqual(d.cari_etiket, "Cari Hesap (Tüm Cariler)")
             self.assertTrue(hasattr(d, "_ozet_lbls"))
             for k in ("ara", "iskonto", "matrah", "kdv", "net", "odenen", "kalan"):
                 self.assertIn(k, d._ozet_lbls)

@@ -50,6 +50,7 @@ class SolMenuSatislarTest(unittest.TestCase):
             etiketler.index("Alınan Siparişler"),
         )
         self.assertIn("Müşteri Kartları", etiketler)
+        self.assertIn("Belgeden Satış Faturası Oluştur", etiketler)
         self.assertFalse(grup.acik)
         self.assertFalse(grup.alt_cerceve.winfo_manager())
         self.assertEqual(grup.lbl_ok.cget("text"), "▸")

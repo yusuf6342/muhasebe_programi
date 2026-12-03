@@ -2346,10 +2346,10 @@ class CariDialog(tk.Toplevel):
                 ToolTip(
                     lbl,
                     "Açık valör = hesap tarihi (T) − belge/işlem tarihi (I); "
-                    "kalan açık fatura tutarlarının tutar-ağırlıklı ortalaması. "
-                    "Belge bağlantılı kapamalar öncelikli; aksi halde FIFO. "
-                    "Avans/fazla ödeme veya tahsilatta açık fatura yoksa «—» "
-                    "(bekleme yaşı valör değildir).",
+                    "aynı yöndeki kalan parçaların tutar-ağırlıklı ortalaması. "
+                    "Avans ve fazla tahsilat kendi işlem tarihinden yaşlanır. "
+                    "Gün sayısı küsuratta bir kez yukarı yuvarlanır. "
+                    "Açık hareket yok, tarih eksik ve iki yön ayrı yazılır.",
                 )
             elif baslik == "Kapanan Valör Gün":
                 ToolTip(
@@ -2967,6 +2967,7 @@ class CariDialog(tk.Toplevel):
         tablo_cercevesi.rowconfigure(0, weight=1)
         tablo_cercevesi.columnconfigure(0, weight=1)
         tablo.bind("<Double-1>", self._hareket_belge_ac)
+        tablo.bind("<Return>", self._hareket_belge_ac)
         tablo.bind("<F2>", self._hareket_belge_ac)
         tablo.bind("<Button-3>", self._hareket_context_menu)
         tablo.bind("<Button-1>", self._hareket_agac_tikla, add="+")
@@ -2988,6 +2989,10 @@ class CariDialog(tk.Toplevel):
         self.after(140, self._hareket_sutunlari_sigdir)
         self._hareket_menu = tk.Menu(self, tearoff=0)
         self._hareket_menu.add_command(label="Belgeyi Aç", command=self._hareket_belge_ac)
+        self._hareket_menu.add_command(label="Fişi Düzenle", command=self._hareket_fisi_duzenle)
+        self._hareket_menu.add_command(
+            label="Fişi Kalıcı Sil", command=self._hareket_fisi_kalici_sil
+        )
         self._hareket_menu.add_command(
             label="Makbuz Çıktısı / Yazdır / PDF", command=self._hareket_makbuz_ciktisi
         )
@@ -4839,7 +4844,12 @@ class CariDialog(tk.Toplevel):
             return "break"
         self._belge_aciliyor = True
         try:
-            acildi = self._hareket_belgeyi_ac(tur, belge_no)
+            acildi = self._hareket_belgeyi_ac(
+                tur,
+                belge_no,
+                kaynak=meta.get("hareket_kaynak"),
+                kayit_id=meta.get("hareket_id"),
+            )
             if not acildi:
                 messagebox.showinfo(
                     "Belge",
@@ -5044,10 +5054,129 @@ class CariDialog(tk.Toplevel):
             finally:
                 self._hareket_menu.grab_release()
 
-    def _hareket_belgeyi_ac(self, tur: str, belge_no: str) -> bool:
+    def _hareket_belgeyi_ac(
+        self,
+        tur: str,
+        belge_no: str,
+        *,
+        kaynak: str | None = None,
+        kayit_id: int | None = None,
+    ) -> bool:
         from belge_onizleme_ui import hareket_belgeyi_ac
 
-        return hareket_belgeyi_ac(self, tur, belge_no)
+        return hareket_belgeyi_ac(
+            self, tur, belge_no, kaynak=kaynak, kayit_id=kayit_id
+        )
+
+    def _hareket_fisi_kimlik_coz(self, meta: dict) -> tuple[str, str] | None:
+        """VRM-/KKC- ana belge kimliği; diğer türlerde None."""
+        belge_no = (meta.get("belge_no") or "").strip()
+        tur = (meta.get("tur") or "").strip()
+        if not belge_no:
+            return None
+        if belge_no.startswith("VRM-") or tur.casefold() in ("cari virman", "virman"):
+            return ("VRM", belge_no)
+        if belge_no.startswith("KKC-") or tur in ("KK Çekimi",):
+            return ("KKC", belge_no)
+        return None
+
+    def _hareket_fisi_duzenle(self):
+        meta = self._secili_hareket_meta("Fişi Düzenle")
+        if meta is None:
+            return
+        kimlik = self._hareket_fisi_kimlik_coz(meta)
+        if kimlik is None:
+            messagebox.showinfo(
+                "Fişi Düzenle",
+                "Bu satır cari virman (VRM) veya KK çekim (KKC) fişi değil.\n"
+                "Diğer belgeler için «Belgeyi Aç» kullanın.",
+                parent=self,
+            )
+            return
+        tur_kod, belge_no = kimlik
+        if tur_kod == "VRM":
+            from app import CariVirmanDialog
+
+            dlg = CariVirmanDialog(self, belge_no=belge_no)
+        else:
+            from app import KkCekimiDialog
+
+            dlg = KkCekimiDialog(self, belge_no=belge_no)
+        if dlg.winfo_exists():
+            self.wait_window(dlg)
+        self.yenile()
+
+    def _hareket_fisi_kalici_sil(self):
+        meta = self._secili_hareket_meta("Fişi Kalıcı Sil")
+        if meta is None:
+            return
+        kimlik = self._hareket_fisi_kimlik_coz(meta)
+        if kimlik is None:
+            messagebox.showinfo(
+                "Fişi Kalıcı Sil",
+                "Bu satır cari virman (VRM) veya KK çekim (KKC) fişi değil.\n"
+                "Yanlış silme servisi çağrılmaz; belge kimliğini satırdan doğrulayın.",
+                parent=self,
+            )
+            return
+        tur_kod, belge_no = kimlik
+        from belge_onizleme_ui import _kalici_sil_uyari_penceresi, _para, _tarih
+
+        if tur_kod == "VRM":
+            from database.cari_service import CariService
+
+            try:
+                kayit = CariService.virman_getir(belge_no)
+            except ValueError as hata:
+                messagebox.showerror("Silinemedi", str(hata), parent=self)
+                return
+            metin = (
+                f"Belge türü: Cari Virman Fişi\n"
+                f"Belge: {belge_no}\n"
+                f"Tarih: {_tarih(kayit['tarih'])}\n"
+                f"Tutar: {_para(kayit['tutar'])}\n"
+                f"Alacak cari: {kayit['kaynak_kodu']} — {kayit['kaynak_unvan']}\n"
+                f"Borç cari: {kayit['hedef_kodu']} — {kayit['hedef_unvan']}\n\n"
+                "Bu fiş ve fişe ait iki cari hareketi kalıcı silinecek."
+            )
+            neden = _kalici_sil_uyari_penceresi(
+                self, baslik="Fişi Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+            )
+            if not neden:
+                return
+            try:
+                CariService.virman_kalici_sil(belge_no, neden=neden)
+            except (ValueError, PermissionError) as hata:
+                messagebox.showerror("Silinemedi", str(hata), parent=self)
+                return
+        else:
+            from database.kk_cekimi_service import KkCekimiService
+
+            try:
+                kayit = KkCekimiService.getir(belge_no)
+            except ValueError as hata:
+                messagebox.showerror("Silinemedi", str(hata), parent=self)
+                return
+            metin = (
+                f"Belge türü: Müşteriden Tedarikçiye Kredi Kartı Çekim Fişi\n"
+                f"Belge: {belge_no}\n"
+                f"Tarih: {_tarih(kayit['tarih'])}\n"
+                f"Tutar: {_para(kayit['tutar'])}\n"
+                f"Müşteri: {kayit.get('musteri_etiket') or '—'}\n"
+                f"Tedarikçi: {kayit.get('tedarikci_etiket') or '—'}\n\n"
+                "Bu fiş ve fişe ait iki cari hareketi kalıcı silinecek."
+            )
+            neden = _kalici_sil_uyari_penceresi(
+                self, baslik="Fişi Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+            )
+            if not neden:
+                return
+            try:
+                KkCekimiService.kalici_sil(belge_no, neden=neden)
+            except (ValueError, PermissionError) as hata:
+                messagebox.showerror("Silinemedi", str(hata), parent=self)
+                return
+        self.yenile()
 
     def _hareket_makbuz_ciktisi(self):
         """Yazdır / PDF / makbuz çıktısı — mali hareket üretmez; MKB çıktı no ≠ TMK belge kimliği."""

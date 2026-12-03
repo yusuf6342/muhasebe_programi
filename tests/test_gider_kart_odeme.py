@@ -33,6 +33,7 @@ from database.models.finans import (
     KrediKartiOdemeTaksit,
     KrediKartiTanimi,
 )
+from database.models.cari import Cari, CariIslem, SatisHareketi
 from database.models.hizmet import HizmetKarti
 from database.models.sabit_gider import SabitGiderBaglanti
 
@@ -170,6 +171,81 @@ class GiderKartOdemeTest(unittest.TestCase):
             ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == sonuc["kart_odeme"]))
             self.assertEqual((ko.cekim_turu, ko.cari_id, ko.kaynak_turu, len(ko.taksitler)),
                              ("TEK_CEKIM", 0, "GIDER", 1))
+
+    def test_02b_cari_secilince_kko_ve_net_sifir_ayak(self):
+        """Seçili cari KKO'ya yazılır; Gider Alacak + Ödeme Borç birer kez, net 0; taksit çoğaltmaz."""
+        with get_session() as s:
+            c = Cari(cari_kodu="R0099", unvan="Test Vergi Dairesi", cari_turu="Resmi Kurumlar", aktif=True)
+            s.add(c)
+            s.flush()
+            cid = int(c.id)
+            s.add(
+                SatisHareketi(
+                    cari_id=cid,
+                    satis_tarihi=ISLEM,
+                    belge_no="ACIK-ONCE",
+                    satis_tutari=D("400.00"),
+                    kalan_acik_tutar=D("400.00"),
+                )
+            )
+        plan = gk.esit_taslak(self.kart_id, K1, 3, "900")
+        with bugun(ISLEM):
+            sonuc = gk.kart_ile_ode(
+                istek_anahtari=self.anahtar(),
+                kredi_karti_id=self.kart_id,
+                islem_tarihi=ISLEM,
+                gider_tutari="900",
+                plan=plan,
+                faiz_durumu=gk.FAIZSIZ,
+                hizmet_id=self.hizmet_id,
+                kaynak={"tur": gk.KAYNAK_GIDER_FISI},
+                cari_id=cid,
+            )
+        with get_session() as s:
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == sonuc["kart_odeme"]))
+            self.assertEqual(int(ko.cari_id), cid)
+            self.assertEqual((ko.kaynak_turu or "").upper(), "GIDER")
+            self.assertEqual(len(ko.taksitler), 3)
+            islemler = list(
+                s.scalars(select(CariIslem).where(CariIslem.cari_id == cid).order_by(CariIslem.id)).all()
+            )
+            self.assertEqual(len(islemler), 2)
+            self.assertEqual(
+                [(i.islem_turu, i.belge_no, i.borc, i.alacak) for i in islemler],
+                [
+                    ("Gider", sonuc["gider_fisi"], D("0.00"), D("900.00")),
+                    ("Ödeme", sonuc["kart_odeme"], D("900.00"), D("0.00")),
+                ],
+            )
+            # Taksit belge no'ları cariye yazılmamalı
+            taksit_nos = [t.belge_no for t in islemler if "-T" in (t.belge_no or "")]
+            self.assertEqual(taksit_nos, [])
+            # Eski açık kalem ve yeni gider/ödeme SatisHareketi üretmez (bakiye çiftlenmez)
+            acik = s.scalar(
+                select(SatisHareketi).where(
+                    SatisHareketi.cari_id == cid, SatisHareketi.belge_no == "ACIK-ONCE"
+                )
+            )
+            self.assertEqual(acik.kalan_acik_tutar, D("400.00"))
+            yeni_sh = s.scalar(
+                select(func.count(SatisHareketi.id)).where(
+                    SatisHareketi.cari_id == cid,
+                    SatisHareketi.belge_no.in_([sonuc["gider_fisi"], sonuc["kart_odeme"]]),
+                )
+            )
+            self.assertEqual(yeni_sh, 0)
+            from database.cari_risk_service import risk_hesapla
+            from database.cari_service import CariService
+
+            risk = risk_hesapla(s, cid)
+            self.assertEqual(risk["acik_borc"], D("400.00"))
+            _tam, acik, _dilim, _alacak = CariService._fifo_valor_dilimleri(
+                s, cid, cari_turu="Resmi Kurumlar", referans=ISLEM
+            )
+            acik_tutar = sum((D(str(d.get("tutar") or 0)) for d in acik), D("0"))
+            self.assertEqual(acik_tutar, D("400.00"))
+            cift = gk.tam_odenen_kart_gider_belgeleri(s, cid)
+            self.assertEqual(cift, {sonuc["gider_fisi"], sonuc["kart_odeme"]})
 
     # ------------------------------------------------------------------ 3. üç taksit (örnek tablo)
     def test_03_uc_taksit_ornek_tablo(self):
@@ -1075,6 +1151,70 @@ class GiderEvrakListeEntegrasyonTest(unittest.TestCase):
             self.assertEqual(ko.durum, "AÇIK")
             g = s.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
             self.assertEqual(D(str(g.gider_tutari)), D("700.00"))
+
+    def test_odeme_guncelle_cari_secimi_cift_ayagi_yazar(self):
+        """Aç/Düzenle carisi gider ve ödemeye birlikte yansır; ikinci fiş açılmaz."""
+        sonuc = self.ode(gk.esit_taslak(self.kart_id, K1, 1, "600"), tutar="600", kaynak=None)
+        kko, gdf = sonuc["kart_odeme"], sonuc["gider_fisi"]
+        with get_session() as s:
+            bir = Cari(cari_kodu="R0101", unvan="Birinci Kurum", cari_turu="Resmi Kurumlar", aktif=True)
+            iki = Cari(cari_kodu="R0102", unvan="İkinci Kurum", cari_turu="Resmi Kurumlar", aktif=True)
+            s.add_all([bir, iki])
+            s.flush()
+            bir_id, iki_id = int(bir.id), int(iki.id)
+            s.add(SatisHareketi(
+                cari_id=bir_id, satis_tarihi=ISLEM, belge_no="ACIK-GUNCELLE",
+                satis_tutari=D("250.00"), kalan_acik_tutar=D("250.00"),
+            ))
+            fis_id = int(s.scalar(select(GiderFisi.id).where(GiderFisi.belge_no == gdf)))
+        once_kko = self.say(KrediKartiOdeme)
+        once_gdf = self.say(GiderFisi)
+        gk.kk_odeme_guncelle(
+            kk_odeme_belge_no=kko,
+            istek_anahtari=self.anahtar(),
+            kredi_karti_id=self.kart_id,
+            islem_tarihi=ISLEM,
+            tutar="600",
+            taksit_sayisi=1,
+            aciklama="cari bağlandı",
+            cari_id=bir_id,
+            cari_uygula=True,
+        )
+        gk.gider_kk_cari_uygula(gider_fisi_id=fis_id, kk_odeme_belge_no=kko, cari_id=iki_id)
+        gk.gider_kk_cari_uygula(gider_fisi_id=fis_id, kk_odeme_belge_no=kko, cari_id=iki_id)
+        self.assertEqual(self.say(KrediKartiOdeme), once_kko)
+        self.assertEqual(self.say(GiderFisi), once_gdf)
+        with get_session() as s:
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == kko))
+            self.assertEqual(int(ko.cari_id), iki_id)
+            bir_ayak = s.scalar(select(func.count(CariIslem.id)).where(CariIslem.cari_id == bir_id))
+            self.assertEqual(bir_ayak, 0)
+            ayak = list(s.scalars(select(CariIslem).where(CariIslem.cari_id == iki_id)).all())
+            self.assertEqual(len(ayak), 2)
+            turler = {a.islem_turu: (a.belge_no, D(str(a.borc)), D(str(a.alacak))) for a in ayak}
+            self.assertEqual(turler["Gider"], (gdf, D("0.00"), D("600.00")))
+            self.assertEqual(turler["Ödeme"], (kko, D("600.00"), D("0.00")))
+            acik = s.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == "ACIK-GUNCELLE"))
+            self.assertEqual(acik.kalan_acik_tutar, D("250.00"))
+            taksit_cari = s.scalar(
+                select(func.count(CariIslem.id)).where(CariIslem.belge_no.like(kko + "-T%"))
+            )
+            self.assertEqual(taksit_cari, 0)
+        gk.gider_kk_cari_uygula(kk_odeme_belge_no=kko, cari_id=0)
+        gk.kk_odeme_guncelle(
+            kk_odeme_belge_no=kko,
+            istek_anahtari=self.anahtar(),
+            kredi_karti_id=self.kart_id,
+            islem_tarihi=ISLEM,
+            tutar="600",
+            taksit_sayisi=1,
+            aciklama="cari seçilmedi",
+        )
+        with get_session() as s:
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == kko))
+            self.assertEqual(int(ko.cari_id), iki_id)
+            kalan = s.scalar(select(func.count(CariIslem.id)).where(CariIslem.belge_no.in_([gdf, kko])))
+            self.assertEqual(kalan, 2)
 
     def test_mevcut_odeme_bagla_ikinci_odeme_yok(self):
         with get_session() as s:

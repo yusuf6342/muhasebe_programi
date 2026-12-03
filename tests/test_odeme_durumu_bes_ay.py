@@ -90,12 +90,37 @@ class BesAylikPencereTest(unittest.TestCase):
 
     def test_kismi_odeme_durum_ve_kalan(self):
         durum = _durum_hesapla(
-            date(2026, 9, 10),
+            date(2026, 9, 25),
             Decimal("250.00"),
             Decimal("750.00"),
             bugun=date(2026, 9, 17),
         )
         self.assertEqual(durum, DURUM_KISMI)
+
+    def test_kismi_ve_gecikmis_birlikte(self):
+        from database.odeme_durumu_service import DURUM_GECIKMIS, borc_odeme_ayrimi
+
+        durum = _durum_hesapla(
+            date(2026, 9, 10),
+            Decimal("18.33"),
+            Decimal("3500.00"),
+            bugun=date(2026, 12, 3),
+        )
+        self.assertEqual(durum, DURUM_GECIKMIS)
+        bugun_vade = _durum_hesapla(
+            date(2026, 12, 3),
+            Decimal("18.33"),
+            Decimal("10.00"),
+            bugun=date(2026, 12, 3),
+        )
+        self.assertNotEqual(bugun_vade, DURUM_GECIKMIS)
+        uygulanan, fazla, kapama = borc_odeme_ayrimi(
+            Decimal("100.00"), Decimal("140.00"), Decimal("0.00")
+        )
+        self.assertEqual(uygulanan, Decimal("100.00"))
+        self.assertEqual(fazla, Decimal("40.00"))
+        self.assertEqual(kapama, Decimal("0.00"))
+        self.assertEqual(uygulanan + kapama, Decimal("100.00"))
 
     def test_odenen_durum(self):
         durum = _durum_hesapla(

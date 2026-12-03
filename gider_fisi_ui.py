@@ -1,4 +1,4 @@
-"""Gider fişi — cari yok, kasa/bankadan veya kredi kartıyla (tek çekim / taksit) ödeme, gider hizmet kartı zorunlu."""
+"""Gider fişi — kasa/banka veya kredi kartıyla ödeme; kartta karşı cari opsiyonel; hizmet kartı zorunlu."""
 
 from __future__ import annotations
 
@@ -141,17 +141,51 @@ class GiderFisiDialog(tk.Toplevel):
         self.sube, self._sube_map = sube_secim_hazirla(form)
         self.sube.grid(row=5, column=1, sticky="w", padx=4, pady=6)
 
-        ttk.Label(
+        self._cari_bilgi_lbl = ttk.Label(
             form,
             text="Cari hesap gerekmez. Örnek: kasadan ekmek alımı → işletme gideri hizmet kartı.",
             foreground="#555",
             wraplength=420,
-        ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        )
+        self._cari_bilgi_lbl.grid(row=6, column=0, columnspan=4, sticky="w", pady=(12, 0))
+
+        self._cari_id = None
+        self._secili_cari_ad = ""
+        self._cari_satir = ttk.Frame(form)
+        ttk.Label(self._cari_satir, text="Karşı cari (opsiyonel)").pack(side="left", padx=(0, 8))
+        self._cari_entry = ttk.Entry(self._cari_satir, width=36)
+        self._cari_entry.pack(side="left")
+        self._cari_bakiye_lbl = ttk.Label(self._cari_satir, text="", foreground="#1E3A8A")
+        self._cari_bakiye_lbl.pack(side="left", padx=(8, 0))
+        from cari_arama_alani import CariAramaAlani
+
+        self._cari_arama = CariAramaAlani(
+            self,
+            self._cari_entry,
+            cari_turu="Tedarikçi/Kurum",
+            on_secim=self._cari_secildi,
+            on_temizle=self._cari_temizle,
+            secili_ad=lambda: self._secili_cari_ad,
+            kayit_adi="Cari",
+            min_harf=1,
+            bakiye_label=self._cari_bakiye_lbl,
+        )
 
         alt = ttk.Frame(self, padding=(14, 8))
         alt.pack(fill="x", side="bottom")
         ttk.Button(alt, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
         ttk.Button(alt, text="Kaydet", width=12, command=self.kaydet).pack(side="right")
+
+    def _cari_secildi(self, cari):
+        self._cari_id = int(cari.id) if cari is not None and getattr(cari, "id", None) else None
+        self._secili_cari_ad = (getattr(cari, "unvan", None) or "").strip() if cari else ""
+        self._cari_entry.delete(0, "end")
+        if self._secili_cari_ad:
+            self._cari_entry.insert(0, self._secili_cari_ad)
+
+    def _cari_temizle(self):
+        self._cari_id = None
+        self._secili_cari_ad = ""
 
     def _form_tutari(self):
         return decimal(self.tutar.get(), "Tutar", Decimal("0.01"))
@@ -168,12 +202,20 @@ class GiderFisiDialog(tk.Toplevel):
         if kart:
             self.hesap_etiketi.grid_remove()
             self.hesap_cerceve.grid_remove()
-            self.kart_paneli.grid(row=7, column=0, columnspan=4, sticky="nsew", pady=(10, 0))
-            self.form.rowconfigure(7, weight=1)
-            self.geometry("800x820")
+            self._cari_bilgi_lbl.configure(
+                text="Kartla giderde karşı cari opsiyoneldir; seçilirse kart ve cari ekstresinde görünür."
+            )
+            self._cari_satir.grid(row=7, column=0, columnspan=4, sticky="ew", padx=4, pady=(4, 0))
+            self.kart_paneli.grid(row=8, column=0, columnspan=4, sticky="nsew", pady=(10, 0))
+            self.form.rowconfigure(8, weight=1)
+            self.geometry("800x860")
         else:
             if self.kart_paneli is not None:
                 self.kart_paneli.grid_remove()
+            self._cari_satir.grid_remove()
+            self._cari_bilgi_lbl.configure(
+                text="Cari hesap gerekmez. Örnek: kasadan ekmek alımı → işletme gideri hizmet kartı."
+            )
             self.hesap_etiketi.grid()
             self.hesap_cerceve.grid()
             self.geometry("620x440")
@@ -268,6 +310,7 @@ class GiderFisiDialog(tk.Toplevel):
                 kaynak={"tur": gk.KAYNAK_GIDER_FISI},
                 aciklama=self.aciklama.get().strip(),
                 sube_id=self._sube_map.get(self.sube.get()),
+                cari_id=int(self._cari_id) if self._cari_id else None,
             )
         except (ValueError, PermissionError) as hata:
             messagebox.showerror("Gider fişi — kredi kartı", str(hata), parent=self)
@@ -347,17 +390,82 @@ class GiderFisiDuzenleDialog(tk.Toplevel):
         if fis.aciklama:
             self.aciklama.insert(0, fis.aciklama)
 
-        if fis.bagli_belge_no:
+        self._bagli_kko = (fis.bagli_belge_no or "").strip()
+        if not self._bagli_kko:
+            from database.gider_kart_odeme_service import gider_baglanti_ozeti
+
+            oz = gider_baglanti_ozeti(gider_fisi_id=int(fis.id)) or {}
+            self._bagli_kko = (oz.get("kk_odeme_belge") or "").strip()
+        self._cari_id = None
+        self._secili_cari_ad = ""
+        if self._bagli_kko:
             ttk.Label(
                 form,
-                text=f"Bağlı ödeme: {fis.bagli_belge_no}",
+                text=f"Bağlı ödeme: {self._bagli_kko}",
                 foreground="#334155",
             ).grid(row=6, column=0, columnspan=2, sticky="w", padx=4, pady=(8, 0))
+            self._cari_satir = ttk.Frame(form)
+            self._cari_satir.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=(6, 0))
+            ttk.Label(self._cari_satir, text="Karşı cari").pack(side="left", padx=(0, 8))
+            self._cari_entry = ttk.Entry(self._cari_satir, width=36)
+            self._cari_entry.pack(side="left")
+            self._cari_bakiye_lbl = ttk.Label(self._cari_satir, text="", foreground="#1E3A8A")
+            self._cari_bakiye_lbl.pack(side="left", padx=(8, 0))
+            from cari_arama_alani import CariAramaAlani
+
+            self._cari_arama = CariAramaAlani(
+                self,
+                self._cari_entry,
+                cari_turu="Tedarikçi/Kurum",
+                on_secim=self._cari_secildi,
+                on_temizle=self._cari_temizle,
+                secili_ad=lambda: self._secili_cari_ad,
+                kayit_adi="Cari",
+                min_harf=1,
+                bakiye_label=self._cari_bakiye_lbl,
+            )
+            ttk.Label(
+                form,
+                text="Cari seçilirse gider fişi o caride oluşur. Seçilmezse kayıt aynen kalır.",
+                foreground="#555",
+                wraplength=480,
+            ).grid(row=8, column=0, columnspan=2, sticky="w", padx=4, pady=(4, 0))
+            self._bagli_cariyi_yukle()
+            self.geometry("640x460")
 
         alt = ttk.Frame(self, padding=(14, 8))
         alt.pack(fill="x", side="bottom")
         ttk.Button(alt, text="Vazgeç", command=self.destroy).pack(side="right", padx=(8, 0))
         ttk.Button(alt, text="Kaydet", width=12, command=self.kaydet).pack(side="right")
+
+    def _cari_secildi(self, cari):
+        self._cari_id = int(cari.id) if cari is not None and getattr(cari, "id", None) else None
+        self._secili_cari_ad = (getattr(cari, "unvan", None) or "").strip() if cari else ""
+        self._cari_entry.delete(0, "end")
+        if self._secili_cari_ad:
+            self._cari_entry.insert(0, self._secili_cari_ad)
+
+    def _cari_temizle(self):
+        self._cari_id = None
+        self._secili_cari_ad = ""
+
+    def _bagli_cariyi_yukle(self):
+        if not getattr(self, "_bagli_kko", ""):
+            return
+        from sqlalchemy import select
+
+        from database.database import get_session
+        from database.models.cari import Cari
+        from database.models.finans import KrediKartiOdeme
+
+        with get_session() as s:
+            ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == self._bagli_kko))
+            cid = int(ko.cari_id or 0) if ko is not None else 0
+            cari = s.get(Cari, cid) if cid > 0 else None
+            if cari is not None:
+                s.expunge(cari)
+        if cari is not None:
+            self._cari_secildi(cari)
 
     def hizmet_sec(self):
         from hizmet_fatura_ui import HizmetSecDialog
@@ -385,6 +493,14 @@ class GiderFisiDuzenleDialog(tk.Toplevel):
                     "aciklama": self.aciklama.get().strip() or None,
                 },
             )
+            if self._bagli_kko and self._cari_id:
+                from database.gider_kart_odeme_service import gider_kk_cari_uygula
+
+                gider_kk_cari_uygula(
+                    gider_fisi_id=self.fisi_id,
+                    kk_odeme_belge_no=self._bagli_kko,
+                    cari_id=int(self._cari_id),
+                )
         except (ValueError, PermissionError) as hata:
             messagebox.showerror("Gider fişi", str(hata), parent=self)
             return
@@ -728,7 +844,7 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
             return
         from belge_onizleme_ui import gider_fisi_onizle
 
-        gider_fisi_onizle(app, meta["belge_no"])
+        gider_fisi_onizle(app, meta["belge_no"], fis_id=int(meta["id"]))
 
     def bagli_alislar():
         meta = _secili_meta()

@@ -52,7 +52,7 @@ class BorcAlacakOzetMetinTest(unittest.TestCase):
         self.assertEqual(m["Toplam Borç"][0], "2.000,00 TL")
         self.assertEqual(m["Toplam Alacak"][0], "500,00 TL")
         self.assertEqual(m["Kalan Bakiye"][0], "1.500,00 TL (B)")
-        self.assertEqual(m["Açık Valör Gün"][0], "7,5 GÜN")
+        self.assertEqual(m["Açık Valör Gün"][0], "8 GÜN")
         self.assertEqual(m["Kapanan Valör Gün"][0], "12 GÜN")
         # K01–K03 örnekleri
         self.assertEqual(

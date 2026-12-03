@@ -33,6 +33,9 @@ _ONARIM_TAG = "[EVB_VIRMAN_ONARIM=POS_MEVDUAT]"
 _ONARIM_RE = re.compile(
     r"\[EVB_VIRMAN_ONARIM=POS_MEVDUAT(?:;from=(\d+))?\]"
 )
+_KART_ODEME_RE = re.compile(
+    r"\[EVB_VIRMAN_ONARIM=KART_ODEME(?:;from=(\d+))?\]"
+)
 _MREF_RE = re.compile(r"\[EVB_MUDUL_REF=(\d+)\]")
 
 
@@ -130,10 +133,11 @@ def _onarim_from_id(aciklama: str | None) -> int | None:
     return None
 
 
-def _onarim_tag(eski_pos_hesap_id: int | None = None) -> str:
+def _onarim_tag(eski_pos_hesap_id: int | None = None, *, kart_odeme: bool = False) -> str:
+    kod = "KART_ODEME" if kart_odeme else "POS_MEVDUAT"
     if eski_pos_hesap_id:
-        return f"[EVB_VIRMAN_ONARIM=POS_MEVDUAT;from={int(eski_pos_hesap_id)}]"
-    return _ONARIM_TAG
+        return f"[EVB_VIRMAN_ONARIM={kod};from={int(eski_pos_hesap_id)}]"
+    return f"[EVB_VIRMAN_ONARIM={kod}]"
 
 
 def _aciklamaya_ref(
@@ -142,14 +146,17 @@ def _aciklamaya_ref(
     *,
     onarim: bool,
     eski_pos_hesap_id: int | None = None,
+    kart_odeme: bool = False,
 ) -> str:
     base = _aciklamadan_onarim_cikar(aciklama)
+    base = _KART_ODEME_RE.sub("", base)
+    base = re.sub(r"\s{2,}", " ", base).strip()
     if karsi_aid:
         tag = f"[EVB_MUDUL_REF={karsi_aid}]"
         if tag not in base:
             base = f"{base} {tag}".strip()
     if onarim:
-        base = f"{base} {_onarim_tag(eski_pos_hesap_id)}".strip()
+        base = f"{base} {_onarim_tag(eski_pos_hesap_id, kart_odeme=kart_odeme)}".strip()
     return base[:500]
 
 
@@ -372,7 +379,7 @@ def evo_banka_virman_pos_mevduat_onar(*, dry_run: bool = False) -> OnarimRapor:
                 )
                 continue
 
-            karsi_alt = (karsi_hesap.alt_hesap_turu or "").upper()
+            karsi_alt = (karsi_hesap.alt_hesap_turu or "").upper().replace("İ", "I")
             if karsi_alt == "POS":
                 rapor.atlanan.append(
                     {
@@ -383,7 +390,13 @@ def evo_banka_virman_pos_mevduat_onar(*, dry_run: bool = False) -> OnarimRapor:
                 )
                 continue
 
-            if not mevduat_kmh_turu_mu(karsi_hesap.alt_hesap_turu):
+            ayni_banka_kart = (
+                karsi_alt == "KREDI_KARTI"
+                and karsi_hesap.banka_karti_id
+                and hesap.banka_karti_id
+                and int(karsi_hesap.banka_karti_id) == int(hesap.banka_karti_id)
+            )
+            if not mevduat_kmh_turu_mu(karsi_hesap.alt_hesap_turu) and not ayni_banka_kart:
                 rapor.atlanan.append(
                     {
                         "belge_no": h.belge_no,
@@ -429,9 +442,17 @@ def evo_banka_virman_pos_mevduat_onar(*, dry_run: bool = False) -> OnarimRapor:
                 karsi_hesap=karsi_hesap.hesap_adi,
                 karsi_alt=karsi_hesap.alt_hesap_turu,
                 gerekce=(
-                    "Kaynak Banka Virman; karşı bacak MEVDUAT/KMH "
-                    f"({karsi.belge_no} / {karsi_hesap.hesap_adi}); "
-                    "bu bacak POS eşlemesinde — kart MEVDUAT_KMH'ye taşındı"
+                    (
+                        "Kaynak kart ödemesi; banka ayağı POS eşlemesinde kalmış, "
+                        f"karşı bacak kredi kartı ({karsi.belge_no} / {karsi_hesap.hesap_adi}); "
+                        "aynı bankanın MEVDUAT/KMH hesabına taşındı"
+                    )
+                    if ayni_banka_kart
+                    else (
+                        "Kaynak Banka Virman; karşı bacak MEVDUAT/KMH "
+                        f"({karsi.belge_no} / {karsi_hesap.hesap_adi}); "
+                        "bu bacak POS eşlemesinde — kart MEVDUAT_KMH'ye taşındı"
+                    )
                 ),
                 islem="tasi",
             )
@@ -447,7 +468,11 @@ def evo_banka_virman_pos_mevduat_onar(*, dry_run: bool = False) -> OnarimRapor:
             h.hesap_id = int(mev_id)
             h.hareket_turu = yeni_tur
             h.aciklama = _aciklamaya_ref(
-                h.aciklama, karsi_aid, onarim=True, eski_pos_hesap_id=eski_pos
+                h.aciklama,
+                karsi_aid,
+                onarim=True,
+                eski_pos_hesap_id=eski_pos,
+                kart_odeme=ayni_banka_kart,
             )
             rapor.tasinan.append(satir)
 

@@ -292,12 +292,16 @@ def _cari_arama_alani_kur(
         command=lambda: _cari_secim_penceresi_ac(parent_dialog, zorla=True),
     )
     parent_dialog._cari_ara_btn.pack(side="left")
+    parent_dialog._cari_bakiye_lbl = ttk.Label(
+        cari_frame, text="", foreground="#1E3A8A", font=("Segoe UI", 9, "bold")
+    )
+    parent_dialog._cari_bakiye_lbl.grid(row=0, column=2, sticky="w", padx=(8, 0))
     ttk.Label(
         cari_frame,
         text="≥3 harf liste / Ara / F2 seçim ekranı",
         foreground="#666",
         font=("Segoe UI", 8),
-    ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
+    ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
     parent_dialog._cari_sec_baslik = baslik
     parent_dialog._cari_sec_kayit_adi = kayit_adi
@@ -379,6 +383,15 @@ def _cari_secildi(dialog, cari):
         if isinstance(tum, list) and etiket not in tum:
             tum.insert(0, etiket)
     _cari_alana_yaz(dialog, etiket)
+    try:
+        from cari_arama_alani import cari_bakiye_label_yaz
+
+        bakiyeler = getattr(dialog, "_cari_bakiyeleri", None) or None
+        cari_bakiye_label_yaz(
+            getattr(dialog, "_cari_bakiye_lbl", None), cari, bakiyeler=bakiyeler
+        )
+    except Exception:
+        pass
 
 
 def _cari_listesini_yenile_gerekirse(dialog) -> None:

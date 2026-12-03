@@ -119,6 +119,14 @@ SATIS_FATURA_LISTE_BASLIKLARI = (
 )
 
 
+def _bakiye_agirlikli_gun_metin(deger) -> str:
+    """Açık valör günü: küsurat varsa yukarı tam sayı. Boş değer 0 olmaz."""
+    from database.cari_ortalama_valor_service import valor_gun_tavan
+
+    n = valor_gun_tavan(deger)
+    return "—" if n is None else str(n)
+
+
 def _firma_kdv_varsayilan_metin() -> str:
     try:
         from database.fatura_kdv_service import satir_kdv_metin
@@ -1036,6 +1044,9 @@ class CariVirmanDialog(tk.Toplevel):
             self.girdiler["aciklama"].delete(0, "end")
             if self._mevcut.get("aciklama"):
                 self.girdiler["aciklama"].insert(0, self._mevcut["aciklama"])
+        self._baslangic_anlik = self._anlik_degerler()
+        self._kayit_suruyor = False
+        self.protocol("WM_DELETE_WINDOW", self._kapat_istegi)
         self._bakiye_goster()
         from ui_pencere import evrak_penceresi_boyutlandir
 
@@ -1097,10 +1108,10 @@ class CariVirmanDialog(tk.Toplevel):
 
         self.girdiler["tarih"].insert(0, date.today().strftime("%d.%m.%Y"))
         f_bakiye = sfont(11, "bold", self)
-        self.kaynak_bakiye = tk.Label(govde, text="Alacak cari bakiyesi: -", font=f_bakiye, anchor="w")
+        self.kaynak_bakiye = tk.Label(govde, text="", font=f_bakiye, anchor="w")
         self.kaynak_bakiye.grid(row=satir, column=0, columnspan=2, padx=16, pady=(4, 0), sticky="w")
         satir += 1
-        self.hedef_bakiye = tk.Label(govde, text="Borç (karşı) cari bakiyesi: -", font=f_bakiye, anchor="w")
+        self.hedef_bakiye = tk.Label(govde, text="", font=f_bakiye, anchor="w")
         self.hedef_bakiye.grid(row=satir, column=0, columnspan=2, padx=16, pady=(0, 2), sticky="w")
         satir += 1
         self.onizleme = tk.Label(
@@ -1120,10 +1131,26 @@ class CariVirmanDialog(tk.Toplevel):
         self.girdiler["hedef"].bind("<KeyRelease>", self._hedef_filtrele)
         self.girdiler["tutar"].bind("<KeyRelease>", self._bakiye_goster)
         self.girdiler["tutar"].bind("<FocusOut>", self._bakiye_goster, add="+")
+        self.girdiler["tarih"].bind("<KeyRelease>", self._bakiye_goster)
+        self.girdiler["aciklama"].bind("<KeyRelease>", lambda _e: None)
 
-        ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        kaydet_metin = "Güncelle" if getattr(self, "belge_no", None) else "Fişi Kaydet"
-        ttk.Button(butonlar, text=kaydet_metin, command=self.kaydet).pack(side="right")
+        if self.belge_no:
+            self._btn_kalici = ttk.Button(
+                butonlar, text="Fişi Kalıcı Sil", command=self.kalici_sil
+            )
+            self._btn_kalici.pack(side="left")
+            self._btn_vazgec = ttk.Button(butonlar, text="Vazgeç", command=self.vazgec)
+            self._btn_vazgec.pack(side="right", padx=(8, 0))
+            self._btn_kaydet = ttk.Button(
+                butonlar, text="Değişiklikleri Kaydet", command=self.kaydet
+            )
+            self._btn_kaydet.pack(side="right")
+        else:
+            self._btn_kalici = None
+            self._btn_vazgec = ttk.Button(butonlar, text="İptal", command=self.vazgec)
+            self._btn_vazgec.pack(side="right", padx=(8, 0))
+            self._btn_kaydet = ttk.Button(butonlar, text="Fişi Kaydet", command=self.kaydet)
+            self._btn_kaydet.pack(side="right")
         self._tum_etiketler = etiketler
 
     def _filtrele(self, widget, metin):
@@ -1141,18 +1168,87 @@ class CariVirmanDialog(tk.Toplevel):
         self._filtrele(self.girdiler["hedef"], self.girdiler["hedef"].get())
         self._bakiye_goster()
 
+    def _anlik_degerler(self) -> tuple:
+        kaynak = self.cari_map.get(self.girdiler["kaynak"].get())
+        hedef = self.cari_map.get(self.girdiler["hedef"].get())
+        return (
+            int(kaynak.id) if kaynak else None,
+            int(hedef.id) if hedef else None,
+            self.girdiler["tarih"].get().strip(),
+            self.girdiler["tutar"].get().strip(),
+            self.girdiler["aciklama"].get().strip(),
+        )
+
+    def _kirli_mi(self) -> bool:
+        return self._anlik_degerler() != getattr(self, "_baslangic_anlik", self._anlik_degerler())
+
+    def vazgec(self):
+        self.destroy()
+
+    def _kapat_istegi(self):
+        if self._kayit_suruyor or not self._kirli_mi():
+            self.destroy()
+            return
+        cevap = messagebox.askyesnocancel(
+            "Kaydedilmemiş değişiklikler",
+            "Değişiklikler kaydedilsin mi?\n\nEvet: Kaydet\nHayır: Vazgeç\nİptal: Pencereye dön",
+            parent=self,
+        )
+        if cevap is True:
+            self.kaydet()
+        elif cevap is False:
+            self.destroy()
+
+    def _eski_etki(self) -> tuple[int | None, int | None, Decimal]:
+        m = self._mevcut or {}
+        return (
+            int(m["kaynak_id"]) if m.get("kaynak_id") else None,
+            int(m["hedef_id"]) if m.get("hedef_id") else None,
+            Decimal(str(m.get("tutar") or 0)),
+        )
+
+    def _islem_oncesi(self, cari_id: int | None, taraf: str) -> Decimal | None:
+        """Düzenlemede güncel bakiyeden eski fiş etkisini çıkarır (çift sayım yok)."""
+        if cari_id is None:
+            return None
+        guncel = Decimal(str(self.bakiyeler.get(cari_id, Decimal("0"))))
+        eski_k, eski_h, eski_t = self._eski_etki()
+        if eski_t <= 0:
+            return guncel
+        if taraf == "kaynak" and eski_k == cari_id:
+            return guncel + eski_t  # alacak etkisi geri
+        if taraf == "hedef" and eski_h == cari_id:
+            return guncel - eski_t  # borç etkisi geri
+        return guncel
+
     def _bakiye_goster(self, _event=None):
+        from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
+        from tutar_bicim import tutar_coz
+
         kaynak = self.cari_map.get(self.girdiler["kaynak"].get())
         hedef = self.cari_map.get(self.girdiler["hedef"].get())
         if kaynak:
             self.kaynak_bakiye.configure(
-                text=f"Alacak cari bakiyesi: {para_goster(self.bakiyeler.get(kaynak.id, Decimal('0')))} ({kaynak.cari_turu})"
+                text="Güncel: "
+                + cari_ad_bakiye_gosterimi(
+                    f"{kaynak.cari_kodu} {kaynak.unvan}",
+                    self.bakiyeler.get(kaynak.id, Decimal("0")),
+                )
             )
+        else:
+            self.kaynak_bakiye.configure(text="")
         if hedef:
+            hedef_tedarikci = (hedef.cari_turu or "").casefold().startswith("tedarik")
             self.hedef_bakiye.configure(
-                text=f"Borç (karşı) cari bakiyesi: {para_goster(self.bakiyeler.get(hedef.id, Decimal('0')))} ({hedef.cari_turu})"
+                text="Güncel: "
+                + cari_ad_bakiye_gosterimi(
+                    f"{hedef.cari_kodu} {hedef.unvan}",
+                    self.bakiyeler.get(hedef.id, Decimal("0")),
+                    tedarikci_modu=hedef_tedarikci,
+                )
             )
-        from tutar_bicim import tutar_coz
+        else:
+            self.hedef_bakiye.configure(text="")
 
         tutar_metin = self.girdiler["tutar"].get().strip()
         try:
@@ -1160,16 +1256,77 @@ class CariVirmanDialog(tk.Toplevel):
         except ValueError:
             tutar = Decimal("0")
         if kaynak and hedef and tutar > 0:
+            once_k = self._islem_oncesi(int(kaynak.id), "kaynak")
+            once_h = self._islem_oncesi(int(hedef.id), "hedef")
+            sonra_k = once_k - tutar if once_k is not None else None
+            sonra_h = once_h + tutar if once_h is not None else None
+            hedef_tedarikci = (hedef.cari_turu or "").casefold().startswith("tedarik")
             self.onizleme.configure(
                 text=(
                     f"Önizleme: {para_goster(tutar)} ALACAK → {kaynak.cari_kodu}  |  "
-                    f"{para_goster(tutar)} BORÇ → {hedef.cari_kodu} (otomatik)"
+                    f"{para_goster(tutar)} BORÇ → {hedef.cari_kodu}\n"
+                    f"Düzenleme sonrası: "
+                    f"{cari_ad_bakiye_gosterimi(kaynak.unvan, sonra_k)}  |  "
+                    f"{cari_ad_bakiye_gosterimi(hedef.unvan, sonra_h, tedarikci_modu=hedef_tedarikci)}"
                 )
             )
         else:
             self.onizleme.configure(text="Önizleme: Alacak cari + karşı cari + tutar girince çift kayıt görünür.")
 
+    def _dugme_durumu(self, aktif: bool):
+        durum = "normal" if aktif else "disabled"
+        for btn in (self._btn_kaydet, self._btn_vazgec, self._btn_kalici):
+            if btn is not None:
+                try:
+                    btn.configure(state=durum)
+                except tk.TclError:
+                    pass
+
+    def kalici_sil(self):
+        if not self.belge_no:
+            return
+        from belge_onizleme_ui import _kalici_sil_uyari_penceresi, _virman_listesi_yenile
+
+        try:
+            kayit = CariService.virman_getir(self.belge_no)
+        except ValueError as hata:
+            messagebox.showerror("Silinemedi", str(hata), parent=self)
+            return
+        kaynak = f"{kayit['kaynak_kodu']} — {kayit['kaynak_unvan']}"
+        hedef = f"{kayit['hedef_kodu']} — {kayit['hedef_unvan']}"
+        metin = (
+            f"Belge türü: Cari Virman Fişi\n"
+            f"Belge: {self.belge_no}\n"
+            f"Tarih: {tarih_goster(kayit['tarih'])}\n"
+            f"Tutar: {para_goster(kayit['tutar'])}\n"
+            f"Alacak cari: {kaynak}\n"
+            f"Borç cari: {hedef}\n\n"
+            "Bu fiş ve fişe ait iki cari hareketi kalıcı silinecek."
+        )
+        neden = _kalici_sil_uyari_penceresi(
+            self, baslik="Fişi Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+        )
+        if not neden:
+            return
+        self._dugme_durumu(False)
+        self._kayit_suruyor = True
+        try:
+            CariService.virman_kalici_sil(self.belge_no, neden=neden)
+        except (ValueError, PermissionError) as hata:
+            self._kayit_suruyor = False
+            self._dugme_durumu(True)
+            messagebox.showerror("Silinemedi", str(hata), parent=self)
+            return
+        try:
+            _virman_listesi_yenile(self.master)
+        except Exception:
+            pass
+        self.result = {"silindi": True, "belge_no": self.belge_no}
+        self.destroy()
+
     def kaydet(self):
+        if self._kayit_suruyor:
+            return
         kaynak = self.cari_map.get(self.girdiler["kaynak"].get())
         hedef = self.cari_map.get(self.girdiler["hedef"].get())
         if not kaynak or not hedef:
@@ -1189,6 +1346,8 @@ class CariVirmanDialog(tk.Toplevel):
         if tutar <= 0:
             messagebox.showerror("Geçersiz tutar", "Virman tutarı pozitif olmalıdır.", parent=self)
             return
+        self._dugme_durumu(False)
+        self._kayit_suruyor = True
         try:
             tarih = datetime.strptime(self.girdiler["tarih"].get().strip(), "%d.%m.%Y").date()
             aciklama = self.girdiler["aciklama"].get().strip() or None
@@ -1210,6 +1369,8 @@ class CariVirmanDialog(tk.Toplevel):
                     aciklama,
                 )
         except ValueError as hata:
+            self._kayit_suruyor = False
+            self._dugme_durumu(True)
             messagebox.showerror("Virman kaydedilemedi", str(hata), parent=self)
             return
         messagebox.showinfo(
@@ -1258,8 +1419,11 @@ class KkCekimiDialog(tk.Toplevel):
         self._tedarikci_id = None
         self._musteri_arama = None
         self._tedarikci_arama = None
+        self._kayit_suruyor = False
         self._olustur()
         self._mevcutu_yukle()
+        self._baslangic_anlik = self._anlik_degerler()
+        self.protocol("WM_DELETE_WINDOW", self._kapat_istegi)
         from ui_pencere import evrak_penceresi_boyutlandir
 
         evrak_penceresi_boyutlandir(self, genislik=920, yukseklik=640, min_genislik=640, min_yukseklik=420)
@@ -1413,6 +1577,10 @@ class KkCekimiDialog(tk.Toplevel):
                 command=(self._musteri_ara if alan == "musteri" else self._tedarikci_ara),
             ).grid(row=0, column=1, padx=(8, 0))
             self.girdiler[alan] = widget
+            bakiye_lbl = tk.Label(
+                satir_fr, text="", font=sfont(9, "bold", self), fg="#1E3A8A", anchor="w"
+            )
+            bakiye_lbl.grid(row=0, column=2, sticky="w", padx=(8, 0))
             arama = CariAramaAlani(
                 self,
                 widget,
@@ -1423,11 +1591,14 @@ class KkCekimiDialog(tk.Toplevel):
                 kayit_adi=cari_turu,
                 min_harf=min_harf,
                 yalniz_unvan=yalniz_unvan,
+                bakiye_label=bakiye_lbl,
             )
             if alan == "musteri":
                 self._musteri_arama = arama
+                self._musteri_bakiye_lbl = bakiye_lbl
             else:
                 self._tedarikci_arama = arama
+                self._tedarikci_bakiye_lbl = bakiye_lbl
             satir += 1
 
         for baslik, alan in (
@@ -1455,10 +1626,10 @@ class KkCekimiDialog(tk.Toplevel):
         self.girdiler["taksit_sayisi"].insert(0, "1")
 
         f_bakiye = sfont(11, "bold", self)
-        self.musteri_bakiye = tk.Label(govde, text="Müşteri bakiyesi: -", font=f_bakiye, anchor="w")
+        self.musteri_bakiye = tk.Label(govde, text="", font=f_bakiye, anchor="w")
         self.musteri_bakiye.grid(row=satir, column=0, columnspan=2, padx=16, pady=(4, 0), sticky="w")
         satir += 1
-        self.tedarikci_bakiye = tk.Label(govde, text="Tedarikçi bakiyesi: -", font=f_bakiye, anchor="w")
+        self.tedarikci_bakiye = tk.Label(govde, text="", font=f_bakiye, anchor="w")
         self.tedarikci_bakiye.grid(row=satir, column=0, columnspan=2, padx=16, pady=(0, 2), sticky="w")
         satir += 1
         self.onizleme = tk.Label(
@@ -1476,17 +1647,29 @@ class KkCekimiDialog(tk.Toplevel):
         self.girdiler["banka"].bind("<KeyRelease>", self._guncelle)
         self.girdiler["taksit_sayisi"].bind("<KeyRelease>", self._guncelle)
 
-        ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(
-            butonlar,
-            text="Güncelle" if self.belge_no else "Fişi Kaydet",
-            command=self.kaydet,
-        ).pack(side="right")
+        if self.belge_no:
+            self._btn_kalici = ttk.Button(
+                butonlar, text="Fişi Kalıcı Sil", command=self.kalici_sil
+            )
+            self._btn_kalici.pack(side="left")
+            self._btn_vazgec = ttk.Button(butonlar, text="Vazgeç", command=self.vazgec)
+            self._btn_vazgec.pack(side="right", padx=(8, 0))
+            self._btn_kaydet = ttk.Button(
+                butonlar, text="Değişiklikleri Kaydet", command=self.kaydet
+            )
+            self._btn_kaydet.pack(side="right")
+        else:
+            self._btn_kalici = None
+            self._btn_vazgec = ttk.Button(butonlar, text="İptal", command=self.vazgec)
+            self._btn_vazgec.pack(side="right", padx=(8, 0))
+            self._btn_kaydet = ttk.Button(butonlar, text="Fişi Kaydet", command=self.kaydet)
+            self._btn_kaydet.pack(side="right")
         # Varsayılan seçim (bakiye satırları hazır); alanlarda yalnızca unvan
-        if self.musteri_map:
-            self._taraf_sec("musteri", next(iter(self.musteri_map.values())))
-        if self.tedarikci_map:
-            self._taraf_sec("tedarikci", next(iter(self.tedarikci_map.values())))
+        if not self.belge_no:
+            if self.musteri_map and self._on_deger.get("musteri_id") is None:
+                self._taraf_sec("musteri", next(iter(self.musteri_map.values())))
+            if self.tedarikci_map and self._on_deger.get("tedarikci_id") is None:
+                self._taraf_sec("tedarikci", next(iter(self.tedarikci_map.values())))
         self._guncelle()
 
     def _cari_ara_pencere(self, *, taraf: str, baslik: str, cari_turu: str):
@@ -1591,25 +1774,96 @@ class KkCekimiDialog(tk.Toplevel):
             self.girdiler["tutar"].insert(0, tr_tutar(on["tutar"]))
         self._guncelle()
 
+    def _anlik_degerler(self) -> tuple:
+        return (
+            self._musteri_id,
+            self._tedarikci_id,
+            self.girdiler["tarih"].get().strip(),
+            self.girdiler["tutar"].get().strip(),
+            self.girdiler["banka"].get().strip(),
+            self.girdiler["taksit_sayisi"].get().strip(),
+            self.girdiler["aciklama"].get().strip(),
+        )
+
+    def _kirli_mi(self) -> bool:
+        return self._anlik_degerler() != getattr(self, "_baslangic_anlik", self._anlik_degerler())
+
+    def vazgec(self):
+        self.destroy()
+
+    def _kapat_istegi(self):
+        if self._kayit_suruyor or not self._kirli_mi():
+            self.destroy()
+            return
+        cevap = messagebox.askyesnocancel(
+            "Kaydedilmemiş değişiklikler",
+            "Değişiklikler kaydedilsin mi?\n\nEvet: Kaydet\nHayır: Vazgeç\nİptal: Pencereye dön",
+            parent=self,
+        )
+        if cevap is True:
+            self.kaydet()
+        elif cevap is False:
+            self.destroy()
+
+    def _eski_etki(self) -> tuple[int | None, int | None, Decimal]:
+        m = self._mevcut or {}
+        return (
+            int(m["musteri_id"]) if m.get("musteri_id") else None,
+            int(m["tedarikci_id"]) if m.get("tedarikci_id") else None,
+            Decimal(str(m.get("tutar") or 0)),
+        )
+
+    def _islem_oncesi(self, cari_id: int | None, taraf: str) -> Decimal | None:
+        if cari_id is None:
+            return None
+        guncel = Decimal(str(self.bakiyeler.get(cari_id, Decimal("0"))))
+        eski_m, eski_t, eski_tut = self._eski_etki()
+        if eski_tut <= 0:
+            return guncel
+        if taraf == "musteri" and eski_m == cari_id:
+            return guncel + eski_tut
+        if taraf == "tedarikci" and eski_t == cari_id:
+            return guncel - eski_tut
+        return guncel
+
+    def _dugme_durumu(self, aktif: bool):
+        durum = "normal" if aktif else "disabled"
+        for btn in (self._btn_kaydet, self._btn_vazgec, self._btn_kalici):
+            if btn is not None:
+                try:
+                    btn.configure(state=durum)
+                except tk.TclError:
+                    pass
+
     def _guncelle(self, _event=None):
         from tutar_bicim import tutar_coz
+
+        from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
 
         musteri = self._secili_cari("musteri")
         tedarikci = self._secili_cari("tedarikci")
         if musteri:
             mid = self._cari_id(musteri)
             self.musteri_bakiye.configure(
-                text=f"Müşteri bakiyesi: {para_goster(self.bakiyeler.get(mid, Decimal('0')))}"
+                text="Güncel: "
+                + cari_ad_bakiye_gosterimi(
+                    self._unvan(musteri), self.bakiyeler.get(mid, Decimal("0"))
+                )
             )
         else:
-            self.musteri_bakiye.configure(text="Müşteri bakiyesi: -")
+            self.musteri_bakiye.configure(text="")
         if tedarikci:
             tid = self._cari_id(tedarikci)
             self.tedarikci_bakiye.configure(
-                text=f"Tedarikçi bakiyesi: {para_goster(self.bakiyeler.get(tid, Decimal('0')))}"
+                text="Güncel: "
+                + cari_ad_bakiye_gosterimi(
+                    self._unvan(tedarikci),
+                    self.bakiyeler.get(tid, Decimal("0")),
+                    tedarikci_modu=True,
+                )
             )
         else:
-            self.tedarikci_bakiye.configure(text="Tedarikçi bakiyesi: -")
+            self.tedarikci_bakiye.configure(text="")
         tutar_metin = self.girdiler["tutar"].get().strip()
         try:
             tutar = tutar_coz(tutar_metin) if tutar_metin else Decimal("0")
@@ -1623,17 +1877,68 @@ class KkCekimiDialog(tk.Toplevel):
             taksit_n = 0
         if musteri and tedarikci and tutar > 0:
             taksit_metin = "tek çekim" if taksit_n == 1 else f"{taksit} taksit"
+            once_m = self._islem_oncesi(self._cari_id(musteri), "musteri")
+            once_t = self._islem_oncesi(self._cari_id(tedarikci), "tedarikci")
+            sonra_m = once_m - tutar if once_m is not None else None
+            sonra_t = once_t + tutar if once_t is not None else None
             self.onizleme.configure(
                 text=(
                     f"Önizleme: {para_goster(tutar)} ALACAK → {self._unvan(musteri)}  |  "
                     f"{para_goster(tutar)} BORÇ → {self._unvan(tedarikci)}  |  "
-                    f"Banka: {banka} ({taksit_metin})"
+                    f"Banka: {banka} ({taksit_metin})\n"
+                    f"Düzenleme sonrası: "
+                    f"{cari_ad_bakiye_gosterimi(self._unvan(musteri), sonra_m)}  |  "
+                    f"{cari_ad_bakiye_gosterimi(self._unvan(tedarikci), sonra_t, tedarikci_modu=True)}"
                 )
             )
         else:
             self.onizleme.configure(text="Önizleme: Müşteri, tedarikçi ve tutar girince çift kayıt görünür.")
 
+    def kalici_sil(self):
+        if not self.belge_no:
+            return
+        from belge_onizleme_ui import _kalici_sil_uyari_penceresi, _cari_ve_pos_yenile
+
+        try:
+            kayit = KkCekimiService.getir(self.belge_no)
+        except ValueError as hata:
+            messagebox.showerror("Silinemedi", str(hata), parent=self)
+            return
+        metin = (
+            f"Belge türü: Müşteriden Tedarikçiye Kredi Kartı Çekim Fişi\n"
+            f"Belge: {self.belge_no}\n"
+            f"Tarih: {tarih_goster(kayit['tarih'])}\n"
+            f"Tutar: {para_goster(kayit['tutar'])}\n"
+            f"Müşteri (alacak): {kayit.get('musteri_etiket') or '—'}\n"
+            f"Tedarikçi (borç): {kayit.get('tedarikci_etiket') or '—'}\n"
+            f"Banka / taksit: {kayit.get('banka') or '—'} / {kayit.get('taksit_sayisi') or 1}\n\n"
+            "Bu fiş ve fişe ait iki cari hareketi kalıcı silinecek.\n"
+            "Kasa/banka/POS hesabına telafi hareketi yazılmaz."
+        )
+        neden = _kalici_sil_uyari_penceresi(
+            self, baslik="Fişi Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+        )
+        if not neden:
+            return
+        self._dugme_durumu(False)
+        self._kayit_suruyor = True
+        try:
+            KkCekimiService.kalici_sil(self.belge_no, neden=neden)
+        except (ValueError, PermissionError) as hata:
+            self._kayit_suruyor = False
+            self._dugme_durumu(True)
+            messagebox.showerror("Silinemedi", str(hata), parent=self)
+            return
+        try:
+            _cari_ve_pos_yenile(self.master)
+        except Exception:
+            pass
+        self.result = {"silindi": True, "belge_no": self.belge_no}
+        self.destroy()
+
     def kaydet(self):
+        if self._kayit_suruyor:
+            return
         musteri = self._secili_cari("musteri")
         tedarikci = self._secili_cari("tedarikci")
         if not musteri or not tedarikci:
@@ -1653,6 +1958,8 @@ class KkCekimiDialog(tk.Toplevel):
             return
         from tutar_bicim import servis_metni
 
+        self._dugme_durumu(False)
+        self._kayit_suruyor = True
         try:
             tarih = datetime.strptime(self.girdiler["tarih"].get().strip(), "%d.%m.%Y").date()
             self.result = KkCekimiService.kaydet(
@@ -1666,9 +1973,13 @@ class KkCekimiDialog(tk.Toplevel):
                 belge_no=self.belge_no,
             )
         except ValueError as hata:
+            self._kayit_suruyor = False
+            self._dugme_durumu(True)
             messagebox.showerror("Çekim kaydedilemedi", str(hata), parent=self)
             return
         except Exception as hata:
+            self._kayit_suruyor = False
+            self._dugme_durumu(True)
             messagebox.showerror("Çekim kaydedilemedi", str(hata), parent=self)
             return
         messagebox.showinfo(
@@ -2650,6 +2961,12 @@ class SatisSiparisiDialog(tk.Toplevel):
                     pass
             if hasattr(self, "_bakiye_guncelle"):
                 self._bakiye_guncelle()
+            try:
+                from cari_arama_alani import cari_bakiye_label_yaz
+
+                cari_bakiye_label_yaz(getattr(self, "_musteri_bakiye_lbl", None), None)
+            except Exception:
+                pass
             return
         self._selected_customer_id = int(cari.id)
         kod = str(cari.cari_kodu or "")
@@ -2681,6 +2998,12 @@ class SatisSiparisiDialog(tk.Toplevel):
                 pass
         if hasattr(self, "_bakiye_guncelle"):
             self._bakiye_guncelle()
+        try:
+            from cari_arama_alani import cari_bakiye_label_yaz
+
+            cari_bakiye_label_yaz(getattr(self, "_musteri_bakiye_lbl", None), cari)
+        except Exception:
+            pass
         if getattr(self, "_siparis_karti_mi", False):
             try:
                 self._siparis_toolbar_meta_guncelle()
@@ -3295,6 +3618,15 @@ class SatisSiparisiDialog(tk.Toplevel):
             self.musteri_adi = _ust_entry(ad_satir, width=22)
             self.musteri_adi.pack(side="left", fill="x", expand=True)
             self.girdiler["musteri_adi"] = self.musteri_adi
+            self._musteri_bakiye_lbl = tk.Label(
+                ad_satir,
+                text="",
+                bg=_musteri_bg,
+                fg="#1E3A8A",
+                font=("Segoe UI", 9, "bold"),
+                anchor="w",
+            )
+            self._musteri_bakiye_lbl.pack(side="left", padx=(6, 0))
             ttk.Button(
                 ad_satir,
                 text="Ara",
@@ -4216,14 +4548,16 @@ class SatisSiparisiDialog(tk.Toplevel):
                     metrik = None
                 if metrik:
                     borc = Decimal(str(metrik.get("bakiye") or 0))
-                    gun = float(metrik.get("bakiye_ortalama_valor_gun") or 0)
+                    from database.cari_ortalama_valor_service import valor_gun_tavan
+
+                    gun = valor_gun_tavan(metrik.get("bakiye_ortalama_valor_gun"))
                     etiket = (metrik.get("valor_turu_etiket") or "").strip()
                     tarih = metrik.get("ortalama_valor_tarihi")
                     parcalar = []
                     if etiket:
                         parcalar.append(etiket)
-                    if gun:
-                        parcalar.append(f"{gun:.1f} gün".replace(".", ","))
+                    if gun is not None:
+                        parcalar.append(f"{gun} gün")
                     if tarih:
                         try:
                             parcalar.append(tarih_goster(tarih))
@@ -5360,20 +5694,18 @@ class MusteriSecimDialog(tk.Toplevel):
         orta.rowconfigure(0, weight=1)
         self.tablo = ttk.Treeview(
             orta,
-            columns=("kod", "unvan", "tur", "hesap", "durum", "telefon", "grup", "bakiye", "yon", "pb"),
+            columns=("kod", "unvan", "tur", "hesap", "durum", "telefon", "grup", "pb"),
             show="headings",
             selectmode="browse",
         )
         for kolon, baslik_metin, genislik, ank in (
-            ("kod", "Kod", 90, "w"),
-            ("unvan", "Ünvan", 200, "w"),
+            ("kod", "Cari kodu", 90, "w"),
+            ("unvan", "Cari hesap adı / Bakiye", 280, "w"),
             ("tur", "Ana Tür", 100, "w"),
             ("hesap", "Üst/Alt", 140, "w"),
             ("durum", "Durum", 55, "center"),
             ("telefon", "Telefon", 95, "w"),
             ("grup", "Grup", 80, "w"),
-            ("bakiye", "Bakiye", 100, "e"),
-            ("yon", "B/A", 55, "center"),
             ("pb", "Döviz", 48, "center"),
         ):
             self.tablo.heading(
@@ -5470,15 +5802,14 @@ class MusteriSecimDialog(tk.Toplevel):
                 return (self._cari_telefon(c).casefold(), (c.unvan or "").casefold())
             if kolon == "grup":
                 return (self._cari_grup(c).casefold(), (c.unvan or "").casefold())
-            if kolon == "bakiye":
-                return (self._bakiyeler.get(c.id, Decimal("0")), (c.unvan or "").casefold())
+            if kolon == "unvan":
+                return ((c.unvan or "").casefold(), (c.cari_kodu or "").casefold())
             return ((c.unvan or "").casefold(), (c.cari_kodu or "").casefold())
 
         return sorted(bulunan, key=anahtar, reverse=ters)
 
     def _listeyi_yaz(self, bulunan: list):
-        from database.cari_bakiye_service import bakiye_bilgisi
-        from tutar_bicim import tr_tutar
+        from database.cari_bakiye_service import PARA_BIRIMI_TL, cari_ad_bakiye_gosterimi
 
         # Arama sonuçlarında yapay sayfalama yok — aynı kimlik tek, aynı isimli farklı kartlar ayrı.
         bulunan = self._sirala_liste(bulunan)
@@ -5497,9 +5828,15 @@ class MusteriSecimDialog(tk.Toplevel):
         self._sonuclar = bulunan
         for item in self.tablo.get_children():
             self.tablo.delete(item)
+        bak_yuklu = bool(self._bakiyeler)
         for i, cari in enumerate(bulunan):
-            bilgi = bakiye_bilgisi(
-                self._bakiyeler.get(cari.id, Decimal("0")),
+            cid = getattr(cari, "id", None)
+            alinamadi = (not bak_yuklu) or (cid is not None and int(cid) not in self._bakiyeler)
+            net = None if alinamadi or cid is None else self._bakiyeler.get(int(cid))
+            ad_bak = cari_ad_bakiye_gosterimi(
+                cari.unvan or "",
+                net,
+                alinamadi=alinamadi,
                 tedarikci_modu=(getattr(cari, "cari_turu", "") or "").strip() == "Tedarikçi",
             )
             self.tablo.insert(
@@ -5508,15 +5845,13 @@ class MusteriSecimDialog(tk.Toplevel):
                 iid=str(i),
                 values=(
                     cari.cari_kodu or "",
-                    cari.unvan or "",
+                    ad_bak,
                     getattr(cari, "cari_turu", None) or "",
                     self._cari_hesap_bilgi(cari),
                     "Aktif" if getattr(cari, "aktif", True) else "Pasif",
                     self._cari_telefon(cari),
                     self._cari_grup(cari),
-                    tr_tutar(bilgi["tutar"]),
-                    bilgi["yon"],
-                    bilgi["para_birimi"],
+                    PARA_BIRIMI_TL,
                 ),
             )
         if bulunan:
@@ -8066,6 +8401,14 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         ad_satir.columnconfigure(0, weight=1)
         self.musteri_adi = ttk.Entry(ad_satir, width=36, style="FaturaMusteriAd.TEntry")
         self.musteri_adi.pack(side="left", fill="x", expand=True, ipady=_ipady)
+        self._musteri_bakiye_lbl = ttk.Label(
+            ad_satir,
+            text="",
+            style="FaturaUst.TLabel",
+            foreground="#1E3A8A",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self._musteri_bakiye_lbl.pack(side="left", padx=(8, 0))
         btn_yeni_mus = ftema.oval_buton(
             ad_satir, "Yeni", self.yeni_musteri_ekle, rol="yardimci", grup="panel"
         )
@@ -8947,9 +9290,12 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
 
     def _fatura_musteriyi_sec(self, cari):
         """Seçilen cariyi id + ayrı kod/ad alanlarına yazar."""
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         if not cari:
             self._selected_customer_id = None
             self._musteri_alanlari_yaz("", "")
+            cari_bakiye_label_yaz(getattr(self, "_musteri_bakiye_lbl", None), None)
             return
         self._selected_customer_id = int(cari.id)
         kod = str(cari.cari_kodu or "")  # baştaki sıfırlar metin
@@ -8959,6 +9305,8 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         self.musteri_map[str(cari.id)] = cari
         self._musteri_alanlari_yaz(kod, ad)
         self._musteri_bulunamadi_goster(False)
+        # Ad alanında yalnız unvan; birleşik AD BAKİYE (B/A) ayrı etikette
+        cari_bakiye_label_yaz(getattr(self, "_musteri_bakiye_lbl", None), cari)
 
     def _secili_musteri(self):
         """Geçerli selected customer id + kod/ad eşleşmesi."""
@@ -9000,9 +9348,12 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
 
     def _musteri_secimi_temizle(self, *, alanlari_koru: bool = False):
         """selected id ve bağlı sipariş/irsaliye/adres/özet temizliği."""
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         self._selected_customer_id = None
         if not alanlari_koru:
             self._musteri_alanlari_yaz("", "")
+        cari_bakiye_label_yaz(getattr(self, "_musteri_bakiye_lbl", None), None)
         try:
             self.siparis_no.set("")
             self.irsaliye_no.set("")
@@ -16703,6 +17054,20 @@ class MuhasebeApp(tk.Tk):
                         pass
 
                 self.after(900, _ac_gider_hizmet)
+            if (_os.environ.get("CIN_KONTROL_VIRMAN") or "").strip().lower() in (
+                "1",
+                "true",
+                "evet",
+            ):
+                def _ac_virman():
+                    try:
+                        from finans_ui import BankalarArasiVirmanDialog
+
+                        BankalarArasiVirmanDialog(self)
+                    except Exception:
+                        pass
+
+                self.after(900, _ac_virman)
         except Exception:
             pass
         # Hakkında için sürüm referansı
@@ -18463,14 +18828,18 @@ class MuhasebeApp(tk.Tk):
             ).grid(row=i, column=0, sticky="ew", pady=6, padx=4)
         self.nav_sayfa_isaretle(self.satis_faturalari_alt_menusu_goster)
 
-    def satis_fatura_belge_aktar(self):
+    def belgeden_satis_faturasi_olustur(self):
+        """Satışlar menüsü: belge okuma satış yönünde açılır."""
         from fatura_belge_aktarim_ui import fatura_belge_aktarim_goster
 
         fatura_belge_aktarim_goster(
             self,
             yon="SATIS",
-            geri_fn=self.satis_faturalari_alt_menusu_goster,
+            geri_fn=lambda: self.sayfa_goster("satislar"),
         )
+
+    def satis_fatura_belge_aktar(self):
+        self.belgeden_satis_faturasi_olustur()
 
     def hizli_fatura_ac(self):
         """Listeye gitmeden boş satış faturası kartını açar (Satış Faturaları → Yeni Fatura ile aynı şablon)."""
@@ -19291,7 +19660,7 @@ class MuhasebeApp(tk.Tk):
                     s["cari_kodu"], s["unvan"], s["cari_turu"],
                     para_goster(s["bakiye"]),
                     f"{s['ortalama_gun']:.1f}",
-                    f"{s['agirlikli_ortalama_gun']:.1f}",
+                    _bakiye_agirlikli_gun_metin(s.get("agirlikli_ortalama_gun")),
                     tarih_goster(s["ortalama_vade"]) if s["ortalama_vade"] else "-",
                     s["geciken_gun"],
                 ),
@@ -19608,10 +19977,12 @@ class MuhasebeApp(tk.Tk):
         def _ozet(gorunen, ham_all, filtre):
             borc_t = sum((g.get("borc") or Decimal("0") for g in gorunen), Decimal("0"))
             alacak_t = sum((g.get("alacak") or Decimal("0") for g in gorunen), Decimal("0"))
+            agirlikli = _bakiye_agirlikli_gun_metin(rapor.get("agirlikli_ortalama_gun"))
+            agirlikli_metin = agirlikli if agirlikli == "—" else f"{agirlikli} gün"
             metin = (
                 f"{rapor['cari'].cari_kodu} - {rapor['cari'].unvan}  |  "
                 f"Gerçek kapanış bakiyesi: {para_goster(gercek_kapanis)}  |  "
-                f"Ağırlıklı valör: {rapor['agirlikli_ortalama_gun']:.1f} gün  |  "
+                f"Ağırlıklı valör: {agirlikli_metin}  |  "
                 f"Ort. vade: {vade}  |  "
                 f"Gösterilen: {len(gorunen)}/{len(ham_all)}  |  "
                 f"Borç: {para_goster(borc_t)}  |  Alacak: {para_goster(alacak_t)}"
@@ -19790,7 +20161,14 @@ class MuhasebeApp(tk.Tk):
         wb = Workbook()
         ws = wb.active
         ws.title = "Ekstre"
+        from database.cari_ortalama_valor_service import valor_gun_tavan
+
+        ham_rapor = getattr(self, "_ekstre_ham", None) or {}
+        agirlikli = valor_gun_tavan(
+            ham_rapor.get("agirlikli_ortalama_gun") if isinstance(ham_rapor, dict) else None
+        )
         ws.append(["Cari", f"{cari.cari_kodu} - {cari.unvan}"])
+        ws.append(["Ağırlıklı valör (gün)", agirlikli])
         ws.append(
             [
                 "Tarih",
@@ -20592,11 +20970,39 @@ tr.detay td{{color:#333;background:#fafafa}}
         # Cari ünvan araması (mevcut tarih/ödeme/tutar ile AND; debounce)
         arama_filtre = ttk.Frame(govde)
         arama_filtre.pack(fill="x", pady=(4, 0))
+        ttk.Label(arama_filtre, text="Onay Durumu:").pack(side="left")
+        self.fatura_onay_filtre = ttk.Combobox(
+            arama_filtre,
+            values=("Tümü", "Onaysız", "Onaylı"),
+            width=10,
+            state="readonly",
+        )
+        self.fatura_onay_filtre.set("Tümü")
+        self.fatura_onay_filtre.pack(side="left", padx=(4, 8))
+        self.fatura_onay_filtre.bind("<<ComboboxSelected>>", self._fatura_onay_filtre_secildi)
+        self.fatura_onaysiz_sayac = ttk.Button(
+            arama_filtre,
+            text="Açık/onaysız: 0",
+            command=self._fatura_onaysiz_gruba_git,
+        )
+        self.fatura_onaysiz_sayac.pack(side="left", padx=(0, 8))
         ttk.Label(arama_filtre, text="Cari Ünvanı Ara:").pack(side="left")
         self.fatura_cari_ara = ttk.Entry(arama_filtre, width=36)
         self.fatura_cari_ara.pack(side="left", padx=(4, 8), fill="x", expand=True)
         self._fatura_cari_ara_after = None
         self.fatura_cari_ara.bind("<KeyRelease>", self._fatura_cari_ara_yazildi)
+        self.fatura_onaysiz_aciklama = ttk.Label(
+            govde,
+            text=(
+                "Üstteki açık ve onaysız faturalar tüm tarihlerden gösterilir. "
+                "Filtreler alttaki listeye uygulanır."
+            ),
+            foreground="#555555",
+            wraplength=780,
+            justify="left",
+        )
+        self.fatura_onaysiz_aciklama.pack(fill="x", pady=(2, 0))
+        self._fatura_tarih_hata = None
         # Varsayılan: son 2 gün (bugün-2 … bugün)
         self._fatura_tarih_varsayilan_yaz()
 
@@ -20658,6 +21064,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         # Onay satır renkleri (en sağdaki Onay kolonuna göre tüm satır)
         self.fatura_tablosu.tag_configure("onaysiz", background="#c62828", foreground="#ffffff")
         self.fatura_tablosu.tag_configure("onayli", background="#c8e6c9", foreground="#000000")
+        self.fatura_tablosu.tag_configure("grupbaslik", background="#e8eef6", foreground="#0d2b52")
 
         from liste_filtre_ui import TIP_METIN, TIP_SAAT, TIP_SAYI, TIP_TARIH
         from sutun_alti_filtre_ui import TreeviewSutunAltiFiltre, kolon_tipi_varsayilan
@@ -20738,6 +21145,9 @@ tr.detay td{{color:#333;background:#fafafa}}
         self._fatura_ac_kilit = False
         alt = ttk.Frame(govde); alt.pack(fill="x", pady=10)
         ttk.Button(alt, text="Yeni Fatura", command=self.yeni_fatura).pack(side="left")
+        ttk.Button(
+            alt, text="Belgeden Satış Faturası", command=self.belgeden_satis_faturasi_olustur
+        ).pack(side="left", padx=8)
         ttk.Button(alt, text="Faturayı Aç / Düzenle", command=self.fatura_ac).pack(side="left", padx=8)
         ttk.Button(alt, text="İade Faturası Oluştur", command=self.faturadan_iade_olustur).pack(side="left")
         ttk.Button(alt, text="İptal Et", command=self.fatura_iptal).pack(side="left", padx=8)
@@ -20794,7 +21204,11 @@ tr.detay td{{color:#333;background:#fafafa}}
         evrak_durumu = o.get("evrak_durumu") or o.get("durum") or ""
         onayli = bool(o.get("onaylandi"))
         onay_metin = "Onaylı" if onayli else "Onaysız"
+        oncelikli = bool(o.get("oncelikli"))
         unvan = o.get("musteri") or ""
+        tarih_metin = tarih_goster(o["fatura_tarihi"]) if o.get("fatura_tarihi") else ""
+        if oncelikli and not tarih_metin:
+            tarih_metin = "Tarih yok"
         islem_yapan = display_user(
             o.get("created_by_full_name"), o.get("created_by_user_id")
         )
@@ -20808,6 +21222,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         return {
             "id": o["id"],
             "onaylandi": onayli,
+            "oncelikli": oncelikli,
             "cari_id": o.get("cari_id"),
             "cari_kodu": o.get("cari_kodu") or "",
             "cari_unvan": unvan,
@@ -20815,7 +21230,7 @@ tr.detay td{{color:#333;background:#fafafa}}
             "fatura_no": o.get("fatura_no") or "",
             "values": (
                 o.get("fatura_no") or "",
-                tarih_goster(o["fatura_tarihi"]) if o.get("fatura_tarihi") else "",
+                tarih_metin,
                 o.get("islem_saati") or "",
                 tarih_goster(o["vade_tarihi"]) if o.get("vade_tarihi") else "",
                 unvan,
@@ -20861,12 +21276,21 @@ tr.detay td{{color:#333;background:#fafafa}}
         if not hasattr(self, "fatura_tablosu"):
             return
         # Boş tarih → varsayılan son 2 gün (9 bin satırı yanlışlıkla yüklememek için)
-        tarih_bas = self._fatura_entry_tarih(getattr(self, "fatura_tarih_bas", None))
-        tarih_bit = self._fatura_entry_tarih(getattr(self, "fatura_tarih_bit", None))
-        if tarih_bas is None and tarih_bit is None:
+        tarih_bas, bas_hata = self._fatura_tarih_coz(getattr(self, "fatura_tarih_bas", None))
+        tarih_bit, bit_hata = self._fatura_tarih_coz(getattr(self, "fatura_tarih_bit", None))
+        self._fatura_tarih_hata = None
+        yalniz_onaysiz = False
+        if bas_hata or bit_hata or (
+            tarih_bas is not None and tarih_bit is not None and tarih_bas > tarih_bit
+        ):
+            self._fatura_tarih_hata = (
+                "Fatura tarihi aralığı geçersiz. Açık ve onaysız faturalar yine üstte gösterilir."
+            )
+            yalniz_onaysiz = True
+        elif tarih_bas is None and tarih_bit is None:
             self._fatura_tarih_varsayilan_yaz()
-            tarih_bas = self._fatura_entry_tarih(self.fatura_tarih_bas)
-            tarih_bit = self._fatura_entry_tarih(self.fatura_tarih_bit)
+            tarih_bas, _ = self._fatura_tarih_coz(self.fatura_tarih_bas)
+            tarih_bit, _ = self._fatura_tarih_coz(self.fatura_tarih_bit)
         elif tarih_bas is None:
             tarih_bas = (tarih_bit - timedelta(days=2)) if tarih_bit else (date.today() - timedelta(days=2))
             try:
@@ -20887,10 +21311,14 @@ tr.detay td{{color:#333;background:#fafafa}}
         self._fatura_yenile_token = token
         self._fatura_liste_yukleniyor = True
         yukle_bas, yukle_bit = tarih_bas, tarih_bit
+        yalniz = yalniz_onaysiz
 
         def _yukle_satirlar():
             ozetler = SatisFaturasiService.listele_ozet(
-                tarih_bas=yukle_bas, tarih_bit=yukle_bit
+                tarih_bas=None if yalniz else yukle_bas,
+                tarih_bit=None if yalniz else yukle_bit,
+                acik_onaysiz_ekle=not yalniz,
+                yalniz_acik_onaysiz=yalniz,
             )
             ham = [self._fatura_liste_satir_kur(o, bakiye=None) for o in ozetler]
             cari_ids = sorted({o["cari_id"] for o in ozetler if o.get("cari_id")})
@@ -20909,7 +21337,8 @@ tr.detay td{{color:#333;background:#fafafa}}
             self._fatura_listeyi_goster()
             if not ham:
                 self._fatura_liste_yukleme_metni(
-                    "Seçilen filtrelere uygun fatura bulunamadı"
+                    getattr(self, "_fatura_tarih_hata", None)
+                    or "Seçilen filtrelere uygun fatura bulunamadı"
                 )
             try:
                 if secili and self.fatura_tablosu.exists(secili[0]):
@@ -21185,6 +21614,8 @@ tr.detay td{{color:#333;background:#fafafa}}
 
         sonuc = []
         for satir in getattr(self, "_fatura_liste_ham", []):
+            if satir.get("oncelikli"):
+                continue
             values = satir["values"]
             sort = satir["sort"]
             if filtre and not satir_kolon_filtre_uygun(values, kolonlar, filtre):
@@ -21242,6 +21673,21 @@ tr.detay td{{color:#333;background:#fafafa}}
             )
         return sonuc
 
+    def _fatura_tarih_coz(self, entry):
+        """(tarih veya None, metin geçersiz mi). Boş alan hata değildir."""
+        if entry is None:
+            return None, False
+        try:
+            metin = entry.get().strip()
+        except tk.TclError:
+            return None, False
+        if not metin:
+            return None, False
+        try:
+            return datetime.strptime(metin, "%d.%m.%Y").date(), False
+        except ValueError:
+            return None, True
+
     def _fatura_entry_tarih(self, entry):
         if entry is None:
             return None
@@ -21268,20 +21714,150 @@ tr.detay td{{color:#333;background:#fafafa}}
         # Fatura tarihini boş bırakma — varsayılan son 2 güne dön (tüm listeyi yükleme)
         self._fatura_tarih_varsayilan_yaz()
         self.fatura_listesini_yenile()
+
+    def _fatura_grup_satiri_ekle(self, iid: str, metin: str) -> None:
+        kolonlar = getattr(self, "_fatura_liste_kolonlar", ())
+        degerler = [""] * len(kolonlar)
+        if degerler:
+            degerler[0] = metin
+        self.fatura_tablosu.insert(
+            "", "end", iid=iid, values=tuple(degerler), tags=("grupbaslik",)
+        )
+
+    def _fatura_oncelik_satirlari(self) -> list:
+        satirlar = [
+            s for s in getattr(self, "_fatura_liste_ham", []) if s.get("oncelikli")
+        ]
+        siralama = getattr(self, "_fatura_liste_siralama", None)
+        kolonlar = getattr(self, "_fatura_liste_kolonlar", ())
+        if siralama and siralama[0] in kolonlar:
+            idx = kolonlar.index(siralama[0])
+            reverse = bool(siralama[1])
+            satirlar.sort(
+                key=lambda s, i=idx: (
+                    s["sort"][i] is None,
+                    s["sort"][i] if s["sort"][i] is not None else "",
+                    int(s["id"]),
+                ),
+                reverse=reverse,
+            )
+            return satirlar
+
+        def _anahtar(s):
+            t = s["sort"][1] if len(s.get("sort") or ()) > 1 else None
+            eksik = not isinstance(t, date) or t == date.min
+            return (1 if eksik else 0, t if not eksik else date.max, int(s["id"]))
+
+        satirlar.sort(key=_anahtar)
+        return satirlar
+
+    def _fatura_onaysiz_sayac_yaz(self, oncelik: list) -> None:
+        btn = getattr(self, "fatura_onaysiz_sayac", None)
+        if btn is None:
+            return
+        kolonlar = getattr(self, "_fatura_liste_kolonlar", ())
+        tutar = Decimal("0")
+        if "toplam" in kolonlar:
+            idx = kolonlar.index("toplam")
+            for satir in oncelik:
+                tutar += Decimal(str(satir["sort"][idx] or 0))
+        try:
+            btn.configure(text=f"Açık/onaysız: {len(oncelik)} · {para_goster(tutar)}")
+        except tk.TclError:
+            pass
+        self._fatura_onaysiz_aciklama_yaz()
+
+    def _fatura_onaysiz_aciklama_yaz(self) -> None:
+        lbl = getattr(self, "fatura_onaysiz_aciklama", None)
+        if lbl is None:
+            return
+        metin = (
+            "Üstteki açık ve onaysız faturalar tüm tarihlerden gösterilir. "
+            "Filtreler alttaki listeye uygulanır."
+        )
+        hata = getattr(self, "_fatura_tarih_hata", None)
+        if hata:
+            metin = f"{hata} {metin}"
+        try:
+            lbl.configure(text=metin, foreground="#B91C1C" if hata else "#555555")
+        except tk.TclError:
+            pass
+
+    def _fatura_onay_filtre_secildi(self, _event=None):
+        kutu = getattr(self, "fatura_onay_filtre", None)
+        if kutu is None:
+            return
+        secim = (kutu.get() or "Tümü").strip()
+        if secim == "Onaysız":
+            self._fatura_liste_filtre["onay"] = {"Onaysız"}
+        elif secim == "Onaylı":
+            self._fatura_liste_filtre["onay"] = {"Onaylı"}
+        else:
+            self._fatura_liste_filtre.pop("onay", None)
+        self._fatura_listeyi_goster()
+
+    def _fatura_onay_filtre_esitle(self) -> None:
+        kutu = getattr(self, "fatura_onay_filtre", None)
+        if kutu is None:
+            return
+        secili = (getattr(self, "_fatura_liste_filtre", {}) or {}).get("onay")
+        if secili == {"Onaysız"}:
+            metin = "Onaysız"
+        elif secili == {"Onaylı"}:
+            metin = "Onaylı"
+        else:
+            metin = "Tümü"
+        try:
+            if kutu.get() != metin:
+                kutu.set(metin)
+        except tk.TclError:
+            pass
+
+    def _fatura_onaysiz_gruba_git(self):
+        tablo = getattr(self, "fatura_tablosu", None)
+        if tablo is None:
+            return
+        try:
+            if tablo.exists("grup:acik-onaysiz"):
+                tablo.yview_moveto(0)
+                tablo.see("grup:acik-onaysiz")
+        except tk.TclError:
+            pass
+
     def _fatura_listeyi_goster(self):
         if not hasattr(self, "fatura_tablosu"):
             return
         for item in self.fatura_tablosu.get_children():
             self.fatura_tablosu.delete(item)
-        gorunen = self._fatura_filtreli_satirlar()
-        for sira, satir in enumerate(gorunen):
-            if satir.get("onaylandi"):
-                etiket = "onayli"
-            else:
-                etiket = "onaysiz"
+        oncelik = self._fatura_oncelik_satirlari()
+        alt = self._fatura_filtreli_satirlar()
+        gorunen = oncelik + alt
+        if oncelik:
+            self._fatura_grup_satiri_ekle(
+                "grup:acik-onaysiz",
+                "Açık ve onaysız faturalar — tüm tarihler",
+            )
+        for satir in oncelik:
+            self.fatura_tablosu.insert(
+                "",
+                "end",
+                iid=str(satir["id"]),
+                values=satir["values"],
+                tags=("onaysiz",),
+            )
+        if oncelik or alt:
+            if oncelik:
+                self._fatura_grup_satiri_ekle(
+                    "grup:alt",
+                    "Filtrelenen faturalar",
+                )
+        for satir in alt:
+            etiket = "onayli" if satir.get("onaylandi") else "onaysiz"
             self.fatura_tablosu.insert(
                 "", "end", iid=str(satir["id"]), values=satir["values"], tags=(etiket,)
             )
+        self._fatura_onaysiz_sayac_yaz(oncelik)
+        self._fatura_onay_filtre_esitle()
         self._fatura_basliklari_guncelle()
         self._fatura_filtreli_satirlari_topla()
         toplam = len(getattr(self, "_fatura_liste_ham", []))
@@ -21308,7 +21884,11 @@ tr.detay td{{color:#333;background:#fafafa}}
             if siralama:
                 yon = "Z→A" if siralama[1] else "A→Z"
                 ad = self._fatura_liste_basliklar.get(siralama[0], siralama[0])
-                ekstra.append(f"Sıra: {ad} ({yon})")
+                ekstra.append(f"Sıra: {ad} ({yon}) · her grup kendi içinde")
+            if oncelik:
+                ekstra.append(
+                    f"Alt liste: {len(alt)} · açık/onaysız tutarı alt toplama dahil değil"
+                )
             self.fatura_filtre_ozet.configure(
                 text=filtre_ozet_metni(
                     gorunen=len(gorunen),
@@ -21437,7 +22017,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         t_kalan = kurus_yuvarla(t_kalan, yon)
         adet = len(satirlar)
         degerler = [""] * len(kolonlar)
-        degerler[kolonlar.index("depo")] = f"{adet} satır"
+        degerler[kolonlar.index("depo")] = f"Alt {adet}"
         degerler[idx_toplam] = para_goster(t_toplam)
         degerler[idx_tahsilat] = para_goster(t_tahsilat)
         degerler[idx_kalan] = para_goster(t_kalan)
@@ -21578,6 +22158,14 @@ tr.detay td{{color:#333;background:#fafafa}}
         if not secim:
             if not sessiz:
                 messagebox.showinfo("Fatura seçimi", "Lütfen bir fatura seçin.", parent=self)
+            return None
+        if str(secim[0]).startswith("grup:"):
+            if not sessiz:
+                messagebox.showinfo(
+                    "Fatura seçimi",
+                    "Grup başlığı fatura değildir. Bir fatura seçin.",
+                    parent=self,
+                )
             return None
         try:
             return int(secim[0])
@@ -24903,6 +25491,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         alt = ttk.Frame(self.icerik)
         alt.pack(fill="x", pady=10)
         ttk.Button(alt, text="Yeni Fatura", command=yeni).pack(side="left")
+        ttk.Button(alt, text="Belgeden Fatura", command=self.alis_fatura_belge_aktar).pack(side="left", padx=8)
         ttk.Button(alt, text="Aç / Düzenle", command=ac).pack(side="left", padx=8)
         ttk.Button(alt, text="İade Faturası", command=iade).pack(side="left")
         ttk.Button(alt, text="İptal Et", command=iptal).pack(side="left", padx=8)

@@ -634,6 +634,10 @@ class _TeslimDialog(tk.Toplevel):
         self.cari_ad.grid(row=0, column=1, sticky="w", padx=4, pady=4)
         self.cari_kod = ttk.Label(ust, text="")
         self.cari_kod.grid(row=0, column=2, sticky="w", padx=4)
+        self._cari_bakiye_lbl = ttk.Label(
+            ust, text="", foreground="#1E3A8A", font=("Segoe UI", 9, "bold")
+        )
+        self._cari_bakiye_lbl.grid(row=0, column=3, sticky="w", padx=(8, 4))
         from cari_arama_alani import CariAramaAlani
 
         self._cari_arama = CariAramaAlani(
@@ -644,10 +648,11 @@ class _TeslimDialog(tk.Toplevel):
             on_temizle=self._cari_temizle,
             secili_ad=lambda: self.cari_ad.get(),
             kayit_adi="Cari",
+            bakiye_label=self._cari_bakiye_lbl,
         )
-        ttk.Label(ust, text="Tarih").grid(row=0, column=3, sticky="w", padx=4)
+        ttk.Label(ust, text="Tarih").grid(row=0, column=4, sticky="w", padx=4)
         tf = ttk.Frame(ust)
-        tf.grid(row=0, column=4, sticky="w")
+        tf.grid(row=0, column=5, sticky="w")
         self.tarih = ttk.Entry(tf, width=12)
         self.tarih.pack(side="left")
         self.tarih.insert(0, _tarih(date.today()))
@@ -661,7 +666,7 @@ class _TeslimDialog(tk.Toplevel):
             self.depo.current(0)
         ttk.Label(ust, text="Açıklama").grid(row=1, column=2, sticky="w", padx=4)
         self.aciklama = ttk.Entry(ust, width=40)
-        self.aciklama.grid(row=1, column=3, columnspan=2, sticky="ew", padx=4, pady=4)
+        self.aciklama.grid(row=1, column=3, columnspan=3, sticky="ew", padx=4, pady=4)
 
         form = ttk.LabelFrame(self, text="Ürün satırı", padding=8)
         form.pack(fill="x", padx=12)
@@ -715,14 +720,21 @@ class _TeslimDialog(tk.Toplevel):
         self._toplamlari_guncelle()
 
     def _cari_sec(self, cari):
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         self.cari_id = int(cari.id)
         self.cari_ad.delete(0, "end")
         self.cari_ad.insert(0, cari.unvan or "")
         self.cari_kod.configure(text=cari.cari_kodu or "")
+        onbellek = getattr(getattr(self, "_cari_arama", None), "_bakiyeler", None)
+        cari_bakiye_label_yaz(getattr(self, "_cari_bakiye_lbl", None), cari, bakiyeler=onbellek)
 
     def _cari_temizle(self):
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         self.cari_id = None
         self.cari_kod.configure(text="")
+        cari_bakiye_label_yaz(getattr(self, "_cari_bakiye_lbl", None), None)
 
     def _urun_secildi(self, degerler):
         kod = degerler[0] if degerler else ""

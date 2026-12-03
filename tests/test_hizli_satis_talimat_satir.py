@@ -613,11 +613,11 @@ class HizliSatisPencereGuiTest(_DbTabani):
         self._sat(self._sepet(miktar="3"))  # M001: 30 TL borç
         self._musteri_sec(self.ortam.mus_id)
         self._pompala(1.5)
-        self.assertEqual(self.pencere.bakiye_lbl.cget("text"), "Bakiye 30,00 TL Borç")
+        self.assertEqual(self.pencere.bakiye_lbl.cget("text"), "Test Müşteri 30,00 (B)")
         self.assertTrue(self.pencere.valor_lbl.cget("text").startswith("Valör"))
         self._musteri_sec(self.m2_id)
         self._pompala(1.5)
-        self.assertEqual(self.pencere.bakiye_lbl.cget("text"), "Bakiye 0,00 TL Kapalı")
+        self.assertEqual(self.pencere.bakiye_lbl.cget("text"), "İkinci Müşteri 0,00")
 
     def test_sag_tik_ve_f10_hucre_hedefleme(self):
         self._musteri_sec(self.ortam.mus_id)

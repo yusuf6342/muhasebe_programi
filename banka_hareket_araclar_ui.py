@@ -209,6 +209,27 @@ def _satir_degerleri(satir) -> Sequence:
     return satir
 
 
+def _ham_sirala_anahtar(deger, tip: str):
+    """Boşlar sonda; tipine göre karşılaştırılabilir anahtar."""
+    bos = deger is None or (isinstance(deger, str) and str(deger).strip() in ("", "—", "–"))
+    if tip == TIP_TARIH:
+        if bos:
+            return (1, date.max)
+        if isinstance(deger, datetime):
+            return (0, deger.date())
+        if isinstance(deger, date):
+            return (0, deger)
+        t = tarih_oku_tr(deger)
+        return (0, t) if t else (1, date.max)
+    if tip == TIP_SAYI:
+        if bos:
+            return (1, Decimal("Infinity"))
+        d = sayi_oku_tr(deger)
+        return (0, d) if d is not None else (1, Decimal("Infinity"))
+    metin = "" if bos else str(deger)
+    return (1 if bos else 0, metin.casefold())
+
+
 def hareket_tablosuna_filtre_bagla(
     dialog_or_frame,
     tablo: ttk.Treeview,
@@ -218,19 +239,39 @@ def hareket_tablosuna_filtre_bagla(
     *,
     kolon_tipleri: Mapping[str, str] | None = None,
     haric_kolonlar: Sequence[str] | None = None,
+    varsayilan_siralama: tuple[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Treeview başlıklarına operatörlü kolon filtresi bağlar (sol tık = filtre).
+    """Treeview: sol tık sıralama, sağ tık operatörlü kolon filtresi.
 
     ``ham_satirlar_getter``: tüm (filtrelenmemiş) satırlar; her satır ``values`` dizisi
-    veya ``{"values": (...), ...}`` sözlüğü. Filtre değişince ``yenile_cb`` çağrılır; ekran
-    ``ctrl["filtrele"](ham)`` ile görünür satırları üretir.
+    veya ``{"values": (...), "raw": (...), "iid": ...}`` sözlüğü. Filtre/sıralama
+    değişince ``yenile_cb`` çağrılır; ekran ``ctrl["filtrele"](ham)`` kullanır.
     """
     kolonlar = list(tablo["columns"])
+    tip_map = dict(kolon_tipleri or {})
     filtre: dict[str, Any] = {}
+    siralama: dict[str, Any] = {
+        "kolon": varsayilan_siralama[0] if varsayilan_siralama else None,
+        "azalan": bool(varsayilan_siralama[1]) if varsayilan_siralama else False,
+    }
     try:
         ust_pencere = dialog_or_frame.winfo_toplevel()
     except tk.TclError:
         ust_pencere = dialog_or_frame
+
+    def _siralama_tup() -> tuple[str, bool] | None:
+        if not siralama.get("kolon"):
+            return None
+        return (str(siralama["kolon"]), bool(siralama["azalan"]))
+
+    def _sirala_tik(kolon: str) -> None:
+        if siralama.get("kolon") == kolon:
+            siralama["azalan"] = not bool(siralama.get("azalan"))
+        else:
+            siralama["kolon"] = kolon
+            siralama["azalan"] = False
+        yenile_cb()
+
     api = treeview_filtre_bagla(
         tablo,
         dict(basliklar),
@@ -246,15 +287,41 @@ def hareket_tablosuna_filtre_bagla(
         popup_owner=ust_pencere,
         operatorlu=True,
         kolon_tipleri=kolon_tipleri,
+        siralama_cb=_sirala_tik,
+        sag_tik_filtre=True,
     )
 
     def filtrele(satirlar: Iterable) -> list:
-        if not filtre:
-            return list(satirlar)
-        return [
+        liste = [
             s for s in satirlar
-            if satir_kolon_filtre_uygun(_satir_degerleri(s), kolonlar, filtre)
+            if (not filtre) or satir_kolon_filtre_uygun(_satir_degerleri(s), kolonlar, filtre)
         ]
+        kolon = siralama.get("kolon")
+        if not kolon or kolon not in kolonlar:
+            return liste
+        idx = kolonlar.index(kolon)
+        tip = tip_map.get(kolon) or TIP_METIN
+        azalan = bool(siralama.get("azalan"))
+
+        def anahtar(s):
+            vals = _satir_degerleri(s)
+            raw = s.get("raw") if isinstance(s, Mapping) else None
+            deger = None
+            if raw is not None and idx < len(raw):
+                deger = raw[idx]
+            elif idx < len(vals):
+                deger = vals[idx]
+            kid = 0
+            if isinstance(s, Mapping):
+                iid = s.get("iid") or s.get("id")
+                try:
+                    kid = int(str(iid).lstrip("hp") or 0)
+                except (TypeError, ValueError):
+                    kid = hash(str(iid)) & 0x7FFFFFFF
+            return (_ham_sirala_anahtar(deger, tip), kid)
+
+        liste.sort(key=anahtar, reverse=azalan)
+        return liste
 
     def temizle_hepsi() -> None:
         api["temizle_hepsi"]()  # filtre sözlüğünü boşaltır + yenile_cb
@@ -306,14 +373,18 @@ def hareket_tablosuna_filtre_bagla(
             dosya_adi=oneri, yol=yol, sessiz=sessiz,
         )
 
+    def guncelle_basliklar() -> None:
+        api["guncelle_basliklar"](_siralama_tup())
+
     return {
         "filtre": filtre,
+        "siralama": siralama,
         "kolonlar": kolonlar,
         "filtrele": filtrele,
         "temizle_hepsi": temizle_hepsi,
         "aktif_adet": lambda: len(filtre),
         "aciklama": aciklama,
-        "guncelle_basliklar": api["guncelle_basliklar"],
+        "guncelle_basliklar": guncelle_basliklar,
         "excel_gonder": excel_gonder,
         "api": api,
     }

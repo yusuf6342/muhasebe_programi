@@ -4,7 +4,10 @@ Pillow>=10.0,<12.0
 pypdf>=5.0,<7.0
 pdfplumber>=0.11,<0.12
 pytesseract>=0.3.10,<0.4
-opencv-python-headless>=4.8,<5
+# OCR görüntü işleme. numpy.libs içinde libscipy_openblas64 DLL'i zorunlu;
+# 2.5.3 kurulumunda bu DLL eksik kalmıştı ve _multiarray_umath yüklenmiyordu.
+numpy>=2.5.5,<2.6
+opencv-python-headless==4.14.0.94
 # PDF makbuz/önizleme (Windows: wheel içi mupdfcpp64.dll zorunlu; eksikse
 # "_extra: DLL load failed" — aynı venv'te:
 #   .venv\Scripts\python.exe -m pip install --force-reinstall --no-cache-dir "PyMuPDF>=1.24,<2"

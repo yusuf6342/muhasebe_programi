@@ -119,10 +119,12 @@ class BankAccountMatchingService:
         *,
         karsi_finans_hesap_id: int | None = None,
     ) -> int:
-        """Banka Virman hedef hesabı — yalnız karşı bacak MEVDUAT/KMH ise POS→mevduat.
+        """Banka Virman hedef hesabı.
 
-        Karşı bacak yok / POS / kredi kartı ise mevcut eşlemeyi korur (valör ve
-        POS tahsilat bacaklarına dokunulmaz). Banka adına veya sabit id'ye bağlı değil.
+        POS eşlemesindeki bacak, karşı bacak aynı bankanın MEVDUAT/KMH hesabı
+        veya aynı bankanın kredi kartı ise kartın MEVDUAT/KMH hesabına alınır.
+        Kart ödemesinin banka çıkışı POS alacağında kalmaz. Karşı bacak yoksa
+        veya POS ise mevcut eşleme korunur. Banka adına veya sabit id'ye bağlı değil.
         """
         from database.models.finans import mevduat_kmh_turu_mu
 
@@ -136,7 +138,15 @@ class BankAccountMatchingService:
             if not karsi_finans_hesap_id:
                 return int(finans_hesap_id)
             karsi = session.get(FinansHesabi, int(karsi_finans_hesap_id))
-            if karsi is None or not mevduat_kmh_turu_mu(karsi.alt_hesap_turu):
+            if karsi is None:
+                return int(finans_hesap_id)
+            karsi_alt = (karsi.alt_hesap_turu or "").strip().upper().replace("İ", "I")
+            ayni_banka_kart = (
+                karsi_alt == "KREDI_KARTI"
+                and karsi.banka_karti_id
+                and int(karsi.banka_karti_id) == int(hesap.banka_karti_id)
+            )
+            if not mevduat_kmh_turu_mu(karsi.alt_hesap_turu) and not ayni_banka_kart:
                 return int(finans_hesap_id)
             mev_id = BankAccountMatchingService.mevduat_hesap_id(
                 int(hesap.banka_karti_id), "MEVDUAT_KMH"

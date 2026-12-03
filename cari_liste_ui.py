@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import tkinter as tk
 from copy import deepcopy
@@ -43,15 +42,15 @@ def gecen_gun_sayi(deger) -> float | None:
 
 
 def gecen_gun_gosterim_sayi(deger) -> int | None:
-    """Ekran / filtre / sıralama için yukarı yuvarlanmış (ceil) tam gün.
+    """Ekran / filtre / sıralama için yukarı yuvarlanmış tam gün.
 
-    Küsuratlı → ceil (13,3 → 14). Tam sayı → aynı. Boş → None (sıfıra çevrilmez).
-    Negatif değerlerde matematiksel ceil (ör. -1,2 → -1).
+    Kart ve liste aynı kuralı kullanır (``valor_gun_tavan``).
+    Küsuratlı → tavan (13,3 → 14). Tam sayı → aynı. Boş → None.
+    Negatifte matematiksel tavan (ör. -1,2 → -1).
     """
-    x = gecen_gun_sayi(deger)
-    if x is None:
-        return None
-    return int(math.ceil(x))
+    from database.cari_ortalama_valor_service import valor_gun_tavan
+
+    return valor_gun_tavan(deger)
 
 
 def gecen_gun_goster(deger) -> str:
@@ -368,6 +367,8 @@ def satir_deger_haritasi(
         elif getattr(cari, "ust_cari_id", None):
             ust_metin = f"#{int(cari.ust_cari_id)}"
 
+    from cari_borc_alacak_ozet import acik_valor_metni
+
     return {
         "kod": cari.cari_kodu or "",
         "unvan": cari.unvan or "",
@@ -430,12 +431,7 @@ def satir_deger_haritasi(
         "toplam_alacak": _para_hucre(ozet.get("toplam_alacak")),
         "bakiye": _para_hucre(ozet.get("bakiye")),
         # None = henüz hesaplanmadı → «Yükleniyor…» (sahte «0 gün» yok)
-        "agirlikli": (
-            "Yükleniyor…"
-            if ozet.get("agirlikli_ortalama_gun") is None
-            and ozet.get("valor_yukleniyor")
-            else gecen_gun_goster(ozet.get("agirlikli_ortalama_gun"))
-        ),
+        "agirlikli": acik_valor_metni(ozet, liste=True),
         "kapatilan_gun": gecen_gun_goster(ozet.get("odenen_ortalama_valor_gun")),
         "ozel_notlar": _metin_kisalt(cari.ozel_notlar),
         "uyari_notu": _metin_kisalt(cari.uyari_notu),

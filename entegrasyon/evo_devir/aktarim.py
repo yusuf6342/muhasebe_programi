@@ -145,6 +145,7 @@ class Yazici:
     # -- cari
     def cariler(self):
         from database.cari_service import CariService
+        from database.database import get_session
         from database.kart_acilis import DAYANAK_DEVIR
         from database.models.cari import Cari
 
@@ -156,6 +157,7 @@ class Yazici:
         }
         from database.cari_silme_service import (
             KAYNAK_EVO,
+            birlesim_hedefi,
             cari_kaynak_engelli_mi,
             eslestirme_gerekli_mesaji,
         )
@@ -164,6 +166,14 @@ class Yazici:
             if self.zaten("cari", c["evo_id"]):
                 continue
             evo_cid = str(c.get("evo_id") or "").strip()
+            if evo_cid:
+                with get_session() as s:
+                    hedef = birlesim_hedefi(s, evo_id=evo_cid)
+                    hedef_id = hedef.id if hedef is not None else None
+                if hedef_id is not None:
+                    self.kayit("cari", evo_cid, "uygulandi", "Birleştirilmiş asıl kart",
+                               tablo="cariler", hedef_id=hedef_id)
+                    continue
             if evo_cid and cari_kaynak_engelli_mi(KAYNAK_EVO, evo_cid):
                 self.kayit(
                     "cari",

@@ -323,6 +323,9 @@ class HizmetFaturasiService:
             MasrafDagitimService.kilit_kontrol(kaynak_id=int(fatura_id))
 
         with get_session() as session:
+            cari_kayit = session.get(Cari, int(veriler["cari_id"]))
+            if cari_kayit is None or bool(cari_kayit.is_deleted):
+                raise ValueError("Seçilen cari hesap bu firmada bulunamadı.")
             if fatura_id:
                 fatura = session.scalar(
                     select(HizmetFaturasi)

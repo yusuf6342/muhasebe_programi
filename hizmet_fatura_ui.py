@@ -327,7 +327,7 @@ class HizmetOdemeDialog(tk.Toplevel):
         if not cari_id:
             messagebox.showwarning(
                 "Kredi Kartıyla Ödeme",
-                "Önce faturada tedarikçi / kurum seçin.",
+                "Önce faturada cari hesap seçin.",
                 parent=self,
             )
             return
@@ -604,7 +604,7 @@ class HizmetFaturaDialog(tk.Toplevel):
         if not self._secili_cari_id:
             messagebox.showwarning(
                 "Kredi Kartıyla Ödeme",
-                "Önce tedarikçi / kurum seçin.",
+                "Önce cari hesap seçin.",
                 parent=self,
             )
             return
@@ -738,7 +738,7 @@ class HizmetFaturaDialog(tk.Toplevel):
         self.girdiler["vade_tarihi"].bind("<FocusOut>", self.vade_tarih_degisti)
         self.girdiler["vade_gunu"].bind("<KeyRelease>", self.vade_gun_degisti)
 
-        self.cari_etiket = "Hizmet alan" if self.gelir_mi else "Tedarikçi / Kurum"
+        self.cari_etiket = "Hizmet alan" if self.gelir_mi else "Cari Hesap (Tüm Cariler)"
         ttk.Label(genel, text=self.cari_etiket).grid(row=3, column=0, sticky="w", padx=6, pady=3)
         cari_satir = ttk.Frame(genel)
         cari_satir.grid(row=3, column=1, columnspan=3, sticky="ew", padx=6, pady=3)
@@ -746,27 +746,70 @@ class HizmetFaturaDialog(tk.Toplevel):
         self.cari_entry = ttk.Entry(cari_satir, textvariable=self.cari_var, width=36)
         self.cari_entry.pack(side="left", fill="x", expand=True)
         self.cari_combo = self.cari_entry
+        self._cari_bakiye_lbl = ttk.Label(
+            cari_satir, text="", foreground="#1E3A8A", font=("Segoe UI", 9, "bold")
+        )
+        self._cari_bakiye_lbl.pack(side="left", padx=(8, 0))
         ttk.Button(cari_satir, text="Cari Kart", command=self.cari_kart_ac).pack(
             side="left", padx=(6, 0)
         )
         ipucu = (
             "Ad veya cari kodu yazarak ara (↑↓, Enter, Esc)"
             if self.gelir_mi
-            else "Tedarikçi / kurum (SGK, vergi dairesi…) · kod veya unvan ara"
+            else "Kod, unvan, VKN/TCKN veya telefon · tüm cari türleri"
         )
-        self._cari_kod_lbl = ttk.Label(genel, text=ipucu, foreground="#555")
-        self._cari_kod_lbl.grid(row=4, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 3))
+        filtre = ttk.Frame(genel)
+        filtre.grid(row=4, column=1, columnspan=3, sticky="ew", padx=6, pady=(0, 3))
+        if not self.gelir_mi:
+            self._cari_tur_var = tk.StringVar(value="Tümü")
+            self._cari_durum_var = tk.StringVar(value="Tümü")
+            ttk.Label(filtre, text="Tür").pack(side="left")
+            tur_kutu = ttk.Combobox(
+                filtre,
+                textvariable=self._cari_tur_var,
+                state="readonly",
+                width=16,
+                values=(
+                    "Tümü",
+                    "Müşteri",
+                    "Tedarikçi",
+                    "Personel",
+                    "Resmi Kurumlar",
+                    "Banka",
+                    "Hizmet Tedarikçisi",
+                ),
+            )
+            tur_kutu.pack(side="left", padx=(4, 8))
+            ttk.Label(filtre, text="Durum").pack(side="left")
+            durum_kutu = ttk.Combobox(
+                filtre,
+                textvariable=self._cari_durum_var,
+                state="readonly",
+                width=10,
+                values=("Tümü", "Aktif", "Pasif"),
+            )
+            durum_kutu.pack(side="left", padx=(4, 8))
+            tur_kutu.bind("<<ComboboxSelected>>", self._cari_kapsam_degisti)
+            durum_kutu.bind("<<ComboboxSelected>>", self._cari_kapsam_degisti)
+        self._cari_kod_lbl = ttk.Label(filtre, text=ipucu, foreground="#555")
+        self._cari_kod_lbl.pack(side="left")
         from cari_arama_alani import CariAramaAlani
 
         self._cari_arama = CariAramaAlani(
             self,
             self.cari_entry,
-            cari_turu="EVRAK" if self.gelir_mi else "Tedarikçi/Kurum",
+            cari_turu="EVRAK",
             on_secim=self._cari_secildi,
             on_temizle=self._cari_temizle,
             secili_ad=lambda: self._secili_cari_ad,
-            kayit_adi="Cari" if self.gelir_mi else "Tedarikçi / Kurum",
+            kayit_adi="Cari",
             min_harf=1,
+            bakiye_label=self._cari_bakiye_lbl,
+            sadece_aktif=self.gelir_mi,
+            aktif_durum=None if self.gelir_mi else "tumu",
+            yok_mesaji=None if self.gelir_mi else "Bu aramayla eşleşen cari bulunamadı",
+            ilk_sonuc_secili=self.gelir_mi,
+            durum_yaz=not self.gelir_mi,
         )
 
         ttk.Label(genel, text="Durum").grid(row=2, column=2, sticky="w", padx=6, pady=3)
@@ -1558,7 +1601,25 @@ class HizmetFaturaDialog(tk.Toplevel):
         if not fid:
             self._toplamlari_guncelle()
 
+    def _cari_kapsam_degisti(self, _e=None):
+        """Tür ve durum filtreleri yalnız bu aramayı daraltır; kartın türünü değiştirmez."""
+        if self.gelir_mi or not hasattr(self, "_cari_arama"):
+            return
+        tur = (self._cari_tur_var.get() or "Tümü").strip()
+        self._cari_arama.cari_turu = "EVRAK" if tur in {"", "Tümü"} else tur
+        durum = (self._cari_durum_var.get() or "Tümü").strip()
+        self._cari_arama.aktif_durum = {
+            "Aktif": "aktif",
+            "Pasif": "pasif",
+        }.get(durum, "tumu")
+        self._cari_arama.sadece_aktif = self._cari_arama.aktif_durum == "aktif"
+        metin = (self.cari_var.get() or "").strip()
+        if len(metin) >= 1 and metin != (self._secili_cari_ad or "").strip():
+            self._cari_arama.ara(metin, senkron=True)
+
     def _cari_secildi(self, cari):
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         self._secili_cari_id = int(cari.id)
         self._secili_cari_ad = (cari.unvan or "").strip()
         self.cari_var.set(self._secili_cari_ad)
@@ -1568,16 +1629,21 @@ class HizmetFaturaDialog(tk.Toplevel):
             text=f"{kod} · {tur}" if kod else (tur or "Seçildi"),
             foreground="#0F172A",
         )
+        onbellek = getattr(getattr(self, "_cari_arama", None), "_bakiyeler", None)
+        cari_bakiye_label_yaz(getattr(self, "_cari_bakiye_lbl", None), cari, bakiyeler=onbellek)
 
     def _cari_temizle(self):
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         self._secili_cari_id = None
         self._secili_cari_ad = ""
         ipucu = (
             "Ad veya cari kodu yazarak ara (↑↓, Enter, Esc)"
             if self.gelir_mi
-            else "Tedarikçi / kurum (SGK, vergi dairesi…) · kod veya unvan ara"
+            else "Kod, unvan, VKN/TCKN veya telefon · tüm cari türleri"
         )
         self._cari_kod_lbl.configure(text=ipucu, foreground="#555")
+        cari_bakiye_label_yaz(getattr(self, "_cari_bakiye_lbl", None), None)
 
     def cari_kart_ac(self):
         if not self._secili_cari_id:

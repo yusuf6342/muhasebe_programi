@@ -32,7 +32,11 @@ class PartyMatchingService:
                 )
                 if kural:
                     cari = session.get(Cari, kural.cari_id)
-                    if cari and not cari.is_deleted:
+                    if (
+                        cari
+                        and not cari.is_deleted
+                        and not (cari_turu == "Müşteri" and (cari.cari_turu or "") != "Müşteri")
+                    ):
                         return {
                             "modu": "hafiza",
                             "guven": Decimal("98"),
@@ -43,6 +47,8 @@ class PartyMatchingService:
                 for cari in session.scalars(select(Cari).where(Cari.is_deleted.is_(False))).all():
                     cv = normalize_vkn(cari.vergi_numarasi) or normalize_vkn(cari.tc_kimlik)
                     if cv and cv == vkn_n:
+                        if cari_turu == "Müşteri" and (cari.cari_turu or "") != "Müşteri":
+                            continue
                         adaylar.append(
                             {
                                 "cari_id": cari.id,

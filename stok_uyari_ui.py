@@ -144,7 +144,9 @@ def _satir_degerleri(s: dict) -> dict[str, str]:
         "satilabilir": _miktar(s["satilabilir"]), "beklenen": _miktar(s["beklenen"]),
         "minimum": _miktar(s["minimum"]) if s["minimum"] is not None else "—",
         "hedef": _miktar(s["hedef"]) if s["hedef"] is not None else "—",
-        "neden": s["neden_metni"], "oneri": s["oneri_metni"],
+        "neden": s["neden_metni"],
+        "tukendigi_tarih": s.get("tukendigi_tarih_metin") or "—",
+        "oneri": s["oneri_metni"],
         "oneri_temel": f"{_miktar(s['oneri_temel'])} {birim}" if s["oneri_temel"] is not None else "",
         "durum": s["durum"], "takip": s["takip"], "tedarikci": s["tedarikci"], "ted_kaynak": s["tedarikci_kaynak"],
         "son_alis_tarih": _tarih(son_alis.get("tarih")),
@@ -353,6 +355,15 @@ class StokUyariEkrani:
                     return (1, Decimal("0"))
             if kolon == "oncelik":
                 return (0, self.satirlar[iid]["oncelik"])
+            if kolon == "tukendigi_tarih":
+                s = self.satirlar[iid]
+                t = s.get("tukendigi_tarih")
+                if t is not None:
+                    return (0, t.toordinal())
+                metin = (s.get("tukendigi_tarih_metin") or deger or "").strip()
+                if metin == "Belirlenemedi":
+                    return (1, 0)
+                return (2, 0)  # «—» / boş en sonda
             return (0, deger.lower())
 
         for i, iid in enumerate(sorted(self.tablo.get_children(), key=anahtar, reverse=azalan)):

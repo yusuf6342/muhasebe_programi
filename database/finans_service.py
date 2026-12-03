@@ -133,6 +133,7 @@ GIRIS_HAREKETLERI = (
     "ÇEK/SENET TAHSİLAT",
     "ÇEK/SENET ÖDEME İPTAL",  # iptal edilen çek/senet ödemesinin ters hareketi
     "KASA VİRMAN GİRİŞ",
+    "GELİR FİŞİ",
 )
 
 # Bakiyeyi azaltan hareketler
@@ -2381,6 +2382,10 @@ class FinansService:
         # Kartla ödenen gider fişinin ve gider kart ödemesi iadesinin kasa/banka hareketi olmayabilir
         if on_ek == "GDF":
             mevcut += session.scalars(select(GiderFisi.belge_no).where(GiderFisi.belge_no.like(like))).all()
+        elif on_ek == "GLF":
+            from database.models.finans import GelirFisi
+
+            mevcut += session.scalars(select(GelirFisi.belge_no).where(GelirFisi.belge_no.like(like))).all()
         elif on_ek == "KKO":
             mevcut += session.scalars(
                 select(KrediKartiOdeme.belge_no).where(KrediKartiOdeme.belge_no.like(like))
@@ -2687,6 +2692,8 @@ class FinansService:
 
             if fis["tur"] in ("ahv", "ghv"):
                 FinansService._havale_cari_geri_al(session, belge_no)
+            if fis["tur"] == "bvr":
+                FinansService._pos_virman_coz(session, belge_no)
             evrak = "banka_havale" if fis["tur"] in ("ahv", "ghv") else "kasa_banka_virman"
             kimlik = kimlik_bul(session, evrak, belge_no)
             if kimlik is not None:
@@ -2909,6 +2916,14 @@ class FinansService:
             )
 
     @staticmethod
+    def _pos_hesabi_mi(hesap) -> bool:
+        return (
+            hesap is not None
+            and (getattr(hesap, "hesap_turu", None) or "").upper() == "BANKA"
+            and (getattr(hesap, "alt_hesap_turu", None) or "").strip().upper() == "POS"
+        )
+
+    @staticmethod
     def banka_virman_hesaplari(banka_karti_id=None, haric_hesap_id=None):
         """Transfer/virman kaynak-hedef listesi: tüm bankaların MEVDUAT/KMH hesapları."""
         from database.hesap_siralama import hesaplari_sirala
@@ -2934,6 +2949,60 @@ class FinansService:
                 h for h in session.scalars(q).all()
                 if FinansService._virman_hesap_uygun_mu(h)
             )
+
+    @staticmethod
+    def banka_transfer_hesaplari(banka_karti_id=None, haric_hesap_id=None):
+        """Banka transfer/virman fişi: aktif mevduat/KMH ve POS.
+
+        Sıfır bakiyeli hesaplar listelenir. Yalnız ``haric_hesap_id`` çıkarılır;
+        aynı bankanın diğer hesapları kalır. Kredi kartı ve kredi hesabı yok.
+        """
+        from database.hesap_siralama import hesaplari_sirala
+
+        with get_session() as session:
+            q = (
+                select(FinansHesabi)
+                .options(
+                    selectinload(FinansHesabi.hareketler),
+                    selectinload(FinansHesabi.banka_karti),
+                )
+                .where(
+                    FinansHesabi.aktif.is_(True),
+                    FinansHesabi.hesap_turu == "BANKA",
+                )
+                .order_by(FinansHesabi.hesap_adi)
+            )
+            if banka_karti_id:
+                q = q.where(FinansHesabi.banka_karti_id == int(banka_karti_id))
+            if haric_hesap_id:
+                q = q.where(FinansHesabi.id != int(haric_hesap_id))
+            hesaplar = [
+                h
+                for h in session.scalars(q).all()
+                if FinansService._virman_hesap_uygun_mu(h) or FinansService._pos_hesabi_mi(h)
+            ]
+            return hesaplari_sirala(hesaplar)
+
+    @staticmethod
+    def transfer_hesap_etiketi(hesap) -> str:
+        """Banka adı, hesap adı, tür, para birimi ve bakiye. Seçim kimliği ayrıca taşınır."""
+        kart = getattr(hesap, "banka_karti", None)
+        banka = (getattr(kart, "banka_adi", None) or "Banka").strip() or "Banka"
+        ad = (getattr(hesap, "hesap_adi", None) or "").strip() or f"Hesap #{hesap.id}"
+        alt = (getattr(hesap, "alt_hesap_turu", None) or "").strip().upper() or "BANKA"
+        tipler = {
+            "MEVDUAT": "Mevduat",
+            "KMH": "KMH",
+            "MEVDUAT_KMH": "Mevduat/KMH",
+            "KMH-MEVDUAT": "Mevduat/KMH",
+            "KMH/MEVDUAT": "Mevduat/KMH",
+            "KMH_MEVDUAT": "Mevduat/KMH",
+            "POS": "POS",
+        }
+        tip = tipler.get(alt, alt)
+        pb = FinansService.hesap_pb(hesap)
+        bak = FinansService.isletme_bakiyesi(hesap)
+        return f"{banka} — {ad} — {tip} — {pb} — {_fmt(bak)} {pb}"
 
     @staticmethod
     def alt_hesaplar_listele(
@@ -3348,6 +3417,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 ).first()
                 if not mevcut:
                     raise ValueError("Güncellenecek fiş bulunamadı.")
+                FinansService._pos_virman_coz(session, belge_no)
                 FinansService._finans_hareketlerini_sil(session, belge_no)
                 session.flush()
 
@@ -3368,15 +3438,30 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 raise ValueError("Gönderen hesap bulunamadı veya pasif.")
             if not hedef or not hedef.aktif:
                 raise ValueError("Alıcı hesap bulunamadı veya pasif.")
-            if not FinansService._virman_hesap_uygun_mu(kaynak):
+            kaynak_pos = FinansService._pos_hesabi_mi(kaynak)
+            hedef_pos = FinansService._pos_hesabi_mi(hedef)
+            if kaynak_pos and hedef_pos:
                 raise ValueError(
-                    "Gönderen hesap yalnız mevduat, KMH veya KMH/MEVDUAT olabilir "
-                    "(POS, kredi kartı ve kredi hesapları bu fişte seçilemez)."
+                    "POS hesabından başka bir POS hesabına virman yapılmaz. "
+                    "Hedef mevduat/KMH hesabı seçin. Yeni tahsilat yazılmaz."
+                )
+            if hedef_pos and not kaynak_pos:
+                raise ValueError(
+                    "POS hesabı bu fişte kaynak olabilir. Bekleyen tahsilat "
+                    "mevduat/KMH hesabına aktarılır; yeni satış veya tahsilat oluşturulmaz."
+                )
+            if not (kaynak_pos or FinansService._virman_hesap_uygun_mu(kaynak)):
+                raise ValueError(
+                    "Gönderen hesap mevduat, KMH veya POS olabilir "
+                    "(kredi kartı ve kredi hesapları bu fişte seçilemez)."
                 )
             if not FinansService._virman_hesap_uygun_mu(hedef):
                 raise ValueError(
-                    "Alıcı hesap yalnız mevduat, KMH veya KMH/MEVDUAT olabilir "
-                    "(POS, kredi kartı ve kredi hesapları bu fişte seçilemez)."
+                    "Alıcı hesap yalnız mevduat, KMH veya KMH/MEVDUAT olabilir."
+                )
+            if kaynak_pos and masraf > 0:
+                raise ValueError(
+                    "Netleşmiş POS tutarına bu fişte yeniden masraf veya komisyon yazılmaz."
                 )
 
             k_pb = FinansService.hesap_pb(kaynak)
@@ -3494,8 +3579,148 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     )
                 )
             session.flush()
+            if kaynak_pos:
+                FinansService._pos_virman_bagla(
+                    session,
+                    pos_hesap_id=int(kaynak.id),
+                    hedef_hesap_id=int(hedef.id),
+                    tutar=tutar,
+                    tarih=tarih,
+                    belge_no=belgeno,
+                )
             FinansService._muhasebe_evrak(session, "kasa_banka_virman", belgeno, "kasa_banka_virman_fisi", bool(belge_no))
             return belgeno
+
+    @staticmethod
+    def _pos_virman_adaylari(session, pos_hesap_id: int):
+        """Başka fişe bağlanmamış, aktarılmamış POS tahsilatları (valör tarihi, sonra kimlik)."""
+        kayitlar = list(
+            session.scalars(
+                select(PosValorKaydi)
+                .where(PosValorKaydi.pos_hesap_id == int(pos_hesap_id))
+                .order_by(PosValorKaydi.valor_tarihi, PosValorKaydi.id)
+            ).all()
+        )
+        aday = []
+        for kayit in kayitlar:
+            if (kayit.aktarim_belge_no or "").strip():
+                continue
+            if FinansService.pos_aktarim_kalan_net(kayit) <= 0:
+                continue
+            aday.append(kayit)
+        return kayitlar, aday
+
+    @staticmethod
+    def _pos_virman_bagla(session, *, pos_hesap_id: int, hedef_hesap_id: int, tutar, tarih, belge_no: str) -> None:
+        """Bekleyen POS tahsilatını bu virman belgesine bağlar. Yeni komisyon, satış veya cari yazmaz."""
+        from database.models.cari import CariIslem
+
+        tumu, aday = FinansService._pos_virman_adaylari(session, pos_hesap_id)
+        aktarilmis = [
+            k
+            for k in tumu
+            if (k.aktarim_belge_no or "").strip()
+            or (k.durum or "").strip().upper() in ("AKTARILDI", "KISMEN", "GECMIS_KAPANDI")
+        ]
+        if aday or aktarilmis:
+            bekleyen = sum(
+                (FinansService.pos_aktarim_kalan_net(k) for k in aday),
+                Decimal("0"),
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if bekleyen <= 0:
+                raise ValueError(
+                    "Bu POS hesabında bağlanmamış bekleyen tahsilat kalmadı. "
+                    "Aktarılmış tahsilat ikinci kez bankaya geçmez."
+                )
+            if tutar > bekleyen:
+                raise ValueError(
+                    f"Bağlanmamış bekleyen POS tutarı {_fmt(bekleyen)}. "
+                    "Aktarılmış veya başka fişe bağlı tahsilat yeniden yazılmaz."
+                )
+            kalan_pay = tutar
+            for kayit in aday:
+                if kalan_pay <= 0:
+                    break
+                bosluk = FinansService.pos_aktarim_kalan_net(kayit)
+                pay = bosluk if bosluk <= kalan_pay else kalan_pay
+                onceki = Decimal(str(kayit.gercek_yatis_tutari or 0))
+                yeni = (onceki + pay).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                net = Decimal(str(kayit.net_tutar or 0))
+                kayit.gercek_yatis_tutari = yeni
+                kayit.gercek_yatis_tarihi = tarih
+                kayit.hedef_hesap_id = int(hedef_hesap_id)
+                kayit.aktarim_belge_no = belge_no
+                kayit.aktarim_zamani = datetime.now()
+                kayit.aktarim_yontemi = "VIRMAN"
+                kayit.durum = "AKTARILDI" if yeni + Decimal("0.005") >= net else "KISMEN"
+                kalan_pay = (kalan_pay - pay).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if kalan_pay > 0:
+                raise ValueError("POS tahsilat bağlantısı tutarı karşılamadı. Kayıt geri alındı.")
+        cari_n = session.scalar(
+            select(func.count()).select_from(CariIslem).where(CariIslem.belge_no == belge_no)
+        )
+        if int(cari_n or 0):
+            raise ValueError("POS virmanı müşteri veya tedarikçi hareketi oluşturamaz.")
+        komisyon_n = session.scalar(
+            select(func.count())
+            .select_from(FinansHareketi)
+            .where(
+                FinansHareketi.belge_no == belge_no,
+                FinansHareketi.hareket_turu == "POS KOMİSYON",
+            )
+        )
+        if int(komisyon_n or 0):
+            raise ValueError("Netleşmiş POS tutarına yeniden komisyon yazılmaz. Kayıt geri alındı.")
+        cikis_n = session.scalar(
+            select(func.count())
+            .select_from(FinansHareketi)
+            .where(
+                FinansHareketi.belge_no == belge_no,
+                FinansHareketi.hareket_turu == "BANKA VİRMAN ÇIKIŞ",
+                FinansHareketi.hesap_id == int(pos_hesap_id),
+            )
+        )
+        giris_n = session.scalar(
+            select(func.count())
+            .select_from(FinansHareketi)
+            .where(
+                FinansHareketi.belge_no == belge_no,
+                FinansHareketi.hareket_turu == "BANKA VİRMAN GİRİŞ",
+                FinansHareketi.hesap_id == int(hedef_hesap_id),
+            )
+        )
+        if int(cikis_n or 0) != 1 or int(giris_n or 0) != 1:
+            raise ValueError("POS virmanı kaynakta bir çıkış ve hedefte bir giriş yazmalıdır.")
+        session.flush()
+
+    @staticmethod
+    def _pos_virman_coz(session, belge_no: str) -> None:
+        """Yalnız bu virman belgesine bağlı POS tahsilat etkisini geri alır. Başka aktarıma dokunmaz."""
+        belge = (belge_no or "").strip()
+        if not belge:
+            return
+        kayitlar = list(
+            session.scalars(
+                select(PosValorKaydi).where(PosValorKaydi.aktarim_belge_no.is_not(None))
+            ).all()
+        )
+        for kayit in kayitlar:
+            parcalar = [p.strip() for p in (kayit.aktarim_belge_no or "").split(",") if p.strip()]
+            if belge not in parcalar:
+                continue
+            if parcalar != [belge]:
+                raise ValueError(
+                    f"{kayit.belge_no} bu virman dışında başka bir aktarıma bağlı. "
+                    "Fiş geri alınmadı; mevcut aktarımlar değiştirilmedi."
+                )
+            kayit.gercek_yatis_tutari = Decimal("0")
+            kayit.gercek_yatis_tarihi = None
+            kayit.aktarim_belge_no = None
+            kayit.aktarim_zamani = None
+            kayit.aktarim_yontemi = None
+            kayit.durum = "BEKLIYOR"
+            kayit.hedef_hesap_id = kayit.kmh_hesap_id
+        session.flush()
 
     @staticmethod
     def bankalar_arasi_virman_listele(limit=300):
@@ -5031,6 +5256,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             )
 
         eski_net = Decimal(str(eski.net_tutar or 0))
+        eski_hedef_id = int(getattr(eski, "hedef_hesap_id", None) or eski.kmh_hesap_id)
         # Ortak/tekil PVA: yalnızca açıkça istenirse veya aktarılan tutar değişmediyse yenile.
         # Komisyon/net değişince gerçek banka geçiş tutarını kendiliğinden eşitleme.
         pva_tokenleri = [
@@ -5076,6 +5302,20 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             eski.durum = "KISMEN"
             eski.gercek_yatis_tutari = akt
         session.flush()
+        # Fişteki hedef değiştiyse mevcut PVA'nın banka ayağı da taşınır; ikinci aktarım açılmaz.
+        if pva_tokenleri and int(hedef.id) != eski_hedef_id and akt > Decimal("0.005"):
+            for pva_belge in pva_tokenleri:
+                pay = FinansService._pos_pva_kayit_payi(session, eski, pva_belge)
+                if pay <= 0:
+                    continue
+                FinansService._pos_pva_hedef_pay_tasi(
+                    session,
+                    pva_belge=pva_belge,
+                    eski_hedef_id=eski_hedef_id,
+                    yeni_hedef_id=int(hedef.id),
+                    pay=pay,
+                    aciklama="POS fişindeki hedef hesap ile banka ayağı eşitlendi",
+                )
         # Bağlı PVA fişlerini yeniden topla (diğer POS satırları korunur; mükerrer fiş yok)
         if pva_tokenleri and (pva_duzelt or not net_degisti or akt <= Decimal("0.005")):
             for pva_belge in pva_tokenleri:
@@ -7009,6 +7249,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 cikis = Decimal(str(har.tutar)) if isaret < 0 else Decimal("0")
                 bakiye = bakiye + giris - cikis
                 sonuc.append({
+                    "id": har.id,
                     "tarih": har.tarih,
                     "hareket_turu": har.hareket_turu,
                     "belge_no": har.belge_no,
@@ -7588,6 +7829,8 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 cid, kaynak = odeme_den_cari_ham(o)
                 r["cari_id"] = cid
                 r["kaynak_turu"] = kaynak
+                # Asıl harcama/ödeme evrak tarihi (yansıma = hareket.tarih ayrı kalır)
+                r["islem_tarihi"] = o.tarih
             # NAT: açıklamada "taksit N/M" varsa ve kayıt tek çekim görünüyorsa N/M tercih edilir
             m2 = nat_re.search(r.get("aciklama") or "")
             if m2:
@@ -7604,6 +7847,12 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             if any(k in tur for k in ("ekstre", "ödeme", "odeme", "virman", "havale")):
                 r["kaynak_turu"] = r.get("kaynak_turu") or "EKSTRE_ODEME"
                 r["cari_id"] = 0
+                # Kaynak ödeme yoksa işlem tarihi = hareket tarihi (evrak günü)
+                if r.get("islem_tarihi") is None:
+                    r["islem_tarihi"] = r.get("tarih")
+            elif r.get("islem_tarihi") is None and not r.get("taksit_no"):
+                # Taksitsiz kesin hareket: defter tarihi kaynak işlem tarihidir
+                r["islem_tarihi"] = r.get("tarih")
 
         satirlar_cari_coz(session, sonuc)
 
@@ -7672,6 +7921,8 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     "hesap_id": None,
                     "hesap_adi": "",
                     "tarih": yansima,
+                    # Henüz gerçekleşmemiş plan: işlem tarihi boş (vade/yansıma yerine kullanılmaz)
+                    "islem_tarihi": None,
                     "hareket_turu": "PLANLI TAKSİT",
                     "belge_no": kaynak_belge,
                     "tutar": Decimal(str(t.get("tutar") or 0)),

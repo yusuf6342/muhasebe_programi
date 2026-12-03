@@ -633,10 +633,17 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             self.bakiye_lbl.configure(text="—")
             return
         try:
+            from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
             from database.cari_service import CariService
 
             ozet = CariService.kart_ozet_metrikleri(int(cari.id)) or {}
-            self.bakiye_lbl.configure(text=f"{para(ozet.get('bakiye', 0))} ({ozet.get('bakiye_durumu', '')})")
+            self.bakiye_lbl.configure(
+                text=cari_ad_bakiye_gosterimi(
+                    getattr(cari, "unvan", None),
+                    ozet.get("bakiye", 0),
+                    tedarikci_modu=True,
+                )
+            )
         except Exception:  # noqa: BLE001
             self.bakiye_lbl.configure(text="—")
 

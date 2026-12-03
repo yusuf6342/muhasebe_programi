@@ -140,6 +140,29 @@ class GirisPaneliUITest(unittest.TestCase):
         if kalem.get("islem_saati"):
             self.assertRegex(str(kalem["islem_saati"]), r"^\d{2}:\d{2}(:\d{2})?$")
 
+    def test_tedarikci_ozeti_karti_kimlikle_acar_ve_csv_bakiye_gosterir(self):
+        pencere = gp.AyrintiPenceresi(self.kok, "Tedarikçi açık alacağı", [{
+            "fis_tur": "cari_bakiye", "cari_id": self.o.ted_id, "belge_no": "T0048",
+            "tarih": date.today(), "tutar": D("125.00"), "cari": "Denge",
+        }])
+        pencere.tablo.selection_set(pencere.tablo.get_children()[0])
+        with patch("database.cari_service.CariService.getir") as getir, \
+                patch("database.giris_ozet_service.yetkiler", return_value={"cari": True}), \
+                patch("app.CariDialog") as dialog, patch.object(pencere, "wait_window"):
+            dialog.return_value.result = None
+            pencere._secili_belgeyi_ac()
+            getir.assert_called_once_with(self.o.ted_id)
+            dialog.assert_called_once()
+        yol = os.path.join(self._ayar.name, "tedarikci.csv")
+        with patch("giris_paneli_ui.filedialog.asksaveasfilename", return_value=yol), \
+                patch("giris_paneli_ui.messagebox.showinfo"):
+            pencere.csv_kaydet()
+        with open(yol, encoding="utf-8-sig") as f:
+            satir, toplam = csv.DictReader(f, delimiter=";")
+        self.assertEqual(satir["Cari Kodu"], "T0048")
+        self.assertEqual(toplam["Net Bakiye"], para_tr(D("125.00")))
+        self.assertEqual(toplam["Kapanan Tutar"], "")
+
     def test_net_satis_ayrinti_hizmet_faturasi_haric(self):
         """Özet ve ayrıntı belge_turu=hizmet_gelir dışlar; kart = liste."""
         from database.hizmet_faturasi_service import HizmetFaturasiService

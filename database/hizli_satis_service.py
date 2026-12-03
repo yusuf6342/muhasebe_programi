@@ -490,6 +490,11 @@ class HizliSatisService:
                     sekil = "KREDİ KARTIYLA TAHSİLAT"
                 else:
                     raise ValueError(f"Geçersiz ödeme şekli: {sekil}")
+            tip = (ham.get("kart_tipi") or "").strip().upper()
+            if tip not in ("", "KREDI_KARTI", "BANKA_KARTI"):
+                raise ValueError("Kart tipi kredi kartı veya banka kartı olmalıdır.")
+            if sekil != "KREDİ KARTIYLA TAHSİLAT":
+                tip = ""
             sonuc.append(
                 {
                     "tahsilat_tarihi": ham.get("tahsilat_tarihi") or tarih,
@@ -497,6 +502,8 @@ class HizliSatisService:
                     "odeme_sekli": sekil,
                     "hesap": hesap,
                     "aciklama": (ham.get("aciklama") or None),
+                    "kart_tipi": tip or None,
+                    "taksit_sayisi": 1 if tip == "BANKA_KARTI" else int(ham.get("taksit_sayisi") or 1),
                 }
             )
             toplam += tutar
@@ -797,7 +804,7 @@ class HizliSatisService:
             hareket.borc_esasi = "TL_SABIT"
             hareket.doviz_tutari = Decimal("0")
 
-            for th in fatura.tahsilatlar:
+            for th, veri in zip(fatura.tahsilatlar, tahsilat_verileri):
                 if Decimal(str(th.tutar or 0)) <= 0:
                     continue
                 FinansService.fatura_tahsilati(
@@ -809,6 +816,8 @@ class HizliSatisService:
                     th.hesap,
                     cari_id=fatura.cari_id,
                     sube_id=getattr(fatura, "sube_id", None),
+                    taksit_sayisi=int(veri.get("taksit_sayisi") or 1),
+                    kart_tipi=veri.get("kart_tipi") or "KREDI_KARTI",
                 )
 
             fatura.durum = "AÇIK"

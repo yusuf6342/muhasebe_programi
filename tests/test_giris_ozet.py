@@ -44,14 +44,18 @@ class TarihVeOranTest(unittest.TestCase):
         self.assertIsNone(go.tahsilat_orani(D("6000"), D("-10"))[0])
         self.assertEqual(go.tahsilat_orani(D("9000"), D("6000"))[0], D("150.00"))
 
-    def test_birikimli_vade_sutunlari(self):
+    def test_aylik_vade_sutunlari(self):
         kalemler = [go._kalem("x", "10000", vade=date(2026, 11, 5)), go._kalem("x", "500", vade=None),
-                    go._kalem("x", "300", vade=date(2026, 10, 1))]
+                    go._kalem("x", "300", vade=date(2026, 10, 1)),
+                    go._kalem("x", "70", vade=date(2026, 9, 15)),
+                    go._kalem("x", "40", vade=GUN)]
         k = go.kova_toplamlari(kalemler, GUN)
         self.assertEqual((k["bugun"], k["ay1"], k["ay2"], k["ay3"], k["tamami"]),
-                         (D("300.00"), D("300.00"), D("10300.00"), D("10300.00"), D("10800.00")))
-        self.assertEqual((k["vadesiz"], k["gecikmis"]), (D("500.00"), D("300.00")))
-        self.assertEqual(sum(x["tutar"] for x in go.sutun_kalemleri(kalemler, GUN, "ay2")), k["ay2"])
+                         (D("40.00"), D("340.00"), D("10000.00"), D("0.00"), D("10910.00")))
+        self.assertEqual((k["vadesiz"], k["gecikmis"]), (D("500.00"), D("70.00")))
+        self.assertEqual(sum(x["tutar"] for x in go.sutun_kalemleri(kalemler, GUN, "ay1")), k["ay1"])
+        self.assertEqual(sum(x["tutar"] for x in go.sutun_kalemleri(kalemler, GUN, "bugun")), k["bugun"])
+        self.assertNotIn(date(2026, 9, 15), [x["vade"] for x in go.sutun_kalemleri(kalemler, GUN, "ay1")])
 
     def test_butunlesik_finansal_durum(self):
         varlik = {"toplam": D("100000"), "likit": D("20000"), "bilinen": D("100000"), "eksik": [], "durum": go.HAZIR}
@@ -279,9 +283,51 @@ class GirisOzetTest(unittest.TestCase):
         self.assertEqual((t["toplam"]["bugun"]["adet"], t["toplam"]["bugun"]["tutar"]), (3, D("9500.00")))
         self.assertEqual(len({x["belge_no"] for x in t["gercek_toplam"] if x["tutar"] > 0}), 3)
         self.assertEqual(t["toplam"]["bugun"]["oran_mesaj"], "Net satış sıfır; oran hesaplanmadı.")
-        # Kasa 2000-700-500, mevduat 3000+700; POS likit değildir; iç virman ve doğrudan ödeme likiditeyi değiştirmez
+        # Kasa 2000-700-500, mevduat 3000+700. POS hareketi açık alacak değilse likide katılmaz.
         self.assertEqual(oz["likit"]["likit"], D("4500.00"))
-        self.assertNotIn("Bankaya geçmemiş POS", {k["kaynak"] for k in oz["likit"]["kalemler"]})
+        pos_satir = [k for k in oz["likit"]["kalemler"] if k["kaynak"] == "POS"]
+        self.assertTrue(pos_satir)
+        self.assertEqual(sum((k["tutar"] for k in pos_satir), D("0")), D("0.00"))
+
+    def test_likit_yatirim_acik_pos_ve_pasif_mevduat(self):
+        from types import SimpleNamespace
+
+        from database.models.finans import FinansHesabi
+
+        self.assertEqual(
+            go.hesap_sinifi(SimpleNamespace(hesap_turu="BANKA", alt_hesap_turu="VADELI")),
+            "YATIRIM",
+        )
+        self.assertEqual(
+            go.hesap_sinifi(SimpleNamespace(hesap_turu="KREDİ KARTI", alt_hesap_turu="KREDI_KARTI")),
+            "BORC_HESABI",
+        )
+        with get_session() as s:
+            s.add(FinansHesabi(
+                hesap_adi="RÖNESANS TEST", hesap_turu="BANKA", alt_hesap_turu="VADELI",
+                banka_karti_id=self.bk, banka_adi="Yapı Kredi", hesap_no="HISSE-T",
+                acilis_bakiyesi=D("668.00"), para_birimi="TRY", aktif=True,
+            ))
+            s.add(FinansHesabi(
+                hesap_adi="PASİF KART MEVDUAT", hesap_turu="BANKA", alt_hesap_turu="MEVDUAT",
+                acilis_bakiyesi=D("1500.00"), para_birimi="TRY", aktif=False,
+            ))
+        self.fh(self.h_pos, "BANKA GİRİŞ", 500, "POS-LEDGER")
+        with patch(
+            "database.finans_service.FinansService.pos_aktif_alacak_haritalari",
+            return_value={"by_pos_hesap": {self.h_pos: {"net": D("90.00")}}},
+        ):
+            oz = self.ozet()
+        kal = oz["likit"]["kalemler"]
+        self.assertNotIn("PASİF KART MEVDUAT", [k["belge_no"] for k in kal])
+        yatirim = [k for k in kal if k["kaynak"] == "Yatırım"]
+        self.assertEqual([k["tutar"] for k in yatirim], [D("668.00")])
+        self.assertIn("yatırım hesapları", yatirim[0]["aciklama"])
+        pos = [k for k in kal if k.get("hesap_id") == self.h_pos]
+        self.assertEqual(pos[0]["tutar"], D("90.00"))
+        self.assertEqual(pos[0]["hesap_bakiye"], D("500.00"))
+        self.assertEqual(oz["likit"]["likit"], D("758.00"))
+        self.assertEqual(kal[0]["kaynak"], "POS")
 
     def test_evo_th_mid_ile_kasa_bacagi_yontem(self):
         """EVB-TH cari belgesi, EVB-KS veya açıklamadaki EVB kasa mid ile nakit yönteme bağlanır."""
@@ -412,12 +458,12 @@ class GirisOzetTest(unittest.TestCase):
         kr = sat[go.KREDI]
         # Kredi: takvim kalan taksitler 110.000 + kısmi ödenmiş 6.000; gerçek borç 100.000 + 2.000 faiz + 6.000
         self.assertEqual((kr["bugun"], kr["ay1"], kr["ay2"], kr["ay3"], kr["tamami"]),
-                         (D("2000.00"), D("2000.00"), D("62000.00"), D("116000.00"), D("116000.00")))
+                         (D("0.00"), D("2000.00"), D("60000.00"), D("54000.00"), D("116000.00")))
         borc = dict(b["borc_satirlari"])
         self.assertEqual(borc["Kredi borcu (kalan anapara + vadesi gelmiş faiz)"], D("108000.00"))
         # Kart: ekstre 1000-400 ödendi = 600 (25 Ekim), sonraki taksitler kesime girmedi
         kk = sat[go.KK]
-        self.assertEqual((kk["ay1"], kk["ay2"], kk["ay3"]), (D("600.00"), D("1600.00"), D("2600.00")))
+        self.assertEqual((kk["ay1"], kk["ay2"], kk["ay3"]), (D("600.00"), D("1000.00"), D("1000.00")))
         self.assertEqual(borc["Kredi kartı borcu"], D("2600.00"))
         self.assertEqual((sat[go.KMH]["bugun"], sat[go.KMH]["ay1"]), (D("0.00"), D("50000.00")))
         # Tedarikçi açık cari borcu ödeme takviminde ve borç bakiyelerinde yer almaz
@@ -426,7 +472,8 @@ class GirisOzetTest(unittest.TestCase):
         self.assertNotIn("plan_satirlari", b)
         # Sabit gider: 20.000 - 5.000 + 20.000 + 20.000 = 55.000; gerçek borca girmez
         sab = sat[go.SABIT]
-        self.assertEqual((sab["ay1"], sab["ay3"], sab["tamami"]), (D("15000.00"), D("55000.00"), D("55000.00")))
+        self.assertEqual((sab["ay1"], sab["ay2"], sab["ay3"], sab["tamami"]),
+                         (D("15000.00"), D("20000.00"), D("20000.00"), D("55000.00")))
         self.assertEqual(b["planlanan_ek"]["tamami"], D("55000.00"))
         self.assertEqual(b["gercek_borc"], D("108000.00") + D("2600.00") + D("50000.00"))
         self.assertEqual(b["toplam"]["tamami"], sum((sat[k]["tamami"] for k, _ in go.TAKVIM_SATIRLARI), D("0")))
@@ -466,7 +513,7 @@ class GirisOzetTest(unittest.TestCase):
                          (D("180000.00"), D("60000.00")))
 
     def test_tedarikci_acik_borcu_kapsami(self):
-        """Kapanmış/silinmiş katılmaz; avans açık borca, borç açık alacağa gider."""
+        """Kapanmış/silinmiş/pasif katılmaz; iki yön de cari bakiye özetidir."""
         from database.models.cari import Cari, SatisHareketi
 
         with get_session() as s:
@@ -474,10 +521,12 @@ class GirisOzetTest(unittest.TestCase):
             silinen = Cari(cari_kodu="T011", unvan="Silinmiş Tedarikçi", cari_turu="Tedarikçi", aktif=True,
                            is_deleted=True)
             avans = Cari(cari_kodu="T012", unvan="Avans Tedarikçi", cari_turu="Tedarikçi", aktif=True)
-            s.add_all([kapali, silinen, avans])
+            pasif = Cari(cari_kodu="EVB6126", unvan="Eski personel kartı", cari_turu="Tedarikçi", aktif=False)
+            s.add_all([kapali, silinen, avans, pasif])
             s.flush()
             ids = (kapali.id, silinen.id, avans.id)
-            for cid, belge in ((self.o.ted_id, "A-1"), (kapali.id, "A-2"), (silinen.id, "A-3")):
+            for cid, belge in ((self.o.ted_id, "A-1"), (kapali.id, "A-2"), (silinen.id, "A-3"),
+                               (pasif.id, "A-4")):
                 s.add(SatisHareketi(cari_id=cid, belge_no=belge, satis_tarihi=date(2026, 9, 1),
                                     satis_tutari=D("-2500"), kalan_acik_tutar=D("-2500")))
         self.ci(ids[0], "Ödeme", "ODM-K", borc=2500)  # kapanmış: net 0
@@ -489,6 +538,12 @@ class GirisOzetTest(unittest.TestCase):
         self.assertEqual(ted["acik_alacak"]["toplam"], D("2500.00"))
         self.assertEqual(ted["acik_borc"]["toplam"], D("900.00"))
         self.assertEqual([k["cari_id"] for k in ted["acik_borc"]["kalemler"]], [ids[2]])
+        for yon in ("acik_alacak", "acik_borc"):
+            kalem = ted[yon]["kalemler"][0]
+            self.assertEqual(kalem["fis_tur"], "cari_bakiye")
+            self.assertEqual(kalem["cari_kodu"], kalem["belge_no"])
+            self.assertIsNone(kalem.get("kapanan_tutar"))
+        self.assertIsNone(ted["acik_borc"]["fis_kalemler"][0]["acik_kalan_tutar"])
 
     def test_odeme_sozleri_giris_ozetine_katilmaz(self):
         from database.models.cari import SatisHareketi
@@ -509,6 +564,39 @@ class GirisOzetTest(unittest.TestCase):
         self.assertNotIn("sozler", oz["tahsilat"])
         self.assertEqual(len(OdemeSozuService.liste()), 2, "Söz kayıtları silinmemeli")
 
+    def test_mutabakat_banka_ve_kmh_toplamina_girmez(self):
+        from database.models.finans import FinansHesabi
+
+        with get_session() as s:
+            h = FinansHesabi(
+                hesap_adi="PayTR kaynak eşleştirmesi bekleyen",
+                hesap_turu="MUTABAKAT",
+                alt_hesap_turu="MUTABAKAT",
+                acilis_bakiyesi=D("0"),
+                aktif=True,
+            )
+            s.add(h)
+            s.flush()
+            hid = h.id
+        self.fh(self.h_mevduat, "BANKA GİRİŞ", "18884.91", "YKB-1", tarih=date(2026, 9, 9))
+        self.fh(hid, "MUTABAKAT ÇIKIŞ", "18884.91", "YKB-1", tarih=date(2026, 9, 9))
+        oz = self.ozet()
+        self.assertEqual(oz["likit"]["likit"], D("18884.91"))
+        self.assertEqual(
+            [k["belge_no"] for k in oz["likit"]["kalemler"]],
+            ["MEVDUAT"],
+        )
+        borc = dict(oz["borc"]["borc_satirlari"])
+        self.assertEqual(borc["KMH kullanılan tutar"], D("0.00"))
+        self.assertEqual(borc["Diğer banka borçları"], D("0.00"))
+        self.assertFalse(any(k.get("hesap_id") == hid for k in oz["borc"]["kalemler"]))
+        m = oz["mutabakat"]
+        self.assertEqual(m["toplam"], D("18884.91"))
+        self.assertEqual(m["kalemler"][0]["belge_no"], "PayTR kaynak eşleştirmesi bekleyen")
+        self.assertEqual(m["kalemler"][0]["bakiye"], D("-18884.91"))
+        self.assertEqual(m["kalemler"][0]["hesap_id"], hid)
+        self.assertTrue(m["kalemler"][0]["gercek_borc"] is False)
+
     def test_gecmis_tarih_guncel_kaynaklari_katmaz(self):
         self._borc_verisi()
         oz = self.ozet(date(2026, 10, 1))
@@ -526,7 +614,7 @@ class GirisOzetTest(unittest.TestCase):
         oturum.set_user(user_id=2, kullanici_adi="satis", ad_soyad="Satış", role_kod="SATIS", role_ad="Satış",
                         permissions={"satis_goruntuleme"})
         oz = self.ozet()
-        for bolum in ("tahsilat", "borc", "likit", "tedarikci_acik"):
+        for bolum in ("tahsilat", "borc", "likit", "mutabakat", "tedarikci_acik"):
             self.assertEqual(oz[bolum]["durum"], go.YETKISIZ)
             self.assertNotIn("toplam", oz[bolum])
         self.assertIn(oz["satis"]["durum"], (go.HAZIR, go.BOS))

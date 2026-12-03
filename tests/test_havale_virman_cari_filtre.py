@@ -65,6 +65,8 @@ class HavaleCariAdGosterimTest(unittest.TestCase):
             dlg.cari = ttk_entry = tk.Entry(self.root)
             dlg._cari_id = None
             dlg._secili_cari_ad = ""
+            dlg._cari_arama = None
+            dlg._cari_bakiye_lbl = None
             finans_ui.MevduatEvrakDialog._havale_cari_secildi(dlg, cari)
             self.assertEqual(dlg._cari_id, 7)
             self.assertEqual(dlg._secili_cari_ad, "UĞUR ÖZEN")
@@ -72,7 +74,9 @@ class HavaleCariAdGosterimTest(unittest.TestCase):
             self.assertNotIn("T153", ttk_entry.get())
             self.assertNotIn(" - ", ttk_entry.get())
 
-        # Arama alanı kod kolonu kapalı
+        # Arama alanı kod kolonu kapalı; unvan sütununda AD BAKİYE (B|A)
+        from decimal import Decimal
+
         entry = tk.Entry(self.root)
         alan = CariAramaAlani(
             self.root,
@@ -84,9 +88,12 @@ class HavaleCariAdGosterimTest(unittest.TestCase):
             yalniz_unvan=True,
             sadece_aktif=False,
             min_harf=1,
+            bakiye_goster=True,
         )
         self.assertEqual([c[0] for c in alan.KOLONLAR], ["unvan", "ek"])
-        self.assertEqual(alan._satir(cari), ("UĞUR ÖZEN", "Müşteri"))
+        alan._bakiyeler = {7: Decimal("12500")}
+        alan._bakiye_alinamadi = False
+        self.assertEqual(alan._satir(cari), ("UĞUR ÖZEN 12.500,00 (B)", "Müşteri"))
 
 
 if __name__ == "__main__":

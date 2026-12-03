@@ -402,8 +402,10 @@ class CariService:
                     "bakiye_ortalama_valor_gun": gun,
                     "borc_tutar": Decimal("0"),
                     "alacak_tutar": Decimal("0"),
-                    "borc_valor_gun": gun if bakiye > 0 else None,
-                    "alacak_valor_gun": gun if bakiye < 0 else None,
+                    "borc_acik_valor_gun": voz.get("borc_acik_valor_gun"),
+                    "alacak_acik_valor_gun": voz.get("alacak_acik_valor_gun"),
+                    "borc_valor_gun": gun if bakiye > 0 else voz.get("borc_acik_valor_gun"),
+                    "alacak_valor_gun": gun if bakiye < 0 else voz.get("alacak_acik_valor_gun"),
                     "ortalama_gun": gun if gun is not None else 0.0,
                     "agirlikli_ortalama_gun": gun,
                     "valor_yukleniyor": yukleniyor,
@@ -624,9 +626,17 @@ class CariService:
             ozet["ortalama_valor_sebep"] = voz.get("hesaplama_sebep")
             ozet["ortalama_yas_gun"] = voz.get("ortalama_yas_gun")
             ozet["bakiye_ortalama_valor_gun"] = gun
-            ozet["borc_valor_gun"] = gun if bakiye > 0 else None
-            ozet["alacak_valor_gun"] = gun if bakiye < 0 else None
-            ozet["ortalama_gun"] = gun if gun is not None else 0.0
+            ozet["borc_acik_valor_gun"] = voz.get("borc_acik_valor_gun")
+            ozet["alacak_acik_valor_gun"] = voz.get("alacak_acik_valor_gun")
+            ozet["borc_valor_gun"] = (
+                voz.get("borc_acik_valor_gun") if voz.get("borc_acik_valor_gun") is not None
+                else (gun if bakiye > 0 else None)
+            )
+            ozet["alacak_valor_gun"] = (
+                voz.get("alacak_acik_valor_gun") if voz.get("alacak_acik_valor_gun") is not None
+                else (gun if bakiye < 0 else None)
+            )
+            ozet["ortalama_gun"] = gun
             ozet["agirlikli_ortalama_gun"] = gun
             ozet["valor_yukleniyor"] = False
             ozet["acik_hareket_sayisi"] = len(voz.get("acik_kalemler") or [])
@@ -636,6 +646,10 @@ class CariService:
     def getir(cari_id: int) -> Cari | None:
         with get_session() as session:
             cari = session.get(Cari, int(cari_id))
+            if cari is None or not cari.aktif:
+                from database.cari_silme_service import birlesim_hedefi
+
+                cari = birlesim_hedefi(session, eski_id=int(cari_id)) or cari
             if cari is None:
                 return None
             # Oturum kapanınca DetachedInstanceError olmasın; kolonlar yüklü kalsın
@@ -659,11 +673,19 @@ class CariService:
         if not kod:
             return None
         with get_session() as session:
-            return session.scalar(select(Cari).where(Cari.cari_kodu == kod))
+            cari = session.scalar(select(Cari).where(Cari.cari_kodu == kod))
+            if cari is None or not cari.aktif:
+                from database.cari_silme_service import birlesim_hedefi
+
+                return birlesim_hedefi(
+                    session, **({"eski_kod": kod} if cari is None else {"eski_id": cari.id})
+                ) or cari
+            return cari
 
     @staticmethod
     def detay(cari_id: int) -> dict[str, Any] | None:
         from sqlalchemy.orm import selectinload
+        from database.cari_silme_service import birlesim_hedefi
 
         with get_session() as session:
             cari = session.scalar(
@@ -671,8 +693,11 @@ class CariService:
                 .where(Cari.id == int(cari_id))
                 .options(selectinload(Cari.satis_hareketleri))
             )
+            if cari is None or not cari.aktif:
+                cari = birlesim_hedefi(session, eski_id=int(cari_id)) or cari
             if cari is None:
                 return None
+            cari_id = cari.id
             return {
                 "cari": cari,
                 "hareketler": CariService._defter(session, cari_id),
@@ -2223,6 +2248,15 @@ class CariService:
         )
 
     @staticmethod
+    def virman_kalici_sil(belge_no: str, neden: str | None = None) -> None:
+        """VRM fişini ve iki cari hareketini kalıcı siler (IPTAL/ters kayıt yok).
+
+        ``neden`` mevcut iptal günlüğüne ek bilgi olarak yazılır; soft-iptal üretilmez.
+        """
+        _ = neden  # UI onay metninden gelir; silme izi virman_iptal snapshot'ında
+        CariService.virman_iptal((belge_no or "").strip())
+
+    @staticmethod
     def kk_cekimi_yap(musteri_id: int, tedarikci_id: int, tarih: date, tutar, hesap_adi: str, aciklama: str | None = None) -> tuple[CariIslem, CariIslem]:
         """Geriye dönük uyumluluk: yeni KkCekimiService.kaydet kullanılır."""
         from database.kk_cekimi_service import KkCekimiService
@@ -3371,6 +3405,8 @@ class CariService:
             "odenen_ortalama_valor_gun": odenen_valor,
             "odenen_ortalama_valor_basit_gun": odenen_valor_basit,
             "bakiye_ortalama_valor_gun": bakiye_valor,
+            "borc_acik_valor_gun": valor_meta.get("borc_acik_valor_gun"),
+            "alacak_acik_valor_gun": valor_meta.get("alacak_acik_valor_gun"),
             "borc_tutar": acik_borc,
             "alacak_tutar": acik_alacak,
             "borc_valor_gun": borc_valor,

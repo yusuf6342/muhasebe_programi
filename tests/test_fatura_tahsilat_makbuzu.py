@@ -353,7 +353,7 @@ class FaturaTahsilatEkranTest(unittest.TestCase):
         self.assertIn("ÖRNEK TEST MOBİLYA", bilgi)
         # Müşterinin güncel bakiyesi faturanın kalanından ayrı gösterilir: 1.000 açılış + 1.200 + 600 + 300 değil
         self.assertIn("2.800,00", d.bakiye_metni())
-        self.assertIn("Borçlu", d.bakiye_metni())
+        self.assertIn("(B)", d.bakiye_metni())
         self.assertTrue(d.makbuz_no_var.get().startswith("MKB-"))
         d.kapat()
         self.assertEqual(_sayilar(), once)

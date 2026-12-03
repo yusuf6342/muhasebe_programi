@@ -247,5 +247,63 @@ class RealTesayPdfTest(unittest.TestCase):
         self.assertEqual(odenecek.quantize(Decimal("0.01")), Decimal("7920.00"))
 
 
+class KdvOkunamadiTest(unittest.TestCase):
+    def test_okunmayan_kdv_yuzde_yirmi_olmaz(self):
+        line = finalize_line(
+            {"aciklama": "Hizmet", "miktar": Decimal("1"), "birim_fiyat": Decimal("100"), "satir_toplam": Decimal("100")},
+            sira=1,
+            method="pdf_text",
+            page=1,
+            guven=Decimal("40"),
+        )
+        self.assertIsNone(line["kdv_orani"])
+        self.assertTrue(line["kdv_okunamadi"])
+
+    def test_brut_fiyat_satir_tutarini_dogrulamaz(self):
+        from fatura_belge_aktarim.draft_service import satir_tutar_hatalari
+
+        hatalar = satir_tutar_hatalari(
+            1,
+            Decimal("500"),
+            Decimal("114"),
+            Decimal("0"),
+            Decimal("0"),
+            Decimal("47500"),
+        )
+        self.assertTrue(hatalar)
+        self.assertIn("uyuşmuyor", hatalar[0])
+
+    def test_kdv_bos_hata(self):
+        from fatura_belge_aktarim.draft_service import satir_tutar_hatalari
+
+        hatalar = satir_tutar_hatalari(1, Decimal("1"), Decimal("10"), None, None, Decimal("10"))
+        self.assertIn("okunamadı", hatalar[0])
+
+
+class DuzMetalPdfTest(unittest.TestCase):
+    def test_gercek_pdf_net_fiyat_ve_kdv(self):
+        from pathlib import Path
+
+        from fatura_belge_aktarim.pdf_extractor import extract_pdf_invoice
+
+        yol = Path("invoice_imports") / "20261203_151149_df24fa6f7b_düz metal.pdf"
+        if not yol.is_file():
+            self.skipTest("Düz Metal PDF yok")
+        inv, _kaynak, diag = extract_pdf_invoice(yol.read_bytes())
+        self.assertEqual(diag.get("winning_method"), "pdf_table")
+        self.assertEqual(inv.belge_no, "DMF2026000004581")
+        self.assertIn("DÜZ METAL", (inv.satici or {}).get("unvan") or "")
+        self.assertEqual((inv.satici or {}).get("vkn"), "3220048364")
+        line = inv.satirlar[0]
+        self.assertEqual(line["miktar"], Decimal("500"))
+        self.assertEqual(line["birim_fiyat"], Decimal("95"))
+        self.assertEqual(line["kdv_orani"], Decimal("20.00"))
+        self.assertEqual(line["satir_toplam"], Decimal("47500.00"))
+        self.assertNotEqual(line["birim_fiyat"], Decimal("114"))
+        net = line["miktar"] * line["birim_fiyat"]
+        kdv = net * line["kdv_orani"] / Decimal("100")
+        self.assertEqual((net + kdv).quantize(Decimal("0.01")), Decimal("57000.00"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ Kaynaklar (yalnız okunur; ekranı açmak kayıt, ekstre, dönem, hareket veya f
 * Kredi kartı: her kartın her ekstre dönemi (kart + hesap kesim tarihi) tek satırdır. Tutar = o döneme düşen
   kart harcaması taksitleri − o ekstreye yapılmış geçerli (iptal edilmemiş) ödemeler. Kesim tarihi bugünden
   sonraysa ekstre henüz kesilmemiştir ve satır "Tahmini" etiketlidir; kesilince aynı anahtarla gerçek borç olur.
-  Takvim tarihi hesap kesimidir; gecikme son ödeme tarihine göre belirlenir.
+  Takvim tarihi ve ayı son ödeme günüdür; kesim tarihi ayrıca durur. Son ödeme yoksa satır aya yazılmaz.
 * Kredi taksiti: kullandırılmış kredilerin geçerli plan taksitleri; kalan = plan bileşenleri (anapara, faiz,
   BSMV, KKDF, masraflar) − taksite yapılmış geçerli ödemeler. Kapanmış kredi / ödenmiş taksit gelmez.
 * Sabit gider, Vergi / SGK: aktif sabit gider planlarının dönemleri. Üretilmiş dönemin kalanı bağlı geçerli
@@ -23,7 +23,7 @@ from __future__ import annotations
 import calendar
 import weakref
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import inspect, select, text
@@ -123,7 +123,7 @@ def _kart_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
     if not _satir_var(s, "kredi_karti_odemeleri"):
         return []
     kalemler = []
-    for kid, kv in E.donem_borclari(s).items():
+    for kid, kv in E.donem_borclari(s, tarih=bugun).items():
         kart = kv["kart"]
         ad = kart.kart_adi + (f" •••• {kart.son_dort_hane}" if kart.son_dort_hane else "")
         pb = (kart.para_birimi or "TRY").upper()
@@ -135,21 +135,38 @@ def _kart_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
                 eksikler.append({"tur": TUR_KART, "ad": ad, "tutar": kalan,
                                  "neden": f"{pb} kart ekstresi için kur kaydı yok; TL toplamına katılmadı."})
                 continue
-            son_odeme = g["son_odeme_tarihi"]
+            from database.kk_kesim_ayari_service import son_odeme_katmani
+
+            son_odeme = son_odeme_katmani(s, int(kid), kesim, g["son_odeme_tarihi"])
             kesin = kesim <= bugun
             if son_odeme is None:
-                eksikler.append({"tur": TUR_KART, "ad": ad, "tutar": None, "neden":
-                                 f"Son ödeme günü tanımsız; {kesim:%d.%m.%Y} ekstresi takvimde, gecikme belirlenemiyor."})
+                eksikler.append({"tur": TUR_KART, "ad": ad, "tutar": kalan, "neden":
+                                 f"Son ödeme günü yok; {kesim:%d.%m.%Y} kesimi aya yazılmadı. "
+                                 "Kesim tarihi vade yerine kullanılmadı."})
+                continue
             detay = [{"belge_no": d["belge_no"], "islem_tarihi": d["islem_tarihi"],
                       "aciklama": ("Kart iadesi" if d["islem_turu"] == "IADE" else d["tek_cekim_taksit"])
                       + (f" — {d['kaynak_gider'] or 'gider'}" if d["gider_kart_odeme_id"] else ""),
                       "tutar": _q2(d["tutar"]), "gider_kart_odeme_id": d["gider_kart_odeme_id"]}
                      for d in g["satirlar"]]
-            aciklama = f"{ad} ekstre" + (" — Tahmini" if not kesin else "")
+            aciklama = f"{ad} ekstre · kesim {kesim:%d.%m.%Y}" + (" — Tahmini" if not kesin else "")
+            sonra = getattr(kart, "kesimden_sonra_odeme_gun", None)
+            kaynak_yok = "son ödeme kaynakta yok" in (getattr(kart, "aciklama", None) or "")
+            if (
+                not g.get("son_odeme_manuel")
+                and sonra not in (None, "")
+                and getattr(kart, "son_odeme_gunu", None) is None
+                and kaynak_yok
+                and son_odeme == kesim + timedelta(days=int(sonra))
+            ):
+                aciklama += (
+                    f" · son ödeme kesim+{int(sonra)} gün kart parametresi; "
+                    "kaynak ekstre yok, bankayla kesinleşmedi"
+                )
             kalemler.append(_kalem(
-                KAYNAK_KART, f"{KAYNAK_KART}:{kid}:{kesim.isoformat()}", kesim, TUR_KART, ad, aciklama, kalan,
+                KAYNAK_KART, f"{KAYNAK_KART}:{kid}:{kesim.isoformat()}", son_odeme, TUR_KART, ad, aciklama, kalan,
                 tahmini=not kesin, vade=son_odeme,
-                gecikmis=(kesin and son_odeme < bugun) if son_odeme else None,
+                gecikmis=(kesin and son_odeme < bugun),
                 kart_id=kid, kesim=kesim, son_odeme=son_odeme, ekstre_id=g["ekstre_id"],
                 donem_baslangic=g["donem_baslangic"], toplam=_q2(g["toplam"]),
                 odenen=_q2(g["odenen"]), detay=sorted(detay, key=lambda x: x["islem_tarihi"])))
@@ -354,6 +371,16 @@ def _nakit_avans_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
     for t in s.scalars(q).all():
         a = t.avans
         if a is None:
+            continue
+        if a.islem_tarihi and a.islem_tarihi > bugun:
+            eksikler.append(
+                {
+                    "tur": TUR_NAKIT_AVANS,
+                    "ad": a.belge_no,
+                    "tutar": _q2(t.toplam),
+                    "neden": "Henüz gerçekleşmemiş nakit avans planı; ay borcuna yazılmadı.",
+                }
+            )
             continue
         kalan = _q2(t.toplam)
         if kalan <= 0:

@@ -317,9 +317,16 @@ class KkEkstreDetayDialog(tk.Toplevel):
         self.lbl_donem.configure(text=(
             f"Son ödeme: {son}  ·  Kesim: {_tarih(d.get('kesim_tarihi'))}  ·  "
             f"Dönem: {_tarih(d.get('donem_baslangic'))}–{_tarih(d.get('donem_bitis'))}"))
+        durum_metin = DURUM_ETIKET.get(d.get("ekstre_durum"), d.get("ekstre_durum") or d.get("durum") or "")
+        bekleyen = Decimal(str(d.get("eslesme_bekleyen") or 0))
+        pc_fark = Decimal(str(d.get("pc_fark") or 0))
+        if bekleyen > 0 and Decimal(str(d.get("kalan") or 0)) <= 0:
+            durum_metin = f"Ödendi · harcama eşleştirmesi bekliyor {_para(bekleyen)}"
+        elif d.get("banka_kapandi") and pc_fark > 0 and Decimal(str(d.get("kalan") or 0)) <= 0:
+            durum_metin = f"Banka ekstresi ödendi · PC farkı {_para(pc_fark)} ödeme yükünde değil"
         self.lbl_ekstre.configure(text=(
             f"Ekstre toplamı: {_para(d.get('tl_tutar'))}  ·  Ödenen: {_para(d.get('odenen'))}  ·  "
-            f"{DURUM_ETIKET.get(d.get('ekstre_durum'), d.get('ekstre_durum') or d.get('durum') or '')}"))
+            f"{durum_metin}"))
         oz = d.get("kart_ozeti") or {}
         if oz.get("limit_tanimli"):
             limit_metin = (f"Kullanılan limit: {_para(oz.get('kullanilan'))}  ·  "
@@ -370,8 +377,13 @@ class KkEkstreDetayDialog(tk.Toplevel):
         self._ust_bilgi()
         self._odeme_filtre.clear()
         self._odeme_ham.clear()
-        for o in self.detay.get("odemeler") or []:
+        kayitlar = self.detay.get("odemeler") or []
+        mahsuplar = self.detay.get("mahsup_odemeleri", [o for o in kayitlar if not o.get("iptal")])
+        asil_belgeler = {o["belge_no"] for o in kayitlar}
+        for o in [*mahsuplar, *(o for o in kayitlar if o.get("iptal"))]:
             durum = "Geçerli"
+            if o["belge_no"] not in asil_belgeler or o.get("odeme_belge_tutari", o["tutar"]) != o["tutar"]:
+                durum = "Bu döneme mahsup edilen pay"
             if o.get("iptal"):
                 durum = (f"İptal {_tarih(o.get('iptal_tarihi'))} — {o.get('iptal_nedeni') or ''}"
                          + (f" ({o['iptal_kullanici']})" if o.get("iptal_kullanici") else ""))
@@ -421,7 +433,11 @@ class KkEkstreDetayDialog(tk.Toplevel):
             messagebox.showinfo("Ödeme iptali", "İptal edilecek ödemeyi listeden seçin.", parent=self)
             return
         odeme = next((o for o in self.detay.get("odemeler") or [] if o["belge_no"] == secim[0]), None)
-        if odeme is None or odeme.get("iptal"):
+        if odeme is None:
+            messagebox.showinfo("Ödeme iptali", "Bu satır başka bir ekstreye kayıtlı ödemenin mahsup payıdır.",
+                                parent=self)
+            return
+        if odeme.get("iptal"):
             messagebox.showinfo("Ödeme iptali", "Seçilen ödeme zaten iptal edilmiş.", parent=self)
             return
         neden = simpledialog.askstring(
@@ -514,13 +530,22 @@ class KkEkstreDetayDialog(tk.Toplevel):
 class KkEkstreOdemeDialog(tk.Toplevel):
     """Kredi Kartı Ekstre Ödeme Evrakı — Banka hesabı / Bankamatik nakit, serbest tutar (V6)."""
 
-    def __init__(self, parent, detay: dict, *, tamami: bool = False, yenile_cb=None):
+    def __init__(
+        self,
+        parent,
+        detay: dict,
+        *,
+        tamami: bool = False,
+        yenile_cb=None,
+        finans_hesap_id=None,
+    ):
         super().__init__(parent)
         import uuid
 
         self.detay = detay
         self.tamami = False  # V6: tutar her zaman serbest; yardımcılar yalnız doldurur
         self.yenile_cb = yenile_cb
+        self._finans_hesap_id = int(finans_hesap_id) if finans_hesap_id else None
         self.istek_anahtari = uuid.uuid4().hex
         self.title("Kredi Kartı Ekstre Ödeme Evrakı")
         self.geometry("580x640")
@@ -681,11 +706,23 @@ class KkEkstreOdemeDialog(tk.Toplevel):
                 self.hesap.current(0)
         else:
             self._kaynak_etiket.configure(text="Ödemenin çıkacağı banka hesabı")
-            varsayilan = _varsayilan_hesap(self.detay.get("kredi_karti_id"), self._hesaplar)
-            if varsayilan is not None:
-                self.hesap.current(varsayilan)
-            elif self._hesaplar:
-                self.hesap.current(0)
+            # Mevduat/KMH ekranından gelindiyse seçili hesap öncelikli
+            onsec = None
+            if self._finans_hesap_id is not None:
+                for i, row in enumerate(self._hesaplar):
+                    if int(row[0]) == int(self._finans_hesap_id):
+                        onsec = i
+                        break
+            if onsec is not None:
+                self.hesap.current(onsec)
+            else:
+                varsayilan = _varsayilan_hesap(
+                    self.detay.get("kredi_karti_id"), self._hesaplar
+                )
+                if varsayilan is not None:
+                    self.hesap.current(varsayilan)
+                elif self._hesaplar:
+                    self.hesap.current(0)
         self._onizleme_guncelle()
 
     def _sekil_degisti(self):
@@ -823,6 +860,9 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
             self._donemler = [{"kesim_tarihi": None, "ekstre_id": None, "kesin": False}]
 
         self._rapor = None
+        self._onizleme_kesim = None
+        self._onizleme_onceki = None
+        self._onizleme_son = None
         self._har_belge: dict[str, str] = {}
         self._odeme_belge: dict[str, str] = {}
         self.var_mod = tk.StringVar(value=self.MOD_EKSTRE)
@@ -901,6 +941,40 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         ttk.Button(nav, text="Excel", command=self._excel).pack(side="left", padx=2)
         ttk.Button(nav, text="Yenile", command=self._yenile).pack(side="left", padx=8)
         ttk.Button(nav, text="Kapat", command=self.destroy).pack(side="right", padx=2)
+
+        kesim_f = ttk.LabelFrame(self, text="Bankadaki kesim tarihi", padding=6)
+        kesim_f.pack(fill="x", padx=8, pady=(2, 0))
+        self.lbl_plan_kesim = ttk.Label(kesim_f, text="Planlanan kesim: —")
+        self.lbl_plan_kesim.grid(row=0, column=0, sticky="w", padx=4)
+        self.lbl_onceki_kesim = ttk.Label(kesim_f, text="Önceki gerçek kesim: —")
+        self.lbl_onceki_kesim.grid(row=0, column=1, sticky="w", padx=12)
+        ttk.Label(kesim_f, text="Önceki kesim (yoksa):").grid(row=1, column=0, sticky="w", padx=4, pady=2)
+        self.ent_onceki = ttk.Entry(kesim_f, width=12)
+        self.ent_onceki.grid(row=1, column=1, sticky="w")
+        ttk.Label(kesim_f, text="Bankadaki kesim tarihi:").grid(row=1, column=2, sticky="w", padx=(12, 4))
+        self.ent_banka_kesim = ttk.Entry(kesim_f, width=12)
+        self.ent_banka_kesim.grid(row=1, column=3, sticky="w")
+        ttk.Label(kesim_f, text="Banka son ödeme:").grid(row=1, column=4, sticky="w", padx=(12, 4))
+        self.ent_banka_son = ttk.Entry(kesim_f, width=12)
+        self.ent_banka_son.grid(row=1, column=5, sticky="w")
+        self.lbl_donem_otomatik = ttk.Label(kesim_f, text="Dönem başlangıcı önceki kesimin ertesi günüdür.")
+        self.lbl_donem_otomatik.grid(row=2, column=0, columnspan=4, sticky="w", padx=4, pady=2)
+        self.lbl_plan_son = ttk.Label(kesim_f, text="Planlanan son ödeme: —")
+        self.lbl_plan_son.grid(row=2, column=4, columnspan=2, sticky="w")
+        dugme = ttk.Frame(kesim_f)
+        dugme.grid(row=3, column=0, columnspan=6, sticky="w", pady=(2, 0))
+        ttk.Button(dugme, text="Önizle", command=self._kesim_onizle).pack(side="left", padx=2)
+        ttk.Button(dugme, text="Bu Dönemin Kesimini Kaydet", command=self._kesim_kaydet).pack(side="left", padx=2)
+        ttk.Button(dugme, text="Standart Tarihi Kullan", command=self._kesim_standart).pack(side="left", padx=2)
+        self._kesim_version = 0
+        try:
+            from ui_takvim import takvim_butonu
+
+            takvim_butonu(kesim_f, self.ent_onceki)
+            takvim_butonu(kesim_f, self.ent_banka_kesim)
+            takvim_butonu(kesim_f, self.ent_banka_son)
+        except Exception:
+            pass
 
         # --- Ana görünüm: dönem harcamaları (geniş)
         orta = ttk.Frame(self)
@@ -1242,6 +1316,67 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         self._yenile()
 
     # ------------------------------------------------------------------ rapor
+    def _kesim_girdileri(self):
+        return (
+            self._tarih_oku(self.ent_banka_kesim, "Bankadaki kesim tarihi"),
+            self._tarih_oku(self.ent_onceki, "Önceki kesim"),
+            self._tarih_oku(self.ent_banka_son, "Banka son ödeme"),
+        )
+
+    def _kesim_onizle(self):
+        try:
+            self._onizleme_kesim, self._onizleme_onceki, self._onizleme_son = self._kesim_girdileri()
+        except ValueError as exc:
+            messagebox.showwarning("Kesim tarihi", str(exc), parent=self)
+            return
+        self._yenile()
+
+    def _kesim_kaydet(self):
+        from database.kk_kesim_ayari_service import KesimAyariHatasi, kaydet
+
+        d = self._secili_donem()
+        mantiksal = d.get("kesim_tarihi")
+        if not isinstance(mantiksal, date):
+            messagebox.showwarning("Kesim tarihi", "Seçili dönemin planlanan kesimi yok.", parent=self)
+            return
+        try:
+            banka, onceki, son = self._kesim_girdileri()
+            kesimler = [
+                x["kesim_tarihi"] for x in self._donemler if isinstance(x.get("kesim_tarihi"), date)
+            ]
+            kaydet(
+                self.kredi_karti_id,
+                mantiksal,
+                banka_kesim=banka,
+                onceki_referans=onceki,
+                banka_son_odeme=son,
+                donem_kesimleri=kesimler,
+                beklenen_version=int(getattr(self, "_kesim_version", 0) or 0),
+            )
+        except (KesimAyariHatasi, ValueError) as exc:
+            messagebox.showwarning("Kesim tarihi", str(exc), parent=self)
+            return
+        self._onizleme_kesim = self._onizleme_onceki = self._onizleme_son = None
+        messagebox.showinfo(
+            "Kesim tarihi",
+            "Bu dönemin banka kesimi kaydedildi. Ödeme dağılımı ve ekstre borcu yeniden yazılmadı.",
+            parent=self,
+        )
+        self._yenile()
+
+    def _kesim_standart(self):
+        from database.kk_kesim_ayari_service import standart_kullan
+
+        d = self._secili_donem()
+        mantiksal = d.get("kesim_tarihi")
+        if not isinstance(mantiksal, date):
+            return
+        standart_kullan(self.kredi_karti_id, mantiksal)
+        self.ent_banka_kesim.delete(0, "end")
+        self.ent_banka_son.delete(0, "end")
+        self._onizleme_kesim = self._onizleme_onceki = self._onizleme_son = None
+        self._yenile()
+
     def _yenile(self):
         self._tablolari_temizle()
         mod = self._mod()
@@ -1266,6 +1401,9 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
                     bitis=None,
                     kesim_tarihi=d.get("kesim_tarihi"),
                     ekstre_id=d.get("ekstre_id"),
+                    onizleme_kesim=getattr(self, "_onizleme_kesim", None),
+                    onizleme_onceki=getattr(self, "_onizleme_onceki", None),
+                    onizleme_son_odeme=getattr(self, "_onizleme_son", None),
                 )
         except ValueError as exc:
             messagebox.showwarning("Rapor", str(exc), parent=self)
@@ -1297,6 +1435,36 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         self.lbl_baslik.configure(
             text=f"{r.get('banka_adi')} / {r.get('kart_adi')} / {r.get('maskeli_no')}  ·  {tur}"
         )
+        if hasattr(self, "lbl_plan_kesim"):
+            self._kesim_version = int(r.get("kesim_version") or 0)
+            self.lbl_plan_kesim.configure(
+                text=f"Planlanan kesim: {_tarih(r.get('planlanan_kesim')) or '—'}"
+            )
+            kaynak = r.get("onceki_kesim_kaynak") or ""
+            self.lbl_onceki_kesim.configure(
+                text=(
+                    f"Önceki gerçek kesim: {_tarih(r.get('onceki_gercek_kesim')) or 'bulunamadı'}"
+                    + (f" ({kaynak})" if kaynak else "")
+                )
+            )
+            self.lbl_plan_son.configure(
+                text=f"Planlanan son ödeme: {_tarih(r.get('planlanan_son_odeme')) or '—'}"
+            )
+            uyari = r.get("kesim_uyari") or ""
+            kayitli = r.get("kayitli_ekstre_toplami")
+            hesap = r.get("hesaplanan_donem_harcamasi")
+            fark = ""
+            if hesap is not None and kayitli is not None and _para(hesap) != _para(kayitli):
+                fark = (
+                    f" Kayıtlı ekstre toplamı {_para(kayitli)}; "
+                    f"hesaplanan dönem harcaması {_para(hesap)}."
+                )
+            self.lbl_donem_otomatik.configure(
+                text=(
+                    f"Dönem başlangıcı: {_tarih(r.get('donem_baslangic')) or '—'}  ·  "
+                    f"Dönem sonu: {_tarih(r.get('donem_bitis')) or '—'}. {uyari}{fark}"
+                )
+            )
         self.lbl_donem.configure(
             text=(
                 f"Dönem: {_tarih(r.get('donem_baslangic'))} – {_tarih(r.get('donem_bitis'))}  ·  "
@@ -1393,6 +1561,13 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
             self._odeme_belge[parent] = asil
             ana = getattr(self, "_odeme_ana_etiket", None) or "Bu ekstreye ödeme"
             etiket = ana if not onceki_mi else "Önceki borç mahsubu"
+            aciklama = (g.get("aciklama") or "")
+            kullanilmayan = g.get("kullanilmayan") or Decimal("0")
+            if kullanilmayan > 0:
+                aciklama = (
+                    f"{aciklama} · Kullanılmayan {_para(kullanilmayan)} "
+                    "(taksite bağlanmadı; kart borcundan tekrar düşülmez)"
+                ).strip(" ·")
             self.tv_odeme.insert(
                 "",
                 "end",
@@ -1408,7 +1583,7 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
                     _para(donem_kalan) if not onceki_mi else "",
                     _para(g.get("dagitilmamis")),
                     KAYNAK_ETIKET.get(g.get("kaynak"), g.get("kaynak") or ""),
-                    (g.get("aciklama") or "")[:120],
+                    aciklama[:160],
                 ),
             )
             for i, p in enumerate(g.get("paylar") or []):

@@ -249,9 +249,10 @@ def finalize_line(row: dict[str, Any], *, sira: int, method: str, page: int, guv
         "iskonto_orani": row.get("iskonto_orani") or Decimal("0"),
         "discount_rate": row.get("iskonto_orani") or Decimal("0"),
         "discount_amount": row.get("iskonto_tutari") or Decimal("0"),
-        "kdv_orani": row.get("kdv_orani") if row.get("kdv_orani") is not None else Decimal("20"),
-        "vat_rate": row.get("kdv_orani") if row.get("kdv_orani") is not None else Decimal("20"),
-        "vat_amount": row.get("kdv_tutari") or Decimal("0"),
+        "kdv_orani": row.get("kdv_orani"),
+        "vat_rate": row.get("kdv_orani"),
+        "kdv_okunamadi": row.get("kdv_orani") is None,
+        "vat_amount": row.get("kdv_tutari"),
         "satir_toplam": toplam,
         "line_net_total": toplam,
         "guven": guven,
@@ -598,7 +599,7 @@ def text_heuristic_lines(metin: str) -> list[dict[str, Any]]:
             "miktar": parse_decimal_tr(m.group("mik")),
             "birim": m.group("birim"),
             "birim_fiyat": parse_decimal_tr(m.group("fiyat")),
-            "kdv_orani": parse_decimal_tr(m.group("kdv")) if m.group("kdv") else Decimal("20"),
+            "kdv_orani": parse_decimal_tr(m.group("kdv")) if m.group("kdv") else None,
             "satir_toplam": parse_decimal_tr(m.group("toplam")) if m.group("toplam") else None,
         }
         ok, reason = line_acceptable(data)

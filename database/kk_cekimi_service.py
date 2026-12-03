@@ -232,6 +232,26 @@ class KkCekimiService:
         session.flush()
 
     @staticmethod
+    def _aciklama_metinleri(
+        *,
+        musteri_unvan: str,
+        tedarikci_unvan: str,
+        banka: str,
+        taksit_sayisi: int,
+        aciklama: str | None,
+    ) -> tuple[str, str, str]:
+        """(tam_aciklama, musteri_islem_aciklama, tedarikci_islem_aciklama)."""
+        taksit_metin = "Tek çekim" if taksit_sayisi == 1 else f"{taksit_sayisi} taksit"
+        detay = f"{banka} / {taksit_metin}"
+        kullanici = (aciklama or "").strip()
+        tam = f"{kullanici} ({detay})" if kullanici else detay
+        return (
+            tam,
+            f"Alacak → {tedarikci_unvan} | {tam}",
+            f"Borç ← {musteri_unvan} | {tam}",
+        )
+
+    @staticmethod
     def kaydet(
         musteri_id: int,
         tedarikci_id: int,
@@ -265,10 +285,59 @@ class KkCekimiService:
 
         cekim_turu = "TEK ÇEKİM" if taksit_sayisi == 1 else "TAKSİTLİ ÇEKİM"
         guncelleme = bool((belge_no or "").strip())
+        aciklama_temiz = aciklama.strip() if aciklama else None
 
         with get_session() as session:
+            musteri = session.get(Cari, musteri_id)
+            tedarikci = session.get(Cari, tedarikci_id)
+            if musteri is None or tedarikci is None:
+                raise ValueError("Müşteri veya tedarikçi bulunamadı.")
+
             if guncelleme:
                 belge_no = belge_no.strip()
+                fis = session.scalar(select(KkCekimi).where(KkCekimi.belge_no == belge_no))
+                if fis is None:
+                    raise ValueError("KK çekim fişi bulunamadı.")
+                if fis.durum == "İPTAL":
+                    raise ValueError("İptal edilmiş fiş güncellenemez.")
+                ayni_tutar_taraf = (
+                    int(fis.musteri_id) == int(musteri_id)
+                    and int(fis.tedarikci_id) == int(tedarikci_id)
+                    and fis.tarih == tarih
+                    and Decimal(str(fis.tutar)) == tutar
+                )
+                if ayni_tutar_taraf:
+                    # K08: yalnız banka/taksit/açıklama → cari tutarları yeniden üretme
+                    _tam, m_ack, t_ack = KkCekimiService._aciklama_metinleri(
+                        musteri_unvan=musteri.unvan,
+                        tedarikci_unvan=tedarikci.unvan,
+                        banka=banka,
+                        taksit_sayisi=taksit_sayisi,
+                        aciklama=aciklama_temiz,
+                    )
+                    fis.banka = banka
+                    fis.cekim_turu = cekim_turu
+                    fis.taksit_sayisi = taksit_sayisi
+                    fis.aciklama = aciklama_temiz
+                    for islem in session.scalars(
+                        select(CariIslem).where(
+                            CariIslem.belge_no == belge_no,
+                            CariIslem.islem_turu == "KK Çekimi",
+                        )
+                    ).all():
+                        if Decimal(str(islem.alacak or 0)) > 0:
+                            islem.aciklama = m_ack
+                        elif Decimal(str(islem.borc or 0)) > 0:
+                            islem.aciklama = t_ack
+                    session.flush()
+                    return {
+                        "belge_no": belge_no,
+                        "tutar": tutar,
+                        "taksit_sayisi": taksit_sayisi,
+                        "cekim_turu": cekim_turu,
+                        "kalan_alacak": Decimal("0"),
+                    }
+
                 from database.odeme_sozu_service import OdemeSozuService
 
                 OdemeSozuService.evrak_tutari_kontrol(session, belge_no, tutar)
@@ -276,18 +345,13 @@ class KkCekimiService:
             else:
                 belge_no = KkCekimiService._belge_no(session)
 
-            musteri = session.get(Cari, musteri_id)
-            tedarikci = session.get(Cari, tedarikci_id)
-            if musteri is None or tedarikci is None:
-                raise ValueError("Müşteri veya tedarikçi bulunamadı.")
-
-            taksit_metin = "Tek çekim" if taksit_sayisi == 1 else f"{taksit_sayisi} taksit"
-            detay = f"{banka} / {taksit_metin}"
-            tam_aciklama = aciklama.strip() if aciklama else ""
-            if tam_aciklama:
-                tam_aciklama = f"{tam_aciklama} ({detay})"
-            else:
-                tam_aciklama = detay
+            _tam, m_ack, t_ack = KkCekimiService._aciklama_metinleri(
+                musteri_unvan=musteri.unvan,
+                tedarikci_unvan=tedarikci.unvan,
+                banka=banka,
+                taksit_sayisi=taksit_sayisi,
+                aciklama=aciklama_temiz,
+            )
 
             # Açık borçlara FIFO; kalan müşteri alacağı SatisHareketi'nde (negatif) tutulur → listede bakiye görünür.
             from database.acik_kalem_service import AcikKalemService
@@ -302,7 +366,7 @@ class KkCekimiService:
                     tarih=tarih,
                     islem_turu="KK Çekimi",
                     belge_no=belge_no,
-                    aciklama=f"Alacak → {tedarikci.unvan} | {tam_aciklama}",
+                    aciklama=m_ack,
                     borc=Decimal("0"),
                     alacak=tutar,
                     hesap_adi=None,
@@ -315,7 +379,7 @@ class KkCekimiService:
                     tarih=tarih,
                     islem_turu="KK Çekimi",
                     belge_no=belge_no,
-                    aciklama=f"Borç ← {musteri.unvan} | {tam_aciklama}",
+                    aciklama=t_ack,
                     borc=tutar,
                     alacak=Decimal("0"),
                     hesap_adi=None,
@@ -333,7 +397,7 @@ class KkCekimiService:
                     banka=banka,
                     cekim_turu=cekim_turu,
                     taksit_sayisi=taksit_sayisi,
-                    aciklama=aciklama.strip() if aciklama else None,
+                    aciklama=aciklama_temiz,
                     durum="AÇIK",
                 )
             )
@@ -345,6 +409,68 @@ class KkCekimiService:
                 "cekim_turu": cekim_turu,
                 "kalan_alacak": kalan,
             }
+
+    @staticmethod
+    def kalici_sil(belge_no: str, neden: str | None = None) -> dict[str, Any]:
+        """Ana fiş + iki cari hareketini veritabanından siler; IPTAL/ters kayıt üretmez."""
+        yazma_zorunlu("finans_duzenleme", "iptal")
+        belge_no = (belge_no or "").strip()
+        if not belge_no.startswith("KKC-"):
+            raise ValueError("Geçersiz KK çekim belge numarası.")
+        neden = (neden or "").strip() or "KK çekimi kalıcı silindi"
+        with get_session() as session:
+            fis = session.scalar(
+                select(KkCekimi)
+                .where(KkCekimi.belge_no == belge_no)
+                .options(selectinload(KkCekimi.musteri), selectinload(KkCekimi.tedarikci))
+            )
+            if fis is None:
+                raise ValueError("KK çekim fişi bulunamadı.")
+            if fis.durum == "İPTAL":
+                raise ValueError("İptal edilmiş fiş kalıcı silinemez; listeden zaten etkisiz.")
+            from database.muhasebe_service import kapali_donem_zorunlu_degil
+            from database.odeme_sozu_service import OdemeSozuService
+
+            kapali_donem_zorunlu_degil(session, fis.tarih, "KK çekimi")
+            snap = {
+                "entity": {
+                    "belge_no": belge_no,
+                    "tutar": str(fis.tutar),
+                    "musteri_id": fis.musteri_id,
+                    "tedarikci_id": fis.tedarikci_id,
+                    "tarih": str(fis.tarih),
+                    "banka": fis.banka,
+                    "taksit_sayisi": int(fis.taksit_sayisi or 1),
+                },
+                "related": [],
+            }
+            tutar = Decimal(str(fis.tutar))
+            musteri_kod = fis.musteri.cari_kodu if fis.musteri else ""
+            tedarikci_kod = fis.tedarikci.cari_kodu if fis.tedarikci else ""
+            OdemeSozuService.evrak_baglantilarini_iptal(
+                session, belge_no, neden=neden
+            )
+            KkCekimiService._etkileri_geri_al(session, belge_no)
+            session.flush()
+
+        from database.deleted_record_service import ENTITY_KK_CEKIMI, safe_log_cancel_snapshot
+
+        safe_log_cancel_snapshot(
+            ENTITY_KK_CEKIMI,
+            belge_no,
+            note=neden,
+            snapshot=snap,
+            record_code=belge_no,
+            record_title=f"KK çekimi {belge_no}",
+            amount=tutar,
+            module="finans",
+        )
+        return {
+            "belge_no": belge_no,
+            "tutar": tutar,
+            "musteri_kodu": musteri_kod,
+            "tedarikci_kodu": tedarikci_kod,
+        }
 
     @staticmethod
     def iptal_et(belge_no: str) -> None:

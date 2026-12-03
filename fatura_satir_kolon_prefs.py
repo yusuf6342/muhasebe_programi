@@ -23,6 +23,10 @@ EKRAN_SATIS_IADE = "satis_iade_faturasi_satirlari"
 EKRAN_ALIS = "alis_faturasi_satirlari"
 EKRAN_TALEP = "satin_alma_talep_satirlari"
 EKRAN_STOK_UYARI = "stok_uyari_ihtiyac_listesi"
+EKRAN_KK_HAREKET = "kredi_karti_hareket_listesi"
+EKRAN_MEVDUAT_HAREKET = "mevduat_kmh_hareket_listesi"
+EKRAN_KREDI_HAREKET = "banka_kredi_hareket_listesi"
+EKRAN_POS_HAREKET = "pos_hareket_listesi"
 
 _SATIS_KOLONLARI: tuple[tuple[str, str, int, int, int, bool, bool], ...] = (
     ("sec", "☐", 36, 32, 48, True, True),
@@ -105,6 +109,7 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
         ("minimum", "Minimum", 70, 50, 120, True, False),
         ("hedef", "Hedef", 70, 50, 120, True, False),
         ("neden", "Neden", 120, 80, 240, True, False),
+        ("tukendigi_tarih", "Tükendiği Tarih", 110, 80, 160, True, False),
         ("oneri", "Önerilen Alım", 130, 90, 240, True, False),
         ("oneri_temel", "Öneri (temel)", 90, 60, 150, False, False),
         ("durum", "Durum", 150, 90, 280, True, False),
@@ -133,6 +138,55 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
         ("son_degerlendirme", "Son Değerlendirme", 120, 80, 170, False, False),
         ("ayar_kaynak", "Ayar Kaynağı", 140, 80, 280, False, False),
     ),
+    # Banka hareket listeleri (görünürlük / sıra / genişlik)
+    EKRAN_KK_HAREKET: (
+        ("islem_tarihi", "İşlem tarihi", 95, 70, 160, True, False),
+        ("tarih", "Yansıma", 90, 70, 150, True, False),
+        ("belge", "Belge", 110, 80, 200, True, True),
+        ("cari_kodu", "Cari Hesap Kodu", 100, 70, 180, True, False),
+        ("cari_adi", "Cari Hesap Adı", 160, 100, 320, True, False),
+        ("hesap", "Hesap", 120, 80, 220, True, False),
+        ("kart", "Kart", 110, 70, 200, True, False),
+        ("tur", "Hareket", 110, 70, 200, True, False),
+        ("taksit", "Taksit", 55, 45, 100, True, False),
+        ("kesim", "Ekstre kesim", 95, 70, 160, True, False),
+        ("son_odeme", "Son ödeme", 95, 70, 160, True, False),
+        ("tutar", "Tutar", 90, 70, 160, True, True),
+        ("yon", "Yön", 55, 45, 90, True, False),
+        ("durum", "Durum", 80, 55, 140, True, False),
+        ("aciklama", "Açıklama", 160, 100, 400, True, False),
+    ),
+    EKRAN_MEVDUAT_HAREKET: (
+        ("tarih", "İşlem tarihi", 95, 70, 160, True, True),
+        ("tur", "Hareket / Evrak", 150, 100, 260, True, False),
+        ("belge", "Belge No", 110, 80, 200, True, True),
+        ("cari", "Cari / Banka", 200, 120, 360, True, False),
+        ("giris", "Giriş", 100, 70, 160, True, False),
+        ("cikis", "Çıkış", 100, 70, 160, True, False),
+        ("bakiye", "Bakiye", 110, 80, 180, True, False),
+        ("aciklama", "Açıklama", 180, 100, 400, True, False),
+    ),
+    EKRAN_KREDI_HAREKET: (
+        ("tarih", "İşlem tarihi", 95, 70, 160, True, True),
+        ("tur", "Hareket", 130, 90, 240, True, False),
+        ("belge", "Belge", 110, 80, 200, True, True),
+        ("hesap", "Hesap", 130, 90, 240, True, False),
+        ("kredi", "Kredi", 120, 80, 220, True, False),
+        ("giris", "Borç (+)", 95, 70, 160, True, False),
+        ("cikis", "Ödeme (−)", 95, 70, 160, True, False),
+        ("esleme", "Eşleme", 90, 60, 160, True, False),
+        ("aciklama", "Açıklama", 200, 100, 400, True, False),
+    ),
+    EKRAN_POS_HAREKET: (
+        ("tarih", "İşlem tarihi", 95, 70, 160, True, True),
+        ("tur", "Hareket", 150, 100, 260, True, False),
+        ("belge", "Belge", 110, 80, 200, True, True),
+        ("cari", "Cari", 160, 100, 320, True, False),
+        ("giris", "Giriş", 100, 70, 160, True, False),
+        ("cikis", "Çıkış", 100, 70, 160, True, False),
+        ("bakiye", "Bakiye", 105, 80, 180, True, False),
+        ("aciklama", "Açıklama", 180, 100, 400, True, False),
+    ),
 }
 
 _SAG_HIZA = frozenset(
@@ -140,10 +194,13 @@ _SAG_HIZA = frozenset(
      "stok", "diger", "bekleyen", "tutar", "siparis", "teslim", "iade", "iptal", "kalan",
      "fiziksel", "rezerve", "satilabilir", "beklenen", "minimum", "hedef", "oneri_temel",
      "son_alis_fiyat", "son_satis_fiyat", "donem_alis", "donem_alis_iade", "donem_satis", "donem_satis_iade",
-     "donem_net_satis", "musteri_talebi", "diger_depo", "tahmini_fiyat", "tahmini_bedel"}
+     "donem_net_satis", "musteri_talebi", "diger_depo", "tahmini_fiyat", "tahmini_bedel",
+     "giris", "cikis", "bakiye"}
 )
 _ORTA_HIZA = frozenset({"sec", "sira", "birim", "para_birimi", "kdv", "pb", "termin", "ihtiyac",
-                        "son_alis_tarih", "son_satis_tarih", "donem_son_alis", "donem_son_satis"})
+                        "son_alis_tarih", "son_satis_tarih", "donem_son_alis", "donem_son_satis",
+                        "tukendigi_tarih", "tarih", "islem_tarihi", "kesim", "son_odeme", "vade",
+                        "taksit", "yon"})
 
 
 def _ayar_kimlik() -> tuple[str, str]:
@@ -261,6 +318,7 @@ def ayarlari_yukle(ekran_kodu: str) -> dict:
     try:
         kayit = _eski_format_birlestir(kayit)
         ham_kolon = kayit.get("kolonlar") or {}
+        tanim_sira = list(bilinen.keys())
         sira = [k for k in (kayit.get("sira") or kayit.get("_sira") or []) if k in bilinen]
         for k in bilinen:
             if k not in sira:
@@ -269,19 +327,28 @@ def ayarlari_yukle(ekran_kodu: str) -> dict:
                 elif k == "net_birim" and "toplam" in sira:
                     sira.insert(sira.index("toplam"), k)
                 else:
-                    sira.append(k)
+                    # Yeni kolon: tanımdaki bir önceki bilinen kolonun hemen arkasına koy
+                    idx = tanim_sira.index(k)
+                    insert_at = len(sira)
+                    for prev in reversed(tanim_sira[:idx]):
+                        if prev in sira:
+                            insert_at = sira.index(prev) + 1
+                            break
+                    sira.insert(insert_at, k)
         if "sec" in sira and sira[0] != "sec":
             sira = ["sec"] + [k for k in sira if k != "sec"]
         zorunlu = zorunlu_kolonlar(ekran_kodu)
         kolonlar: dict = {}
         for anahtar, meta in bilinen.items():
+            kayitli = anahtar in ham_kolon
             cfg = ham_kolon.get(anahtar) or {}
             try:
                 w = int(cfg.get("genislik", meta["genislik"]))
             except (TypeError, ValueError):
                 w = meta["genislik"]
             w = max(meta["min_width"], min(w, meta["max_width"]))
-            g = bool(cfg.get("gorunur", meta["gorunur"]))
+            # Kayıtta hiç olmayan yeni kolon: mevcut kullanıcı ayarı gizlemesin → tanım varsayılanı
+            g = meta["gorunur"] if not kayitli else bool(cfg.get("gorunur", meta["gorunur"]))
             if anahtar in zorunlu:
                 g = True
             kolonlar[anahtar] = {

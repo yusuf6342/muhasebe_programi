@@ -498,7 +498,7 @@ class HizliSatisPencere(tk.Toplevel):
         )
         ust.columnconfigure(6, weight=1)
 
-        # Satır 1 sağ: bakiye · valör | fiyat listesi (kasiyer / kullanıcı ile çakışmaz)
+        # Satır 1 sağ: AD BAKİYE (B/A) · valör | fiyat listesi
         musteri_alt = tk.Frame(ust, bg=ACIK_GRI)
         musteri_alt.grid(row=1, column=5, columnspan=3, sticky="ew", pady=(6, 0))
         musteri_alt.columnconfigure(0, weight=1)
@@ -506,6 +506,7 @@ class HizliSatisPencere(tk.Toplevel):
             musteri_alt, text="", bg=ACIK_GRI, fg=KOYU_GRI, font=("Segoe UI", 9, "bold"), anchor="w"
         )
         self.bakiye_lbl.pack(side="left")
+        self._musteri_arama.bakiye_label = self.bakiye_lbl
         self.valor_lbl = tk.Label(
             musteri_alt, text="", bg=ACIK_GRI, fg=KOYU_GRI, font=("Segoe UI", 9), anchor="w"
         )
@@ -1988,12 +1989,21 @@ class HizliSatisPencere(tk.Toplevel):
         if int((self.secili_cari or {}).get("id") or 0) != cari_id:
             return
         if durum != "ok" or veri is None:
-            neden = veri if durum != "ok" else "cari kaydı bulunamadı"
-            self._bakiye_etiketleri("Bakiye/valör alınamadı", f"({str(neden)[:80]})", KIRMIZI)
+            from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
+
+            unvan = (self.secili_cari or {}).get("unvan") or ""
+            self._bakiye_etiketleri(
+                cari_ad_bakiye_gosterimi(unvan, alinamadi=True),
+                f"({str(veri)[:80]})" if durum != "ok" else "",
+                KIRMIZI,
+            )
             return
         from cari_borc_alacak_ozet import kisa_bakiye_valor_metni
+        from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
 
-        bakiye_metni, valor_metni, renk = kisa_bakiye_valor_metni(veri)
+        _eski_bak, valor_metni, renk = kisa_bakiye_valor_metni(veri)
+        unvan = (self.secili_cari or {}).get("unvan") or ""
+        bakiye_metni = cari_ad_bakiye_gosterimi(unvan, veri.get("bakiye"))
         self._bakiye_etiketleri(bakiye_metni, valor_metni, renk)
         if self.secili_cari is not None and veri.get("bakiye") is not None:
             self.secili_cari["bakiye"] = veri.get("bakiye")

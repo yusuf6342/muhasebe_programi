@@ -3089,6 +3089,7 @@ class AlisFaturasiDialog(tk.Toplevel):
             secili_ad=self._secili_tedarikci_adi,
             on_yeni=self.yeni_tedarikci_ekle,
             kayit_adi="Cari",
+            bakiye_label=None,  # satır 1'de salt okunur birleşik etiket
         )
         ttk.Label(p_ted, text="Tedarikçi Kodu", style="AlisUst.TLabel").grid(
             row=1, column=0, padx=(0, 6), pady=py, sticky="w"
@@ -3096,8 +3097,14 @@ class AlisFaturasiDialog(tk.Toplevel):
         self._tedarikci_kod = ttk.Entry(p_ted, width=18, style="FaturaUst.TEntry")
         self._tedarikci_kod.insert(0, "— seçilmedi")
         self._tedarikci_kod.configure(state="readonly")
-        self._tedarikci_kod.grid(row=1, column=1, columnspan=3, padx=0, pady=py, sticky="ew")
+        self._tedarikci_kod.grid(row=1, column=1, padx=0, pady=py, sticky="ew")
         self._tedarikci_kod_lbl = self._tedarikci_kod  # geriye uyumluluk
+        self._tedarikci_bakiye_lbl = ttk.Label(
+            p_ted, text="", style="AlisUst.TLabel", foreground="#1E3A8A",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self._tedarikci_bakiye_lbl.grid(row=1, column=2, columnspan=2, padx=(6, 0), pady=py, sticky="w")
+        self._tedarikci_arama.bakiye_label = self._tedarikci_bakiye_lbl
         self.tedarikci.trace_add("write", lambda *_a: self._tedarikci_gorunumu_esitle())
         ttk.Label(p_ted, text="Sipariş No", style="AlisUst.TLabel").grid(
             row=2, column=0, padx=(0, 6), pady=py, sticky="w"
@@ -3426,11 +3433,18 @@ class AlisFaturasiDialog(tk.Toplevel):
             pass
 
     def _tedarikci_aramadan_sec(self, cari) -> None:
+        from cari_arama_alani import cari_bakiye_label_yaz
+
         self._tedarikci_sec(cari)
         self._tedarikci_degisti()
+        onbellek = getattr(getattr(self, "_tedarikci_arama", None), "_bakiyeler", None)
+        cari_bakiye_label_yaz(getattr(self, "_tedarikci_bakiye_lbl", None), cari, bakiyeler=onbellek)
 
     def _tedarikci_secimi_temizle(self) -> None:
         """Ad elle değiştirildi: eski kart kimliği bağlı kalmasın."""
+        from cari_arama_alani import cari_bakiye_label_yaz
+
+        cari_bakiye_label_yaz(getattr(self, "_tedarikci_bakiye_lbl", None), None)
         if not self.tedarikci.get():
             return
         self.tedarikci.set("")

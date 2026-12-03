@@ -56,6 +56,38 @@ def _ay_sonu(yil: int, ay: int) -> date:
     return date(yil, ay, calendar.monthrange(yil, ay)[1])
 
 
+def _vadesiz_banka_borclari(bugun: date) -> list[dict]:
+    """KMH/kredi kaynağı olmayan eksi mevduat. Aylık sütunlara yazılmaz."""
+    try:
+        from database.database import get_session
+        from database.giris_ozet_service import _Baglam, hesap_sinifi
+    except Exception:
+        return []
+    try:
+        with get_session() as session:
+            baglam = _Baglam(session, bugun, bugun, None)
+            sonuc = []
+            for hid, bakiye in baglam.finans_bakiyeleri().items():
+                if bakiye >= 0:
+                    continue
+                hesap = baglam.hesaplar()[hid]
+                if hesap_sinifi(hesap) != "BANKA":
+                    continue
+                sonuc.append({
+                    "hesap_id": int(hid),
+                    "hesap_adi": hesap.hesap_adi or "",
+                    "para_birimi": getattr(hesap, "para_birimi", None) or "TRY",
+                    "tutar": _d(-bakiye),
+                    "aciklama": (
+                        "Eksi mevduat bakiyesi. Banka, IBAN veya KMH kaynağı yoksa "
+                        "vade uydurulmaz ve ay sütunlarına dağıtılmaz."
+                    ),
+                })
+            return sonuc
+    except Exception:
+        return []
+
+
 def _ay_ekle(bas: date, n: int) -> date:
     y = bas.year + (bas.month - 1 + n) // 12
     a = (bas.month - 1 + n) % 12 + 1
@@ -74,18 +106,36 @@ def _durum_hesapla(
         return DURUM_IPTAL
     if kalan <= 0 and odenen > 0:
         return DURUM_ODENDI
-    if odenen > 0 and kalan > 0:
-        return DURUM_KISMI
     if not vade:
-        return DURUM_PLANLANDI
+        return DURUM_KISMI if odenen > 0 and kalan > 0 else DURUM_PLANLANDI
     bugun = bugun or date.today()
+    # Kısmi ödeme vade durumunu silmez. Bugün vadeli, geçmiş vadeden ayrıdır.
     if vade < bugun and kalan > 0:
         return DURUM_GECIKMIS
-    if vade == bugun:
+    if vade == bugun and kalan > 0:
         return DURUM_BUGUN
+    if odenen > 0 and kalan > 0:
+        return DURUM_KISMI
     if bugun < vade <= bugun + timedelta(days=YAKLASAN_GUN):
         return DURUM_YAKLASIYOR
     return DURUM_PLANLANDI
+
+
+def borc_odeme_ayrimi(tl_tutar, odenen, kalan) -> tuple[Decimal, Decimal, Decimal]:
+    """Bu borca uygulanan ödeme, borcu aşan ödeme ve banka kapama farkı.
+
+    Planlanan = uygulanan + açık kalan + kapama farkı.
+    Borcu aşan ödeme planın içine yazılmaz; ikinci bir borç da üretilmez.
+    """
+    tl = _d(tl_tutar)
+    od = _d(odenen)
+    kal = _d(kalan)
+    fazla = od - tl if od > tl else SIFIR
+    uygulanan = tl if od > tl else od
+    kapama = tl - kal - od
+    if kapama < 0:
+        kapama = SIFIR
+    return uygulanan, fazla, kapama
 
 
 AY_ADLARI_TR = (
@@ -217,6 +267,7 @@ class OdemeDurumuService:
             ekstreler = KrediKartiEkstreService.ekstreleri_hesapla(
                 bugun=bugun,
                 odenenleri_dahil=odenenleri_dahil,
+                yaz=False,
             )
         except Exception:
             return satirlar
@@ -297,6 +348,10 @@ class OdemeDurumuService:
                 a = t.avans
                 if a is None:
                     continue
+                # Kullandırım tarihi rapor gününden sonraysa bu bir plan taslağıdır.
+                # Ay sütununa yazılmaz; ayrı listede durur.
+                if a.islem_tarihi and a.islem_tarihi > bugun:
+                    continue
                 kalan = _d(t.toplam)
                 if kalan <= 0:
                     continue
@@ -347,6 +402,44 @@ class OdemeDurumuService:
                     "kesim_tarihi": t.yansima_tarihi,
                 })
         return satirlar
+
+    @staticmethod
+    def gerceklesmemis_avans_planlari(*, bugun: date | None = None) -> list[dict]:
+        """Kullandırımı henüz olmayan nakit avans planı. Ay borcuna eklenmez."""
+        from database.nakit_avans_service import DURUM_PLAN, schema_hazirla as nakit_avans_schema
+        from database.models.finans import NakitAvans, NakitAvansTaksit
+        from database.database import get_session
+        from sqlalchemy import select
+
+        bugun = bugun or date.today()
+        try:
+            nakit_avans_schema()
+        except Exception:
+            return []
+        with get_session() as s:
+            q = (
+                select(NakitAvansTaksit, NakitAvans)
+                .join(NakitAvans)
+                .where(
+                    NakitAvansTaksit.durum == DURUM_PLAN,
+                    NakitAvansTaksit.aktif.is_(True),
+                    NakitAvans.durum == "ACIK",
+                    NakitAvans.islem_tarihi > bugun,
+                )
+                .order_by(NakitAvans.islem_tarihi, NakitAvansTaksit.taksit_no)
+            )
+            return [
+                {
+                    "belge_no": a.belge_no,
+                    "islem_tarihi": a.islem_tarihi,
+                    "taksit_no": int(t.taksit_no),
+                    "taksit_sayisi": int(a.taksit_sayisi),
+                    "yansima_tarihi": t.yansima_tarihi,
+                    "son_odeme_tarihi": t.son_odeme_tarihi,
+                    "tutar": _d(t.toplam),
+                }
+                for t, a in s.execute(q).all()
+            ]
 
     @staticmethod
     def _cek_satirlari() -> list[dict]:
@@ -593,11 +686,19 @@ class OdemeDurumuService:
             )
 
         toplam_plan = sum((_d(s.get("tl_tutar")) for s in satirlar), SIFIR)
-        odenen_toplam = sum((_d(s.get("odenen")) for s in satirlar), SIFIR)
-        # Ödenen kayıtların tam tutarını da ödenen toplamına ekle
-        for s in odenenler:
-            if _d(s.get("odenen")) <= 0:
-                odenen_toplam += _d(s.get("tl_tutar"))
+        odenen_toplam = SIFIR
+        fazla_odeme = SIFIR
+        kapama_farki = SIFIR
+        for s in satirlar:
+            tl = _d(s.get("tl_tutar"))
+            od = _d(s.get("odenen"))
+            if s.get("durum") == DURUM_ODENDI and od <= 0:
+                odenen_toplam += tl
+                continue
+            uygulanan, fazla, kapama = borc_odeme_ayrimi(tl, od, s.get("kalan"))
+            odenen_toplam += uygulanan
+            fazla_odeme += fazla
+            kapama_farki += kapama
         kalan = sum((_d(s.get("kalan")) for s in acik), SIFIR)
         gecikmis = sum(
             (_d(s.get("kalan")) for s in acik if s.get("durum") == DURUM_GECIKMIS),
@@ -622,6 +723,8 @@ class OdemeDurumuService:
             "toplam": toplam_plan,
             "kalan": kalan,
             "odenen": odenen_toplam,
+            "fazla_odeme": fazla_odeme,
+            "kapama_farki": kapama_farki,
             "gecikmis": gecikmis,
             "yaklasan": sum(
                 (
@@ -729,6 +832,19 @@ class OdemeDurumuService:
             ozet["filtre_adet"] = len(ozet["gorunen_satirlar"])
             aylar.append(ozet)
 
+        donem_uygulanan = SIFIR
+        donem_fazla = SIFIR
+        donem_kapama = SIFIR
+        for s in donem_tum:
+            tl = _d(s.get("tl_tutar"))
+            od = _d(s.get("odenen"))
+            if s.get("durum") == DURUM_ODENDI and od <= 0:
+                donem_uygulanan += tl
+                continue
+            uygulanan, fazla, kapama = borc_odeme_ayrimi(tl, od, s.get("kalan"))
+            donem_uygulanan += uygulanan
+            donem_fazla += fazla
+            donem_kapama += kapama
         acik_donem = [
             s
             for s in donem_tum
@@ -747,22 +863,9 @@ class OdemeDurumuService:
             "aylar": aylar,  # her zaman 5
             "donem": {
                 "toplam_yukumluluk": sum((_d(s.get("tl_tutar")) for s in donem_tum), SIFIR),
-                "toplam_odenen": sum(
-                    (
-                        _d(s.get("odenen")) or _d(s.get("tl_tutar"))
-                        for s in donem_tum
-                        if s.get("durum") == DURUM_ODENDI
-                    ),
-                    SIFIR,
-                )
-                + sum(
-                    (
-                        _d(s.get("odenen"))
-                        for s in donem_tum
-                        if s.get("durum") == DURUM_KISMI
-                    ),
-                    SIFIR,
-                ),
+                "toplam_odenen": donem_uygulanan,
+                "fazla_odeme": donem_fazla,
+                "kapama_farki": donem_kapama,
                 "toplam_kalan": sum((_d(s.get("kalan")) for s in acik_donem), SIFIR),
                 "vadesi_gecmis": sum(
                     (
@@ -774,10 +877,12 @@ class OdemeDurumuService:
                 ),
                 "gelecek_uc_ay": sum((_d(s.get("kalan")) for s in gelecek_uc), SIFIR),
             },
-            "firma": getattr(oturum, "company_name", None)
-            or getattr(oturum, "firma_adi", None)
+            "firma": getattr(oturum, "firma_unvan", None)
+            or getattr(oturum, "firma_kodu", None)
             or "",
             "donem_adi": getattr(oturum, "donem_adi", None) or "",
+            "vadesiz_banka": _vadesiz_banka_borclari(bugun),
+            "gerceklesmemis_avans": OdemeDurumuService.gerceklesmemis_avans_planlari(bugun=bugun),
         }
 
     @staticmethod

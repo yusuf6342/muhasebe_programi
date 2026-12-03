@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 from typing import Any
 
 from sqlalchemy import select
@@ -248,12 +248,56 @@ def _fifo_anahtar_islem(i) -> tuple:
     )
 
 
+def valor_gun_tavan(deger) -> int | None:
+    """Nihai valör gününü bir kez yukarı tam sayıya yuvarlar.
+
+    Ağırlıklı ortalama ve satır günleri bu fonksiyondan önce tam kalır.
+    Boş/hesaplanamayan değer None döner; 0'a çevrilmez.
+    Tam sayı aynı kalır. Negatifte matematiksel tavan (−2,4 → −2).
+    """
+    if deger is None or isinstance(deger, bool):
+        return None
+    if isinstance(deger, int):
+        return deger
+    if isinstance(deger, Decimal):
+        d = deger
+    elif isinstance(deger, str):
+        s = deger.strip().replace(" ", "")
+        if not s:
+            return None
+        low = s.casefold()
+        if low.endswith("gün"):
+            s = s[: -len("gün")].strip()
+        elif low.endswith("gun"):
+            s = s[:-3].strip()
+        s = s.replace(",", ".")
+        if not s:
+            return None
+        try:
+            d = Decimal(s)
+        except InvalidOperation:
+            return None
+    else:
+        try:
+            d = Decimal(str(deger))
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+        # İkili kayan nokta tozu gerçek tam sayıyı bir gün artırmasın.
+        # 0,001 ve daha büyük küsurat korunur.
+        en_yakin = d.to_integral_value(rounding=ROUND_HALF_UP)
+        if abs(d - en_yakin) < Decimal("1e-9"):
+            d = en_yakin
+    if not d.is_finite():
+        return None
+    return int(d.to_integral_value(rounding=ROUND_CEILING))
+
+
 def _agirlikli_ortalama_gun(
     dilimler: list[dict[str, Any]], *, gun_alani: str = "gun"
-) -> float:
-    """Σ(tutar × gün) / Σ(tutar); gün None olanlar dışarıda."""
+) -> Decimal:
+    """Σ(tutar × gün) / Σ(tutar); gün None olanlar dışarıda. Yuvarlama yok."""
     toplam = ZERO
-    agirlik = 0.0
+    pay = ZERO
     for d in dilimler:
         tutar = _kurus(d.get("tutar"))
         if tutar <= 0:
@@ -262,12 +306,12 @@ def _agirlikli_ortalama_gun(
         if g is None:
             continue
         try:
-            gun = float(g)
-        except (TypeError, ValueError):
+            gun = Decimal(str(g))
+        except (InvalidOperation, ValueError, TypeError):
             continue
         toplam += tutar
-        agirlik += float(tutar) * gun
-    return agirlik / float(toplam) if toplam else 0.0
+        pay += tutar * gun
+    return (pay / toplam) if toplam else ZERO
 
 
 def _ortalama_tarih_ve_gun(
@@ -288,7 +332,7 @@ def _ortalama_tarih_ve_gun(
     toplam = ZERO
     haric = ZERO
     ord_agirlik = ZERO
-    gun_agirlik = 0.0
+    gun_agirlik = ZERO
     for d in dilimler:
         tutar = _kurus(d.get("tutar"))
         if tutar <= 0:
@@ -304,12 +348,9 @@ def _ortalama_tarih_ve_gun(
             gun = (referans - vade).days
             ord_agirlik += tutar * Decimal(vade.toordinal())
         else:
-            # Açık valör: avans/fazla ödeme ağırlığa girmez (bekleme yaşı ayrı)
-            if not avans_dahil and (
-                d.get("valor_uygulanamaz") or d.get("kalem_turu") == "AVANS"
-            ):
-                haric += tutar
-                continue
+            # Açık valör: her kalan parça T−I. Avans kendi işlem tarihinden yaşlanır.
+            # avans_dahil parametresi geriye dönük çağrılar içindir; dışlamaz.
+            _ = avans_dahil
             islem = _islem_tarihi(d)
             if islem is None:
                 haric += tutar
@@ -317,7 +358,7 @@ def _ortalama_tarih_ve_gun(
             gun = (referans - islem).days
             ord_agirlik += tutar * Decimal(islem.toordinal())
         toplam += tutar
-        gun_agirlik += float(tutar) * float(gun)
+        gun_agirlik += tutar * Decimal(int(gun))
 
     if toplam <= 0:
         uyari = None
@@ -332,7 +373,7 @@ def _ortalama_tarih_ve_gun(
 
     avg_ord = int((ord_agirlik / toplam).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     ortalama_tarih = date.fromordinal(avg_ord)
-    gun = gun_agirlik / float(toplam)
+    gun = gun_agirlik / toplam
     uyari = None
     if haric > 0:
         uyari = (
@@ -341,7 +382,7 @@ def _ortalama_tarih_ve_gun(
             if valor
             else f"Açık tutarın {_kurus(haric)} TL kısmı tarih eksikliği nedeniyle yaşa dahil edilmedi."
         )
-    return ortalama_tarih, float(gun), _kurus(toplam), _kurus(haric), uyari
+    return ortalama_tarih, gun, _kurus(toplam), _kurus(haric), uyari
 
 
 def _bos_sonuc(
@@ -800,6 +841,73 @@ def _kredi_ile_fifo_dus(
     return sonuc
 
 
+def _yon_acik_olcu(
+    dilimler: list[dict[str, Any]], referans: date
+) -> tuple[int | None, Decimal, Decimal, str | None]:
+    """Bir yöndeki açık parçaların T−I tavan günü, dahil tutarı ve tarihsiz tutarı."""
+    tarih, gun, tutar, haric, uyari = _ortalama_tarih_ve_gun(
+        dilimler, referans, valor=False
+    )
+    _ = tarih
+    if tutar <= 0:
+        return None, ZERO, haric, uyari
+    return valor_gun_tavan(gun), tutar, haric, uyari
+
+
+def _net_sifir_sonuc(
+    bakiye: Decimal,
+    acik_borc: list[dict[str, Any]],
+    acik_alacak: list[dict[str, Any]],
+    referans: date,
+) -> dict[str, Any]:
+    """Net sıfır, açık parça yok demek değildir. İki yön tek güne indirilmez."""
+    borc = [d for d in acik_borc if _kurus(d.get("tutar")) > 0]
+    alacak = [d for d in acik_alacak if _kurus(d.get("tutar")) > 0]
+    bg, bt, bh, bu = _yon_acik_olcu(borc, referans)
+    ag, at, ah, au = _yon_acik_olcu(alacak, referans)
+    if bt <= 0 and at <= 0:
+        if bh > 0 or ah > 0:
+            return _bos_sonuc(
+                bakiye,
+                sebep="Tarih eksik",
+                uyari=bu or au or "Açık tutar var; kaynak tarih yok.",
+            )
+        return _bos_sonuc(bakiye, sebep="Açık hareket yok")
+    if bt > 0 and at > 0:
+        sonuc = _bos_sonuc(
+            bakiye,
+            sebep="İki yön açık",
+            uyari=(
+                "Net bakiye sıfır. Borç ve alacak yönünde ayrı açık parçalar var; "
+                "tek gün üretilmedi."
+            ),
+        )
+        sonuc["borc_acik_valor_gun"] = bg
+        sonuc["alacak_acik_valor_gun"] = ag
+        sonuc["toplam_acik_tutar"] = _kurus(bt + at)
+        sonuc["valor_dahil_tutar"] = _kurus(bt + at)
+        sonuc["acik_kalemler"] = borc + alacak
+        sonuc["olcu"] = "acik_valor_T_eksi_I"
+        return sonuc
+    gun = bg if bt > 0 else ag
+    dilimler = borc if bt > 0 else alacak
+    tutar = bt if bt > 0 else at
+    sonuc = _bos_sonuc(
+        bakiye,
+        uyari="Net bakiye sıfır; açık parça tek yönde duruyor.",
+    )
+    sonuc["ortalama_valor_gun"] = gun
+    sonuc["ortalama_yas_gun"] = gun
+    sonuc["hesaplama_sebep"] = None
+    sonuc["toplam_acik_tutar"] = tutar
+    sonuc["valor_dahil_tutar"] = tutar
+    sonuc["acik_kalemler"] = dilimler
+    sonuc["borc_acik_valor_gun"] = bg
+    sonuc["alacak_acik_valor_gun"] = ag
+    sonuc["olcu"] = "acik_valor_T_eksi_I"
+    return sonuc
+
+
 def _sonuc_olustur(
     bakiye: Decimal,
     acik_borc: list[dict[str, Any]],
@@ -808,7 +916,7 @@ def _sonuc_olustur(
 ) -> dict[str, Any]:
     yon, tur, durum = _yon_etiket(bakiye)
     if tur == "YOK":
-        return _bos_sonuc(bakiye, sebep="Bakiye kapalı")
+        return _net_sifir_sonuc(bakiye, acik_borc, acik_alacak, referans)
 
     def _fatura_dilimleri(kaynak: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Valöre giren açık fatura/belge dilimleri (avans hariç)."""
@@ -849,49 +957,16 @@ def _sonuc_olustur(
                     if _kurus(d.get("tutar")) > 0
                 )
                 if only_avans and not ham:
-                    # Avans kalemi borç yönünde görünür; valör yok (yaş ayrı).
-                    belgeler = sorted(
-                        {
-                            str(d.get("alacak_belge_no") or "").strip()
-                            for d in acik_alacak
-                            if d.get("alacak_belge_no")
-                        }
+                    # Avans da açık parçadır; T−I ağırlığa girer.
+                    dilimler = [
+                        d for d in acik_alacak if _kurus(d.get("tutar")) > 0
+                    ]
+                else:
+                    return _bos_sonuc(
+                        bakiye,
+                        sebep="Açık hareket yok",
+                        uyari="Borç bakiyesi var ancak açık borç kalemi bulunamadı.",
                     )
-                    belge_ozet = ", ".join(belgeler[:3]) + (
-                        "…" if len(belgeler) > 3 else ""
-                    )
-                    sebep = (
-                        f"Gerçek avans / fazla ödeme"
-                        f"{f' ({belge_ozet})' if belge_ozet else ''}: "
-                        "açık fatura kalemi yok; Açık Valör uygulanamaz."
-                    )
-                    return {
-                        "bakiye": _kurus(bakiye),
-                        "bakiye_yonu": yon,
-                        "bakiye_durumu": durum,
-                        "valor_turu": tur,
-                        "valor_turu_etiket": "Avans / fazla ödeme (fatura valörü yok)",
-                        "ortalama_valor_tarihi": None,
-                        "ortalama_valor_gun": None,
-                        "ortalama_yas_gun": None,
-                        "ortalama_yas_tarihi": None,
-                        "toplam_acik_tutar": _kurus(
-                            sum((_kurus(d.get("tutar")) for d in acik_alacak), ZERO)
-                        ),
-                        "valor_dahil_tutar": ZERO,
-                        "valor_haric_tutar": _kurus(
-                            sum((_kurus(d.get("tutar")) for d in acik_alacak), ZERO)
-                        ),
-                        "acik_kalemler": list(acik_alacak),
-                        "uyari": sebep,
-                        "hesaplama_sebep": sebep,
-                        "olcu": "avans_bekleme_yasi_T_eksi_I",
-                    }
-                return _bos_sonuc(
-                    bakiye,
-                    sebep="Açık hareket yok",
-                    uyari="Borç bakiyesi var ancak açık borç kalemi bulunamadı.",
-                )
     else:
         ham = [d for d in acik_alacak if _kurus(d.get("tutar")) > 0]
         borc_brut = sum((_kurus(d.get("tutar")) for d in acik_borc), ZERO)
@@ -912,53 +987,6 @@ def _sonuc_olustur(
     yas_tarih, yas_gun, yas_tutar, yas_haric, yas_uyari = _ortalama_tarih_ve_gun(
         dilimler, referans, valor=False
     )
-
-    # Salt avans / fazla ödeme: sözleşmesel fatura valörü YOK.
-    # Bekleme yaşı (T−I) ayrı metrikte tutulur; ortalama_valor_gun'a kopyalanmaz
-    # (boşluğu doldurmak için yaş≠valör eşlemesi yapılmaz).
-    hepsi_avans = tur == "ALACAK" and all(
-        d.get("valor_uygulanamaz") or d.get("kalem_turu") == "AVANS" for d in dilimler
-    )
-    if hepsi_avans:
-        yas_t, yas_g, yas_tut, _, _ = _ortalama_tarih_ve_gun(
-            dilimler, referans, valor=False, avans_dahil=True
-        )
-        yas_g_q = (
-            float(Decimal(str(yas_g)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-            if yas_tut > 0
-            else None
-        )
-        belgeler = sorted(
-            {
-                str(d.get("alacak_belge_no") or d.get("borc_belge_no") or "").strip()
-                for d in dilimler
-                if (d.get("alacak_belge_no") or d.get("borc_belge_no"))
-            }
-        )
-        belge_ozet = ", ".join(belgeler[:3]) + ("…" if len(belgeler) > 3 else "")
-        sebep = (
-            f"Gerçek avans / fazla tahsilat veya ödeme"
-            f"{f' ({belge_ozet})' if belge_ozet else ''}: "
-            "açık fatura, açılış/devir veya cari alacak kalemi yok; Açık Valör uygulanamaz."
-        )
-        return {
-            "bakiye": _kurus(bakiye),
-            "bakiye_yonu": yon,
-            "bakiye_durumu": durum,
-            "valor_turu": tur,
-            "valor_turu_etiket": "Avans / fazla ödeme (fatura valörü yok)",
-            "ortalama_valor_tarihi": None,
-            "ortalama_valor_gun": None,
-            "ortalama_yas_gun": yas_g_q,
-            "ortalama_yas_tarihi": yas_t,
-            "toplam_acik_tutar": _kurus(sum((_kurus(d.get("tutar")) for d in dilimler), ZERO)),
-            "valor_dahil_tutar": ZERO,
-            "valor_haric_tutar": _kurus(sum((_kurus(d.get("tutar")) for d in dilimler), ZERO)),
-            "acik_kalemler": dilimler,
-            "uyari": sebep + " Bekleme yaşı (T−I) metrikte ayrıca tutulur.",
-            "hesaplama_sebep": sebep,
-            "olcu": "avans_bekleme_yasi_T_eksi_I",
-        }
 
     toplam_acik = _kurus(sum((_kurus(d.get("tutar")) for d in dilimler), ZERO))
 
@@ -1000,10 +1028,8 @@ def _sonuc_olustur(
             fark,
         )
 
-    # Σ(açık × yaş) / Σ(açık) → iki ondalık
-    gun_yuvarla = float(
-        Decimal(str(yas_gun)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    )
+    # Nihai açık valör (T−I) bir kez yukarı tam sayı. Ara ortalama tam kalır.
+    gun_yuvarla = valor_gun_tavan(yas_gun)
 
     return {
         "bakiye": _kurus(bakiye),
@@ -1069,7 +1095,7 @@ def kapanan_valor_ortalama(kapanan_dilimler: list[dict[str, Any]]) -> dict[str, 
             "odenen_ortalama_valor_gun": None,
             "ortalama_odeme_suresi_gun": None,
             "ortalama_vade_farki_gun": (
-                _agirlikli_ortalama_gun(vade_gecerli) if vade_gecerli else None
+                float(_agirlikli_ortalama_gun(vade_gecerli)) if vade_gecerli else None
             ),
             "kapanan_tutar": ZERO,
             "kapanan_haric_tutar": _kurus(haric + acilis_haric),
@@ -1086,7 +1112,8 @@ def kapanan_valor_ortalama(kapanan_dilimler: list[dict[str, Any]]) -> dict[str, 
             "olcu": "kapanan_valor_P_eksi_I",
         }
     gun = _agirlikli_ortalama_gun(gecerli, gun_alani="gun")
-    gun_q = float(Decimal(str(gun)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    # Nihai kapanan valör (P−I) bir kez yukarı tam sayı. P−V vade farkı ayrı kalır.
+    gun_q = valor_gun_tavan(gun)
     tutar = _kurus(sum((_kurus(d["tutar"]) for d in gecerli), ZERO))
     vade_ort = (
         _agirlikli_ortalama_gun(vade_gecerli) if vade_gecerli else None
@@ -1319,8 +1346,15 @@ def fifo_valor_paketi_oturumdan(
             else:
                 continue
     hedefler = {int(h.id): h for h in hareketler if int(h.id) in hedef_kalan}
+    from database.gider_kart_odeme_service import tam_odenen_kart_gider_belgeleri
+
+    kendi_odenen = tam_odenen_kart_gider_belgeleri(session, cari_id)
     kaynak_kalan = {
-        int(i.id): _kurus(CariService._odeme_borc_dusurur_mu(i, tedarikci))
+        int(i.id): (
+            ZERO
+            if (i.belge_no or "").strip() in kendi_odenen
+            else _kurus(CariService._odeme_borc_dusurur_mu(i, tedarikci))
+        )
         for i in islemler
     }
     kaynak_idleri: dict[str, list[int]] = {}
@@ -1416,7 +1450,9 @@ def fifo_valor_paketi_oturumdan(
         no = (i.belge_no or "").strip()
         borc_tutar = ZERO
         alacak_tutar = ZERO
-        if tedarikci:
+        if no in kendi_odenen:
+            pass
+        elif tedarikci:
             # Ödeme / açılış BORÇ: kapama tutarı; DEVIREN vb. açılış alacağı kuyruğa
             if odeme_kalan > 0 and (
                 (i.islem_turu or "") in ("Ödeme", "Virman Ödeme", "KK Çekimi")
@@ -1550,9 +1586,7 @@ def calculate_accounts_average_value_date_bulk(
             bakiye = _kurus(bakiyeler[cid])
         else:
             bakiye = _kurus(net_bakiye(cid, session=session)["bakiye"])
-        if bakiye == 0:
-            sonuclar[cid] = _bos_sonuc(bakiye, sebep="Bakiye kapalı")
-            continue
+        # Net sıfır da açık parça taşıyabilir; FIFO'ya girer.
         # Geçici: bakiye sonuca yazılmadan önce paket için saklanır
         sonuclar[cid] = {"_bakiye": bakiye}  # type: ignore[assignment]
         acik_cariler.append(cari)

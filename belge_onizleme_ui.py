@@ -234,23 +234,46 @@ def cari_virman_onizle(parent, belge_no: str) -> bool:
     return True
 
 
-def gider_fisi_onizle(parent, belge_no: str) -> bool:
+def gider_fisi_onizle(parent, belge_no: str, *, fis_id: int | None = None) -> bool:
     from database.finans_service import FinansService
     from database.kredi_gider_fisi_service import KrediGiderFisiService
     from database.models.hizmet import gider_sinifi_etiket
 
     belge_no = (belge_no or "").strip()
-    if not belge_no:
+    if not belge_no and not fis_id:
         return False
+
+    zorla_fis = None
+    if fis_id:
+        from database.evrak_kimlik import EvrakKimlikHatasi, gider_fisi_id_ile
+
+        try:
+            zorla_fis = gider_fisi_id_ile(int(fis_id), belge_no)
+        except EvrakKimlikHatasi as hata:
+            messagebox.showerror("Belge açılamadı", str(hata), parent=parent)
+            return True
+        belge_no = (zorla_fis.belge_no or "").strip()
+        if KrediGiderFisiService._finansman_fisi_mi(zorla_fis):
+            from kredi_gider_fisi_ui import kredi_gider_fisini_ac
+
+            return kredi_gider_fisini_ac(parent, fis_id=int(zorla_fis.id))
 
     # Kredi / nakit avans: yalnız gerçek finansman gider türleri (kartla HIZMET gideri değil)
     ozet = None
-    try:
-        ozet = KrediGiderFisiService.ozet(gider_belge_no=belge_no)
-        if ozet is None:
-            ozet = KrediGiderFisiService.ozet(odeme_belge_no=belge_no)
-    except Exception:
-        ozet = None
+    if zorla_fis is None:
+        try:
+            ozet = KrediGiderFisiService.ozet(gider_belge_no=belge_no)
+            if ozet is None:
+                ozet = KrediGiderFisiService.ozet(odeme_belge_no=belge_no)
+        except Exception:
+            ozet = None
+        if ozet and ozet.get("satirlar"):
+            nolar = {(s.get("belge_no") or "").strip() for s in ozet["satirlar"]}
+            if belge_no not in nolar:
+                from database.evrak_kimlik import gider_fisi_birebir
+
+                if gider_fisi_birebir(belge_no):
+                    ozet = None
     if ozet and ozet.get("satirlar"):
         finansman_satir = any(
             KrediGiderFisiService.finansman_turu_mi(s.get("gider_turu"))
@@ -299,9 +322,17 @@ def gider_fisi_onizle(parent, belge_no: str) -> bool:
             parent.wait_window(dialog)
         return True
 
-    fis = FinansService.gider_fisi_belge_no_ile(belge_no)
+    fis = zorla_fis or FinansService.gider_fisi_belge_no_ile(belge_no)
     if not fis:
         return False
+    if (fis.belge_no or "").strip() != belge_no:
+        messagebox.showerror(
+            "Belge açılamadı",
+            f"Seçilen evrak {belge_no} ile bulunan gider fişi {fis.belge_no} aynı değil. "
+            "Başka evrak açılmadı.",
+            parent=parent,
+        )
+        return True
 
     def _alanlar_kur(f):
         hiz = getattr(f, "hizmet", None)
@@ -896,22 +927,23 @@ def cari_islem_onizle(parent, belge_no: str, tur: str = "") -> bool:
                 return
             kaynak = f"{kayit['kaynak_kodu']} — {kayit['kaynak_unvan']}"
             hedef = f"{kayit['hedef_kodu']} — {kayit['hedef_unvan']}"
-            if not messagebox.askyesno(
-                "Virman sil",
-                (
-                    f"Belge: {belge_no}\n"
-                    f"Kaynak cari: {kaynak}\n"
-                    f"Hedef cari: {hedef}\n"
-                    f"Tutar: {_para(kayit['tutar'])}\n\n"
-                    "Bu virman fişi silinsin mi?\n"
-                    "Kaynak ve hedef bakiyeler geri alınır."
-                ),
-                parent=dlg,
-            ):
+            metin = (
+                f"Belge türü: Cari Virman Fişi\n"
+                f"Belge: {belge_no}\n"
+                f"Tarih: {_tarih(kayit['tarih'])}\n"
+                f"Tutar: {_para(kayit['tutar'])}\n"
+                f"Alacak cari: {kaynak}\n"
+                f"Borç cari: {hedef}\n\n"
+                "Bu fiş ve fişe ait iki cari hareketi kalıcı silinecek."
+            )
+            neden = _kalici_sil_uyari_penceresi(
+                dlg, baslik="Fişi Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+            )
+            if not neden:
                 return
             try:
-                CariService.virman_iptal(belge_no)
-            except ValueError as hata:
+                CariService.virman_kalici_sil(belge_no, neden=neden)
+            except (ValueError, PermissionError) as hata:
                 messagebox.showerror("Silinemedi", str(hata), parent=dlg)
                 return
             _virman_listesi_yenile(parent)
@@ -1424,6 +1456,14 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
             parent.wait_window(dialog)
         return True
 
+    if belge_no.startswith("VRM-") or (tur or "").casefold() in ("cari virman", "virman"):
+        from app import CariVirmanDialog
+
+        dialog = CariVirmanDialog(parent, belge_no=belge_no)
+        if dialog.winfo_exists():
+            parent.wait_window(dialog)
+        return True
+
     if belge_no.startswith("AHV-"):
         from finans_ui import HavaleFisDialog
 
@@ -1623,17 +1663,47 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
         )
         return True
 
-    if belge_no.startswith("GDF-") or tur.upper() in ("GİDER FİŞİ", "GIDER FISI"):
-        # Kredi bağlı gider → düzenlenebilir gider fişi ekranı; değilse önizleme + iptal
-        try:
-            from kredi_gider_fisi_ui import kredi_gider_fisini_ac
+    if belge_no.startswith("GLF-") or tur.upper() in ("GELİR FİŞİ", "GELIR FISI"):
+        from database.gelir_fisi_service import GelirFisiService
+        from gelir_fisi_ui import gelir_fisi_onizle
 
-            if kredi_gider_fisini_ac(parent, gider_belge_no=belge_no):
-                return True
-        except Exception:
-            pass
-        if gider_fisi_onizle(parent, belge_no):
+        try:
+            birebir = GelirFisiService.birebir_id(belge_no)
+        except ValueError as hata:
+            messagebox.showerror("Belge açılamadı", str(hata), parent=parent)
             return True
+        if birebir and gelir_fisi_onizle(parent, belge_no, fis_id=birebir):
+            return True
+        messagebox.showinfo("Belge", f"{belge_no} gelir fişi bulunamadı.", parent=parent)
+        return True
+
+    if belge_no.startswith("GDF-") or tur.upper() in ("GİDER FİŞİ", "GIDER FISI"):
+        # Birebir gider fişi. Numara benzerliği (…-FZ) başka evrak açmaz.
+        from database.evrak_kimlik import gider_fisi_birebir
+        from database.kredi_gider_fisi_service import KrediGiderFisiService
+
+        birebir_id = gider_fisi_birebir(belge_no)
+        if birebir_id:
+            from database.finans_service import FinansService
+
+            fis = FinansService.gider_fisi_getir(birebir_id)
+            if fis and KrediGiderFisiService._finansman_fisi_mi(fis):
+                from kredi_gider_fisi_ui import kredi_gider_fisini_ac
+
+                if kredi_gider_fisini_ac(parent, fis_id=int(fis.id)):
+                    return True
+            if gider_fisi_onizle(parent, belge_no, fis_id=birebir_id):
+                return True
+        else:
+            try:
+                from kredi_gider_fisi_ui import kredi_gider_fisini_ac
+
+                if kredi_gider_fisini_ac(parent, gider_belge_no=belge_no):
+                    return True
+            except Exception:
+                pass
+            if gider_fisi_onizle(parent, belge_no):
+                return True
         messagebox.showinfo(
             "Belge",
             f"{belge_no} gider fişi bulunamadı.",
@@ -1642,11 +1712,10 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
         return True
 
     if (
-        belge_no.startswith(("THS-", "ODM-", "VRM-", "EVB-BNC-", "EVB-THS-", "EVB-ODM-"))
+        belge_no.startswith(("THS-", "ODM-", "EVB-BNC-", "EVB-THS-", "EVB-ODM-"))
         or tur in (
             "Tahsilat",
             "Ödeme",
-            "Cari Virman",
             "CARİ TAHSİLAT",
             "CARİ ÖDEME",
             "Avans kullanımı",
@@ -1871,12 +1940,37 @@ def belge_id_ile_ac(parent, *, belge_id: int | None, belge_turu: str | None = No
     return False
 
 
-def hareket_belgeyi_ac(parent, tur: str, belge_no: str) -> bool:
-    """Cari/kasa hareket satırından belge aç — finans + fatura/iade."""
+def hareket_belgeyi_ac(
+    parent,
+    tur: str,
+    belge_no: str,
+    *,
+    kaynak: str | None = None,
+    kayit_id: int | None = None,
+) -> bool:
+    """Cari/kasa hareket satırından belge aç — finans + fatura/iade.
+
+    ``kaynak`` + ``kayit_id`` varsa açılmadan önce o kaydın belge numarası
+    doğrulanır. Uyuşmazlıkta başka evrak açılmaz.
+    """
     belge_no = (belge_no or "").strip()
     tur = (tur or "").strip()
     if not belge_no:
         return False
+    if kayit_id:
+        from database.evrak_kimlik import (
+            cari_islem_dogrula,
+            finans_hareketi_dogrula,
+            satis_hareketi_dogrula,
+        )
+
+        kaynak_ad = (kaynak or "").strip()
+        if kaynak_ad == "cari_islem":
+            cari_islem_dogrula(int(kayit_id), belge_no, tur)
+        elif kaynak_ad == "satis_hareketi":
+            satis_hareketi_dogrula(int(kayit_id), belge_no)
+        elif kaynak_ad == "finans_hareketi":
+            finans_hareketi_dogrula(int(kayit_id), belge_no)
 
     # Aynı numarada birden fazla kaynak varsa önce seçtir (POS + satış faturası vb.)
     tur_cf = (tur or "").casefold()

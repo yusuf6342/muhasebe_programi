@@ -9,6 +9,7 @@ from database.kk_cari_cozucu import (
     CARI_DURUM_BULUNAMADI,
     CARI_DURUM_COKLU,
     CARI_DURUM_OK,
+    CARI_DURUM_SECILMEDI,
     CARI_DURUM_UYGULANMAZ,
     cari_gosterim,
     satirlar_cari_coz,
@@ -22,10 +23,15 @@ class TestKkCariGosterim(unittest.TestCase):
         self.assertEqual(a["cari_kodu"], "M00001")
         self.assertEqual(a["cari_adi"], "Test A.Ş.")
 
-    def test_gider_uygulanmaz(self):
+    def test_gider_secilmedi(self):
         a = cari_gosterim(cari_id=0, kaynak_turu="GIDER")
-        self.assertEqual(a["cari_durum"], CARI_DURUM_UYGULANMAZ)
-        self.assertIn("uygulanmaz", a["cari_adi"].casefold())
+        self.assertEqual(a["cari_durum"], CARI_DURUM_SECILMEDI)
+        self.assertIn("seçilmedi", a["cari_adi"].casefold())
+
+    def test_gider_cari_bagli(self):
+        a = cari_gosterim(cari_id=9, kaynak_turu="GIDER", kod="M00231", unvan="Vergi Dairesi")
+        self.assertEqual(a["cari_durum"], CARI_DURUM_OK)
+        self.assertEqual(a["cari_kodu"], "M00231")
 
     def test_nakit_avans_uygulanmaz(self):
         a = cari_gosterim(cari_id=0, kaynak_turu="NAKIT_AVANS")
@@ -38,7 +44,7 @@ class TestKkCariGosterim(unittest.TestCase):
     def test_bulunamadi(self):
         a = cari_gosterim(cari_id=0, kaynak_turu="CARI")
         self.assertEqual(a["cari_durum"], CARI_DURUM_BULUNAMADI)
-        self.assertIn("bulunamadı", a["cari_adi"].casefold())
+        self.assertIn("eksik", a["cari_adi"].casefold())
 
     def test_coklu(self):
         a = cari_gosterim(cari_id=1, kaynak_turu="CARI", kod="A", unvan="B", coklu=True)
@@ -88,7 +94,7 @@ class TestSatirlarCariCoz(unittest.TestCase):
         self.assertEqual([s["tutar"] for s in satirlar], tutarlar)
         self.assertEqual(satirlar[0]["cari_kodu"], "M00001")
         self.assertEqual(satirlar[0]["cari_adi"], "Alpha")
-        self.assertEqual(satirlar[1]["cari_durum"], CARI_DURUM_UYGULANMAZ)
+        self.assertEqual(satirlar[1]["cari_durum"], CARI_DURUM_SECILMEDI)
         self.assertEqual(satirlar[2]["cari_durum"], CARI_DURUM_BULUNAMADI)
 
     def test_taksit_satiri_odeme_cari_devralir(self):

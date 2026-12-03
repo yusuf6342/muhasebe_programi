@@ -700,6 +700,17 @@ def bakiye_yon_kisa(bakiye, *, tedarikci_modu: bool = False) -> str:
     return "Borçlu" if net > 0 else "Alacaklı"
 
 
+def bakiye_yon_harf(bakiye, *, tedarikci_modu: bool = False) -> str:
+    """Evrak/seçim gösterimi: (B) borçlu, (A) alacaklı, sıfırda boş."""
+    del tedarikci_modu
+    net = _d(bakiye)
+    if net > 0:
+        return "B"
+    if net < 0:
+        return "A"
+    return ""
+
+
 def bakiye_bilgisi(bakiye, *, tedarikci_modu: bool = False) -> dict[str, Any]:
     """Tüm cari seçim listelerinde ortak gösterim: net, mutlak tutar, yön, para birimi."""
     net = _kurus(bakiye)
@@ -707,8 +718,33 @@ def bakiye_bilgisi(bakiye, *, tedarikci_modu: bool = False) -> dict[str, Any]:
         "net": net,
         "tutar": abs(net),
         "yon": bakiye_yon_kisa(net, tedarikci_modu=tedarikci_modu),
+        "yon_harf": bakiye_yon_harf(net, tedarikci_modu=tedarikci_modu),
         "para_birimi": PARA_BIRIMI_TL,
     }
+
+
+def cari_ad_bakiye_gosterimi(
+    unvan: str | None,
+    bakiye=None,
+    *,
+    alinamadi: bool = False,
+    tedarikci_modu: bool = False,
+) -> str:
+    """Ekran metni: ``MEHMET CAN 50.000,00 (B)`` — unvana kalıcı yazılmaz.
+
+    ``alinamadi=True`` → ``… Bakiye alınamadı`` (sıfır uydurma yok).
+    """
+    from tutar_bicim import tr_tutar
+
+    ad = (unvan or "").strip() or "—"
+    if alinamadi:
+        return f"{ad} Bakiye alınamadı"
+    bilgi = bakiye_bilgisi(bakiye, tedarikci_modu=tedarikci_modu)
+    tutar = tr_tutar(bilgi["tutar"])
+    harf = bilgi.get("yon_harf") or ""
+    if harf:
+        return f"{ad} {tutar} ({harf})"
+    return f"{ad} {tutar}"
 
 
 def filtre_bakiye_ozeti(

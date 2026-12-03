@@ -12,23 +12,26 @@ from sqlalchemy import select
 
 CARI_DURUM_OK = "ok"
 CARI_DURUM_UYGULANMAZ = "uygulanmaz"
+CARI_DURUM_SECILMEDI = "secilmedi"
 CARI_DURUM_BULUNAMADI = "bulunamadi"
 CARI_DURUM_COKLU = "coklu"
 
 _METIN_UYGULANMAZ = "Cari uygulanmaz"
-_METIN_BULUNAMADI = "Cari bağlantısı bulunamadı"
+_METIN_SECILMEDI = "Cari seçilmedi"
+_METIN_BULUNAMADI = "Cari bağlantısı eksik"
 _METIN_COKLU = "Birden fazla cari"
 
-# Cari hesabı doğası gereği olmayan kaynaklar.
+# Cari hesabı doğası gereği olmayan kaynaklar (nakit avans, ekstre, banka).
+# GIDER: cari seçilebilir; cari_id=0 → «Cari seçilmedi», cari_id>0 → kod/ad.
 # EVO/devir aktarımında cari_id=0 → eksik bağlantı (bulunamadı), uygulanmaz değil.
 _KAYNAK_UYGULANMAZ = frozenset(
     {
-        "GIDER",
         "NAKIT_AVANS",
         "EKSTRE_ODEME",
         "BANKA",
     }
 )
+_KAYNAK_SECILMEDI = frozenset({"GIDER"})
 
 
 def _kaynak_norm(kaynak: str | None) -> str:
@@ -55,8 +58,9 @@ def cari_gosterim(
     kaynak = _kaynak_norm(kaynak_turu)
     cid = int(cari_id or 0)
     # Gerçek cari_id varsa kaynak ne olursa olsun kod/ad göster (tarihsel bağ korunur).
-    # Yalnız gider / nakit avans / ekstre ödemesi → «Cari uygulanmaz».
-    # EVO/devir aktarımında cari_id=0 → «Cari bağlantısı bulunamadı».
+    # Nakit avans / ekstre / banka → «Cari uygulanmaz».
+    # Gider + cari seçilmemiş → «Cari seçilmedi».
+    # EVO/devir veya CARI kaynak + cari_id=0 → «Cari bağlantısı eksik».
     if cid <= 0 and kaynak in _KAYNAK_UYGULANMAZ:
         return {
             "cari_id": 0,
@@ -64,6 +68,14 @@ def cari_gosterim(
             "cari_adi": _METIN_UYGULANMAZ,
             "cari_durum": CARI_DURUM_UYGULANMAZ,
             "cari_etiket": _METIN_UYGULANMAZ,
+        }
+    if cid <= 0 and kaynak in _KAYNAK_SECILMEDI:
+        return {
+            "cari_id": 0,
+            "cari_kodu": "",
+            "cari_adi": _METIN_SECILMEDI,
+            "cari_durum": CARI_DURUM_SECILMEDI,
+            "cari_etiket": _METIN_SECILMEDI,
         }
     if cid <= 0:
         return {
@@ -142,11 +154,11 @@ def satirlar_cari_coz(
             s["cari_id"] = 0
         if "kaynak_turu" not in s and varsayilan_kaynak is not None:
             s["kaynak_turu"] = varsayilan_kaynak
+    # cari_id>0 olan her satır için kod/ad yükle (GIDER dahil; uygulanmaz kaynaklar zaten id=0)
     ihtiyac = [
         int(s.get("cari_id") or 0)
         for s in satirlar
         if int(s.get("cari_id") or 0) > 0
-        and _kaynak_norm(s.get("kaynak_turu")) not in _KAYNAK_UYGULANMAZ
     ]
     harita = cari_haritasi_yukle(session, ihtiyac)
     for s in satirlar:

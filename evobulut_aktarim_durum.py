@@ -177,7 +177,13 @@ def durum_oku(log_yolu: Path | None = None) -> AktarimDurum:
     adim_goster = adim.replace("_", " ") if adim else "…"
 
     if bitti:
-        metin = f"EvoBulut aktarımı bitti — {ilerleme or adim_goster}"
+        ek = ""
+        sayilar = re.search(
+            r"atlanan\s*=\s*(\d+).*?hata\s*=\s*(\d+)", ilerleme or "", re.IGNORECASE
+        )
+        if sayilar and int(sayilar.group(2)) <= int(sayilar.group(1)):
+            ek = " — hata, atlanan satırların içindedir; ayrı yığın değildir"
+        metin = f"EvoBulut aktarımı bitti — {ilerleme or adim_goster}{ek}"
     elif aktif:
         if liste_cekiliyor and not mevcut:
             metin = f"EvoBulut aktarılıyor: {adim_goster} — liste çekiliyor…"

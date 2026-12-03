@@ -158,6 +158,12 @@ def _gider_raporlari_ac(app):
     gider_raporlari_merkezi_goster(app)
 
 
+def _gelir_fisi_ac(app):
+    from gelir_fisi_ui import GelirFisiDialog
+
+    GelirFisiDialog(app)
+
+
 def _gelir_tablosu_ac(app):
     from gelir_tablosu_ui import gelir_tablosu_sayfasi_goster
 
@@ -237,6 +243,7 @@ def gelirler_menusu_goster(app):
     nav = getattr(app, "nav_ac", lambda c: c())
     for i, (baslik, komut) in enumerate((
         ("GELİR HİZMET KARTLARI", lambda: hizmet_kartlari_sayfasi(app, "GELIR")),
+        ("BANKA GELİR FİŞİ", lambda: _gelir_fisi_ac(app)),
         (
             "HİZMET SATIŞ (GELİR) FATURASI",
             lambda: hizmet_faturalari_sayfasi(app, "GELIR"),
@@ -247,9 +254,13 @@ def gelirler_menusu_goster(app):
         ),
         ("GELİR TABLOSU", lambda: _gelir_tablosu_ac(app)),
     )):
-        ttk.Button(alt, text=baslik, style="AltMenu.TButton", command=lambda c=komut: nav(c)).grid(
-            row=i, column=0, sticky="ew", pady=4
-        )
+        dogrudan = baslik == "BANKA GELİR FİŞİ"
+        ttk.Button(
+            alt,
+            text=baslik,
+            style="AltMenu.TButton",
+            command=komut if dogrudan else (lambda c=komut: nav(c)),
+        ).grid(row=i, column=0, sticky="ew", pady=4)
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: gelirler_menusu_goster(app))
 
@@ -763,7 +774,7 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                 if not fis:
                     messagebox.showerror("Aç", "Gider fişi bulunamadı.", parent=app)
                     return
-                gider_fisi_onizle(app, fis.belge_no)
+                gider_fisi_onizle(app, fis.belge_no, fis_id=int(fis.id))
                 listeyi_yenile()
                 return
             if tur_kod == "HIZMET_FATURA":

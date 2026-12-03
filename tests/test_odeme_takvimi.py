@@ -20,6 +20,9 @@ from database.models.finans import (
     BankaKrediTaksit,
     FinansHareketi,
     FinansHesabi,
+    KrediKartiEkstre,
+    KrediKartiEkstreOdeme,
+    KrediKartiEkstreOdemeTaksit,
     KrediKartiOdeme,
     KrediKartiOdemeTaksit,
     KrediKartiTanimi,
@@ -69,7 +72,13 @@ class OdemeTakvimiTest(unittest.TestCase):
             s.add(o)
             s.flush()
             for i, t in enumerate(taksitler, 1):
-                s.add(KrediKartiOdemeTaksit(odeme_id=o.id, taksit_no=i, vade_tarihi=tarih, tutar=D(t)))
+                vade = tarih
+                if len(taksitler) > 1 and i > 1:
+                    ay = tarih.month + i - 1
+                    yil = tarih.year + (ay - 1) // 12
+                    ay = (ay - 1) % 12 + 1
+                    vade = date(yil, ay, tarih.day)
+                s.add(KrediKartiOdemeTaksit(odeme_id=o.id, taksit_no=i, vade_tarihi=vade, tutar=D(t)))
         return belge
 
     def kredi(self, ad="İşletme kredisi", vadeler=(), anapara="10000", faiz="2000", bsmv="500",
@@ -108,9 +117,11 @@ class OdemeTakvimiTest(unittest.TestCase):
         v = ots.hesapla(bugun)
         return [a["toplam"] for a in v["aylar"]], v["genel_toplam"], v
 
-    def ekstre_ode(self, kart_id: int, kesim: date, tutar) -> str:
+    def ekstre_ode(self, kart_id: int, kesim: date, tutar, tarih: date | None = None) -> str:
         detay = next(h for h in E.ekstreleri_hesapla(kredi_karti_id=kart_id) if h["kesim_tarihi"] == kesim)
-        return E.odeme_yap(ekstre_id=detay["ekstre_id"], tutar=tutar, finans_hesap_id=self.mev_id)["belge_no"]
+        return E.odeme_yap(
+            ekstre_id=detay["ekstre_id"], tutar=tutar, finans_hesap_id=self.mev_id, tarih=tarih,
+        )["belge_no"]
 
     # ------------------------------------------------------------------ dönem ve gün adı
     def test_donem_dort_takvim_ayi_yil_ve_subat(self):
@@ -128,24 +139,25 @@ class OdemeTakvimiTest(unittest.TestCase):
     # ------------------------------------------------------------------ örnek tablo
     def test_ornek_tablo_toplamlari_ve_satirlar(self):
         self.ornek()
-        aylar, genel, v = self.toplamlar()
+        aylar, genel, v = self.toplamlar(date(2026, 10, 14))
         self.assertEqual(aylar, [D("68500.00"), D("64000.00"), D("64000.00"), D("64000.00")])
         self.assertEqual(genel, D("260500.00"))
         ekim = v["aylar"][0]["kalemler"]
         self.assertEqual([(k["tarih"], k["gun"], k["tur"], k["kalan"]) for k in ekim], [
-            (date(2026, 10, 13), "Salı", ots.TUR_KART, D("30000.00")),
             (date(2026, 10, 16), "Cuma", ots.TUR_KREDI, D("12500.00")),
             (date(2026, 10, 20), "Salı", ots.TUR_SABIT, D("20000.00")),
+            (date(2026, 10, 23), "Cuma", ots.TUR_KART, D("30000.00")),
             (date(2026, 10, 26), "Pazartesi", ots.TUR_VERGI, D("6000.00")),
         ])
-        self.assertFalse(ekim[0]["tahmini"])
-        kasim_kart = v["aylar"][1]["kalemler"][0]
+        kart = next(k for k in ekim if k["tur"] == ots.TUR_KART)
+        self.assertFalse(kart["tahmini"])
+        kasim_kart = next(k for k in v["aylar"][1]["kalemler"] if k["tur"] == ots.TUR_KART)
         self.assertEqual((kasim_kart["tarih"], kasim_kart["gun"], kasim_kart["tahmini"]),
-                         (date(2026, 11, 13), "Cuma", True))
+                         (date(2026, 11, 23), "Pazartesi", True))
         self.assertIn("Tahmini", kasim_kart["aciklama"])
         self.assertTrue(v["aylar"][1]["tahmini_var"])
-        # Kart: takvim tarihi kesim, son ödeme ayrı
-        self.assertEqual((ekim[0]["kesim"], ekim[0]["son_odeme"]), (date(2026, 10, 13), date(2026, 10, 23)))
+        self.assertEqual((kart["kesim"], kart["son_odeme"], kart["tarih"]),
+                         (date(2026, 10, 13), date(2026, 10, 23), date(2026, 10, 23)))
 
     def test_ekrani_acmak_kayit_uretmez(self):
         self.ornek()
@@ -162,23 +174,71 @@ class OdemeTakvimiTest(unittest.TestCase):
     def test_kart_kismi_tam_odeme_ve_iptal(self):
         kid = self.ornek()
         kesim = date(2026, 10, 13)
-        b1 = self.ekstre_ode(kid, kesim, "10000")
-        aylar, genel, v = self.toplamlar()
+        rapor = date(2026, 10, 14)
+        b1 = self.ekstre_ode(kid, kesim, "10000", rapor)
+        aylar, genel, v = self.toplamlar(date(2026, 10, 14))
+        kartlar = [k for a in v["aylar"] for k in a["kalemler"] if k["tur"] == ots.TUR_KART]
+        kartlar += [k for k in v["gecmis"] if k["tur"] == ots.TUR_KART]
         self.assertEqual((aylar[0], genel), (D("58500.00"), D("250500.00")))
-        self.assertEqual(v["aylar"][0]["kalemler"][0]["kalan"], D("20000.00"))
+        kart_satir = next(k for k in v["aylar"][0]["kalemler"] if k["tur"] == ots.TUR_KART)
+        self.assertEqual(kart_satir["kalan"], D("20000.00"))
         # Ekstre servisi de aynı kalanı verir (FIFO ile kapanan taksit ikinci kez düşülmez)
         detay = next(h for h in E.ekstreleri_hesapla(kredi_karti_id=kid) if h["kesim_tarihi"] == kesim)
         self.assertEqual(detay["kalan"], D("20000.00"))
-        with self.assertRaises(ValueError):
-            self.ekstre_ode(kid, kesim, "20001")
-        self.ekstre_ode(kid, kesim, "20000")
-        aylar, genel, v = self.toplamlar()
+        fazla = self.ekstre_ode(kid, kesim, "20001", rapor)
+        E.odeme_iptal(fazla, "Test fazla kuruş", tarih=rapor)
+        self.ekstre_ode(kid, kesim, "20000", rapor)
+        aylar, genel, v = self.toplamlar(date(2026, 10, 14))
         self.assertEqual((aylar[0], genel), (D("38500.00"), D("230500.00")))
-        self.assertNotIn(date(2026, 10, 13), [k["tarih"] for k in v["aylar"][0]["kalemler"]])
-        E.odeme_iptal(b1, "Hatalı tutar")
-        aylar, genel, v = self.toplamlar()
+        self.assertFalse(any(k["tur"] == ots.TUR_KART for k in v["aylar"][0]["kalemler"]))
+        E.odeme_iptal(b1, "Hatalı tutar", tarih=rapor)
+        aylar, genel, v = self.toplamlar(date(2026, 10, 14))
         self.assertEqual((aylar[0], genel), (D("48500.00"), D("240500.00")))
-        self.assertEqual(v["aylar"][0]["kalemler"][0]["kalan"], D("10000.00"))
+        kart_satir = next(k for k in v["aylar"][0]["kalemler"] if k["tur"] == ots.TUR_KART)
+        self.assertEqual(kart_satir["kalan"], D("10000.00"))
+
+    def test_eski_kesimli_odeme_yalniz_bagli_taksit_ve_karta_mahsup_edilir(self):
+        kart = self.kart(ad="QNB Troy", kesim=8, son=18)
+        diger = self.kart(ad="QNB Troy Eski", kesim=8, son=18)
+        belgeler = [self.harcama(k, date(2026, 9, 29), "100") for k in (kart, diger)]
+        acik_belge = self.harcama(kart, date(2026, 8, 29), "70")
+        with get_session() as s:
+            def tid(belge):
+                return s.scalar(select(KrediKartiOdemeTaksit.id).join(KrediKartiOdeme)
+                                .where(KrediKartiOdeme.belge_no == belge))
+
+            eski = KrediKartiEkstre(kredi_karti_id=kart, kesim_tarihi=date(2026, 10, 10),
+                                    donem_baslangic=date(2026, 9, 11), donem_bitis=date(2026, 10, 10))
+            s.add(eski)
+            s.flush()
+            o = KrediKartiEkstreOdeme(ekstre_id=eski.id, belge_no="ESKI-ODEME", tarih=date(2026, 10, 11),
+                                     tutar=D("95"), fazla_odeme=D("55"), iptal=True,
+                                     iptal_islem_tarihi=date(2026, 10, 15))
+            s.add(o)
+            s.flush()
+            s.add_all([
+                KrediKartiEkstreOdemeTaksit(ekstre_odeme_id=o.id, taksit_id=tid(belgeler[1]),
+                                           tutar=D("55"), iptal=True),
+                KrediKartiEkstreOdemeTaksit(ekstre_odeme_id=o.id, taksit_id=tid(belgeler[0]),
+                                           tutar=D("40"), iptal=True),
+            ])
+        from database import giris_ozet_service as go
+
+        with get_session() as s:
+            once = E.donem_borclari(s, tarih=date(2026, 10, 10))
+            sonra = E.donem_borclari(s, tarih=BUGUN)
+            iptal = E.donem_borclari(s, tarih=date(2026, 10, 15))
+        kesim = date(2026, 10, 8)
+        self.assertEqual(once[kart]["donemler"][kesim]["kalan"], D("100"))
+        self.assertEqual(sonra[kart]["donemler"][kesim]["kalan"], D("60"))
+        self.assertEqual(sonra[diger]["donemler"][kesim]["kalan"], D("100"))
+        self.assertEqual(iptal[kart]["donemler"][kesim]["kalan"], D("100"))
+        self.assertEqual(sonra[kart]["donemler"][date(2026, 9, 8)]["satirlar"][0]["belge_no"], acik_belge)
+        self.assertEqual(sonra[kart]["donemler"][date(2026, 9, 8)]["kalan"], D("70"))
+        with get_session() as s:
+            kalemler, _, _ = go._kart_kalemleri(go._Baglam(s, BUGUN, BUGUN, None))
+        self.assertEqual(sum(r["tutar"] for r in go.sutun_kalemleri(kalemler, BUGUN, "ay1")), D("160"))
+        self.assertEqual(ots.hesapla(BUGUN)["gecmis_toplam"], D("70"))
 
     def test_kart_ileri_tarihli_odeme_reddedilir(self):
         kid = self.ornek()
@@ -195,9 +255,12 @@ class OdemeTakvimiTest(unittest.TestCase):
         _a, genel, v = self.toplamlar()
         gecmis = {k["hesap"]: k for k in v["gecmis"]}
         self.assertTrue(gecmis["Eski kart"]["gecikmis"])
-        self.assertFalse(gecmis["Geç ödemeli"]["gecikmis"])
-        self.assertEqual(v["gecmis_toplam"], D("8000.00"))
-        self.assertEqual(genel, D("0.00"))
+        self.assertNotIn("Geç ödemeli", gecmis)
+        ekim = next(k for k in v["aylar"][0]["kalemler"] if k["hesap"] == "Geç ödemeli")
+        self.assertEqual((ekim["tarih"], ekim["kesim"], ekim["gecikmis"], ekim["kalan"]),
+                         (date(2026, 10, 15), date(2026, 9, 28), False, D("3000.00")))
+        self.assertEqual(v["gecmis_toplam"], D("5000.00"))
+        self.assertEqual(genel, D("3000.00"))
 
     def test_eksik_bilgi_sifirla_gizlenmez(self):
         kid = self.kart(ad="Günsüz kart", kesim=None, son=None)
@@ -207,9 +270,8 @@ class OdemeTakvimiTest(unittest.TestCase):
         _a, _g, v = self.toplamlar()
         eksik = {e["ad"]: e for e in v["eksikler"]}
         self.assertEqual(eksik["Günsüz kart"]["tutar"], D("4000.00"))
-        self.assertIn("Son ödemesiz", eksik)
-        satir = v["aylar"][0]["kalemler"][0]
-        self.assertEqual((satir["hesap"], satir["son_odeme"], satir["gecikmis"]), ("Son ödemesiz", None, None))
+        self.assertEqual(eksik["Son ödemesiz"]["tutar"], D("1500.00"))
+        self.assertFalse(any(k["hesap"] == "Son ödemesiz" for a in v["aylar"] for k in a["kalemler"]))
         self.assertTrue(v["toplam_eksik"])
 
     # ------------------------------------------------------------------ kredi
@@ -228,7 +290,7 @@ class OdemeTakvimiTest(unittest.TestCase):
         self.assertEqual(self.toplamlar()[1], D("0.00"))
 
     def test_ayni_gun_iki_borc_ayri_satir(self):
-        kid = self.kart(kesim=16, son=26)
+        kid = self.kart(kesim=16, son=16)
         self.harcama(kid, date(2026, 10, 1), "12500")
         self.kredi(vadeler=[date(2026, 10, 16)])
         _a, _g, v = self.toplamlar()
@@ -303,8 +365,8 @@ class OdemeTakvimiTest(unittest.TestCase):
                 b.execute(text("DELETE FROM modul_sema_surumleri WHERE modul IN ('gider_kart_odeme', 'kart_bakiye')"))
         for hazir in (gk._HAZIR, kbg._HAZIR, ots._SEMA_HAZIR):
             hazir.discard(motor)
-        with get_session() as s, self.assertRaisesRegex(Exception, "ekstre_kesim_tarihi"):
-            ots._kart_kalemleri(s, BUGUN, [])  # eski şemada doğrudan okuma bu hatayı verirdi
+        with get_session() as s:
+            ots._kart_kalemleri(s, BUGUN, [])
 
         v = ots.hesapla(BUGUN)
         self.assertEqual(v["eksikler"], [])

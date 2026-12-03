@@ -1,6 +1,6 @@
 """Tahsilat / ödeme makbuzu — çok satırlı (nakit, havale, kredi kartı) kart ekranı ve makbuz listesi.
 
-Tahsilat makbuzunda "Cari Virman" işlem türü: müşteriden alacak ile tedarikçiye borç aynı tutarda
+Tahsilat makbuzunda "Cari Virman" işlem türü: müşteriye alacak, tedarikçiye borç (Evo) aynı tutarda
 mahsup edilir (kasa / banka / POS / kart hareketi yok).
 "Müşteriden tedarikçiye kredi kartı ile ödeme" seçilince KK çekim fişi açılır; listede kendi adıyla görünür.
 """
@@ -61,21 +61,29 @@ ISLEM_VIRMAN = "Cari Virman"
 CARI_VIRMAN_SEKLI = "CARİ VİRMAN"
 KK_ODEME_SEKLI = KK_ODEME_ADI
 VIRMAN_BILGI = (
-    "Kasa, banka, POS veya kredi kartı hareketi oluşmaz. Müşteri ve tedarikçi cari hesaplarına aynı tutarda "
-    "alacak yazılır: müşterinin borcu ve tedarikçiye olan borcunuz birlikte azalır. İki hareket tek işlemde kaydedilir."
+    "Kasa, banka, POS veya kredi kartı hareketi oluşmaz. Müşteriye alacak, tedarikçiye borç yazılır: "
+    "müşterinin borcu ve tedarikçiye olan borcunuz aynı tutarda azalır. İki hareket tek işlemde kaydedilir."
 )
 
 
-def _bakiye_yazisi(bakiye, *, tedarikci_modu: bool = False) -> tuple[str, str]:
+def _bakiye_yazisi(bakiye, *, tedarikci_modu: bool = False, unvan: str | None = None) -> tuple[str, str]:
     from cari_borc_alacak_ozet import bakiye_rengi
+    from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
 
     bakiye = Decimal(str(bakiye or 0))
     renk = bakiye_rengi(bakiye, tedarikci_modu=tedarikci_modu)
-    if bakiye > 0:
-        return f"{_para(bakiye)}  Borçlu", renk
-    if bakiye < 0:
-        return f"{_para(-bakiye)}  Alacaklı", renk
-    return f"{_para(0)}  (Kapalı)", renk
+    if unvan is not None:
+        return cari_ad_bakiye_gosterimi(unvan, bakiye, tedarikci_modu=tedarikci_modu), renk
+    # Önizleme / uyarı satırları (adsız): tutar + (B)/(A)
+    from database.cari_bakiye_service import bakiye_bilgisi
+    from tutar_bicim import tr_tutar
+
+    bilgi = bakiye_bilgisi(bakiye, tedarikci_modu=tedarikci_modu)
+    harf = bilgi.get("yon_harf") or ""
+    tutar = tr_tutar(bilgi["tutar"])
+    if harf:
+        return f"{tutar} ({harf})", renk
+    return f"{tutar}", renk
 
 
 def _para(tutar):
@@ -1267,11 +1275,18 @@ class KasaMakbuzDialog(tk.Toplevel):
                 self._virman_once[anahtar] = None
                 lbl.configure(text=f"Bakiye okunamadı: {hata}", fg=UYARI)
                 continue
-            # Kayıtlı açık virmanda güncel bakiye virmanı içerir; işlem öncesi = güncel + virman tutarı
+            # Kayıtlı açık virmanda güncel bakiye virmanı içerir.
+            # Müşteri alacak → net↓: işlem öncesi = güncel + tutar
+            # Tedarikçi borç → net↑: işlem öncesi = güncel − tutar
             if acik_kayit and int(cari_id) == int(kayitli_id or 0):
-                bakiye += Decimal(str(kayitli.tutar or 0))
+                delta = Decimal(str(kayitli.tutar or 0))
+                bakiye = bakiye - delta if anahtar == "tedarikci" else bakiye + delta
             self._virman_once[anahtar] = bakiye
-            yazi, renk = _bakiye_yazisi(bakiye, tedarikci_modu=(anahtar == "tedarikci"))
+            etiket = (getattr(arama, "secili_etiket", None) or "").strip()
+            unvan = etiket.split(" - ", 1)[-1].strip() if " - " in etiket else etiket
+            yazi, renk = _bakiye_yazisi(
+                bakiye, tedarikci_modu=(anahtar == "tedarikci"), unvan=unvan or None
+            )
             lbl.configure(text=yazi, fg=renk)
         self._virman_onizleme()
 
@@ -1289,10 +1304,12 @@ class KasaMakbuzDialog(tk.Toplevel):
             return
         parcalar = []
         if once_m is not None:
+            # Müşteri: alacak → net azalır
             parcalar.append(f"Müşteri: {_bakiye_yazisi(once_m - tutar)[0]}")
         if once_t is not None:
+            # Tedarikçi: borç → net artar (Evo: alacaklı bakiyenin mutlak değeri düşer)
             parcalar.append(
-                f"Tedarikçi: {_bakiye_yazisi(once_t - tutar, tedarikci_modu=True)[0]}"
+                f"Tedarikçi: {_bakiye_yazisi(once_t + tutar, tedarikci_modu=True)[0]}"
             )
         self.v_sonra_lbl.configure(text="\n".join(parcalar), fg=LACIVERT)
 
@@ -1304,14 +1321,18 @@ class KasaMakbuzDialog(tk.Toplevel):
         )
 
     def _virman_asim_onayi(self, tutar: Decimal) -> bool:
-        """Tutar müşterinin borcunu veya tedarikçiye borcu aşıyorsa taraf alacaklıya döner; kullanıcıya sorulur."""
+        """Tutar tarafın mahsup edilebilir bakiyesini aşıyorsa yön değişir; kullanıcıya sorulur."""
         uyarilar = []
         for ad, once in (("Müşteri", self._virman_once["musteri"]), ("Tedarikçi", self._virman_once["tedarikci"])):
-            if once is not None and tutar > once:
-                ted = ad == "Tedarikçi"
+            if once is None:
+                continue
+            ted = ad == "Tedarikçi"
+            # Müşteri alacak (net↓), tedarikçi borç (net↑); aşım = mutlak bakiyeyi geçmek
+            sonra = (once + tutar) if ted else (once - tutar)
+            if tutar > abs(once):
                 uyarilar.append(
                     f"• {ad}: işlem öncesi {_bakiye_yazisi(once, tedarikci_modu=ted)[0]} → "
-                    f"virman sonrası {_bakiye_yazisi(once - tutar, tedarikci_modu=ted)[0]}"
+                    f"virman sonrası {_bakiye_yazisi(sonra, tedarikci_modu=ted)[0]}"
                 )
         if not uyarilar:
             return True
@@ -1794,6 +1815,7 @@ class KasaMakbuzDialog(tk.Toplevel):
             return
         self.bakiye_ozeti = ozet
         from cari_borc_alacak_ozet import bakiye_rengi, tedarikci_ana_turu_mu
+        from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
 
         tedarikci = False
         try:
@@ -1801,8 +1823,23 @@ class KasaMakbuzDialog(tk.Toplevel):
             tedarikci = tedarikci_ana_turu_mu(tur)
         except Exception:  # noqa: BLE001
             tedarikci = bool(tedarikci_mi(self._cari_turleri.get(int(cari_id))))
-        renk = bakiye_rengi(Decimal(str(ozet.get("bakiye") or 0)), tedarikci_modu=tedarikci)
-        yazi = _para(ozet["tutar"]) + (f"  {ozet['yon']}" if ozet["yon"] != "Kapalı" else "  (Kapalı)")
+        unvan = ""
+        try:
+            for etiket, _norm, cid in getattr(self, "_cari_kayitlari", []) or []:
+                if int(cid) == int(cari_id):
+                    # etiket: "KOD - UNVAN"
+                    unvan = etiket.split(" - ", 1)[-1].strip() if " - " in etiket else etiket
+                    break
+            if not unvan:
+                from database.cari_service import CariService
+
+                cari = CariService.getir(int(cari_id))
+                unvan = (getattr(cari, "unvan", None) or "") if cari else ""
+        except Exception:  # noqa: BLE001
+            unvan = ""
+        net = Decimal(str(ozet.get("bakiye") or 0))
+        renk = bakiye_rengi(net, tedarikci_modu=tedarikci)
+        yazi = cari_ad_bakiye_gosterimi(unvan, net, tedarikci_modu=tedarikci)
         self.bakiye_lbl.configure(text=yazi, fg=renk)
 
     def bakiye_metni(self) -> str:

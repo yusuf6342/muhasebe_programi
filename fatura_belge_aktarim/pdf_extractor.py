@@ -77,6 +77,29 @@ def extract_pdf_text(yol: Path | bytes) -> PdfExtractResult:
     return sonuc
 
 
+def _satici_unvani_vkn_yakin(metin: str, vkn: str) -> str | None:
+    """VKN satırının hemen üstündeki şirket unvanı. Alıcı adı şirket eki taşımıyorsa alınmaz."""
+    if not metin or not vkn:
+        return None
+    satirlar = metin.splitlines()
+    idx = None
+    for i, ln in enumerate(satirlar):
+        if vkn in ln and re.search(r"\bVKN\b", ln, re.I):
+            idx = i
+            break
+    if idx is None:
+        return None
+    ek = re.compile(r"(LTD|ŞTİ|STI|A\.Ş|A\.S\.|TİC\.|TIC\.)", re.I)
+    for ln in reversed(satirlar[max(0, idx - 12) : idx]):
+        s = " ".join(ln.split())
+        if len(s) < 8 or not ek.search(s):
+            continue
+        if re.search(r"\b(BANKA|IBAN|VERGİ|VERGI|MAH\.|CAD\.)\b", s, re.I):
+            continue
+        return s[:200]
+    return None
+
+
 def _header_from_text(metin: str, out: ExtractedInvoice) -> None:
     m = re.search(
         r"(?:Fatura\s*(?:No|Numarası|Numarasi)|Invoice\s*No|FATURA\s*NO|Belge\s*No)[:\s]*([A-Z0-9\-/]+)",
@@ -91,12 +114,18 @@ def _header_from_text(metin: str, out: ExtractedInvoice) -> None:
     # Satıcı VKN öncelikli (etiketli)
     m = re.search(r"\bVKN\s*[:\s]*(\d{10,11})", metin, re.I)
     if m:
-        out.satici = {
+        vkn = m.group(1)
+        satici = {
             **(out.satici or {}),
-            "vkn": m.group(1),
+            "vkn": vkn,
             "guven": Decimal("70"),
             "kaynak": "pdf_text",
         }
+        if not satici.get("unvan"):
+            unvan = _satici_unvani_vkn_yakin(metin, vkn)
+            if unvan:
+                satici["unvan"] = unvan
+        out.satici = satici
     elif not (out.satici or {}).get("vkn"):
         m = re.search(r"(?:Vergi\s*(?:No|Kimlik)|TCKN)[:\s]*(\d{10,11})", metin, re.I)
         if m:
@@ -221,6 +250,8 @@ def extract_pdf_invoice(
         out.satirlar = lines
         out.kaynak = method
         out.guven = guven
+        if method == "pdf_table":
+            out.uyarılar = [u for u in out.uyarılar if "kısmi okuma" not in u]
         diag["winning_method"] = method
         diag["line_count"] = len(lines)
         _LOG.info("Kazanan yöntem=%s satir=%s", method, len(lines))

@@ -74,14 +74,18 @@ def bakiye_rengi(bakiye: Decimal, *, tedarikci_modu: bool = False) -> str:
 
 
 def gun_goster(deger) -> str:
-    """Sayısal gün + «GÜN» (iki ondalık). Boş/None → «—»; gerçek 0 → «0,00 GÜN»."""
+    """Nihai valör günü, küsurat varsa yukarı tam sayı: «34 GÜN».
+
+    Boş/hesaplanamayan → «—» (0'a çevrilmez). Gerçek 0 → «0 GÜN».
+    """
     if deger is None or deger == "":
         return "—"
-    try:
-        x = float(deger)
-    except (TypeError, ValueError):
+    from database.cari_ortalama_valor_service import valor_gun_tavan
+
+    n = valor_gun_tavan(deger)
+    if n is None:
         return "—"
-    return f"{x:.2f}".replace(".", ",") + " GÜN"
+    return f"{n} GÜN"
 
 
 def kalan_bakiye_metni(bakiye: Decimal, *, tedarikci_modu: bool = False) -> str:
@@ -91,31 +95,52 @@ def kalan_bakiye_metni(bakiye: Decimal, *, tedarikci_modu: bool = False) -> str:
     return f"{tutar} {ek}".strip() if ek else tutar
 
 
+def acik_valor_metni(metrik: dict[str, Any] | None, *, liste: bool = False) -> str:
+    """Liste ve kart aynı durumu gösterir. Sayı küsuratta bir kez tavana yuvarlanır.
+
+    Liste sayıya «GÜN» eklemez. Açık hareket yok, tarih eksik ve hesap hatası
+    birbirinden ayrıdır; sessiz boşluk veya sahte 0 üretilmez.
+    """
+    if not metrik:
+        return "" if liste else "—"
+    if metrik.get("valor_yukleniyor") and metrik.get("bakiye_ortalama_valor_gun") is None and metrik.get("agirlikli_ortalama_gun") is None:
+        return "Yükleniyor…"
+    from database.cari_ortalama_valor_service import valor_gun_tavan
+
+    def sayi(deger) -> str | None:
+        n = valor_gun_tavan(deger)
+        if n is None:
+            return None
+        return str(n) if liste else f"{n} GÜN"
+
+    sebep = (metrik.get("ortalama_valor_sebep") or "").strip()
+    if sebep == "İki yön açık":
+        borc = sayi(metrik.get("borc_acik_valor_gun"))
+        alacak = sayi(metrik.get("alacak_acik_valor_gun"))
+        if borc is not None and alacak is not None:
+            return f"Borç {borc} / Alacak {alacak}"
+        return "İki yön açık"
+    gun = metrik.get("bakiye_ortalama_valor_gun")
+    if gun is None and "agirlikli_ortalama_gun" in metrik:
+        gun = metrik.get("agirlikli_ortalama_gun")
+    if gun is not None:
+        return sayi(gun) or ("0" if liste else "0 GÜN")
+    if sebep in ("Açık hareket yok", "Bakiye kapalı"):
+        return "Açık hareket yok"
+    if sebep == "Tarih eksik":
+        return "Tarih eksik"
+    if sebep:
+        return "Hesaplanamadı"
+    return "" if liste else "—"
+
+
 def ozet_metinleri(metrik: dict[str, Any] | None, *, tedarikci_modu: bool = False) -> dict[str, tuple[str, str]]:
     """{satır başlığı: (metin, renk)} — metrik yoksa tüm satırlar «—»."""
     if not metrik:
         return {b: ("—", LACIVERT) for b in OZET_SATIRLARI}
     bakiye = Decimal(str(metrik.get("bakiye") or 0))
     renk = bakiye_rengi(bakiye, tedarikci_modu=tedarikci_modu)
-    # Açık valör = T − I (açık fatura, tutar-ağırlıklı). Avans → «—» (yaş≠valör).
-    sebep = (metrik.get("ortalama_valor_sebep") or "").strip()
-    uyari = (metrik.get("ortalama_valor_uyari") or "").strip()
-    gun_deger = metrik.get("bakiye_ortalama_valor_gun")
-    olcu = (metrik.get("olcu_acik") or metrik.get("olcu") or "").strip()
-
-    if metrik.get("valor_turu") == "YOK" and metrik.get("ortalama_valor_tarihi") is None:
-        kalan_gun = gun_goster(gun_deger) if gun_deger is not None else "—"
-    elif sebep in ("Açık hareket yok", "Tarih eksik", "Oturum yok", "Vade eksik") and gun_deger is None:
-        kalan_gun = "— / açık kalem yok" if "açık" in sebep.casefold() or sebep == "Açık hareket yok" else "—"
-    elif gun_deger is None and "bakiye_ortalama_valor_gun" in metrik:
-        if olcu == "avans_bekleme_yasi_T_eksi_I" or "avans" in uyari.casefold():
-            kalan_gun = "— / valör yok"
-        else:
-            kalan_gun = "— / açık valör yok"
-    elif "bakiye_ortalama_valor_gun" not in metrik and metrik.get("ortalama_valor_tarihi") is None:
-        kalan_gun = "—"
-    else:
-        kalan_gun = gun_goster(gun_deger)
+    kalan_gun = acik_valor_metni(metrik, liste=False)
 
     if "odenen_ortalama_valor_gun" not in metrik:
         kapatilan_gun = "—"

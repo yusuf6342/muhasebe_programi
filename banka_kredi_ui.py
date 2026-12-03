@@ -435,11 +435,10 @@ class KrediDetayPenceresi(tk.Toplevel):
         return self._secili_hesap_id
 
     def _plan(self):
-        messagebox.showinfo(
-            "Ödeme planı",
-            "Plan sürümleri BankaKrediService.plan_versiyonlari ile saklanır.\n"
-            "Yeni plan için Excel aktarımını veya kullandırım ekranını kullanın.",
-        )
+        dlg = KrediPlaniDuzenleDialog(self, self.kredi_id, yenile_cb=self._yukle)
+        self.wait_window(dlg)
+        if getattr(dlg, "result", None) and self.yenile_cb:
+            self.yenile_cb()
 
     def _excel(self):
         if not (yetki_var("banka_kredi_excel") or yetki_var("finans_duzenleme") or yetki_var("excel_pdf")):
@@ -808,6 +807,534 @@ class KrediTaksitOdemePenceresi(tk.Toplevel):
         except Exception as hata:
             self._kilidi = False
             messagebox.showerror("Hata", str(hata))
+
+
+class KrediPlaniDuzenleDialog(tk.Toplevel):
+    """Seçili kredi ödeme planı — ekle / düzelt / kaydet (ödeme veya kullandırım üretmez)."""
+
+    def __init__(self, parent, kredi_id, yenile_cb=None):
+        super().__init__(parent)
+        self.kredi_id = int(kredi_id)
+        self.yenile_cb = yenile_cb
+        self.result = None
+        self._satirlar: list[dict] = []
+        self._orijinal: dict[int, dict] = {}
+        self.title("Kredi Planını Aç / Düzenle")
+        self.geometry("1040x640")
+        self.minsize(900, 520)
+        self.transient(parent)
+        self.grab_set()
+        from ui_pencere import pencere_os_krom_ac
+
+        pencere_os_krom_ac(self)
+        self._kur()
+        self._yukle()
+
+    def _kur(self):
+        ust = ttk.Frame(self, padding=10)
+        ust.pack(fill="x")
+        self.baslik_lbl = ttk.Label(ust, text="", font=("Segoe UI", 11, "bold"))
+        self.baslik_lbl.pack(side="left", fill="x", expand=True)
+        ttk.Button(ust, text="Vazgeç", command=self.destroy).pack(side="right")
+        ttk.Button(ust, text="Kaydet", command=self._kaydet).pack(side="right", padx=6)
+
+        bil = ttk.Label(
+            self,
+            text=(
+                "Ödenmiş satırlar kilitli (bağlantılar korunur). Eksik taksit ekleyebilir, "
+                "ödenmemiş satırların vade/tutarını düzeltebilirsiniz. Kaydetme ödeme veya "
+                "kullandırım yazmaz; banka ödemesiyle bağlama ayrı işlemdir."
+            ),
+            wraplength=1000,
+        )
+        bil.pack(anchor="w", padx=12, pady=(0, 4))
+        self.ozet_lbl = ttk.Label(self, text="", foreground="#334155")
+        self.ozet_lbl.pack(anchor="w", padx=12, pady=(0, 4))
+        self.uyari_lbl = ttk.Label(self, text="", foreground="#a15c00", wraplength=1000)
+        self.uyari_lbl.pack(anchor="w", padx=12, pady=(0, 4))
+
+        arac = ttk.Frame(self, padding=(10, 0))
+        arac.pack(fill="x")
+        ttk.Button(arac, text="Taksit Ekle", command=self._ekle).pack(side="left", padx=2)
+        ttk.Button(arac, text="Satırı Düzenle", command=self._duzenle).pack(side="left", padx=2)
+        ttk.Button(arac, text="Satırı Sil", command=self._sil).pack(side="left", padx=2)
+        ttk.Button(arac, text="Değişiklikleri Göster", command=self._onizle_goster).pack(
+            side="left", padx=8
+        )
+
+        cer = ttk.Frame(self, padding=10)
+        cer.pack(fill="both", expand=True)
+        kolonlar = (
+            ("no", "No", 50),
+            ("vade", "Vade", 95),
+            ("anapara", "Anapara", 95),
+            ("faiz", "Faiz", 90),
+            ("masraf", "Masraf", 85),
+            ("toplam", "Toplam", 95),
+            ("odenen", "Ödenen", 90),
+            ("kalan", "Kalan", 90),
+            ("durum", "Durum", 110),
+            ("belge", "Ödeme Belge", 120),
+        )
+        self.tablo = ttk.Treeview(
+            cer, columns=[k for k, _, _ in kolonlar], show="headings", selectmode="browse"
+        )
+        for k, b, w in kolonlar:
+            self.tablo.heading(k, text=b)
+            self.tablo.column(k, width=w, anchor="e" if k not in ("vade", "durum", "belge", "no") else "center")
+        kaydir = ttk.Scrollbar(cer, orient="vertical", command=self.tablo.yview)
+        self.tablo.configure(yscrollcommand=kaydir.set)
+        self.tablo.pack(side="left", fill="both", expand=True)
+        kaydir.pack(side="right", fill="y")
+        for kod, renk in _DURUM_RENK.items():
+            self.tablo.tag_configure(kod, foreground=renk)
+        self.tablo.tag_configure("YENI", foreground="#1a5276")
+        self.tablo.tag_configure("DEGISTI", background="#fff6d5")
+        self.tablo.bind("<Double-1>", lambda _e: self._duzenle())
+
+    def _yukle(self):
+        detay = BankaKrediService.kredi_detay(self.kredi_id)
+        if not detay:
+            messagebox.showerror("Kredi", "Kredi bulunamadı.", parent=self)
+            self.destroy()
+            return
+        self.baslik_lbl.configure(
+            text=(
+                f"{detay.get('banka_adi') or ''} · {detay.get('kredi_adi') or ''} · "
+                f"{detay.get('belge_no') or ''}"
+            )
+        )
+        self._satirlar = []
+        self._orijinal = {}
+        for t in detay.get("taksitler") or []:
+            no = int(t.get("taksit_no") or 0)
+            masraf = Decimal(str(t.get("masraf") or 0))
+            if masraf == 0:
+                masraf = (
+                    Decimal(str(t.get("komisyon") or 0))
+                    + Decimal(str(t.get("sigorta") or 0))
+                    + Decimal(str(t.get("dosya_masrafi") or 0))
+                    + Decimal(str(t.get("diger_masraflar") or 0))
+                )
+            satir = {
+                "taksit_id": t.get("taksit_id") or t.get("id"),
+                "taksit_no": no,
+                "vade_tarihi": t.get("vade_tarihi"),
+                "anapara": Decimal(str(t.get("anapara") or 0)),
+                "faiz": Decimal(str(t.get("faiz") or 0)),
+                "masraf": masraf,
+                "bsmv": Decimal(str(t.get("bsmv") or 0)),
+                "kkdf": Decimal(str(t.get("kkdf") or 0)),
+                "komisyon": Decimal(str(t.get("komisyon") or 0)),
+                "sigorta": Decimal(str(t.get("sigorta") or 0)),
+                "dosya_masrafi": Decimal(str(t.get("dosya_masrafi") or 0)),
+                "diger_masraflar": Decimal(str(t.get("diger_masraflar") or 0)),
+                "gecikme_faizi": Decimal(str(t.get("gecikme_faizi") or 0)),
+                "toplam": Decimal(str(t.get("toplam") or 0)),
+                "odenen_tutar": Decimal(str(t.get("odenen_tutar") or 0)),
+                "kalan": Decimal(str(t.get("kalan") or 0)),
+                "durum": (t.get("durum") or "BEKLIYOR").upper(),
+                "odeme_belge_no": t.get("odeme_belge_no") or "",
+                "_yeni": False,
+            }
+            self._satirlar.append(satir)
+            self._orijinal[no] = dict(satir)
+        self._ana_para = Decimal(str(detay.get("ana_para") or 0))
+        self._taksit_sayisi = int(detay.get("taksit_sayisi") or 0)
+        self._ciz()
+
+    def _ciz(self):
+        for item in self.tablo.get_children():
+            self.tablo.delete(item)
+        self._satirlar.sort(key=lambda s: (int(s["taksit_no"]), str(s.get("vade_tarihi") or "")))
+        plan_ana = sum((Decimal(str(s["anapara"])) for s in self._satirlar), Decimal("0"))
+        for s in self._satirlar:
+            s["toplam"] = (
+                Decimal(str(s["anapara"]))
+                + Decimal(str(s["faiz"]))
+                + Decimal(str(s["masraf"]))
+            )
+            if (s.get("durum") or "") not in ("ODENDI", "IPTAL", "YAPILANDIRILDI", "ERKEN_KAPATILDI"):
+                s["kalan"] = max(
+                    Decimal("0"),
+                    Decimal(str(s["toplam"])) - Decimal(str(s.get("odenen_tutar") or 0)),
+                )
+            tags = [s.get("durum") or "BEKLIYOR"]
+            if s.get("_yeni"):
+                tags.append("YENI")
+            elif self._satir_degisti(s):
+                tags.append("DEGISTI")
+            vade = s.get("vade_tarihi")
+            vade_yazi = vade.strftime("%d.%m.%Y") if hasattr(vade, "strftime") else str(vade or "")
+            self.tablo.insert(
+                "",
+                "end",
+                iid=str(s["taksit_no"]),
+                values=(
+                    s["taksit_no"],
+                    vade_yazi,
+                    _para(s["anapara"]),
+                    _para(s["faiz"]),
+                    _para(s["masraf"]),
+                    _para(s["toplam"]),
+                    _para(s.get("odenen_tutar")),
+                    _para(s.get("kalan")),
+                    s.get("durum") or "",
+                    s.get("odeme_belge_no") or "",
+                ),
+                tags=tuple(tags),
+            )
+        max_no = max((int(s["taksit_no"]) for s in self._satirlar), default=0)
+        self.ozet_lbl.configure(
+            text=(
+                f"Satır: {len(self._satirlar)} · Plan anapara: {_para(plan_ana)} · "
+                f"Kredi ana para: {_para(self._ana_para)} · "
+                f"Kayıtlı taksit_sayısı: {self._taksit_sayisi} · "
+                f"max(no): {max_no} → kayda {max(self._taksit_sayisi, max_no)}"
+            )
+        )
+        uyari = []
+        if plan_ana != self._ana_para:
+            uyari.append(
+                f"Anapara tutarsız (plan {_para(plan_ana)} ≠ {_para(self._ana_para)}). "
+                "Kaydet engellenir; tutarları hizalayın."
+            )
+        self.uyari_lbl.configure(text=" · ".join(uyari))
+
+    def _satir_degisti(self, s: dict) -> bool:
+        o = self._orijinal.get(int(s["taksit_no"]))
+        if not o:
+            return True
+        if o.get("vade_tarihi") != s.get("vade_tarihi"):
+            return True
+        for alan in ("anapara", "faiz", "masraf"):
+            if Decimal(str(o.get(alan) or 0)) != Decimal(str(s.get(alan) or 0)):
+                return True
+        return False
+
+    def _secili(self) -> dict | None:
+        sec = self.tablo.selection()
+        if not sec:
+            return None
+        no = int(sec[0])
+        return next((s for s in self._satirlar if int(s["taksit_no"]) == no), None)
+
+    def _kilitli(self, s: dict) -> bool:
+        return (s.get("durum") or "").upper() in (
+            "ODENDI",
+            "IPTAL",
+            "YAPILANDIRILDI",
+            "ERKEN_KAPATILDI",
+        )
+
+    def _ekle(self):
+        nolar = {int(s["taksit_no"]) for s in self._satirlar}
+        # Eksik banka numarası tercihi: min-1 veya aralıkta boş
+        aday = None
+        if nolar:
+            mn, mx = min(nolar), max(nolar)
+            for n in range(mn, mx + 1):
+                if n not in nolar:
+                    aday = n
+                    break
+            if aday is None:
+                aday = mn - 1 if mn > 1 else mx + 1
+        else:
+            aday = 1
+        varsayilan_vade = date.today()
+        # Kasım benzeri: ilk açık vadeden 1 ay önce öner
+        acik = sorted(
+            (s for s in self._satirlar if not self._kilitli(s)),
+            key=lambda s: s.get("vade_tarihi") or date.max,
+        )
+        if acik and acik[0].get("vade_tarihi"):
+            v0 = acik[0]["vade_tarihi"]
+            y, m = v0.year, v0.month - 1
+            if m < 1:
+                y, m = y - 1, 12
+            gun = min(v0.day, 28)
+            varsayilan_vade = date(y, m, gun)
+        ornek = acik[0] if acik else (self._satirlar[0] if self._satirlar else None)
+        sonuc = self._satir_form(
+            baslik="Taksit Ekle",
+            taksit_no=aday,
+            vade=varsayilan_vade,
+            anapara=ornek["anapara"] if ornek else Decimal("0"),
+            faiz=ornek["faiz"] if ornek else Decimal("0"),
+            masraf=ornek["masraf"] if ornek else Decimal("0"),
+            no_duzenlenebilir=True,
+        )
+        if not sonuc:
+            return
+        if int(sonuc["taksit_no"]) in nolar:
+            messagebox.showerror("Taksit", "Bu taksit numarası zaten var.", parent=self)
+            return
+        sonuc["odenen_tutar"] = Decimal("0")
+        sonuc["kalan"] = sonuc["toplam"]
+        sonuc["durum"] = "BEKLIYOR"
+        sonuc["odeme_belge_no"] = ""
+        sonuc["bsmv"] = Decimal("0")
+        sonuc["kkdf"] = Decimal("0")
+        sonuc["komisyon"] = Decimal("0")
+        sonuc["sigorta"] = Decimal("0")
+        sonuc["dosya_masrafi"] = Decimal("0")
+        sonuc["diger_masraflar"] = Decimal(str(sonuc["masraf"]))
+        sonuc["gecikme_faizi"] = Decimal("0")
+        sonuc["_yeni"] = True
+        self._satirlar.append(sonuc)
+        self._ciz()
+        self.tablo.selection_set(str(sonuc["taksit_no"]))
+        self.tablo.see(str(sonuc["taksit_no"]))
+
+    def _duzenle(self):
+        s = self._secili()
+        if not s:
+            messagebox.showinfo("Seçim", "Düzenlenecek taksiti seçin.", parent=self)
+            return
+        if self._kilitli(s):
+            messagebox.showinfo(
+                "Kilitli",
+                "Ödenmiş/kapalı taksit düzenlenemez; ödeme bağlantısı korunur.\n"
+                f"Belge: {s.get('odeme_belge_no') or '—'}",
+                parent=self,
+            )
+            return
+        sonuc = self._satir_form(
+            baslik=f"Taksit Düzenle — {s['taksit_no']}",
+            taksit_no=int(s["taksit_no"]),
+            vade=s.get("vade_tarihi") or date.today(),
+            anapara=s["anapara"],
+            faiz=s["faiz"],
+            masraf=s["masraf"],
+            no_duzenlenebilir=bool(s.get("_yeni")),
+        )
+        if not sonuc:
+            return
+        s.update(sonuc)
+        self._ciz()
+
+    def _sil(self):
+        s = self._secili()
+        if not s:
+            return
+        if self._kilitli(s):
+            messagebox.showerror(
+                "Silinemez",
+                "Ödenmiş/kapalı taksit plandan çıkarılamaz.",
+                parent=self,
+            )
+            return
+        if not messagebox.askyesno(
+            "Sil",
+            f"{s['taksit_no']}. taksit plandan çıkarılsın mı?",
+            parent=self,
+        ):
+            return
+        self._satirlar = [x for x in self._satirlar if int(x["taksit_no"]) != int(s["taksit_no"])]
+        self._ciz()
+
+    def _plan_payload(self) -> list[dict]:
+        out = []
+        for s in self._satirlar:
+            # Masraf alanı UI toplamı; alt bileşenler korunur, fark digere yazılır.
+            alt = (
+                Decimal(str(s.get("bsmv") or 0))
+                + Decimal(str(s.get("kkdf") or 0))
+                + Decimal(str(s.get("komisyon") or 0))
+                + Decimal(str(s.get("sigorta") or 0))
+                + Decimal(str(s.get("dosya_masrafi") or 0))
+                + Decimal(str(s.get("diger_masraflar") or 0))
+                + Decimal(str(s.get("gecikme_faizi") or 0))
+            )
+            masraf = Decimal(str(s.get("masraf") or 0))
+            diger = Decimal(str(s.get("diger_masraflar") or 0))
+            if masraf != alt:
+                diger = max(Decimal("0"), masraf - (alt - diger))
+            out.append(
+                {
+                    "taksit_no": int(s["taksit_no"]),
+                    "vade_tarihi": s["vade_tarihi"],
+                    "anapara": s["anapara"],
+                    "faiz": s["faiz"],
+                    "bsmv": s.get("bsmv") or 0,
+                    "kkdf": s.get("kkdf") or 0,
+                    "komisyon": s.get("komisyon") or 0,
+                    "sigorta": s.get("sigorta") or 0,
+                    "dosya_masrafi": s.get("dosya_masrafi") or 0,
+                    "diger_masraflar": diger,
+                    "gecikme_faizi": s.get("gecikme_faizi") or 0,
+                    "masraf": masraf,
+                }
+            )
+        return out
+
+    def _onizle_goster(self):
+        try:
+            oz = BankaKrediService.plan_duzenleme_onizle(self.kredi_id, self._plan_payload())
+        except Exception as hata:
+            messagebox.showerror("Önizleme", str(hata), parent=self)
+            return
+        satirlar = []
+        for e in oz.get("eklenen") or []:
+            satirlar.append(
+                f"+ Eklendi: {e['taksit_no']} · {e['vade_tarihi']} · toplam {_para(e['toplam'])}"
+            )
+        for d in oz.get("degisen") or []:
+            parca = ", ".join(
+                f"{k}: {_para(v['eski']) if k != 'vade_tarihi' else v['eski']} → "
+                f"{_para(v['yeni']) if k != 'vade_tarihi' else v['yeni']}"
+                for k, v in (d.get("farklar") or {}).items()
+            )
+            satirlar.append(f"~ Değişti: {d['taksit_no']} ({d.get('durum')}) · {parca}")
+        for s in oz.get("silinen") or []:
+            satirlar.append(f"- Silindi: {s['taksit_no']} ({s.get('durum')})")
+        for u in oz.get("uyarilar") or []:
+            satirlar.append(f"! {u}")
+        if not satirlar:
+            satirlar.append("Değişiklik yok.")
+        messagebox.showinfo(
+            "Değişiklik özeti",
+            "\n".join(satirlar[:40])
+            + (
+                f"\n… (+{len(satirlar) - 40} satır)"
+                if len(satirlar) > 40
+                else ""
+            ),
+            parent=self,
+        )
+
+    def _kaydet(self):
+        if not (yetki_var("banka_kredi_duzenleme") or yetki_var("finans_duzenleme") or yetki_var("banka_kredi_plan")):
+            messagebox.showwarning("Yetki", "Plan düzenleme yetkiniz yok.", parent=self)
+            return
+        try:
+            oz = BankaKrediService.plan_duzenleme_onizle(self.kredi_id, self._plan_payload())
+        except Exception as hata:
+            messagebox.showerror("Plan", str(hata), parent=self)
+            return
+        ozet = []
+        ozet.append(f"Eklenen: {len(oz.get('eklenen') or [])}")
+        ozet.append(f"Değişen: {len(oz.get('degisen') or [])}")
+        ozet.append(f"Silinen: {len(oz.get('silinen') or [])}")
+        if oz.get("uyarilar"):
+            ozet.append("Uyarılar:\n- " + "\n- ".join(oz["uyarilar"][:8]))
+        if not oz.get("kaydedilebilir"):
+            messagebox.showerror(
+                "Kaydedilemez",
+                "Önizleme engelleri var:\n" + "\n".join(ozet),
+                parent=self,
+            )
+            return
+        if not messagebox.askyesno(
+            "Planı kaydet",
+            "Değişiklikler kaydedilsin mi?\n\n"
+            + "\n".join(ozet)
+            + "\n\nÖdeme / kullandırım / banka çıkışı yazılmaz.",
+            parent=self,
+        ):
+            return
+        try:
+            self.result = BankaKrediService.odeme_plani_kaydet(
+                self.kredi_id,
+                self._plan_payload(),
+                aciklama="Kredi planı düzenleme ekranı",
+            )
+        except Exception as hata:
+            messagebox.showerror("Kayıt", str(hata), parent=self)
+            return
+        messagebox.showinfo(
+            "Kaydedildi",
+            f"Plan versiyon {self.result.get('versiyon')} · "
+            f"taksit_sayısı hedefi max(no) ile güncellendi "
+            f"({self.result.get('taksit_sayisi')}).",
+            parent=self,
+        )
+        if self.yenile_cb:
+            self.yenile_cb()
+        self.destroy()
+
+    def _satir_form(
+        self,
+        *,
+        baslik: str,
+        taksit_no: int,
+        vade: date,
+        anapara,
+        faiz,
+        masraf,
+        no_duzenlenebilir: bool,
+    ) -> dict | None:
+        dlg = tk.Toplevel(self)
+        dlg.title(baslik)
+        dlg.transient(self)
+        dlg.grab_set()
+        frm = ttk.Frame(dlg, padding=12)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="Taksit no").grid(row=0, column=0, sticky="w", pady=3)
+        no_ent = ttk.Entry(frm, width=12)
+        no_ent.insert(0, str(taksit_no))
+        no_ent.grid(row=0, column=1, sticky="w", pady=3)
+        if not no_duzenlenebilir:
+            no_ent.configure(state="readonly")
+        ttk.Label(frm, text="Vade (GG.AA.YYYY)").grid(row=1, column=0, sticky="w", pady=3)
+        vade_ent = ttk.Entry(frm, width=14)
+        vade_ent.insert(0, vade.strftime("%d.%m.%Y") if hasattr(vade, "strftime") else str(vade))
+        vade_ent.grid(row=1, column=1, sticky="w", pady=3)
+        alanlar = []
+        for i, (kod, etiket, deger) in enumerate(
+            (
+                ("anapara", "Anapara", anapara),
+                ("faiz", "Faiz", faiz),
+                ("masraf", "Masraf", masraf),
+            ),
+            start=2,
+        ):
+            ttk.Label(frm, text=etiket).grid(row=i, column=0, sticky="w", pady=3)
+            ent = ttk.Entry(frm, width=16)
+            ent.insert(0, f"{Decimal(str(deger or 0)):.2f}".replace(".", ","))
+            ent.grid(row=i, column=1, sticky="w", pady=3)
+            alanlar.append((kod, ent))
+        sonuc: dict = {}
+
+        def _coz_tutar(metin: str) -> Decimal:
+            ham = (metin or "0").strip().replace(" ", "")
+            if "," in ham and "." in ham:
+                if ham.rfind(",") > ham.rfind("."):
+                    ham = ham.replace(".", "").replace(",", ".")
+                else:
+                    ham = ham.replace(",", "")
+            else:
+                ham = ham.replace(",", ".")
+            return Decimal(ham)
+
+        def onay():
+            try:
+                no = int(no_ent.get().strip())
+                if no < 1:
+                    raise ValueError("Taksit no geçersiz.")
+                vd = datetime.strptime(vade_ent.get().strip(), "%d.%m.%Y").date()
+                degerler = {kod: _coz_tutar(ent.get()) for kod, ent in alanlar}
+            except Exception as hata:
+                messagebox.showerror("Form", str(hata), parent=dlg)
+                return
+            sonuc.update(
+                {
+                    "taksit_no": no,
+                    "vade_tarihi": vd,
+                    "anapara": degerler["anapara"],
+                    "faiz": degerler["faiz"],
+                    "masraf": degerler["masraf"],
+                    "toplam": degerler["anapara"] + degerler["faiz"] + degerler["masraf"],
+                }
+            )
+            dlg.destroy()
+
+        alt = ttk.Frame(frm)
+        alt.grid(row=5, column=0, columnspan=2, sticky="e", pady=10)
+        ttk.Button(alt, text="İptal", command=dlg.destroy).pack(side="right", padx=4)
+        ttk.Button(alt, text="Tamam", command=onay).pack(side="right", padx=4)
+        self.wait_window(dlg)
+        return sonuc or None
 
 
 def odeme_planlari_sayfasi_goster(app):

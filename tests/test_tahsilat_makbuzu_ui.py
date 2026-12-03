@@ -109,16 +109,16 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         d._cari_arama._enter()
         self.assertFalse(d._cari_arama.acik_mi())
         self.assertEqual(d.secili_cari_id(), self.musteri_id)
-        self.assertEqual(d.bakiye_metni(), "1.000,00 TL  Borçlu")
+        self.assertEqual(d.bakiye_metni(), "ALİ ÇELİK MOBİLYA LTD 1.000,00 (B)")
         d.kapat()
 
     def test_cari_degisince_bakiye_hemen_guncellenir(self):
         d = self._dialog()
         self._cari_sec(d, "çelik")
-        self.assertEqual(d.bakiye_metni(), "1.000,00 TL  Borçlu")
+        self.assertEqual(d.bakiye_metni(), "ALİ ÇELİK MOBİLYA LTD 1.000,00 (B)")
         self._cari_sec(d, "yıldız")
         self.assertEqual(d.secili_cari_id(), self.tedarikci_id)
-        self.assertEqual(d.bakiye_metni(), "5.000,00 TL  Alacaklı")
+        self.assertEqual(d.bakiye_metni(), "YILDIZ AKSESUAR 5.000,00 (A)")
         d.cari_var.set("YILDIZ AKS")  # seçili metin elle bozuldu
         self.assertIsNone(d.secili_cari_id())
         self.assertEqual(d.bakiye_metni(), "—")
@@ -134,7 +134,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         self.assertEqual(d.mod, "goruntule")
         self.assertEqual(d.makbuz_no_var.get(), "MKB-00001")
         self.assertEqual(d.no_buyuk_lbl.cget("text"), "MKB-00001")
-        self.assertEqual(d.bakiye_metni(), "750,00 TL  Borçlu")
+        self.assertEqual(d.bakiye_metni(), "ALİ ÇELİK MOBİLYA LTD 750,00 (B)")
         self.assertEqual(str(d.tarih_entry.cget("state")), "disabled")
         self.assertEqual(len(kayitlar), 1)
         self.assertEqual(kayitlar[0].makbuz_no, "MKB-00001")
@@ -201,7 +201,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         g = self._dialog(makbuz_id=makbuz_id)
         self.assertEqual(g.mod, "goruntule")
         self.assertEqual(g.makbuz_no_var.get(), "MKB-00001")
-        self.assertEqual(g.bakiye_metni(), "800,00 TL  Borçlu")
+        self.assertEqual(g.bakiye_metni(), "ALİ ÇELİK MOBİLYA LTD 800,00 (B)")
         g.duzenlemeye_gec()
         self.assertEqual(g.mod, "duzenle")
         g.tablo.selection_set("0")
@@ -212,7 +212,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         self.assertEqual(g.result.belge_no, belge)
         self.assertEqual(g.result.makbuz_no, "MKB-00001")
         self.assertEqual(Decimal(str(g.result.tutar)), Decimal("300"))
-        self.assertEqual(g.bakiye_metni(), "700,00 TL  Borçlu")
+        self.assertEqual(g.bakiye_metni(), "ALİ ÇELİK MOBİLYA LTD 700,00 (B)")
         with get_session() as s:
             adet = s.scalar(select(func.count(FinansHareketi.id)).where(FinansHareketi.belge_no == belge))
         self.assertEqual(adet, 1)
@@ -260,7 +260,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         self.assertTrue(d.satir_ekle(), self.mesajlar)
         self.assertEqual(d.satirlar[0]["taksit_sayisi"], 2)
         self.assertTrue(d.kaydet(), self.mesajlar)
-        self.assertEqual(d.bakiye_metni(), "3.000,00 TL  Alacaklı")
+        self.assertEqual(d.bakiye_metni(), "YILDIZ AKSESUAR 3.000,00 (A)")
         with get_session() as s:
             ko = s.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no.like(f"{d.result.belge_no}-%")))
             self.assertIsNotNone(ko)
@@ -283,7 +283,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         self.assertEqual(d.makbuz.durum, "IPTAL")
         self.assertIn("İPTAL", d.durum_rozet.cget("text"))
         self.assertFalse(d.btn_duzenle.winfo_manager())
-        self.assertEqual(d.bakiye_metni(), "1.000,00 TL  Borçlu")
+        self.assertEqual(d.bakiye_metni(), "ALİ ÇELİK MOBİLYA LTD 1.000,00 (B)")
         d.kapat()
 
     def test_kaydet_dugmesi_yeni_modda_gorunur_ve_solda(self):

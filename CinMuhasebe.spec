@@ -6,6 +6,7 @@ TEST:   CIN_TEST_BUILD=1 → dist/CinMuhasebe_TEST  (canlı klasörüne yazmaz)
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -186,6 +187,7 @@ a = Analysis(
         "pypdf",
         "pytesseract",
         "cv2",
+        "numpy",
         "fitz",
         "pymupdf",
         "makbuz_cikti",
@@ -369,6 +371,60 @@ exe_kwargs = dict(
     entitlements_file=None,
     exclude_binaries=True,
 )
+
+def _app_version() -> str:
+    metin = (ROOT / "branding.py").read_text(encoding="utf-8")
+    eslesen = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', metin)
+    return eslesen.group(1) if eslesen else "0.0.0"
+
+
+def _surum_dosyasi(surum: str) -> str:
+    parcalar = [int(p) if p.isdigit() else 0 for p in surum.split(".")]
+    while len(parcalar) < 4:
+        parcalar.append(0)
+    a, b, c, d = parcalar[:4]
+    dosya = ROOT / "build" / "file_version_info.txt"
+    dosya.parent.mkdir(parents=True, exist_ok=True)
+    dosya.write_text(
+        "\n".join(
+            [
+                "VSVersionInfo(",
+                "  ffi=FixedFileInfo(",
+                f"    filevers=({a}, {b}, {c}, {d}),",
+                f"    prodvers=({a}, {b}, {c}, {d}),",
+                "    mask=0x3f,",
+                "    flags=0x0,",
+                "    OS=0x40004,",
+                "    fileType=0x1,",
+                "    subtype=0x0,",
+                "    date=(0, 0)",
+                "  ),",
+                "  kids=[",
+                "    StringFileInfo([",
+                "      StringTable(",
+                "        '000004b0',",
+                "        [",
+                "          StringStruct('CompanyName', 'Cin Muhasebe'),",
+                "          StringStruct('FileDescription', 'Cin Muhasebe'),",
+                f"          StringStruct('FileVersion', '{surum}'),",
+                f"          StringStruct('ProductVersion', '{surum}'),",
+                "          StringStruct('ProductName', 'Cin Muhasebe'),",
+                "          StringStruct('LegalCopyright', 'Cin Muhasebe')",
+                "        ]",
+                "      )",
+                "    ]),",
+                "    VarFileInfo([VarStruct('Translation', [0, 1200])])",
+                "  ]",
+                ")",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return str(dosya)
+
+
+exe_kwargs["version"] = _surum_dosyasi(_app_version())
 
 if ICO.is_file():
     exe_kwargs["icon"] = str(ICO)

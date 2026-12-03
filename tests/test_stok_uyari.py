@@ -526,5 +526,91 @@ class TaramaVeGecmisTest(_Taban):
         self.assertEqual(len(self.aktifler()), 1)
 
 
+class TukendigiTarihTest(_Taban):
+    """Tükendiği Tarih: hareket/devir; dönem filtresinden bağımsız; yenileme tarihi değil."""
+
+    def test_pozitiften_sifira_dusme_tarihi(self):
+        self.o.alis(1, 100, T1, lot="L1")
+        self.o.satis(1, 150, T2)
+        s = self.satir()
+        self.assertEqual(s["tukendigi_tarih"], T2)
+        self.assertEqual(s["tukendigi_tarih_metin"], T2.strftime("%d.%m.%Y"))
+        self.assertNotEqual(s["tukendigi_tarih_metin"], _tarih_fmt(s["ilk_olusma"]))
+        self.assertNotEqual(s["tukendigi_tarih_metin"], _tarih_fmt(s["son_degerlendirme"]))
+
+    def test_negatif_stoka_dusmede_ilk_tukenme_korunur(self):
+        self.o.alis(1, 100, T1, lot="L1")
+        self.o.satis(1, 150, T2)
+        with get_session() as s:
+            lot = s.scalar(select(StokLotu).where(StokLotu.stok_id == self.stok_id))
+            lot.kalan_miktar = Decimal("-1")
+            s.add(StokHareketi(
+                tarih=T3, hareket_turu="ÇIKIŞ", belge_no="NEG-T", stok_id=self.stok_id,
+                depo_id=self.ana, lot_id=lot.id, miktar=Decimal("1"), birim_maliyet=Decimal("100"),
+            ))
+        s = self.satir()
+        self.assertEqual(s["fiziksel"], Decimal("-1"))
+        self.assertEqual(s["tukendigi_tarih"], T2)
+        self.assertEqual(s["tukendigi_tarih_metin"], T2.strftime("%d.%m.%Y"))
+
+    def test_yeniden_giris_sonrasi_ikinci_tukenme(self):
+        self.o.alis(2, 100, T1, lot="L1")
+        self.o.satis(2, 150, T2)
+        self.o.alis(3, 100, T3, lot="L2")
+        self.assertEqual(self.aktifler(), [])
+        ikinci_tukenme = BUGUN
+        self.o.satis(3, 150, ikinci_tukenme)
+        s = self.satir()
+        self.assertEqual(s["tukendigi_tarih"], ikinci_tukenme)
+        self.assertEqual(s["tukendigi_tarih_metin"], ikinci_tukenme.strftime("%d.%m.%Y"))
+
+    def test_giris_yok_belirlenemedi(self):
+        hareketsiz = self.o.urun_ekle("HY01", "Hiç Giriş Yok")
+        StokUyariService.toplu_degerlendir(ilk_tarama=True)
+        sat = next(x for x in StokUyariService.listele()["satirlar"] if x["stok_id"] == hareketsiz)
+        self.assertIn("GIRIS_YOK", sat["nedenler"])
+        self.assertIsNone(sat["tukendigi_tarih"])
+        self.assertEqual(sat["tukendigi_tarih_metin"], "Belirlenemedi")
+
+    def test_kritik_stoklu_urun_cizgi(self):
+        kritik = self.o.urun_ekle("KR01", "Kritik Stoğu Var", minimum_stok=Decimal("10"))
+        self.o.alis(5, 100, T1, kod="KR01", lot="LK")
+        sat = next(x for x in StokUyariService.listele()["satirlar"] if x["stok_id"] == kritik)
+        self.assertIn(NEDEN_KRITIK, sat["nedenler"])
+        self.assertGreater(sat["fiziksel"], 0)
+        self.assertIsNone(sat["tukendigi_tarih"])
+        self.assertEqual(sat["tukendigi_tarih_metin"], "—")
+
+    def test_donem_filtresi_eski_tukenmeyi_kaybetmez(self):
+        eski = BUGUN - timedelta(days=120)
+        self.o.alis(1, 100, eski - timedelta(days=1), lot="LE")
+        self.o.satis(1, 150, eski)
+        kisa = StokUyariService.listele({"donem_gun": 30})["satirlar"]
+        self.assertEqual(len(kisa), 1)
+        self.assertEqual(kisa[0]["tukendigi_tarih"], eski)
+        self.assertEqual(kisa[0]["tukendigi_tarih_metin"], eski.strftime("%d.%m.%Y"))
+
+    def test_iptal_sonrasi_tarih_yeniden_hesaplanir(self):
+        from database.alis_faturasi_service import AlisFaturasiService
+
+        self.o.alis(1, 100, T1, lot="L1")
+        self.o.satis(1, 150, T2)
+        self.assertEqual(self.satir()["tukendigi_tarih"], T2)
+        # Yeniden giriş → tükenme kapanır; sonra bu girişi iptal edince tekrar tükenir (T2'ye döner)
+        a2 = self.o.alis(2, 100, T3, lot="L2")
+        self.assertEqual(self.aktifler(), [])
+        AlisFaturasiService.iptal_et(a2.id)
+        s = self.satir()
+        self.assertEqual(s["tukendigi_tarih"], T2)
+
+
+def _tarih_fmt(d) -> str:
+    if d is None:
+        return ""
+    if hasattr(d, "strftime"):
+        return d.strftime("%d.%m.%Y")
+    return str(d)
+
+
 if __name__ == "__main__":
     unittest.main()

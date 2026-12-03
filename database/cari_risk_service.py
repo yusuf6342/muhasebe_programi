@@ -230,7 +230,10 @@ def _defter_mahsup_havuzu(session, cari_id: int) -> Decimal:
     """Cariİşlem alacak − (SH kapanan + SH avans). Kalan havuz risk mahsubunda kullanılır."""
     from database.models.cari import CariIslem, SatisHareketi
 
+    from database.gider_kart_odeme_service import tam_odenen_kart_gider_belgeleri
+
     cid = int(cari_id)
+    kendi_odenen = tam_odenen_kart_gider_belgeleri(session, cid)
     islemler = list(session.scalars(select(CariIslem).where(CariIslem.cari_id == cid)).all())
     hareketler = list(
         session.scalars(select(SatisHareketi).where(SatisHareketi.cari_id == cid)).all()
@@ -244,7 +247,10 @@ def _defter_mahsup_havuzu(session, cari_id: int) -> Decimal:
             sh_kapanan += _kurus(tutar - max(kalan, Decimal("0")))
         if kalan < 0:
             sh_avans += _kurus(-kalan)
-    toplam_alacak = _kurus(sum((_d(i.alacak) for i in islemler), Decimal("0")))
+    toplam_alacak = _kurus(sum(
+        (_d(i.alacak) for i in islemler if (i.belge_no or "") not in kendi_odenen),
+        Decimal("0"),
+    ))
     return max(Decimal("0.00"), _kurus(toplam_alacak - sh_kapanan - sh_avans))
 
 
@@ -258,7 +264,10 @@ def _yetim_borc_kalemleri(
     """
     from database.models.cari import CariIslem, SatisHareketi
 
+    from database.gider_kart_odeme_service import tam_odenen_kart_gider_belgeleri
+
     cid = int(cari_id)
+    kendi_odenen = tam_odenen_kart_gider_belgeleri(session, cid)
     islemler = list(session.scalars(select(CariIslem).where(CariIslem.cari_id == cid)).all())
     hareketler = list(
         session.scalars(select(SatisHareketi).where(SatisHareketi.cari_id == cid)).all()
@@ -268,7 +277,9 @@ def _yetim_borc_kalemleri(
         (
             i
             for i in islemler
-            if _kurus(i.borc) > 0 and (i.belge_no or "") not in sh_belgeler
+            if _kurus(i.borc) > 0
+            and (i.belge_no or "") not in sh_belgeler
+            and (i.belge_no or "") not in kendi_odenen
         ),
         key=lambda i: (i.tarih or date.min, int(i.id)),
     )

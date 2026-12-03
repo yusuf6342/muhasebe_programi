@@ -301,6 +301,19 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
         tk.Entry(self.kk_frame, textvariable=self.kk_banka_var, width=24).grid(
             row=0, column=1, padx=6, sticky="w"
         )
+        tk.Label(self.kk_frame, text="Kart tipi", bg=ACIK_GRI, fg=KOYU_GRI).grid(
+            row=1, column=0, sticky="w", pady=(6, 0)
+        )
+        self.kk_tip_var = tk.StringVar(value="Kredi Kartı")
+        self.kk_tip = ttk.Combobox(
+            self.kk_frame,
+            textvariable=self.kk_tip_var,
+            values=("Kredi Kartı", "Banka Kartı"),
+            state="readonly",
+            width=18,
+        )
+        self.kk_tip.grid(row=1, column=1, padx=6, pady=(6, 0), sticky="w")
+        self.kk_tip.bind("<<ComboboxSelected>>", lambda _e: self._kart_tipi_degisti())
         tk.Label(self.kk_frame, text="Taksit", bg=ACIK_GRI, fg=KOYU_GRI).grid(
             row=0, column=2, sticky="w", padx=(12, 0)
         )
@@ -422,6 +435,7 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
 
         if sekil == KK:
             self.kk_frame.grid()
+            self._kart_tipi_degisti()
         else:
             self.kk_frame.grid_remove()
 
@@ -432,6 +446,10 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
 
         self._para_ustu_guncelle()
         self.after_idle(self._orta_scroll_guncelle)
+
+    def _kart_tipi_degisti(self) -> None:
+        if self.kk_tip_var.get() == "Banka Kartı":
+            self.kk_taksit_var.set("1")
 
     def _tamami_yaz(self) -> None:
         self._tutar_yaz(self._kalan() if self._kalan() > 0 else self.genel_toplam)
@@ -571,14 +589,19 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
             return
 
         aciklama = "Hızlı satış tahsilatı"
+        kart_tipi = None
         if sekil == KK:
             banka = self.kk_banka_var.get().strip()
-            taksit = self.kk_taksit_var.get().strip() or "1"
-            parcalar = []
+            banka_karti = self.kk_tip_var.get() == "Banka Kartı"
+            taksit = "1" if banka_karti else (self.kk_taksit_var.get().strip() or "1")
+            if banka_karti:
+                self.kk_taksit_var.set("1")
+            parcalar = ["Banka kartı" if banka_karti else "Kredi kartı"]
             if banka:
                 parcalar.append(f"Banka: {banka}")
             parcalar.append(f"Taksit: {taksit}")
             aciklama = " | ".join(parcalar)
+            kart_tipi = "BANKA_KARTI" if banka_karti else "KREDI_KARTI"
 
         self.odeme_satirlari.append(
             {
@@ -586,6 +609,7 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
                 "hesap": hesap,
                 "tutar": kayit_tutar,
                 "aciklama": aciklama,
+                "kart_tipi": kart_tipi,
             }
         )
         self._liste_yenile()

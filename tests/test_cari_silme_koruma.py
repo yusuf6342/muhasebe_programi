@@ -5,7 +5,7 @@ import unittest
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
-from database.cari_silme_service import CariSilmeDurumu, evo_meta, silme_durumu
+from database.cari_silme_service import CariSilmeDurumu, birlesim_hedefi, evo_meta, silme_durumu
 from database.models.cari import Cari
 
 
@@ -15,6 +15,27 @@ class EvoMetaTest(unittest.TestCase):
         eid, ekod = evo_meta(c)
         self.assertEqual(eid, "1214")
         self.assertEqual(ekod, "ASKES")
+
+
+class BirlesimHedefiTest(unittest.TestCase):
+    def test_tablo_yoksa_diger_firmalar_etkilenmez(self):
+        s = MagicMock()
+        with patch("sqlalchemy.inspect") as inspect:
+            inspect.return_value.has_table.return_value = False
+            self.assertIsNone(birlesim_hedefi(s, eski_id=1072))
+        s.execute.assert_not_called()
+
+    def test_tam_kod_korunur_ve_belirsiz_esleme_reddedilir(self):
+        s = MagicMock()
+        hedef = Cari(id=250, cari_kodu="T00048", unvan="BİRR", is_deleted=False)
+        s.get.return_value = hedef
+        with patch("sqlalchemy.inspect"):
+            s.execute.return_value.scalars.return_value.all.return_value = [250]
+            self.assertIs(birlesim_hedefi(s, eski_kod="T00048"), hedef)
+            self.assertEqual(s.execute.call_args.args[1], {"v": "T00048"})
+            s.execute.return_value.scalars.return_value.all.return_value = [250, 381]
+            with self.assertRaises(ValueError):
+                birlesim_hedefi(s, evo_id="1996")
 
 
 class SilmeDurumuMockTest(unittest.TestCase):

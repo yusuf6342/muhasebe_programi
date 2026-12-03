@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload, joinedload
 
@@ -34,6 +34,25 @@ from database.finans_service import FinansService
 FATURA_DURUMLARI = ("TASLAK", "AÇIK", "İPTAL")
 SATIS_FATURA_ONEKI = "RAY-"
 TAHSILAT_SEKILLERI = ("NAKİT / KASA", "GELEN HAVALE", "KREDİ KARTIYLA TAHSİLAT")
+
+
+# Üst liste grubu: görünen "AÇIK" eşlemesi KAPALI'yı açık sayar; öncelik ham evrak durumunu kullanır.
+ACIK_ONAYSIZ_DURUMLARI = frozenset({"AÇIK", "Açık", "ACIK", "Acik"})
+
+
+def acik_onaysiz_fatura_mi(durum: str | None, onaylandi: bool | None) -> bool:
+    """Açık evrak ve onaysız onay. İptal, kapalı ve onaylı kayıtlar dışarıdadır.
+
+    Ödeme durumu bu karara girmez. Silinmiş kayıt sorguda ayrıca elenir.
+    """
+    return (durum or "").strip() in ACIK_ONAYSIZ_DURUMLARI and not bool(onaylandi)
+
+
+def _acik_onaysiz_kosulu():
+    return and_(
+        SatisFaturasi.onaylandi.is_(False),
+        SatisFaturasi.durum.in_(tuple(ACIK_ONAYSIZ_DURUMLARI)),
+    )
 
 
 def evrak_durumu(durum: str | None, onaylandi: bool | None = None) -> str:
@@ -372,10 +391,19 @@ class SatisFaturasiService:
             return [{"fatura": f, **SatisFaturasiService.toplam(f.satirlar)} for f in faturalar]
 
     @staticmethod
-    def listele_ozet(tarih_bas=None, tarih_bit=None) -> list[dict[str, Any]]:
+    def listele_ozet(
+        tarih_bas=None,
+        tarih_bit=None,
+        *,
+        acik_onaysiz_ekle: bool = False,
+        yalniz_acik_onaysiz: bool = False,
+    ) -> list[dict[str, Any]]:
         """Liste ekranı için hızlı özet — satırları yüklemez, tl_genel_toplam kullanır.
 
         tarih_bas / tarih_bit: fatura_tarihi SQL filtresi (dahil).
+        acik_onaysiz_ekle: tarih aralığına ek olarak tüm tarihlerdeki açık+onaysızlar.
+        yalniz_acik_onaysiz: yalnız açık+onaysızlar (geçersiz tarih aralığında bekleyen grup).
+        Varsayılan kapalıdır; giriş paneli ve diğer tarihli özetler genişlemez.
         """
         with get_session() as session:
             statement = (
@@ -397,10 +425,20 @@ class SatisFaturasiService:
                 )
                 .order_by(SatisFaturasi.id.desc())
             )
-            if tarih_bas is not None:
-                statement = statement.where(SatisFaturasi.fatura_tarihi >= tarih_bas)
-            if tarih_bit is not None:
-                statement = statement.where(SatisFaturasi.fatura_tarihi <= tarih_bit)
+            if yalniz_acik_onaysiz:
+                statement = statement.where(_acik_onaysiz_kosulu())
+            elif acik_onaysiz_ekle and (tarih_bas is not None or tarih_bit is not None):
+                tarih_kosul = []
+                if tarih_bas is not None:
+                    tarih_kosul.append(SatisFaturasi.fatura_tarihi >= tarih_bas)
+                if tarih_bit is not None:
+                    tarih_kosul.append(SatisFaturasi.fatura_tarihi <= tarih_bit)
+                statement = statement.where(or_(and_(*tarih_kosul), _acik_onaysiz_kosulu()))
+            else:
+                if tarih_bas is not None:
+                    statement = statement.where(SatisFaturasi.fatura_tarihi >= tarih_bas)
+                if tarih_bit is not None:
+                    statement = statement.where(SatisFaturasi.fatura_tarihi <= tarih_bit)
             faturalar = list(session.scalars(statement).unique().all())
             # Eski kayıtlarda tl_genel_toplam boşsa yalnızca onlar için satır çek
             eksik_idler = [
@@ -518,6 +556,7 @@ class SatisFaturasiService:
                     "durum": f.durum or "",
                     "para_birimi": (getattr(f, "para_birimi", None) or "TRY"),
                     "onaylandi": bool(getattr(f, "onaylandi", False)),
+                    "oncelikli": acik_onaysiz_fatura_mi(f.durum, getattr(f, "onaylandi", False)),
                     "created_by_full_name": getattr(f, "created_by_full_name", None),
                     "created_by_user_id": getattr(f, "created_by_user_id", None),
                     "approved_by_full_name": getattr(f, "approved_by_full_name", None),

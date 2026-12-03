@@ -198,7 +198,7 @@ def extract_ubl_xml(xml_bytes: bytes) -> ExtractedInvoice:
                 "birim": birim_normalize(birim_kod),
                 "birim_fiyat": fiyat,
                 "iskonto_orani": Decimal("0"),
-                "kdv_orani": kdv or Decimal("20"),
+                "kdv_orani": kdv,
                 "satir_toplam": satir_toplam,
                 "guven": Decimal("92"),
                 "kaynak": "ubl_xml",

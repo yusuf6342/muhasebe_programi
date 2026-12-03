@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from tkinter import messagebox, ttk
 from typing import Any, Callable
@@ -78,6 +78,8 @@ MENU_ALT_OGELERI: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     "satislar": (
         ("Satış Faturaları", "hizli_fatura_ac", ("satis_goruntuleme", "goruntuleme", "satis_duzenleme", "yeni_kayit")),
         ("Satış İade Faturaları", "satis_iade_faturalari_goster",
+         ("satis_goruntuleme", "goruntuleme", "satis_duzenleme", "yeni_kayit")),
+        ("Belgeden Satış Faturası Oluştur", "belgeden_satis_faturasi_olustur",
          ("satis_goruntuleme", "goruntuleme", "satis_duzenleme", "yeni_kayit")),
         ("Alınan Siparişler", "satis_siparisi_yeni_ac", ("satis_goruntuleme", "goruntuleme", "satis_duzenleme", "yeni_kayit")),
         ("Teklifler", "teklifler_hub_ac", ("satis_goruntuleme", "goruntuleme", "satis_duzenleme", "yeni_kayit")),
@@ -525,7 +527,14 @@ def son_islemleri_topla(limit: int = 25) -> list[dict[str, str]]:
         try:
             from database.satis_faturasi_service import SatisFaturasiService
 
-            for f in (SatisFaturasiService.listele_ozet() or [])[:limit]:
+            bugun = date.today()
+            for f in (
+                SatisFaturasiService.listele_ozet(
+                    tarih_bas=bugun - timedelta(days=14),
+                    tarih_bit=bugun,
+                )
+                or []
+            )[:limit]:
                 ft = f.get("fatura_tarihi")
                 tarih = ft.strftime("%d.%m.%Y") if hasattr(ft, "strftime") else str(ft or "")
                 satirlar.append(

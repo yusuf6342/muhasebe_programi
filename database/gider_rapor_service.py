@@ -193,6 +193,9 @@ class GiderRaporService:
         """Onaylı dönem gider satırları (KDV hariç net). İade eksi gider."""
         if bitis < baslangic:
             raise ValueError("Bitiş, başlangıçtan önce olamaz.")
+        from database.gelir_fisi_service import sema_hazirla
+
+        sema_hazirla()
         satirlar: list[dict[str, Any]] = []
         with get_session() as session:
             faturalar = list(
@@ -328,6 +331,11 @@ class GiderRaporService:
                         **sinif,
                     }
                 )
+            from database.gelir_fisi_service import GelirFisiService
+
+            satirlar.extend(
+                GelirFisiService.gider_rapor_satirlari(baslangic, bitis, session=session)
+            )
         return satirlar
 
     @staticmethod

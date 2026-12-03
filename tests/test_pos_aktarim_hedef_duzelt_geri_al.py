@@ -211,6 +211,35 @@ class PosAktarimHedefDuzeltGeriAlTest(unittest.TestCase):
         hedef = FinansService._pos_hedef_hesap(kart)
         self.assertEqual(int(hedef.id), self.kmh_id)
 
+    def test_fis_kaydi_hedefi_pva_ayagini_tasir(self):
+        kid = self._tahsil_ve_aktar("400")
+        with get_session() as s:
+            kayit = s.get(PosValorKaydi, kid)
+            pva = kayit.aktarim_belge_no
+            FinansService._pos_tahsilat_bagli_guncelle(
+                s,
+                kayit,
+                banka_karti_id=self.banka_id,
+                tarih=kayit.tahsilat_tarihi,
+                brut_tutar=kayit.brut_tutar,
+                kart_tipi=kayit.kart_tipi or "KREDI_KARTI",
+                cari_id=kayit.cari_id,
+                aciklama=kayit.aciklama,
+                taksit_sayisi=1,
+                referans_no=None,
+                komisyon_orani=0,
+                komisyon_tutari=0,
+                diger_kesinti=0,
+                valor_gun=0,
+                valor_tarihi=kayit.valor_tarihi,
+                hedef_hesap_id=self.kmh_id,
+                pos_hesap_id=kayit.pos_hesap_id,
+            )
+            self.assertEqual(kayit.aktarim_belge_no, pva)
+            self.assertEqual(int(kayit.hedef_hesap_id), self.kmh_id)
+        self.assertEqual(self._bakiye(self.mevduat_id), Decimal("0.00"))
+        self.assertEqual(self._bakiye(self.kmh_id), Decimal("400.00"))
+
     def test_hedef_duzelt_mevduattan_kmh(self):
         kid = self._tahsil_ve_aktar("2190")
         once_m = self._bakiye(self.mevduat_id)

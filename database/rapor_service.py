@@ -1409,6 +1409,9 @@ class RaporService:
 
             hesaplama_surum = str(_ka.ozet.get("hesaplama_surum") or HESAPLAMA_SURUM)
 
+            from database.gelir_fisi_service import GelirFisiService
+
+            banka_faiz_geliri = GelirFisiService.faiz_geliri_tl(b0, e0)
             kaynak = GiderRaporService.kaynak_satirlari(b0, e0)
             gider_ozet = GiderRaporService._grupla(kaynak)
             O = Decimal(str(gider_ozet["O"]))
@@ -1416,8 +1419,9 @@ class RaporService:
             # Maliyete aktarılan stokta; aynı tutar O içinde tekrar düşülür
             O = O - maliyete_aktarilan if O >= maliyete_aktarilan else sifir
             E = O + F
-            # Hizmet geliri KA net satış / brüt kâra dahil (1.3+); ikinci kez ekleme
-            yonetim = brut_kar - E
+            # Hizmet geliri KA net satış / brüt kâra dahil (1.3+); ikinci kez ekleme.
+            # Banka faiz geliri satış değildir; komisyon düzeltmesi E içinde eksidir.
+            yonetim = brut_kar - E + banka_faiz_geliri
 
             return {
                 "baslangic": b0,
@@ -1445,6 +1449,7 @@ class RaporService:
                 "smm": smm,
                 "brut_kar": brut_kar,
                 "hizmet_gelir": hizmet_gelir,
+                "banka_faiz_geliri": banka_faiz_geliri,
                 "O": O,
                 "F": F,
                 "E": E,
@@ -1601,6 +1606,16 @@ class RaporService:
                 kaynak="brut_kar",
             )
         )
+
+        if a.get("banka_faiz_geliri") or (b and b.get("banka_faiz_geliri")):
+            satirlar.append(
+                _satir(
+                    "Banka faiz ve diğer banka gelirleri",
+                    a.get("banka_faiz_geliri") or sifir,
+                    tutar_b=_b("banka_faiz_geliri"),
+                    kaynak="banka_faiz_geliri",
+                )
+            )
 
         if a["hizmet_gelir"] or (b and b["hizmet_gelir"]):
             # Bilgi satırı: tutar net satış / brüt kâra dahil; yönetim hesabına tekrar eklenmez

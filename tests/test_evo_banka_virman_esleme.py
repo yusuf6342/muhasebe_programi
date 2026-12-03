@@ -166,7 +166,7 @@ class EvoBankaVirmanEslemeTest(unittest.TestCase):
                     aciklama="EVB banka 19662 Banka Virman",
                 )
             )
-            # KK ödemesi (Banka Virman etiketli) — taşınmamalı
+            # KK ödemesi (Banka Virman etiketli) — banka ayağı POS'ta; mevduata taşınır
             s.add(
                 FinansHareketi(
                     hesap_id=self.pos_id,
@@ -264,12 +264,12 @@ class EvoBankaVirmanEslemeTest(unittest.TestCase):
             ),
             self.pos_id,
         )
-        # Karşı KK → POS kalır
+        # Karşı aynı bankanın kredi kartı → banka ayağı mevduata
         self.assertEqual(
             BankAccountMatchingService.banka_virman_icin_hesap_id(
                 self.pos_id, karsi_finans_hesap_id=self.kk_id
             ),
-            self.pos_id,
+            self.mev_id,
         )
         # Karşı mevduat → mevduat
         self.assertEqual(
@@ -279,17 +279,22 @@ class EvoBankaVirmanEslemeTest(unittest.TestCase):
             self.mev_id,
         )
 
-    def test_onarim_kanitli_tasi_kk_ve_pos_koru(self):
+    def test_onarim_kanitli_tasi_kk_odemesi_mevduata_pos_pos_koru(self):
         r1 = evo_banka_virman_pos_mevduat_onar(dry_run=False)
         belgeler = {x.belge_no for x in r1.tasinan}
-        self.assertEqual(belgeler, {"EVB-BN-19661"})
-        self.assertEqual(r1.tasinan[0].yeni_hesap_id, self.mev_id)
+        self.assertEqual(belgeler, {"EVB-BN-19661", "EVB-BN-19665"})
+        by_belge = {x.belge_no: x for x in r1.tasinan}
+        self.assertEqual(by_belge["EVB-BN-19661"].yeni_hesap_id, self.mev_id)
+        self.assertEqual(by_belge["EVB-BN-19665"].yeni_hesap_id, self.mev_id)
         with get_session() as s:
             h61 = s.scalar(select(FinansHareketi).where(FinansHareketi.belge_no == "EVB-BN-19661"))
             h65 = s.scalar(select(FinansHareketi).where(FinansHareketi.belge_no == "EVB-BN-19665"))
+            h64 = s.scalar(select(FinansHareketi).where(FinansHareketi.belge_no == "EVB-BN-19664"))
             h63 = s.scalar(select(FinansHareketi).where(FinansHareketi.belge_no == "EVB-BN-20163"))
             self.assertEqual(h61.hesap_id, self.mev_id)
-            self.assertEqual(h65.hesap_id, self.pos_id)
+            self.assertEqual(h65.hesap_id, self.mev_id)
+            self.assertIn("KART_ODEME", h65.aciklama or "")
+            self.assertEqual(h64.hesap_id, self.kk_id)
             self.assertEqual(h63.hesap_id, self.pos_id)
         r2 = evo_banka_virman_pos_mevduat_onar(dry_run=False)
         self.assertEqual(len(r2.tasinan), 0)

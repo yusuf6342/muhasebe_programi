@@ -1,9 +1,9 @@
 """Tahsilat makbuzu — Cari Virman işlemi.
 
 Müşteriden olan alacak ile tedarikçiye olan borç aynı tutarda mahsup edilir:
-- müşteri: alacak kaydı (islem_turu "Virman Tahsilat", belge {CVR}-T), açık borçlarına FIFO
-- tedarikçi: alacak kaydı (islem_turu "Virman Ödeme", belge {CVR}-O), açık borçlarına FIFO;
-  kapanmayan kısım tedarikçi ödemesindeki gibi alacak satırı olarak kalır
+- müşteri: ALACAK kaydı (islem_turu "Virman Tahsilat", belge {CVR}-T), açık satış borçlarına FIFO
+- tedarikçi: BORÇ kaydı (islem_turu "Virman Ödeme", belge {CVR}-O) — Evo/ödeme polaritesi ile aynı;
+  açık alış kalemlerine FIFO; artan avans (fazla ödeme) olur
 Kasa, banka, POS veya kredi kartı hareketi oluşmaz. Makbuz ve iki cari hareket tek veritabanı
 işleminde yazılır; düzenleme ve iptal iki tarafı birlikte geri alır (aynı belge numaralarıyla).
 """
@@ -327,6 +327,8 @@ class CariVirmanMakbuzService:
             )
         )
 
+        # Tedarikçi ödeme polaritesi (Evo BNC / kasa ödeme ile aynı): FIFO kapatma + BORÇ satırı.
+        # Alacak yazmak net bakiyeyi tersine çevirir (borcumuz artar).
         kayit.tedarikci_kapanan = CariService._alacak_uygula(
             session, tedarikci.id, tutar, kayit.odeme_belge_no, kayit.tarih, kaynak_tur="VIRMAN"
         )["kapanan"]
@@ -337,8 +339,8 @@ class CariVirmanMakbuzService:
                 islem_turu=ISLEM_ODEME,
                 belge_no=kayit.odeme_belge_no,
                 aciklama=f"{metin} ← {musteri.cari_kodu} {musteri.unvan}"[:500],
-                borc=Decimal("0"),
-                alacak=tutar,
+                borc=tutar,
+                alacak=Decimal("0"),
                 karsi_cari_id=musteri.id,
                 para_birimi=_TL,
             )

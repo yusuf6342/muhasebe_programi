@@ -132,23 +132,26 @@ def _cari_unvan_sec(adaylar: list[Cari]) -> Cari | None:
 
 
 def cari_bul_veya_hata(liste_satir: dict, ana: dict) -> Cari:
+    from database.cari_silme_service import birlesim_hedefi, evo_id_ile_aktif_cari
+
     kod = _cari_kodu(liste_satir, ana)
+    evo_cid = _temiz(ana.get("a_cari_id") or liste_satir.get("G.a_cari_id") or liste_satir.get("a_cari_id"))
+    if evo_cid:
+        with get_session() as session:
+            hedef = birlesim_hedefi(session, evo_id=evo_cid)
+            if hedef is not None:
+                session.expunge(hedef)
+                return hedef
     if kod:
         cari = CariService.kod_ile_getir(kod)
         if cari:
             return cari
     # Evo cari id → ozel_notlar izi
-    evo_cid = _temiz(ana.get("a_cari_id") or liste_satir.get("G.a_cari_id") or liste_satir.get("a_cari_id"))
     if evo_cid:
         with get_session() as session:
-            iz = f"Evo cari id {evo_cid}"
-            aday = [
-                c
-                for c in session.scalars(select(Cari)).all()
-                if iz in (c.ozel_notlar or "")
-            ]
-            sec = _cari_unvan_sec(aday)
+            sec = evo_id_ile_aktif_cari(session, evo_cid)
             if sec:
+                session.expunge(sec)
                 return sec
     unvan = _temiz(
         ana.get("CARI_ADI")

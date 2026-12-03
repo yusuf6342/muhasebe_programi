@@ -27,6 +27,7 @@ class FinansBelgeKaynakRouteTest(unittest.TestCase):
         with (
             patch.object(bou, "_kredi_belge_ac", side_effect=_kredi),
             patch.object(bou, "_kk_ekstre_odeme_ac", side_effect=_kke),
+            patch("database.evrak_kimlik.gider_fisi_birebir", return_value=None),
             patch(
                 "kredi_gider_fisi_ui.kredi_gider_fisini_ac",
                 side_effect=_gider_ac,
@@ -41,6 +42,25 @@ class FinansBelgeKaynakRouteTest(unittest.TestCase):
         self.assertEqual(calls[1][0], "kredi")
         self.assertEqual(calls[2][0], "kke")
         self.assertEqual(calls[3][0], "gider_ui")
+
+    def test_birebir_gider_faiz_ekini_acmaz(self):
+        import belge_onizleme_ui as bou
+
+        calls = []
+
+        def _onizle(parent, belge_no, *, fis_id=None):
+            calls.append(("onizle", belge_no, fis_id))
+            return True
+
+        with (
+            patch("database.evrak_kimlik.gider_fisi_birebir", return_value=48),
+            patch("database.finans_service.FinansService.gider_fisi_getir", return_value=type("F", (), {"id": 48, "belge_no": "GDF-2026-0048", "gider_turu": "HIZMET", "kaynak_kredi_id": None})()),
+            patch("database.kredi_gider_fisi_service.KrediGiderFisiService._finansman_fisi_mi", return_value=False),
+            patch.object(bou, "gider_fisi_onizle", side_effect=_onizle),
+            patch("kredi_gider_fisi_ui.kredi_gider_fisini_ac", side_effect=AssertionError("faiz fişi açılmamalı")),
+        ):
+            self.assertTrue(bou.finans_belge_ac(None, "Gider", "GDF-2026-0048"))
+        self.assertEqual(calls, [("onizle", "GDF-2026-0048", 48)])
 
     def test_evb_kkd_ve_taksit_ortak_kk_formu(self):
         import belge_onizleme_ui as bou

@@ -9,8 +9,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
-from fatura_belge_aktarim.document_service import InvoiceDocumentService, KULLANICI_DONUSUM_HATASI
-from fatura_belge_aktarim.draft_service import InvoiceDraftService, InvoicePostingService
+from fatura_belge_aktarim.document_service import InvoiceDocumentService, KULLANICI_DONUSUM_HATASI, MukerrerBelge
+from fatura_belge_aktarim.draft_service import InvoiceDraftService, InvoicePostingService, KayitSonucuBilinmiyor
 from database.stok_service import StokService
 
 _MATCH_ETIKET = {
@@ -53,6 +53,39 @@ _MAL_KABUL_ETIKET = {
     "mal_bekleniyor": "Mal Bekleniyor",
     "irsaliyeden": "İrsaliyeden Alındı",
 }
+
+
+def _form_kaydirma(parent: tk.Misc) -> ttk.Frame:
+    """Sağ form kayar; alt kayıt çubuğu bu alanın dışında kalır."""
+    dis = ttk.Frame(parent)
+    dis.pack(fill="both", expand=True)
+    canvas = tk.Canvas(dis, highlightthickness=0, borderwidth=0)
+    sy = ttk.Scrollbar(dis, orient="vertical", command=canvas.yview)
+    ic = ttk.Frame(canvas)
+    pencere = canvas.create_window((0, 0), window=ic, anchor="nw")
+
+    def _bolge(_e=None):
+        kutu = canvas.bbox("all")
+        canvas.configure(scrollregion=kutu or (0, 0, 0, 0))
+        sigar = kutu is not None and (kutu[3] - kutu[1]) <= canvas.winfo_height() + 2
+        if sigar:
+            sy.pack_forget()
+        elif not sy.winfo_ismapped():
+            sy.pack(side="right", fill="y", before=canvas)
+
+    def _genislik(e):
+        canvas.itemconfigure(pencere, width=max(1, e.width))
+        _bolge()
+
+    def _teker(e):
+        canvas.yview_scroll(int(-e.delta / 120), "units")
+
+    ic.bind("<Configure>", _bolge)
+    canvas.bind("<Configure>", _genislik)
+    canvas.bind("<MouseWheel>", _teker)
+    ic.bind("<MouseWheel>", _teker)
+    canvas.pack(side="left", fill="both", expand=True)
+    return ic
 
 
 def _pdf_onizleme_kur(parent, draft_id: int) -> None:
@@ -189,7 +222,9 @@ def fatura_belge_aktarim_goster(app, *, yon: str = "ALIS", geri_fn=None) -> None
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: fatura_belge_aktarim_goster(app, yon=yon, geri_fn=geri_fn))
 
-    baslik = "FATURA GÖRSELİ / PDF İÇE AKTAR" + (f" ({yon})" if yon else "")
+    satis_ekrani = (yon or "").upper() == "SATIS"
+    yon_adi = "Satış" if satis_ekrani else "Alış"
+    baslik = "Belgeden Satış Faturası Oluştur" if satis_ekrani else "Belgeden Fatura — Alış"
     ust = ttk.Frame(app.icerik)
     ust.pack(fill="x")
     ttk.Label(ust, text=baslik, style="Baslik.TLabel").pack(side="left")
@@ -198,8 +233,8 @@ def fatura_belge_aktarim_goster(app, *, yon: str = "ALIS", geri_fn=None) -> None
 
     ttk.Label(
         app.icerik,
-        text="UBL XML, PDF veya görsel yükleyin → eşleştirin → kontrol edin → onayla ile kesin fatura oluşturun. "
-        "Okuma sonucu doğrudan kesin kayıt olmaz.",
+        text=f"Yön: {yon_adi}. Belge seçin, kontrol edin, sonra faturayı kaydedin. "
+        "Taslak cari, stok ve kasa hareketi yazmaz.",
     ).pack(anchor="w", pady=(8, 0))
 
     arac = ttk.Frame(app.icerik)
@@ -231,6 +266,26 @@ def fatura_belge_aktarim_goster(app, *, yon: str = "ALIS", geri_fn=None) -> None
                 parent=app,
             )
             fatura_belge_kontrol_goster(app, draft.id, geri_fn=lambda: fatura_belge_aktarim_goster(app, yon=yon, geri_fn=geri_fn))
+        except MukerrerBelge as exc:
+            if getattr(exc, "alis_kaydi", False):
+                messagebox.showwarning(
+                    "Bu belge daha önce Alış olarak kaydedilmiş",
+                    str(exc),
+                    parent=app,
+                )
+                return
+            if exc.draft_id and messagebox.askyesno(
+                "Belge zaten var",
+                str(exc) + "\n\nMevcut taslak açılsın mı?",
+                parent=app,
+            ):
+                fatura_belge_kontrol_goster(
+                    app,
+                    int(exc.draft_id),
+                    geri_fn=lambda: fatura_belge_aktarim_goster(app, yon=yon, geri_fn=geri_fn),
+                )
+            else:
+                messagebox.showwarning("Yükleme", str(exc), parent=app)
         except ValueError as exc:
             messagebox.showerror("Yükleme", str(exc), parent=app)
         except TypeError as exc:
@@ -324,17 +379,40 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
         fatura_belge_kontrol_goster(app, draft_id, geri_fn, secili_satir_id=secili)
 
     app._icerigi_temizle()
+    kayit_cubugu = ttk.Frame(app.icerik, padding=(2, 6))
+    kayit_cubugu.pack(side="bottom", fill="x")
+    ttk.Separator(kayit_cubugu, orient="horizontal").pack(fill="x", pady=(0, 6))
+    kayit_dugmeler = ttk.Frame(kayit_cubugu)
+    kayit_dugmeler.pack(fill="x")
     ust = ttk.Frame(app.icerik)
     ust.pack(fill="x")
-    ttk.Label(ust, text=f"FATURA KONTROL — Taslak #{draft_id}", style="Baslik.TLabel").pack(side="left")
+    satis_ekrani = draft.yon == "SATIS"
+    yon_adi = "Satış" if satis_ekrani else "Alış"
+    kaydedildi = bool(getattr(draft, "linked_invoice_id", None)) or getattr(draft, "durum", "") == "fatura_olusturuldu"
+    if kaydedildi:
+        durum_metin = "Kaydedildi"
+    elif dog.get("ok"):
+        durum_metin = "Kayda hazır"
+    else:
+        durum_metin = "Kontrol gerekiyor"
+    baslik = (
+        f"Belgeden Satış Faturası Oluştur — {durum_metin}"
+        if satis_ekrani
+        else f"Belgeden Fatura — Alış — {durum_metin}"
+    )
+    ttk.Label(ust, text=baslik, style="Baslik.TLabel").pack(side="left")
     if geri_fn:
         ttk.Button(ust, text="← Liste", command=geri_fn).pack(side="right")
 
     bilgi = (
-        f"Yön: {draft.yon}  |  No: {draft.belge_no or '—'}  |  Tarih: {draft.belge_tarihi or '—'}  |  "
-        f"ETTN: {draft.ettn or '—'}  |  Durum: {draft.durum}  |  Kaynak: {draft.kaynak_turu}  |  "
-        f"Satır: {len(satirlar)}"
+        f"Yön: {yon_adi}  |  No: {draft.belge_no or '—'}  |  Tarih: {draft.belge_tarihi or '—'}  |  "
+        f"Satır: {len(satirlar)}  |  Durum: {durum_metin}"
     )
+    if satis_ekrani:
+        bilgi += (
+            f"  |  Düzenleyen: {draft.satici_unvan or '—'} / {draft.satici_vkn or '—'}"
+            f"  |  Alıcı: {draft.alici_unvan or '—'} / {draft.alici_vkn or '—'}"
+        )
     ttk.Label(app.icerik, text=bilgi).pack(anchor="w", pady=(8, 0))
 
     try:
@@ -353,10 +431,11 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
     form = ttk.Frame(govde, padding=2)
     govde.add(sol, weight=1)
     govde.add(form, weight=2)
+    form_ic = _form_kaydirma(form)
     _pdf_onizleme_kur(sol, draft_id)
 
     if not satirlar:
-        bos = ttk.LabelFrame(form, text="Satır bulunamadı", padding=10)
+        bos = ttk.LabelFrame(form_ic, text="Satır bulunamadı", padding=10)
         bos.pack(fill="x", pady=(10, 0))
         ttk.Label(bos, text=SATIR_BULUNAMADI_MESAJI, foreground="#a40").pack(anchor="w")
 
@@ -406,14 +485,32 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
         ttk.Button(bf, text="Taslağı İptal Et", command=_iptal).pack(side="left")
 
     # Cari
-    cari_f = ttk.LabelFrame(form, text="Cari eşleştirme", padding=8)
-    cari_f.pack(fill="x", pady=(4, 0))
-    taraf = f"{draft.satici_unvan or ''} / VKN {draft.satici_vkn or ''}" if draft.yon == "ALIS" else (
-        f"{draft.alici_unvan or ''} / VKN {draft.alici_vkn or ''}"
+    cari_f = ttk.LabelFrame(
+        form_ic,
+        text="Müşteri / Alıcı" if satis_ekrani else "Cari eşleştirme",
+        padding=8,
     )
-    ttk.Label(cari_f, text=f"Belgedeki taraf: {taraf}").pack(anchor="w")
-    cari_var = tk.StringVar(value=f"Seçili cari id: {draft.cari_id or 'yok'} ({draft.cari_eslesme_modu or '-'})")
-    ttk.Label(cari_f, textvariable=cari_var).pack(anchor="w", pady=(4, 0))
+    cari_f.pack(fill="x", pady=(4, 0))
+    unvan = (draft.satici_unvan if draft.yon == "ALIS" else draft.alici_unvan) or ""
+    vkn = (draft.satici_vkn if draft.yon == "ALIS" else draft.alici_vkn) or ""
+    if not unvan.strip():
+        unvan = "okunamadı"
+    taraf = f"{unvan} / VKN {vkn or 'okunamadı'}"
+    eslesen = "Eşleşen cari yok"
+    if draft.cari_id:
+        try:
+            from database.cari_service import CariService
+
+            kart = CariService.getir(int(draft.cari_id))
+        except Exception:
+            kart = None
+        if kart is not None:
+            eslesen = f"Eşleşen cari: {kart.cari_kodu} — {kart.unvan}"
+        else:
+            eslesen = f"Eşleşen cari no: {draft.cari_id}"
+    taraf_etiket = "Alıcı / müşteri" if satis_ekrani else "Belgedeki taraf"
+    ttk.Label(cari_f, text=f"{taraf_etiket}: {taraf}").pack(anchor="w")
+    ttk.Label(cari_f, text=eslesen).pack(anchor="w")
 
     def cari_sec():
         from database.cari_service import CariService
@@ -508,18 +605,17 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
         command=lambda: (InvoiceDraftService.otomatik_eslestir(draft_id), fatura_belge_kontrol_goster(app, draft_id, geri_fn)),
     ).pack(anchor="w", pady=(4, 0))
 
-    # Araç çubuğu
-    arac = ttk.Frame(form)
-    arac.pack(fill="x", pady=(8, 0))
-
     def _yeniden(method=None):
-        koru = messagebox.askyesno(
+        koru = messagebox.askyesnocancel(
             "Yeniden oku",
-            "Mevcut manuel düzeltmeler korunsun mu?\n\n"
-            "Evet: manuel satırlar kalır, otomatik satırlar yenilenir.\n"
-            "Hayır: tüm satırlar silinip yeniden okunur.",
+            "Elle düzelttiğiniz satırlar korunsun mu?\n\n"
+            "Evet: düzelttiğiniz satırlar kalır.\n"
+            "Hayır: tüm satırlar silinip belgeden yeniden yazılır.\n"
+            "Vazgeç: hiçbir şey değişmez.",
             parent=app,
         )
+        if koru is None:
+            return
         try:
             sonuc = InvoiceDocumentService.satirlarini_yeniden_oku(
                 draft_id, force_method=method, manuel_koru=bool(koru)
@@ -565,34 +661,31 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Ayrıntı", str(exc), parent=app)
 
+    gelismis = ttk.LabelFrame(form_ic, text="Gelişmiş / Okuma Ayrıntıları", padding=4)
+    gelismis.pack(fill="x", pady=(8, 0))
     for text, cmd in (
         ("Belgeyi Görüntüle", lambda: _belgeyi_goruntule(draft_id, app)),
         ("Satırları Yeniden Oku", lambda: _yeniden(None)),
         ("XML ile Yeniden Oku", _xml_yeniden),
-        ("PDF Tablosuyla Yeniden Oku", lambda: _yeniden("pdf_table")),
+        ("PDF tablosuyla yeniden oku", lambda: _yeniden("pdf_table")),
         ("OCR ile Yeniden Oku", lambda: _yeniden("ocr")),
-        ("OCR Ayrıntıları", _ayrinti),
         ("Okuma Ayrıntıları", _ayrinti),
-        ("Stokları Otomatik Eşleştir", lambda: (
-            InvoiceDraftService.otomatik_eslestir(draft_id),
-            fatura_belge_kontrol_goster(app, draft_id, geri_fn),
-        )),
     ):
-        ttk.Button(arac, text=text, command=cmd).pack(side="left", padx=(0, 4))
+        ttk.Button(gelismis, text=text, command=cmd).pack(side="left", padx=(0, 4))
 
     # Satırlar
-    satir_f = ttk.LabelFrame(form, text="Satırlar", padding=4)
+    satir_f = ttk.LabelFrame(form_ic, text="Satırlar", padding=4)
     satir_f.pack(fill="both", expand=True, pady=(10, 0))
     cols = ("sira", "aciklama", "mik", "teslim", "birim", "fiyat", "kdv", "toplam", "stok", "irs", "durum")
-    tree = ttk.Treeview(satir_f, columns=cols, show="headings", height=10)
+    tree = ttk.Treeview(satir_f, columns=cols, show="headings", height=6)
     for c, t, w in (
         ("sira", "#", 36),
         ("aciklama", "Açıklama", 160),
         ("mik", "Miktar", 64),
         ("teslim", "Teslim", 64),
         ("birim", "Birim", 50),
-        ("fiyat", "Fiyat", 70),
-        ("kdv", "KDV%", 44),
+        ("fiyat", "KDV hariç birim fiyat", 110),
+        ("kdv", "KDV %", 70),
         ("toplam", "Toplam", 70),
         ("stok", "Stok", 80),
         ("irs", "İrs.satır", 64),
@@ -621,7 +714,7 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
                 teslim_goster,
                 s.birim or "",
                 _para(s.birim_fiyat),
-                _para(s.kdv_orani),
+                "okunamadı" if s.kdv_orani is None else _para(s.kdv_orani),
                 _para(s.satir_toplam),
                 s.stok_kodu or "",
                 getattr(s, "irsaliye_satiri_id", None) or "",
@@ -646,7 +739,7 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
             return
         line_id = int(line.id)
         win = tk.Toplevel(app)
-        win.title("Stok seç")
+        win.title("Ürün Seç")
         win.geometry("560x400")
         win.transient(app)
         ara = ttk.Entry(win)
@@ -976,7 +1069,7 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
     ttk.Button(satir_btn, text="Seçili Satırı Düzenle", command=satir_duzenle).pack(side="left", padx=4)
     ttk.Button(satir_btn, text="Teslim Miktarı…", command=teslim_duzenle).pack(side="left", padx=4)
     ttk.Button(satir_btn, text="Seçili Satırı Sil", command=satir_sil).pack(side="left")
-    ttk.Button(satir_btn, text="Seçili Satıra Stok Ata…", command=lambda: stok_sec()).pack(side="left", padx=4)
+    ttk.Button(satir_btn, text="Ürün Seç", command=lambda: stok_sec()).pack(side="left", padx=4)
     yeni_btn = ttk.Button(satir_btn, text="Yeni Stok Kartı Aç", command=lambda: yeni_stok_karti_ac())
     yeni_btn.pack(side="left", padx=4)
     secim_ipucu = ttk.Label(satir_btn, text="", foreground="#a40")
@@ -1020,7 +1113,7 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
     if mk_var.get() not in _MAL_KABUL_ETIKET:
         mk_var.set("mal_bekleniyor")
     if draft.yon == "ALIS":
-        mk_f = ttk.LabelFrame(form, text="Mal kabul durumu", padding=8)
+        mk_f = ttk.LabelFrame(form_ic, text="Mal kabul durumu", padding=8)
         mk_f.pack(fill="x", pady=(10, 0))
         ttk.Radiobutton(
             mk_f,
@@ -1113,14 +1206,82 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
 
         ttk.Button(irs_fr, text="İrsaliye Seç…", command=irsaliye_sec).pack(side="right")
 
+    _SATIS_TESLIM = {
+        "teslim_edildi": "Teslim edildi",
+        "teslim_bekleniyor": "Teslim bekleniyor",
+        "irsaliye_sevk": "İrsaliyeyle daha önce sevk edildi",
+    }
+    teslim_var = tk.StringVar(value="teslim_bekleniyor")
+    if satis_ekrani:
+        mevcut_teslim = (getattr(draft, "mal_kabul_durumu", None) or "teslim_bekleniyor").strip().lower()
+        if mevcut_teslim not in _SATIS_TESLIM:
+            mevcut_teslim = "teslim_bekleniyor"
+        teslim_var.set(mevcut_teslim)
+        tf = ttk.LabelFrame(form_ic, text="Teslim durumu", padding=8)
+        tf.pack(fill="x", pady=(10, 0))
+        for kod, yazi in _SATIS_TESLIM.items():
+            ttk.Radiobutton(tf, text=yazi, value=kod, variable=teslim_var).pack(anchor="w")
+
     # Doğrulama / kesin kayıt
-    alt = ttk.Frame(form)
-    alt.pack(fill="x", pady=(10, 0))
+    duzelt = ttk.LabelFrame(form_ic, text="Düzeltilmesi gerekenler", padding=6)
+    duzelt.pack(fill="x", pady=(8, 0))
+    def _soruna_git(sorun: dict[str, Any]) -> None:
+        lid = sorun.get("line_id")
+        if lid and str(lid) in line_map:
+            tree.selection_set(str(lid))
+            tree.see(str(lid))
+            tree.focus(str(lid))
+            satir = line_map[str(lid)]
+            if sorun.get("alan") == "stok":
+                stok_sec(satir)
+            else:
+                _manuel_satir_dialog(app, draft_id, geri_fn, line=satir, yenile_fn=_yenile)
+            return
+        if sorun.get("alan") == "cari":
+            cari_sec()
+
+    sorunlar = dog.get("sorunlar") or []
+    if sorunlar:
+        for sorun in sorunlar:
+            satir_f = ttk.Frame(duzelt)
+            satir_f.pack(fill="x", pady=2)
+            ttk.Label(
+                satir_f,
+                text=f"{sorun.get('metin')}\nNe yapın: {sorun.get('yapilacak')}",
+                foreground="#a40",
+                wraplength=640,
+                justify="left",
+            ).pack(side="left", fill="x", expand=True)
+            ttk.Button(satir_f, text="Bu alana git", command=lambda s=sorun: _soruna_git(s)).pack(
+                side="right"
+            )
+    elif dog.get("hatalar"):
+        ttk.Label(
+            duzelt,
+            text="\n".join(f"• {h}" for h in dog["hatalar"]),
+            foreground="#a40",
+            wraplength=720,
+            justify="left",
+        ).pack(anchor="w")
+    else:
+        ttk.Label(duzelt, text="Engel yok. Stok ve cari seçiliyse kayıt yapılabilir.").pack(anchor="w")
+    if dog.get("fark") is None:
+        toplam_metin = (
+            f"Belge genel toplam: {_para(dog.get('belge_toplam'))}. "
+            "Hesaplanan toplam, KDV okunmadığı için doğrulanamadı."
+        )
+    else:
+        toplam_metin = (
+            f"Hesaplanan {_para(dog.get('hesaplanan_toplam'))} / "
+            f"Belge {_para(dog.get('belge_toplam'))} / Fark {_para(dog.get('fark'))}. "
+            "Farkın sıfır olması birim fiyatı veya KDV oranını doğru yapmaz."
+        )
+    ttk.Label(duzelt, text=toplam_metin).pack(anchor="w", pady=(4, 0))
 
     def _kesin_nedeni(r: dict[str, Any] | None = None) -> str:
         r = r or dog
         if r.get("ok"):
-            return "Doğrulama bekleniyor — Doğrula ile onay açılır"
+            return "Kontrol gerekiyor"
         if not draft.cari_id and draft.cari_eslesme_modu != "yeni_taslak":
             return "Cari seçilmedi"
         if not satirlar:
@@ -1147,7 +1308,7 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
             return h
         if birim_eksik:
             return f"{birim_eksik} birim dönüşümü doğrulanmadı"
-        return "Doğrulama bekleniyor — Doğrula ile onay açılır"
+        return "Kontrol gerekiyor"
 
     def dogrula():
         r = InvoiceDraftService.dogrula(draft_id)
@@ -1205,7 +1366,25 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
                 "Bu işlem transaction içinde kesin kayıt yazar."
             )
         else:
-            onay_msg = "Onayla ve faturayı oluştur?\nBu işlem transaction içinde kesin kayıt yazar."
+            try:
+                InvoiceDraftService.teslim_ata(draft_id, teslim_var.get())
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Teslim", str(exc), parent=app)
+                return
+            teslim_yazi = _SATIS_TESLIM.get(teslim_var.get(), teslim_var.get())
+            if teslim_var.get() == "teslim_edildi":
+                etki = "Müşteri borcu ve stok çıkışı, normal satış onayıyla yazılır."
+            elif teslim_var.get() == "irsaliye_sevk":
+                etki = "Daha önce sevk edilen ürün için ikinci stok çıkışı yazılmaz."
+            else:
+                etki = "Fatura onaysız kalır. Müşteri borcu ve stok, normal satışta olduğu gibi onayda oluşur."
+            onay_msg = (
+                f"Satış faturası kaydedilsin mi?\n"
+                f"Müşteri: {eslesen}\n"
+                f"Belge: {draft.belge_no or '—'} / {draft.belge_tarihi or '—'}\n"
+                f"Teslim: {teslim_yazi}\n{etki}\n"
+                "E-fatura gönderilmez. Belgedeki banka notu tahsilat yazmaz."
+            )
         if not messagebox.askyesno("Onay", onay_msg, parent=app):
             return
         try:
@@ -1216,25 +1395,159 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
                     f"\nMal kabul: {_MAL_KABUL_ETIKET.get(sonuc['mal_kabul_durumu'], sonuc['mal_kabul_durumu'])}"
                     f"\nStok hareketi: {'evet' if sonuc.get('hareket_yaz') else 'hayır'}"
                 )
-            messagebox.showinfo(
-                "Tamam",
-                f"{sonuc['tur']} faturası oluşturuldu.\nNo: {sonuc['belge_no']}\n"
-                f"ID: {sonuc['fatura_id']}{ekstra}",
+            tur_adi = "Alış" if str(sonuc.get("tur") or draft.yon).upper().startswith("AL") else "Satış"
+            baslik_metin = (
+                f"{tur_adi} faturası zaten kayıtlıydı, ikinci kayıt açılmadı: {sonuc.get('belge_no')}"
+                if sonuc.get("tekrar")
+                else f"{tur_adi} faturası kaydedildi: {sonuc.get('belge_no') or sonuc.get('fatura_id')}{ekstra}"
+            )
+            win = tk.Toplevel(app)
+            win.title("Fatura kaydedildi")
+            win.transient(app)
+            ttk.Label(
+                win,
+                text=baslik_metin,
+                wraplength=420,
+            ).pack(padx=12, pady=12)
+
+            def faturayi_ac():
+                win.destroy()
+                try:
+                    if draft.yon == "ALIS":
+                        from alis_ui import AlisFaturasiDialog
+                        from database.alis_faturasi_service import AlisFaturasiService
+                        from cari_kart_ui import CariDialog
+
+                        fatura = AlisFaturasiService.getir(int(sonuc["fatura_id"]))
+                        if fatura:
+                            AlisFaturasiDialog(
+                                app,
+                                fatura=fatura,
+                                cari_ac=lambda c: CariDialog(app, c, cari_turu="Tedarikçi"),
+                            )
+                    elif hasattr(app, "fatura_ac"):
+                        app.fatura_ac(int(sonuc["fatura_id"]))
+                except Exception as exc:  # noqa: BLE001
+                    messagebox.showerror(
+                        "Fatura",
+                        "Fatura kaydedildi. Kart açılamadı; listeden açın.\n" + str(exc),
+                        parent=app,
+                    )
+
+            def yeni_belge():
+                win.destroy()
+                fatura_belge_aktarim_goster(app, yon=draft.yon, geri_fn=geri_fn)
+
+            def listeye_don():
+                win.destroy()
+                if hasattr(app, "satis_faturalari_goster"):
+                    app.satis_faturalari_goster()
+                elif geri_fn:
+                    geri_fn()
+
+            bf = ttk.Frame(win)
+            bf.pack(pady=(0, 12))
+            ttk.Button(bf, text="Faturayı Aç", command=faturayi_ac).pack(side="left", padx=6)
+            if satis_ekrani:
+                ttk.Button(bf, text="Listeye Dön", command=listeye_don).pack(side="left")
+            else:
+                ttk.Button(bf, text="Yeni Belge", command=yeni_belge).pack(side="left")
+        except KayitSonucuBilinmiyor as exc:
+            messagebox.showerror("Kayıt sonucu bilinmiyor", str(exc), parent=app)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(
+                "Fatura kaydı",
+                "Kayıt tamamlanmadı. Fatura ve stok hareketi yazılmadı.\n" + str(exc).splitlines()[0],
                 parent=app,
             )
-            if geri_fn:
-                geri_fn()
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Kesin kayıt", str(exc), parent=app)
 
-    ttk.Button(alt, text="Doğrula", command=dogrula).pack(side="left")
-    kesin_btn = ttk.Button(alt, text="Onayla ve Faturayı Oluştur", command=kesin)
-    kesin_btn.pack(side="left", padx=8)
-    neden_lbl = ttk.Label(alt, text="", foreground="#a40")
-    neden_lbl.pack(side="left", padx=(4, 0))
-    # Yeni kart / satır değişiminden sonra eski doğrulama ile onaylanamaz
-    kesin_btn.state(["disabled"])
-    neden_lbl.configure(text=_kesin_nedeni())
+    def eksiklere_git():
+        for s in satirlar:
+            if s.match_status not in {"eslesti", "yeni_stok", "hizmet", "gider", "haric"} or s.kdv_orani is None:
+                tree.selection_set(str(s.id))
+                tree.see(str(s.id))
+                tree.focus(str(s.id))
+                return
+        if satirlar:
+            tree.selection_set(str(satirlar[0].id))
+            tree.see(str(satirlar[0].id))
+
+    def kaydi_geri_al():
+        if not messagebox.askyesno(
+            "Kaydı Geri Al",
+            f"Alış kaydı geri alınsın mı?\n"
+            f"Taslak #{draft.id} / {draft.belge_no or '—'}\n"
+            f"Cari: {eslesen}\n"
+            f"Tutar: {_para(draft.genel_toplam)}\n"
+            "Kaydedilmemiş satır silme değildir. Kesin alış faturası varsa mevcut iptal kuralı uygulanır.",
+            parent=app,
+        ):
+            return
+        try:
+            InvoiceDraftService.alis_kaydini_geri_al(draft.id)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(
+                "Geri alma",
+                "Alış kaydı geri alınamadı.\n" + str(exc).splitlines()[0],
+                parent=app,
+            )
+            return
+        messagebox.showinfo(
+            "Alış kaydı geri alındı",
+            "Alış kaydı geri alındı. Belgeyi satış ekranında yeniden kontrol edebilirsiniz.",
+            parent=app,
+        )
+        if hasattr(app, "belgeden_satis_faturasi_olustur"):
+            app.belgeden_satis_faturasi_olustur()
+        else:
+            fatura_belge_aktarim_goster(app, yon="SATIS", geri_fn=geri_fn)
+
+    def taslak_kaydet():
+        messagebox.showinfo(
+            "Taslak",
+            "Taslak duruyor. Cari, stok ve kasa hareketi yazılmadı.\n"
+            "Faturayı kaydetmek için «Kontrol Et ve Faturayı Kaydet» kullanılır.",
+            parent=app,
+        )
+
+    if kaydedildi and draft.yon == "ALIS":
+        ttk.Button(kayit_dugmeler, text="Kaydı Geri Al", command=kaydi_geri_al).pack(
+            side="left", padx=(0, 8)
+        )
+    eksik_btn = ttk.Button(kayit_dugmeler, text="Eksik Alanlara Git", command=eksiklere_git)
+    taslak_btn = ttk.Button(kayit_dugmeler, text="Taslağı Kaydet", command=taslak_kaydet)
+    kayit_metin = (
+        "Kontrol Et ve Satış Faturasını Kaydet" if satis_ekrani else "Kontrol Et ve Faturayı Kaydet"
+    )
+    kesin_btn = ttk.Button(kayit_dugmeler, text=kayit_metin, command=kesin)
+    neden_lbl = ttk.Label(kayit_cubugu, text="", foreground="#a40", justify="left", anchor="w")
+
+    def _cubugu_sigdir(_e=None):
+        gen = max(kayit_dugmeler.winfo_width(), kayit_cubugu.winfo_width(), 1)
+        neden_lbl.configure(wraplength=max(180, gen - 8))
+        gereken = sum(b.winfo_reqwidth() for b in (eksik_btn, taslak_btn, kesin_btn)) + 24
+        for b in (eksik_btn, taslak_btn, kesin_btn):
+            b.pack_forget()
+        if gereken > gen:
+            for b in (eksik_btn, taslak_btn, kesin_btn):
+                b.pack(anchor="w", pady=1, fill="x")
+        else:
+            eksik_btn.pack(side="left")
+            taslak_btn.pack(side="left", padx=8)
+            kesin_btn.pack(side="left", padx=8)
+
+    kayit_cubugu.bind("<Configure>", _cubugu_sigdir)
+    if kaydedildi:
+        kesin_btn.state(["disabled"])
+        neden_lbl.configure(text="Bu taslak kaydedildi. Aynı belge yeniden kaydedilmez.")
+    elif dog.get("ok"):
+        kesin_btn.state(["!disabled"])
+        neden_lbl.configure(text="")
+    else:
+        kesin_btn.state(["disabled"])
+        neden_lbl.configure(text=_kesin_nedeni())
+    neden_lbl.pack(fill="x", pady=(4, 0))
+    kayit_cubugu.after_idle(_cubugu_sigdir)
 
 
 def _belgeyi_goruntule(draft_id: int, app) -> None:

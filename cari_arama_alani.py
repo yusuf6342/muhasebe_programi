@@ -31,6 +31,7 @@ def cari_ara(
     *,
     min_harf: int = MIN_HARF,
     sadece_aktif: bool = True,
+    aktif_durum: str | None = None,
 ) -> list[Any]:
     from database.search_service import SearchService, tokenize_query
 
@@ -46,17 +47,20 @@ def cari_ara(
         cari_turu=tur,
         sadece_aktif=bool(sadece_aktif),
         min_blok_len=min_harf,
+        aktif_durum=aktif_durum,
     )
     return [x["cari"] for x in sonuc if x.get("cari") is not None]
 
 
-def _ek_bilgi(cari) -> str:
+def _ek_bilgi(cari, *, durum_yaz: bool = False) -> str:
     parcalar = []
     tur = (getattr(cari, "cari_turu", None) or "").strip()
     if tur:
         parcalar.append(tur)
-    if not getattr(cari, "aktif", True):
-        parcalar.append("Pasif")
+    elif durum_yaz:
+        parcalar.append("Tür boş")
+    if durum_yaz or not getattr(cari, "aktif", True):
+        parcalar.append("Aktif" if getattr(cari, "aktif", True) else "Pasif")
     yer = " / ".join(p for p in ((getattr(cari, "il", None) or "").strip(), (getattr(cari, "ilce", None) or "").strip()) if p)
     if yer:
         parcalar.append(yer)
@@ -70,15 +74,56 @@ def _ek_bilgi(cari) -> str:
 
 
 def _kolonlar(*, kod_goster: bool, bakiye_goster: bool) -> tuple[tuple[str, str, int, bool], ...]:
+    """Sıra: Cari kodu | Cari hesap adı + bakiye (yön) | Ek bilgi."""
     kolonlar: list[tuple[str, str, int, bool]] = []
     if kod_goster:
-        kolonlar.append(("kod", "Kod", 90, False))
-    kolonlar.append(("unvan", "Ünvan", 280 if bakiye_goster else 320, True))
+        kolonlar.append(("kod", "Cari kodu", 90, False))
     if bakiye_goster:
-        kolonlar.append(("bakiye", "Cari Bakiye", 100, False))
-        kolonlar.append(("yon", "Bakiye Yönü", 90, False))
-    kolonlar.append(("ek", "Ek Bilgi", 200 if bakiye_goster else 240, True))
+        kolonlar.append(("unvan", "Cari hesap adı / Bakiye", 360, True))
+    else:
+        kolonlar.append(("unvan", "Cari hesap adı", 320, True))
+    kolonlar.append(("ek", "Ek bilgi", 200 if bakiye_goster else 240, True))
     return tuple(kolonlar)
+
+
+def cari_bakiye_label_yaz(lbl, cari, bakiyeler: dict | None = None) -> None:
+    """Evrak üzerindeki salt okunur bakiye satırını günceller (unvan kayda yazılmaz)."""
+    if lbl is None:
+        return
+    try:
+        if cari is None or getattr(cari, "id", None) is None:
+            lbl.configure(text="")
+            return
+    except tk.TclError:
+        return
+    from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
+
+    cid = int(cari.id)
+    unvan = (getattr(cari, "unvan", None) or "").strip()
+    alinamadi = False
+    net = None
+    try:
+        if bakiyeler is None:
+            from database.cari_bakiye_service import liste_bakiyeleri
+
+            bakiyeler = liste_bakiyeleri([cid])
+        if cid not in bakiyeler:
+            alinamadi = True
+        else:
+            net = bakiyeler[cid]
+        metin = cari_ad_bakiye_gosterimi(
+            unvan,
+            net,
+            alinamadi=alinamadi,
+            tedarikci_modu=(getattr(cari, "cari_turu", "") or "").strip() == "Tedarikçi",
+        )
+        lbl.configure(text=metin)
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning("cari bakiye etiketi: %s", exc)
+        try:
+            lbl.configure(text=cari_ad_bakiye_gosterimi(unvan, alinamadi=True))
+        except tk.TclError:
+            pass
 
 
 class CariAramaAlani:
@@ -98,6 +143,7 @@ class CariAramaAlani:
             self.cari_turu,
             min_harf=self.min_harf,
             sadece_aktif=self.sadece_aktif,
+            aktif_durum=self.aktif_durum,
         )
         if self.yalniz_unvan:
             from database.search_service import normalize_text
@@ -109,6 +155,7 @@ class CariAramaAlani:
                     if hedef in normalize_text(getattr(c, "unvan", None) or "")
                 ]
         self._bakiyeler = {}
+        self._bakiye_alinamadi = False
         if self.bakiye_goster and kayitlar:
             try:
                 from database.cari_bakiye_service import liste_bakiyeleri
@@ -118,27 +165,35 @@ class CariAramaAlani:
             except Exception as exc:  # noqa: BLE001
                 _LOG.warning("cari bakiye yüklenemedi: %s", exc)
                 self._bakiyeler = {}
+                self._bakiye_alinamadi = True
         return kayitlar
 
     def _satir(self, kayit) -> tuple:
+        from database.cari_bakiye_service import cari_ad_bakiye_gosterimi
+
         unvan = kayit.unvan or ""
-        ek = _ek_bilgi(kayit)
+        ek = _ek_bilgi(kayit, durum_yaz=self.durum_yaz)
         degerler: list[str] = []
         if self.kod_goster:
             degerler.append(kayit.cari_kodu or "")
-        degerler.append(unvan)
         if self.bakiye_goster:
-            from database.cari_bakiye_service import bakiye_bilgisi
-            from tutar_bicim import tr_tutar
-
             cid = getattr(kayit, "id", None)
-            net = self._bakiyeler.get(cid, Decimal("0")) if cid is not None else Decimal("0")
-            bilgi = bakiye_bilgisi(
-                net,
-                tedarikci_modu=(getattr(kayit, "cari_turu", "") or "").strip() == "Tedarikçi",
+            alinamadi = bool(self._bakiye_alinamadi) or (
+                cid is not None and int(cid) not in self._bakiyeler
             )
-            degerler.append(tr_tutar(bilgi["tutar"]))
-            degerler.append(bilgi["yon"])
+            net = None if alinamadi else self._bakiyeler.get(int(cid)) if cid is not None else None
+            if cid is not None and not alinamadi and int(cid) in self._bakiyeler:
+                net = self._bakiyeler[int(cid)]
+            degerler.append(
+                cari_ad_bakiye_gosterimi(
+                    unvan,
+                    net,
+                    alinamadi=alinamadi,
+                    tedarikci_modu=(getattr(kayit, "cari_turu", "") or "").strip() == "Tedarikçi",
+                )
+            )
+        else:
+            degerler.append(unvan)
         degerler.append(ek)
         return tuple(degerler)
 
@@ -159,6 +214,11 @@ class CariAramaAlani:
         sadece_aktif: bool = True,
         kod_goster: bool = True,
         bakiye_goster: bool = True,
+        bakiye_label: tk.Misc | None = None,
+        aktif_durum: str | None = None,
+        yok_mesaji: str | None = None,
+        ilk_sonuc_secili: bool | None = None,
+        durum_yaz: bool = False,
     ):
         self.dialog = dialog
         self.entry = entry
@@ -174,6 +234,13 @@ class CariAramaAlani:
         self.sadece_aktif = bool(sadece_aktif)
         self.kod_goster = bool(kod_goster)
         self.bakiye_goster = bool(bakiye_goster)
+        self.aktif_durum = (aktif_durum or "").strip() or None
+        self.yok_mesaji = (yok_mesaji or "").strip() or None
+        self.ilk_sonuc_secili = (
+            self.ILK_SONUC_SECILI if ilk_sonuc_secili is None else bool(ilk_sonuc_secili)
+        )
+        self.durum_yaz = bool(durum_yaz)
+        self.bakiye_label = bakiye_label
         self.KOLONLAR = _kolonlar(kod_goster=self.kod_goster, bakiye_goster=self.bakiye_goster)
         self.sonuclar: list[Any] = []
         self.secili = -1
@@ -187,6 +254,7 @@ class CariAramaAlani:
         self._yedek_kayit: Any | None = None
         self._yedek_metin = ""
         self._bakiyeler: dict[int, Decimal] = {}
+        self._bakiye_alinamadi = False
         entry.bind("<KeyRelease>", self._tus, add="+")
         entry.bind("<Down>", self._asagi)
         entry.bind("<Up>", self._yukari)
@@ -219,6 +287,7 @@ class CariAramaAlani:
         secili = (self.secili_ad() or "").strip()
         if secili and metin != secili:
             self.on_temizle()
+            self._bakiye_label_temizle()
         self._iptal()
         if len(metin) < self.min_harf:
             self._seq += 1
@@ -338,8 +407,9 @@ class CariAramaAlani:
             return
         self._sonuc_metin = metin
         self.sonuclar = list(sonuc or [])
-        self.secili = 0 if self.sonuclar and self.ILK_SONUC_SECILI else -1
-        self._goster(self.sonuclar, mesaj=None if self.sonuclar else f"{self.kayit_adi} bulunamadı.")
+        self.secili = 0 if self.sonuclar and self.ilk_sonuc_secili else -1
+        bos = self.yok_mesaji or f"{self.kayit_adi} bulunamadı."
+        self._goster(self.sonuclar, mesaj=None if self.sonuclar else bos)
 
     # ─── liste
     def acik_mi(self) -> bool:
@@ -524,6 +594,21 @@ class CariAramaAlani:
         if self.on_yeni is not None:
             self.on_yeni()
 
+    def _bakiye_label_temizle(self) -> None:
+        lbl = self.bakiye_label
+        if lbl is None:
+            return
+        try:
+            lbl.configure(text="")
+        except tk.TclError:
+            pass
+
+    def bakiye_gosterimi_guncelle(self, cari) -> None:
+        """Seçim sonrası evrak etiketi (liste önbelleği varsa kullanır)."""
+        if self.bakiye_label is None:
+            return
+        cari_bakiye_label_yaz(self.bakiye_label, cari, bakiyeler=self._bakiyeler or None)
+
     def sec(self, indeks: int) -> None:
         if not (0 <= indeks < len(self.sonuclar)):
             return
@@ -533,6 +618,7 @@ class CariAramaAlani:
         self.kapat()
         self._yedek_kayit = cari
         self.on_secim(cari)
+        self.bakiye_gosterimi_guncelle(cari)
         self._yedek_metin = (self.secili_ad() or "").strip() or (getattr(cari, "unvan", None) or "")
         try:
             self.entry.focus_set()

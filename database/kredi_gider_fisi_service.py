@@ -34,6 +34,10 @@ DURUM_ETIKET = {
     DURUM_AKTARILDI: "Muhasebeye aktarıldı",
 }
 
+# Kredi ödemesinin gövde numarasına eklenen finansman fişi ekleri (GDF-…-FZ).
+# Gövde numarasıyla birebir kayıt varsa bu ekler o kaydın yerine geçmez.
+FINANSMAN_BELGE_EKLERI = ("FZ", "BS", "KK", "KM", "SG", "DS", "DG", "GC")
+
 # GiderFisi.gider_turu → MuhasebeHesapEsleme anahtarı
 GIDER_TURU_ANAHTAR: dict[str, str] = {
     "KREDI_FAIZ": "kredi_faiz_gideri",
@@ -234,6 +238,40 @@ class KrediGiderFisiService:
         return fisler
 
     @staticmethod
+    def _finansman_fisi_mi(fis: GiderFisi) -> bool:
+        return bool(
+            KrediGiderFisiService.finansman_turu_mi(getattr(fis, "gider_turu", None))
+            or getattr(fis, "kaynak_kredi_id", None)
+        )
+
+    @staticmethod
+    def _fisleri_gider_belgesinden(session, belge_no: str) -> list[GiderFisi]:
+        """Gider fişini belge numarasıyla seçer.
+
+        Birebir kayıt varsa yalnız o döner. GDF-2026-0048, GDF-2026-0048-FZ
+        ile birleştirilmez. Birebir kayıt yoksa yalnız bilinen finansman ekleri
+        (aynı kredi ödemesinin faiz/masraf satırları) aranır.
+        """
+        onek = (belge_no or "").strip()
+        if not onek:
+            return []
+        exact = list(
+            session.scalars(
+                select(GiderFisi).where(GiderFisi.belge_no == onek).order_by(GiderFisi.id)
+            ).all()
+        )
+        if exact:
+            return exact
+        ekli = [f"{onek}-{ek}" for ek in FINANSMAN_BELGE_EKLERI]
+        return list(
+            session.scalars(
+                select(GiderFisi)
+                .where(GiderFisi.belge_no.in_(ekli))
+                .order_by(GiderFisi.id)
+            ).all()
+        )
+
+    @staticmethod
     def bagli_fisleri_listele(
         *,
         odeme_belge_no: str | None = None,
@@ -248,12 +286,10 @@ class KrediGiderFisiService:
             elif odeme_belge_no:
                 q = q.where(GiderFisi.bagli_belge_no == str(odeme_belge_no).strip())
             elif gider_belge_no:
-                onek = str(gider_belge_no).strip()
-                q = q.where(
-                    (GiderFisi.belge_no == onek)
-                    | (GiderFisi.belge_no.like(f"{onek}-%"))
-                    | (GiderFisi.bagli_belge_no == onek)
+                fisler = KrediGiderFisiService._fisleri_gider_belgesinden(
+                    session, str(gider_belge_no)
                 )
+                return [KrediGiderFisiService._fis_sozluk(session, f) for f in fisler]
             else:
                 return []
             fisler = list(session.scalars(q.order_by(GiderFisi.id)).all())
@@ -274,19 +310,23 @@ class KrediGiderFisiService:
                 f0 = session.get(GiderFisi, int(fis_id))
                 if f0 is None:
                     return None
+                if not KrediGiderFisiService._finansman_fisi_mi(f0):
+                    return None
                 if f0.bagli_belge_no:
                     odeme = session.scalar(
                         select(BankaKrediOdeme).where(
                             BankaKrediOdeme.odeme_belge_no == f0.bagli_belge_no
                         )
                     )
-                    fisler = list(
-                        session.scalars(
+                    fisler = [
+                        f
+                        for f in session.scalars(
                             select(GiderFisi).where(
                                 GiderFisi.bagli_belge_no == f0.bagli_belge_no
                             )
                         ).all()
-                    )
+                        if KrediGiderFisiService._finansman_fisi_mi(f)
+                    ] or [f0]
                 else:
                     fisler = [f0]
             elif odeme_belge_no:
@@ -303,15 +343,13 @@ class KrediGiderFisiService:
                     ).all()
                 )
             elif gider_belge_no:
-                onek = str(gider_belge_no).strip()
-                fisler = list(
-                    session.scalars(
-                        select(GiderFisi).where(
-                            (GiderFisi.belge_no == onek)
-                            | (GiderFisi.belge_no.like(f"{onek}-%"))
-                        )
-                    ).all()
+                fisler = KrediGiderFisiService._fisleri_gider_belgesinden(
+                    session, str(gider_belge_no)
                 )
+                if fisler and not any(
+                    KrediGiderFisiService._finansman_fisi_mi(f) for f in fisler
+                ):
+                    return None
                 if fisler and fisler[0].bagli_belge_no:
                     bagli = fisler[0].bagli_belge_no
                     odeme = session.scalar(
@@ -320,11 +358,13 @@ class KrediGiderFisiService:
                         )
                     )
                     # Nakit avans: aynı karta yansıma belgesine bağlı tüm faiz/masraf
-                    kardes = list(
-                        session.scalars(
+                    kardes = [
+                        f
+                        for f in session.scalars(
                             select(GiderFisi).where(GiderFisi.bagli_belge_no == bagli)
                         ).all()
-                    )
+                        if KrediGiderFisiService._finansman_fisi_mi(f)
+                    ]
                     if kardes:
                         fisler = kardes
             if not fisler and odeme is None:

@@ -281,6 +281,7 @@ def kaydet_veya_guncelle(veriler: dict[str, Any]) -> str:
     # Silinmiş boş Evo kaynağı — sessizce yeniden açma
     from database.cari_silme_service import (
         KAYNAK_EVO,
+        birlesim_hedefi,
         cari_kaynak_engelli_mi,
         eslestirme_gerekli_mesaji,
     )
@@ -293,10 +294,26 @@ def kaydet_veya_guncelle(veriler: dict[str, Any]) -> str:
         evo_id = m.group(1)
     if not evo_id:
         evo_id = _temiz(veriler.get("evo_id") or veriler.get("a_id") or "")
+    kod = _temiz(veriler.get("cari_kodu"))
+    if evo_id or kod:
+        from database.database import get_session
+        from database.models.cari import Cari
+        from sqlalchemy import select
+
+        with get_session() as session:
+            hedef = birlesim_hedefi(session, evo_id=str(evo_id)) if evo_id else None
+            if hedef is None and kod:
+                kimlik = session.scalar(select(Cari.id).where(Cari.cari_kodu == kod))
+                if kimlik is None:
+                    hedef = birlesim_hedefi(session, eski_kod=kod)
+                else:
+                    hedef = birlesim_hedefi(session, eski_id=kimlik)
+            if hedef is not None:
+                # Tarihsel yinelenen satır, asıl kartın rolünü veya ayarlarını ezmemeli.
+                return "atlandi"
     if evo_id and cari_kaynak_engelli_mi(KAYNAK_EVO, str(evo_id)):
         raise ValueError(eslestirme_gerekli_mesaji(str(evo_id), unvan))
 
-    kod = _temiz(veriler.get("cari_kodu"))
     if kod:
         mevcut = CariService.kod_ile_getir(kod)
         if mevcut:

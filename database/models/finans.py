@@ -461,6 +461,12 @@ class KrediKartiEkstre(Base):
     asgari_odenen: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     para_birimi: Mapped[str] = mapped_column(String(10), nullable=False, default="TRY")
     kesin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Bankanın bildirdiği ekstre borcu. Doluysa ödeme yükü PC harcama farkından değil
+    # bu tutar ile kapama belgesinin toplamından hesaplanır.
+    banka_referans_borc: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    # Bu banka borcunu kapatan ödeme belgesi (finans_belge_no veya ekstre ödeme no).
+    # Dilimler başka kesime dağılmış olsa da belgenin tamamı bu borca sayılır.
+    banka_odeme_belgesi: Mapped[str | None] = mapped_column(String(50), nullable=True)
     olusturma: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
     guncelleme: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     kredi_karti: Mapped["KrediKartiTanimi"] = relationship(
@@ -472,6 +478,28 @@ class KrediKartiEkstre(Base):
         cascade="all, delete-orphan",
         order_by="KrediKartiEkstreOdeme.id",
     )
+
+
+class KkEkstreKesimAyari(Base):
+    """Kartın bir ekstre dönemine özel banka kesim / son ödeme tarihi.
+
+    Finansal ekstre satırını, ödeme dağılımını ve kartın genel kesim gününü değiştirmez.
+    Kimlik: kart + mantıksal (standart) kesim tarihi.
+    """
+
+    __tablename__ = "kk_ekstre_kesim_ayarlari"
+    __table_args__ = (
+        UniqueConstraint("kredi_karti_id", "mantiksal_kesim", name="uq_kk_kesim_ayar_donem"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    kredi_karti_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    mantiksal_kesim: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    banka_kesim: Mapped[date | None] = mapped_column(Date, nullable=True)
+    onceki_referans: Mapped[date | None] = mapped_column(Date, nullable=True)
+    banka_son_odeme: Mapped[date | None] = mapped_column(Date, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    guncelleme: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class KrediKartiEkstreOdeme(Base):
@@ -891,6 +919,59 @@ class GiderFisi(Base):
     # 0=tahmini (tahsilat anı), 1=kesinleşmiş (aktarım/teyit sonrası)
     pos_gider_kesin: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     finans_hesap = relationship("FinansHesabi")
+
+
+class GelirFisi(Base):
+    """Mevduat/KMH gelir fişi — faiz, komisyon iadesi veya komisyon düzeltmesi.
+
+    Banka hesabına yalnız net tutar tek giriş olarak yazılır. Cari hareket üretmez.
+    Komisyon düzeltmesi bağlı evrakın tutarını değiştirmez.
+    """
+
+    __tablename__ = "gelir_fisleri"
+    __table_args__ = (Index("ux_gelir_fis_istek", "istek_anahtari", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    sube_id: Mapped[int | None] = mapped_column(ForeignKey("subeler.id"), nullable=True, index=True)
+    belge_no: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
+    tarih: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    # FAIZ_GELIRI | KOMISYON_IADE | KOMISYON_DUZELTME | DIGER_BANKA_GELIRI
+    islem_turu: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    tutar: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    brut_tutar: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    kesinti_tutar: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    finans_hesap_id: Mapped[int] = mapped_column(
+        ForeignKey("finans_hesaplari.id"), nullable=False, index=True
+    )
+    hizmet_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    kesinti_hizmet_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    bagli_belge_no: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    bagli_hareket_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    para_birimi: Mapped[str] = mapped_column(String(10), nullable=False, default="TRY")
+    kur: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    tl_karsiligi: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    kesinti_tl: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    durum: Mapped[str] = mapped_column(String(20), nullable=False, default="AÇIK")
+    istek_anahtari: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.now)
+    updated_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finans_hesap = relationship("FinansHesabi")
+
+
+class GelirFisiGecmisi(Base):
+    """Gelir fişi oluşturma, düzenleme ve silme geçmişi. Fiş silinse de satır kalır."""
+
+    __tablename__ = "gelir_fisi_gecmisi"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    gelir_fisi_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    belge_no: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    islem: Mapped[str] = mapped_column(String(20), nullable=False)
+    kullanici: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    zaman: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    ozet: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class KasaMakbuzu(Base):

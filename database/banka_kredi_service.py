@@ -1213,7 +1213,28 @@ class BankaKrediService:
                 satir[alan] = BankaKrediService._d(
                     ham.get(alan) or 0, ALAN_ETIKET[alan], SIFIR
                 )
+            # UI «masraf» alanı → bileşen (diger_masraflar) yoksa
+            legacy_masraf = BankaKrediService._d(
+                ham.get("masraf") or 0, "Masraf", SIFIR
+            )
+            if legacy_masraf > 0 and satir["diger_masraflar"] == SIFIR:
+                diger_sum = sum(
+                    (
+                        satir[a]
+                        for a in (
+                            "komisyon",
+                            "sigorta",
+                            "dosya_masrafi",
+                            "diger_masraflar",
+                        )
+                    ),
+                    SIFIR,
+                )
+                if diger_sum == SIFIR:
+                    satir["diger_masraflar"] = legacy_masraf
             satir["aciklama"] = (ham.get("aciklama") or "").strip() or None
+            if isinstance(satir["vade_tarihi"], str):
+                satir["vade_tarihi"] = BankaKrediService._tarih_coz(satir["vade_tarihi"])
             satirlar.append(satir)
         satirlar.sort(key=lambda s: s["taksit_no"])
         if len({s["taksit_no"] for s in satirlar}) != len(satirlar):
@@ -1230,7 +1251,11 @@ class BankaKrediService:
             ana = BankaKrediService._d(kredi.ana_para or 0, "Ana para")
             plan_ana = sum((s["anapara"] for s in satirlar), SIFIR)
             if plan_ana != ana:
-                raise ValueError("Taksit anapara toplamı kredi ana parasından farklı.")
+                raise ValueError(
+                    "Taksit anapara toplamı kredi ana parasından farklı "
+                    f"({plan_ana} ≠ {ana}). Önce anaparaları hizalayın "
+                    "veya (bilinçliyse) ana parayı güncelleyin; otomatik eşitleme yok."
+                )
 
             mevcut = {t.taksit_no: t for t in (kredi.taksitler or [])}
             plan_nolar = {s["taksit_no"] for s in satirlar}
@@ -1264,7 +1289,10 @@ class BankaKrediService:
                     None if odenen == 0 else t.durum,
                 )
 
-            kredi.taksit_sayisi = len(satirlar)
+            # Banka numaralı planda (örn. 13–36) satır adedi ≠ sözleşme sayısı.
+            # «Bir satır ekledim → 24→25» otomatik şişirme yok; max(taksit_no) esas.
+            max_no = max((s["taksit_no"] for s in satirlar), default=0)
+            kredi.taksit_sayisi = max(int(kredi.taksit_sayisi or 0), int(max_no))
             kredi.toplam_faiz = sum((s["faiz"] for s in satirlar), SIFIR)
             kredi.toplam_masraf = sum(
                 (s[a] for s in satirlar for a in GIDER_ALANLARI if a != "faiz"), SIFIR
@@ -1318,10 +1346,12 @@ class BankaKrediService:
                 detay=f"versiyon={yeni_versiyon} / satır={len(satirlar)}",
             )
             session.flush()
+            kayitli_adet = int(kredi.taksit_sayisi or max_no or len(satirlar))
         return {
             "kredi_id": int(kredi_id),
             "versiyon": yeni_versiyon,
-            "taksit_sayisi": len(satirlar),
+            "taksit_sayisi": kayitli_adet,
+            "plan_satir": len(satirlar),
         }
 
     @staticmethod
@@ -1343,6 +1373,153 @@ class BankaKrediService:
                 }
                 for v in rows
             ]
+
+    @staticmethod
+    def plan_duzenleme_onizle(kredi_id, plan: list[dict]) -> dict:
+        """Kaydetmeden önce eklenen / değişen / silinen satır farkı (yazma yok).
+
+        Ödeme, kullandırım veya banka hareketi üretmez. Ödenmiş satırın
+        bileşen/vade değişikliği ve anapara tutarsızlığı uyarı olarak döner.
+        """
+        if not plan:
+            raise ValueError("Ödeme planı boş olamaz.")
+        yeni = []
+        for ham in plan:
+            no = int(ham.get("taksit_no") or 0)
+            if no < 1:
+                raise ValueError("Taksit numarası 1'den küçük olamaz.")
+            vade = ham.get("vade_tarihi") or ham.get("vade")
+            if isinstance(vade, str):
+                vade = BankaKrediService._tarih_coz(vade)
+            if not vade:
+                raise ValueError(f"{no}. taksit vade tarihi zorunludur.")
+            satir = {
+                "taksit_no": no,
+                "vade_tarihi": vade,
+                "aciklama": (ham.get("aciklama") or "").strip() or "",
+            }
+            for alan in BILESEN_ALANLARI:
+                satir[alan] = BankaKrediService._d(
+                    ham.get(alan) or 0, ALAN_ETIKET[alan], SIFIR
+                )
+            legacy = BankaKrediService._d(ham.get("masraf") or 0, "Masraf", SIFIR)
+            if legacy > 0 and satir["diger_masraflar"] == SIFIR:
+                satir["diger_masraflar"] = legacy
+            satir["masraf"] = legacy if legacy > 0 else sum(
+                (
+                    satir[a]
+                    for a in ("komisyon", "sigorta", "dosya_masrafi", "diger_masraflar")
+                ),
+                SIFIR,
+            )
+            satir["toplam"] = BankaKrediService.taksit_toplam(satir)
+            yeni.append(satir)
+        if len({s["taksit_no"] for s in yeni}) != len(yeni):
+            raise ValueError("Taksit numaraları tekrar edemez.")
+        yeni.sort(key=lambda s: s["taksit_no"])
+
+        detay = BankaKrediService.kredi_detay(int(kredi_id))
+        if not detay:
+            raise ValueError("Kredi bulunamadı.")
+        eski_map = {int(t["taksit_no"]): t for t in (detay.get("taksitler") or [])}
+        yeni_map = {s["taksit_no"]: s for s in yeni}
+        eklenen, silinen, degisen = [], [], []
+        uyarilar = []
+
+        for no, s in yeni_map.items():
+            e = eski_map.get(no)
+            if e is None:
+                eklenen.append(
+                    {
+                        "taksit_no": no,
+                        "vade_tarihi": s["vade_tarihi"],
+                        "anapara": s["anapara"],
+                        "faiz": s["faiz"],
+                        "masraf": s["masraf"],
+                        "toplam": s["toplam"],
+                    }
+                )
+                continue
+            durum = (e.get("durum") or "").upper()
+            farklar = {}
+            if e.get("vade_tarihi") != s["vade_tarihi"]:
+                farklar["vade_tarihi"] = {
+                    "eski": e.get("vade_tarihi"),
+                    "yeni": s["vade_tarihi"],
+                }
+            for alan in ("anapara", "faiz", "masraf"):
+                e_d = BankaKrediService._d(e.get(alan) or 0, alan)
+                if e_d != s[alan]:
+                    farklar[alan] = {"eski": e_d, "yeni": s[alan]}
+            if farklar:
+                degisen.append(
+                    {
+                        "taksit_no": no,
+                        "durum": durum,
+                        "odeme_belge_no": e.get("odeme_belge_no") or "",
+                        "farklar": farklar,
+                    }
+                )
+                if durum in KAPALI_TAKSIT_DURUMLARI:
+                    uyarilar.append(
+                        f"{no}. taksit {durum}; ödeme bağlantısı korunur, "
+                        "bileşen/vade bu kayıtta değiştirilmez."
+                    )
+                odenen = BankaKrediService._d(e.get("odenen_tutar") or 0, "Ödenen")
+                if odenen > 0 and s["toplam"] < odenen:
+                    uyarilar.append(
+                        f"{no}. taksit: yeni toplam ({s['toplam']}) ödenen "
+                        f"({odenen}) tutarının altında — çelişki."
+                    )
+
+        for no, e in eski_map.items():
+            if no not in yeni_map:
+                durum = (e.get("durum") or "").upper()
+                silinen.append(
+                    {
+                        "taksit_no": no,
+                        "durum": durum,
+                        "odeme_belge_no": e.get("odeme_belge_no") or "",
+                    }
+                )
+                if durum in KAPALI_TAKSIT_DURUMLARI:
+                    uyarilar.append(
+                        f"{no}. taksit ödenmiş/kapalı; plandan çıkarılamaz."
+                    )
+
+        plan_ana = sum((s["anapara"] for s in yeni), SIFIR)
+        ana = BankaKrediService._d(detay.get("ana_para") or 0, "Ana para")
+        if plan_ana != ana:
+            uyarilar.append(
+                f"Anapara tutarsız: plan {plan_ana} ≠ kredi ana para {ana}."
+            )
+        max_no = max((s["taksit_no"] for s in yeni), default=0)
+        eski_adet = int(detay.get("taksit_sayisi") or 0)
+        # 24→25 otomatik şişirme uyarısı: satır +1 ama banka no aralığı aynı kalıyorsa
+        if len(yeni) == len(eski_map) + 1 and max_no == max(eski_map.keys(), default=0):
+            uyarilar.append(
+                "Satır adedi +1 oldu; taksit_sayısı max(taksit_no) ile "
+                f"güncellenecek ({max(eski_adet, max_no)}), kör +1 yapılmaz."
+            )
+
+        return {
+            "kredi_id": int(kredi_id),
+            "belge_no": detay.get("belge_no"),
+            "kredi_adi": detay.get("kredi_adi"),
+            "ana_para": ana,
+            "plan_anapara": plan_ana,
+            "eski_satir": len(eski_map),
+            "yeni_satir": len(yeni),
+            "taksit_sayisi_hedef": max(eski_adet, max_no),
+            "eklenen": eklenen,
+            "silinen": silinen,
+            "degisen": degisen,
+            "uyarilar": uyarilar,
+            "kaydedilebilir": not any(
+                "çıkarılamaz" in (u or "") for u in uyarilar
+            )
+            and plan_ana == ana,
+        }
 
     # --- Excel / CSV plan aktarımı ---
 

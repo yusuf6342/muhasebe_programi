@@ -59,12 +59,18 @@ def _firma_vkn() -> str:
 
 
 def determine_direction(extracted: ExtractedInvoice, menu_yon: str) -> tuple[str, list[str]]:
-    """menu_yon: ALIS | SATIS. Dönüş: (yon, uyarilar)."""
+    """menu_yon: ALIS | SATIS. Dönüş: (yon, uyarilar).
+
+    Satış menüsü yönü Satış olarak kalır. Alış ekranının taraf kuralı değişmez.
+    """
     uyarilar: list[str] = []
+    menu = (menu_yon or "ALIS").upper()
+    if menu == "SATIS":
+        return "SATIS", uyarilar
     bizim = _firma_vkn()
     satici = normalize_vkn((extracted.satici or {}).get("vkn"))
     alici = normalize_vkn((extracted.alici or {}).get("vkn"))
-    yon = menu_yon.upper()
+    yon = menu
 
     if bizim:
         if alici and alici == bizim:
@@ -83,6 +89,21 @@ def determine_direction(extracted: ExtractedInvoice, menu_yon: str) -> tuple[str
     if not satici and not alici:
         uyarilar.append("Taraf bilgisi okunamadı; alış/satış yönünü kullanıcı seçmeli.")
     return yon, uyarilar
+
+
+def _satis_alicisini_ayir(extracted) -> None:
+    """Satış belgesinde okunan tek taraf, SAYIN bloğundaki alıcıdır.
+
+    Alış kaydının taraf alanlarına dokunmaz.
+    """
+    alici = extracted.alici or {}
+    satici = extracted.satici or {}
+    if (alici.get("vkn") or alici.get("unvan")):
+        return
+    if not (satici.get("vkn") or satici.get("unvan")):
+        return
+    extracted.alici = dict(satici)
+    extracted.satici = {}
 
 
 def _log_donusum_hatasi(
@@ -104,6 +125,15 @@ def _log_donusum_hatasi(
         type(exc).__name__,
         traceback.format_exc(),
     )
+
+
+class MukerrerBelge(ValueError):
+    """Aynı dosya, ETTN veya belge kimliği. İkinci taslak açılmaz."""
+
+    def __init__(self, mesaj: str, draft_id: int | None = None, *, alis_kaydi: bool = False):
+        super().__init__(mesaj)
+        self.draft_id = draft_id
+        self.alis_kaydi = alis_kaydi
 
 
 class InvoiceDocumentService:
@@ -135,9 +165,18 @@ class InvoiceDocumentService:
             if eski:
                 draft_eski = session.get(InvoiceImportDraft, eski.draft_id)
                 if draft_eski and draft_eski.durum not in {"iptal_edildi"}:
-                    raise ValueError(
-                        f"Bu belge daha önce yüklenmiş (taslak #{eski.draft_id}, durum: {draft_eski.durum}). "
-                        "Mevcut taslağı açın veya mevcut faturaya bağlayın."
+                    if (menu_yon or "").upper() == "SATIS" and (draft_eski.yon or "").upper() == "ALIS":
+                        raise MukerrerBelge(
+                            "Bu belge daha önce Alış olarak kaydedilmiş "
+                            f"(taslak #{draft_eski.id}, belge {draft_eski.belge_no or '—'}). "
+                            "Yeni satış taslağı açılmadı. Alış kaydı değiştirilmedi.",
+                            draft_id=int(draft_eski.id),
+                            alis_kaydi=True,
+                        )
+                    raise MukerrerBelge(
+                        f"Bu dosya daha önce yüklendi (taslak #{eski.draft_id}). "
+                        "İkinci taslak açılmadı. Mevcut taslağı açın.",
+                        draft_id=int(eski.draft_id),
                     )
 
         safe = safe_filename(yol.name)
@@ -209,6 +248,8 @@ class InvoiceDocumentService:
     ) -> InvoiceImportDraft:
         extracted, kaynak, diag = InvoiceDocumentService._extract(data, ext, hedef)
         yon, yon_uyari = determine_direction(extracted, menu_yon)
+        if yon == "SATIS":
+            _satis_alicisini_ayir(extracted)
         uyarilar = list(extracted.uyarılar) + yon_uyari
         _LOG.info(
             "Taslak çıkarma diag winning=%s satir=%s methods=%s",
@@ -227,8 +268,18 @@ class InvoiceDocumentService:
                     )
                 )
                 if ayni:
-                    uyarilar.append(
-                        f"Aynı ETTN ile taslak/fatura mevcut (#{ayni.id}). Mükerrer kontrolü gerekli."
+                    if (menu_yon or "").upper() == "SATIS" and (ayni.yon or "").upper() == "ALIS":
+                        raise MukerrerBelge(
+                            "Bu belge daha önce Alış olarak kaydedilmiş "
+                            f"(taslak #{ayni.id}, belge {ayni.belge_no or '—'}). "
+                            "Yeni satış taslağı açılmadı. Alış kaydı değiştirilmedi.",
+                            draft_id=int(ayni.id),
+                            alis_kaydi=True,
+                        )
+                    raise MukerrerBelge(
+                        f"Aynı ETTN ile kayıt zaten var (taslak #{ayni.id}). "
+                        "İkinci taslak açılmadı. Mevcut kaydı açın.",
+                        draft_id=int(ayni.id),
                     )
 
         # Belge kimliği: yön + karşı taraf VKN + normalize belge no
@@ -259,11 +310,11 @@ class InvoiceDocumentService:
                         )
                         == anahtar
                     ):
-                        uyarilar.append(
-                            f"Aynı belge kimliği (VKN+no) ile taslak mevcut (#{d.id}). "
-                            "İkinci kayıt oluşturmadan önce bağlayın veya iptal edin."
+                        raise MukerrerBelge(
+                            f"Aynı taraf ve belge numarası ile taslak zaten var (#{d.id}). "
+                            "İkinci taslak açılmadı. Tarih ve tutar aynı olsa da bu kontrol belge numarasına bakar.",
+                            draft_id=int(d.id),
                         )
-                        break
                 # Kayıtlı alış faturasında tedarikçi fatura no
                 if yon == "ALIS" and normalize_vkn(karsi_vkn) and extracted.belge_no:
                     try:
@@ -481,16 +532,26 @@ class InvoiceDocumentService:
             eski = list(
                 session.scalars(select(InvoiceImportLine).where(InvoiceImportLine.draft_id == draft_id))
             )
-            manuel = [s for s in eski if (s.raw_json or "").find('"source_method": "manual"') >= 0 or (s.raw_json or "").find('"kaynak": "manual"') >= 0]
+
+            def _elle(s: InvoiceImportLine) -> bool:
+                raw = s.raw_json or ""
+                return (
+                    "kullanici_duzenledi" in raw
+                    or '"kaynak": "manual"' in raw
+                    or '"source_method": "manual"' in raw
+                )
+
             if not manuel_koru:
                 for s in eski:
                     session.delete(s)
                 manuel = []
             else:
+                manuel = [s for s in eski if _elle(s)]
                 for s in eski:
                     if s not in manuel:
                         session.delete(s)
             session.flush()
+            korunan_sira = {int(s.sira) for s in manuel}
 
             # Başlık alanlarını güncelle (boş olanları doldur)
             if extracted.belge_no:
@@ -527,6 +588,8 @@ class InvoiceDocumentService:
 
             base_sira = len(manuel)
             for i, s in enumerate(extracted.satirlar, start=1):
+                if int(s.get("sira") or i) in korunan_sira:
+                    continue
                 session.add(
                     InvoiceImportLine(
                         draft_id=draft_id,

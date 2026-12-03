@@ -65,8 +65,9 @@ def _kurulum(test):
         s.flush()
         s.add(SatisHareketi(cari_id=m2.id, satis_tarihi=date(2026, 3, 1), belge_no="SF-1",
                             satis_tutari=Decimal("800"), kalan_acik_tutar=Decimal("800")))
+        # Evo alış polaritesi: negatif tutar / kalan (tedarikçiye borç)
         s.add(SatisHareketi(cari_id=t2.id, satis_tarihi=date(2026, 3, 1), belge_no="AF-1",
-                            satis_tutari=Decimal("3000"), kalan_acik_tutar=Decimal("3000")))
+                            satis_tutari=Decimal("-3000"), kalan_acik_tutar=Decimal("-3000")))
         s.flush()
         test.musteri2_id, test.tedarikci2_id = m2.id, t2.id
 
@@ -126,14 +127,15 @@ class CariVirmanServisTest(unittest.TestCase):
 
     def test_kayit_iki_bagli_cari_hareket_ve_bakiyeler(self):
         self.assertEqual(_bakiye(self.musteri_id)["yon"], "Borçlu")
-        self.assertEqual(_bakiye(self.tedarikci_id)["yon"], "Borçlu")
+        self.assertEqual(_bakiye(self.tedarikci_id)["yon"], "Alacaklı")
         once = self._sayilar()
         k = _virman(self)
         self.assertEqual(k.makbuz_no, "MKB-00001")
         self.assertRegex(k.belge_no, r"^CVR-2026-0001$")
         self.assertEqual((k.tahsilat_belge_no, k.odeme_belge_no), (f"{k.belge_no}-T", f"{k.belge_no}-O"))
         self.assertEqual(_bakiye(self.musteri_id), {"bakiye": Decimal("600"), "tutar": Decimal("600"), "yon": "Borçlu"})
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("4600"))
+        # Evo: açılış -5000 + virman borcu 400 → -4600 (Alacaklı)
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-4600"))
 
         islemler = self._virman_islemleri(k)
         self.assertEqual(len(islemler), 2)
@@ -141,7 +143,7 @@ class CariVirmanServisTest(unittest.TestCase):
         self.assertEqual((tahsilat.cari_id, tahsilat.islem_turu, tahsilat.alacak, tahsilat.borc),
                          (self.musteri_id, ISLEM_TAHSILAT, Decimal("400"), Decimal("0")))
         self.assertEqual((odeme.cari_id, odeme.islem_turu, odeme.alacak, odeme.borc),
-                         (self.tedarikci_id, ISLEM_ODEME, Decimal("400"), Decimal("0")))
+                         (self.tedarikci_id, ISLEM_ODEME, Decimal("0"), Decimal("400")))
         self.assertEqual(tahsilat.karsi_cari_id, self.tedarikci_id)
         self.assertEqual(odeme.karsi_cari_id, self.musteri_id)
         self.assertEqual((tahsilat.para_birimi, odeme.para_birimi), ("TRY", "TRY"))
@@ -154,19 +156,20 @@ class CariVirmanServisTest(unittest.TestCase):
         with get_session() as s:
             kalan = dict(s.execute(select(SatisHareketi.belge_no, SatisHareketi.kalan_acik_tutar)
                                    .where(SatisHareketi.belge_no.in_(["SF-1", "AF-1"]))).all())
-        self.assertEqual(kalan, {"SF-1": Decimal("300"), "AF-1": Decimal("2500")})
+        self.assertEqual(kalan, {"SF-1": Decimal("300"), "AF-1": Decimal("-2500")})
         self.assertEqual(_bakiye(self.musteri2_id)["bakiye"], Decimal("300"))
-        self.assertEqual(_bakiye(self.tedarikci2_id)["bakiye"], Decimal("2500"))
+        # SH alacak 3000 − CI borç 500 = -2500 (Alacaklı)
+        self.assertEqual(_bakiye(self.tedarikci2_id)["bakiye"], Decimal("-2500"))
         CariVirmanMakbuzService.iptal(k.id)
         with get_session() as s:
             kalan = dict(s.execute(select(SatisHareketi.belge_no, SatisHareketi.kalan_acik_tutar)
                                    .where(SatisHareketi.belge_no.in_(["SF-1", "AF-1"]))).all())
             artik = s.scalar(select(func.count(SatisHareketi.id)).where(
                 SatisHareketi.belge_no.like("IPT-%") | SatisHareketi.belge_no.like("CVR-%")))
-        self.assertEqual(kalan, {"SF-1": Decimal("800"), "AF-1": Decimal("3000")})
+        self.assertEqual(kalan, {"SF-1": Decimal("800"), "AF-1": Decimal("-3000")})
         self.assertEqual(artik, 0)
         self.assertEqual(_bakiye(self.musteri2_id)["bakiye"], Decimal("800"))
-        self.assertEqual(_bakiye(self.tedarikci2_id)["bakiye"], Decimal("3000"))
+        self.assertEqual(_bakiye(self.tedarikci2_id)["bakiye"], Decimal("-3000"))
 
     def test_duzenleme_iki_tarafi_birlikte_gunceller_cift_kayit_olusmaz(self):
         k = _virman(self)
@@ -178,10 +181,10 @@ class CariVirmanServisTest(unittest.TestCase):
         self.assertEqual((yeni.id, yeni.belge_no, yeni.makbuz_no), (k.id, k.belge_no, k.makbuz_no))
         islemler = self._virman_islemleri(yeni)
         self.assertEqual(len(islemler), 2)
-        self.assertEqual({i.alacak for i in islemler}, {Decimal("250")})
+        self.assertEqual({(i.alacak, i.borc) for i in islemler}, {(Decimal("250"), Decimal("0")), (Decimal("0"), Decimal("250"))})
         self.assertEqual({i.tarih for i in islemler}, {TARIH - timedelta(days=1)})
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("750"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("4750"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-4750"))
         with get_session() as s:
             self.assertEqual(s.scalar(select(func.count(CariVirmanMakbuzu.id))), 1)
             self.assertEqual(
@@ -194,8 +197,9 @@ class CariVirmanServisTest(unittest.TestCase):
             {"tarih": TARIH, "musteri_id": self.musteri_id, "tedarikci_id": self.tedarikci2_id, "tutar": "100",
              "makbuz_no": k.makbuz_no},
         )
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("5000"))
-        self.assertEqual(_bakiye(self.tedarikci2_id)["bakiye"], Decimal("2900"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-5000"))
+        # AF-1 (-3000) + virman borcu 100 → -2900
+        self.assertEqual(_bakiye(self.tedarikci2_id)["bakiye"], Decimal("-2900"))
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("900"))
         self.assertEqual(len(self._virman_islemleri(k)), 2)
 
@@ -206,7 +210,7 @@ class CariVirmanServisTest(unittest.TestCase):
         self.assertEqual((k2.durum, k2.makbuz_no), ("IPTAL", "MKB-00001"))
         self.assertEqual(self._virman_islemleri(k), [])
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("1000"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("5000"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-5000"))
         with self.assertRaises(ValueError):
             CariVirmanMakbuzService.iptal(k.id)
         with self.assertRaises(ValueError):
@@ -229,10 +233,12 @@ class CariVirmanServisTest(unittest.TestCase):
     def test_tutar_bakiyeyi_asarsa_alacakli_olur_iptalde_tam_doner(self):
         k = _virman(self, "6000")
         self.assertEqual(_bakiye(self.musteri_id), {"bakiye": Decimal("-5000"), "tutar": Decimal("5000"), "yon": "Alacaklı"})
-        self.assertEqual(_bakiye(self.tedarikci_id)["yon"], "Alacaklı")
+        # Tedarikçi: -5000 + 6000 borç = +1000 Borçlu (fazla ödeme / avans yönü)
+        self.assertEqual(_bakiye(self.tedarikci_id)["yon"], "Borçlu")
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("1000"))
         CariVirmanMakbuzService.iptal(k.id)
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("1000"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("5000"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-5000"))
 
     def test_farkli_para_birimi_engellenir(self):
         with get_session() as s:
@@ -498,19 +504,22 @@ class CariVirmanEkranTest(unittest.TestCase):
         self.assertEqual(d._v_musteri_arama.secili_id, self.musteri_id)
         self.assertEqual(d._v_tedarikci_arama.secili_id, self.tedarikci_id)
         m_once, t_once, _ = d.virman_bakiye_metinleri()
-        self.assertEqual(m_once, "1.000,00 TL  Borçlu")
-        self.assertEqual(t_once, "5.000,00 TL  Borçlu")
+        self.assertEqual(m_once, "ALİ ÇELİK MOBİLYA LTD 1.000,00 (B)")
+        self.assertEqual(t_once, "YILDIZ AKSESUAR 5.000,00 (A)")
         d.v_tutar_var.set("400")
-        self.assertEqual(d.virman_bakiye_metinleri()[2], "Müşteri: 600,00 TL  Borçlu\nTedarikçi: 4.600,00 TL  Borçlu")
+        self.assertEqual(d.virman_bakiye_metinleri()[2], "Müşteri: 600,00 (B)\nTedarikçi: 4.600,00 (A)")
         d.aciklama_var.set("Mahsup")
 
         self.assertTrue(d.kaydet(), self.mesajlar)
         self.assertEqual((d.mod, d.virman, d.makbuz.makbuz_no), ("goruntule", True, "MKB-00001"))
         self.assertIn("CVR-2026-0001-T", d.mesaj_lbl.cget("text"))
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("600"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("4600"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-4600"))
         # Kayıtlı virmanda işlem öncesi bakiye virmansız bakiyedir
-        self.assertEqual(d.virman_bakiye_metinleri()[:2], ("1.000,00 TL  Borçlu", "5.000,00 TL  Borçlu"))
+        self.assertEqual(
+            d.virman_bakiye_metinleri()[:2],
+            ("ALİ ÇELİK MOBİLYA LTD 1.000,00 (B)", "YILDIZ AKSESUAR 5.000,00 (A)"),
+        )
         self.assertEqual(str(d.islem_turu_cb.cget("state")), "disabled")
 
         d.duzenlemeye_gec()
@@ -518,7 +527,7 @@ class CariVirmanEkranTest(unittest.TestCase):
         d.v_tutar_var.set("250")
         self.assertTrue(d.kaydet(), self.mesajlar)
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("750"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("4750"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-4750"))
         with get_session() as s:
             self.assertEqual(s.scalar(select(func.count(CariVirmanMakbuzu.id))), 1)
             self.assertEqual(s.scalar(select(func.count(CariIslem.id)).where(CariIslem.belge_no.like("CVR-%"))), 2)
@@ -533,7 +542,7 @@ class CariVirmanEkranTest(unittest.TestCase):
         self.assertEqual(d.makbuz.durum, "IPTAL")
         self.assertIn("iptal edilmiştir", d.kilit_lbl.cget("text"))
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("1000"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("5000"))
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-5000"))
         self.assertEqual(self.mesajlar, [])
         d.destroy()
 
@@ -543,7 +552,7 @@ class CariVirmanEkranTest(unittest.TestCase):
         d.v_tutar_var.set("6000")
         with patch.object(self.ui.messagebox, "askyesno", return_value=False) as soru:
             self.assertFalse(d.kaydet())
-        self.assertIn("Alacaklı", soru.call_args.args[1])
+        self.assertIn("(A)", soru.call_args.args[1])
         with get_session() as s:
             self.assertEqual(s.scalar(select(func.count(CariVirmanMakbuzu.id))), 0)
         d.destroy()
@@ -800,8 +809,8 @@ class CariVirmanEkranTest(unittest.TestCase):
             dugmeler["İptal Et"].invoke()
         self.assertEqual(tablo.set(kk_iid, "durum"), "İPTAL")
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("550"))
-        # Virman 400: tedarikçiye de alacak → net -5000 - 400 = -5400 (KK iptalinden sonra)
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-5400"))
+        # Virman 400 borç: -5000 + 400 = -4600 (KK iptalinden sonra virman kalır)
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-4600"))
         with get_session() as s:
             self.assertEqual(s.scalar(select(func.count(CariIslem.id)).where(CariIslem.belge_no == belge)), 0)
         self.assertEqual(KkCekimiService.makbuz_listesi(durum="IPTAL")[0].belge_no, belge)

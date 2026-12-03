@@ -534,12 +534,14 @@ def _kk_hesabi(session, kart: KrediKartiTanimi) -> FinansHesabi:
 def _kart_odemesi_yaz(session, *, kart, kk_hesap, gko_id, tarih: date, satirlar: list[dict], cekim_turu: str,
                       aciklama: str, durum_taksit: str = "BEKLIYOR", hareket_turu: str | None = None,
                       referans_no: str | None = None, hareket_tarihi: date | None = None,
-                      finansman_farki=None, duzeltme_id: int | None = None) -> KrediKartiOdeme:
+                      finansman_farki=None, duzeltme_id: int | None = None,
+                      cari_id: int | None = None) -> KrediKartiOdeme:
     """Kart kaydı + taksitler + kart hesabı hareketleri.
 
     * ``tarih`` = çekim / işlem tarihi (1. yansıma).
     * Taksit ``vade_tarihi`` = yansıma (1.=işlem, n.=+_ay_ekle); son ödeme ``banka_vade_tarihi``.
     * Ana ``KK ÖDEME`` (toplam) + ``odeme_tum_taksitleri_isle`` ile ``-Tn`` ayrıntı (GIDER→KK TAKSİT).
+    * ``cari_id`` bilgilendirme + isteğe bağlı cari ayak için saklanır; kaynak_turu GIDER kalır.
     * Hata olursa çağıran transaction geri alır; yarım plan bırakılmaz.
     """
     from database.finans_service import FinansService
@@ -558,9 +560,10 @@ def _kart_odemesi_yaz(session, *, kart, kk_hesap, gko_id, tarih: date, satirlar:
     belge_no = FinansService._finans_belge_no(session, "KKO")
     toplam = sum((s["tutar"] for s in satirlar), SIFIR)
     ilk_yansima = yansima(satirlar[0]) if satirlar else tarih
+    cid = int(cari_id or 0)
     odeme = KrediKartiOdeme(
         belge_no=belge_no, tarih=tarih, vade_tarihi=ilk_yansima,
-        banka_karti_id=kart.banka_karti_id, kredi_karti_id=kart.id, cari_id=0, cekim_turu=cekim_turu,
+        banka_karti_id=kart.banka_karti_id, kredi_karti_id=kart.id, cari_id=cid, cekim_turu=cekim_turu,
         taksit_sayisi=len(satirlar), tutar=toplam, referans_no=referans_no,
         aciklama=(aciklama or "")[:500] or None, durum="AÇIK", kaynak_turu="GIDER", gider_kart_odeme_id=gko_id,
         finansman_farki=finansman_farki, duzeltme_id=duzeltme_id)
@@ -618,6 +621,295 @@ def _tutarlari_dogrula(kart, islem_tarihi: date, plan: list[dict], ucret: dict |
     return satirlar, ucret_satiri, kart_toplami, fark
 
 
+def _gider_cari_ayaklari_yaz(
+    session,
+    *,
+    cari_id: int,
+    tarih: date,
+    tutar: Decimal,
+    gider_belge_no: str,
+    odeme_belge_no: str,
+    aciklama: str | None = None,
+) -> None:
+    """Seçili caride gider tahakkuku (Alacak) + kart ödeme ayağı (Borç); net etki 0.
+
+    Aynı anda tam ödenen gider, carinin eski açık kalemlerini kapatmaz ve yeni açık
+    borç üretmez. Taksit satırları cariye yazılmaz. Aynı belge no ile ikinci çağrı
+    mükerrer satır üretmez. Resmî kurum ile tedarikçi aynı iki ayağı görür.
+    """
+    from database.models.cari import Cari, CariIslem
+
+    cid = int(cari_id)
+    tutar = _q2(tutar)
+    if cid <= 0 or tutar <= 0:
+        return
+    cari = session.get(Cari, cid)
+    if cari is None:
+        raise ValueError("Gider için seçilen cari bulunamadı.")
+    gider_no = (gider_belge_no or "").strip()
+    odeme_no = (odeme_belge_no or "").strip()
+    if not gider_no or not odeme_no:
+        raise ValueError("Cari ayakları için gider ve ödeme belge numarası gerekir.")
+
+    _cari_ayak_yaz_veya_esitle(
+        session,
+        cari_id=cid,
+        tarih=tarih,
+        belge_no=gider_no,
+        islem_turu="Gider",
+        borc=SIFIR,
+        alacak=tutar,
+        aciklama=(aciklama or f"Kartla gider {gider_no}")[:500],
+    )
+    _cari_ayak_yaz_veya_esitle(
+        session,
+        cari_id=cid,
+        tarih=tarih,
+        belge_no=odeme_no,
+        islem_turu="Ödeme",
+        borc=tutar,
+        alacak=SIFIR,
+        aciklama=(aciklama or f"Kartla ödeme {odeme_no}")[:500],
+    )
+    session.flush()
+
+
+def tam_odenen_kart_gider_belgeleri(session, cari_id: int) -> set[str]:
+    """Aynı cariye bağlı, tutarı eşit gider fişi ve kart ödemesinin belge numaraları.
+
+    Bu çift kendi içinde kapanır. Genel açık borç, risk ve valör havuzuna girmez;
+    başka açık kalemi kapatmaz ve yeni açık tutar bırakmaz.
+    """
+    from database.models.cari import CariIslem
+
+    cid = int(cari_id or 0)
+    if cid <= 0:
+        return set()
+    satirlar = session.execute(
+        select(
+            KrediKartiOdeme.belge_no,
+            GiderFisi.belge_no,
+            GiderKartOdeme.gider_tutari,
+        )
+        .join(GiderKartOdeme, GiderKartOdeme.id == KrediKartiOdeme.gider_kart_odeme_id)
+        .join(GiderFisi, GiderFisi.id == GiderKartOdeme.gider_fisi_id)
+        .where(
+            KrediKartiOdeme.cari_id == cid,
+            KrediKartiOdeme.durum == "AÇIK",
+            GiderFisi.durum != "IPTAL",
+        )
+    ).all()
+    if not satirlar:
+        return set()
+    belgeler: set[str] = set()
+    for odeme_no, gider_no, gider_tutari in satirlar:
+        tutar = _q2(gider_tutari)
+        if tutar <= 0 or not odeme_no or not gider_no:
+            continue
+        gider = session.scalar(
+            select(CariIslem).where(
+                CariIslem.cari_id == cid,
+                CariIslem.belge_no == gider_no,
+                CariIslem.islem_turu == "Gider",
+            ).limit(1)
+        )
+        odeme = session.scalar(
+            select(CariIslem).where(
+                CariIslem.cari_id == cid,
+                CariIslem.belge_no == odeme_no,
+                CariIslem.islem_turu == "Ödeme",
+            ).limit(1)
+        )
+        if gider is None or odeme is None:
+            continue
+        if _q2(gider.alacak) == tutar and _q2(gider.borc) == SIFIR and _q2(odeme.borc) == tutar and _q2(odeme.alacak) == SIFIR:
+            belgeler.add(gider_no)
+            belgeler.add(odeme_no)
+    return belgeler
+
+
+def _cari_ayak_yaz_veya_esitle(
+    session,
+    *,
+    cari_id: int,
+    tarih: date,
+    belge_no: str,
+    islem_turu: str,
+    borc: Decimal,
+    alacak: Decimal,
+    aciklama: str,
+) -> None:
+    from database.models.cari import CariIslem
+
+    row = session.scalar(
+        select(CariIslem).where(
+            CariIslem.belge_no == belge_no,
+            CariIslem.cari_id == int(cari_id),
+            CariIslem.islem_turu == islem_turu,
+        ).limit(1)
+    )
+    if row is None:
+        session.add(
+            CariIslem(
+                cari_id=int(cari_id),
+                tarih=tarih,
+                islem_turu=islem_turu,
+                belge_no=belge_no,
+                aciklama=aciklama[:500],
+                borc=borc,
+                alacak=alacak,
+                hesap_adi=None,
+            )
+        )
+        return
+    row.tarih = tarih
+    row.borc = borc
+    row.alacak = alacak
+    row.aciklama = aciklama[:500]
+
+
+def _gider_odeme_ciftini_bul(session, *, kk_odeme_belge_no: str | None, gider_fisi_id: int | None):
+    """Mevcut gider fişi ile bağlı kart ödemesini bulur; yeni belge açmaz."""
+    ko = None
+    fis = None
+    bn = (kk_odeme_belge_no or "").strip()
+    if bn:
+        ko = session.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == bn))
+    if gider_fisi_id:
+        fis = session.get(GiderFisi, int(gider_fisi_id))
+    if fis is None and ko is not None and ko.gider_kart_odeme_id:
+        g = session.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
+        if g is not None:
+            fis = session.get(GiderFisi, int(g.gider_fisi_id))
+    if ko is None and fis is not None:
+        bag = (fis.bagli_belge_no or "").strip()
+        if bag:
+            ko = session.scalar(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == bag))
+        if ko is None:
+            g = session.scalar(
+                select(GiderKartOdeme).where(
+                    GiderKartOdeme.gider_fisi_id == int(fis.id),
+                    GiderKartOdeme.durum != "IPTAL",
+                ).limit(1)
+            )
+            if g is not None:
+                ko = session.get(KrediKartiOdeme, int(g.kk_odeme_id))
+    return ko, fis
+
+
+def _belge_ayaklarini_temizle(session, *, belge_no: str, islem_turu: str, kalsin_cari_id: int) -> None:
+    from database.models.cari import CariIslem
+
+    bn = (belge_no or "").strip()
+    if not bn:
+        return
+    rows = list(
+        session.scalars(
+            select(CariIslem).where(
+                CariIslem.belge_no == bn,
+                CariIslem.islem_turu == islem_turu,
+            )
+        ).all()
+    )
+    for row in rows:
+        if int(row.cari_id or 0) != int(kalsin_cari_id):
+            session.delete(row)
+
+
+def gider_kk_cari_session_uygula(
+    session,
+    *,
+    kk_odeme_belge_no: str | None = None,
+    gider_fisi_id: int | None = None,
+    cari_id: int | None,
+) -> dict:
+    """Seçilen cariye mevcut gider fişini ve bağlı kart ödemesini yazar.
+
+    Cari seçilmemişse kayıt olduğu gibi kalır: cari kimliği ve hareket silinmez,
+    yeni gider veya ödeme belgesi açılmaz. Taksit satırları cari bakiyesine yazılmaz.
+    """
+    from database.models.cari import Cari
+
+    hedef = int(cari_id or 0)
+    ko, fis = _gider_odeme_ciftini_bul(
+        session, kk_odeme_belge_no=kk_odeme_belge_no, gider_fisi_id=gider_fisi_id
+    )
+    if ko is None and fis is None:
+        raise ValueError("Gider fişi veya kart ödemesi bulunamadı.")
+    if hedef <= 0:
+        return {
+            "kko": ko.belge_no if ko else "",
+            "gdf": fis.belge_no if fis else "",
+            "cari_id": int(ko.cari_id or 0) if ko is not None else 0,
+            "ayak": False,
+            "gider_bagli": fis is not None,
+            "odeme_bagli": ko is not None,
+            "aynen": True,
+        }
+    if session.get(Cari, hedef) is None:
+        raise ValueError("Seçilen cari bulunamadı.")
+
+    def _iptal(kayit, *kodlar: str) -> bool:
+        if kayit is None:
+            return True
+        return (getattr(kayit, "durum", "") or "").upper() in kodlar
+
+    fis_acik = fis is not None and not _iptal(fis, "IPTAL")
+    ko_acik = ko is not None and not _iptal(ko, "İPTAL", "IPTAL", "DÜZELTİLDİ", "DUZELTILDI")
+    cift = fis_acik and ko_acik
+    if fis_acik:
+        _belge_ayaklarini_temizle(
+            session, belge_no=fis.belge_no, islem_turu="Gider", kalsin_cari_id=hedef if cift else 0
+        )
+    if ko_acik:
+        _belge_ayaklarini_temizle(
+            session, belge_no=ko.belge_no, islem_turu="Ödeme", kalsin_cari_id=hedef if cift else 0
+        )
+    if ko is not None:
+        ko.cari_id = hedef if hedef > 0 else 0
+    session.flush()
+    if hedef > 0 and cift:
+        tutar = _q2(ko.tutar)
+        if ko.gider_kart_odeme_id:
+            bag = session.get(GiderKartOdeme, int(ko.gider_kart_odeme_id))
+            if bag is not None:
+                tutar = _q2(bag.gider_tutari)
+        _gider_cari_ayaklari_yaz(
+            session,
+            cari_id=hedef,
+            tarih=ko.tarih or fis.tarih,
+            tutar=tutar,
+            gider_belge_no=fis.belge_no,
+            odeme_belge_no=ko.belge_no,
+            aciklama=ko.aciklama or fis.aciklama,
+        )
+    return {
+        "kko": ko.belge_no if ko else "",
+        "gdf": fis.belge_no if fis else "",
+        "cari_id": hedef if hedef > 0 else 0,
+        "ayak": bool(hedef > 0 and cift),
+        "gider_bagli": fis_acik,
+        "odeme_bagli": ko_acik,
+    }
+
+
+def gider_kk_cari_uygula(
+    *,
+    kk_odeme_belge_no: str | None = None,
+    gider_fisi_id: int | None = None,
+    cari_id: int | None,
+) -> dict:
+    """Aç/Düzenle kaydı: seçim gider fişi ile bağlı kart ödemesine birlikte yansır."""
+    yazma_zorunlu(*YAZMA_YETKISI)
+    with get_session() as session:
+        return gider_kk_cari_session_uygula(
+            session,
+            kk_odeme_belge_no=kk_odeme_belge_no,
+            gider_fisi_id=gider_fisi_id,
+            cari_id=cari_id,
+        )
+
+
 # ----------------------------------------------------------------------------- kayıt
 def _ozet(session, g: GiderKartOdeme, *, mevcut: bool = False) -> dict:
     ko = session.get(KrediKartiOdeme, int(g.kk_odeme_id))
@@ -631,9 +923,10 @@ def _ozet(session, g: GiderKartOdeme, *, mevcut: bool = False) -> dict:
 
 def kart_ile_ode(*, istek_anahtari: str, kredi_karti_id: int, islem_tarihi: date, gider_tutari, plan: list[dict],
                  faiz_durumu: str, hizmet_id: int, kaynak: dict | None = None, ucret: dict | None = None,
-                 aciklama: str = "", sube_id=None) -> dict:
+                 aciklama: str = "", sube_id=None, cari_id: int | None = None) -> dict:
     """Gideri kartla öder. ``plan``: [{kesim, tutar}] (tek çekimde tek satır). ``ucret``: ayrı tahsil edilen
-    banka ücreti {tutar, kesim}. ``kaynak``: {"tur": "SABIT", plan_id, yil, ay} veya doğrudan gider fişi."""
+    banka ücreti {tutar, kesim}. ``kaynak``: {"tur": "SABIT", plan_id, yil, ay} veya doğrudan gider fişi.
+    ``cari_id``: karşı cari (opsiyonel); seçilirse KKO'ya yazılır ve cariye net-sıfır ayaklar eklenir."""
     from database.finans_service import FinansService
     from database import sabit_gider_service as sg
     from database.muhasebe_entegrasyon import muhasebe_hook
@@ -653,6 +946,9 @@ def kart_ile_ode(*, istek_anahtari: str, kredi_karti_id: int, islem_tarihi: date
     if faiz_durumu not in (FAIZSIZ, FAIZ_GIRILDI):
         raise ValueError("Faiz ve ücret durumunu doğrulayın: banka planı faizsiz mi, yoksa bankanın gerçek faiz / "
                          "ücret tutarı mı girildi? Bilinmeyen faiz sıfır sayılmaz.")
+    secili_cari = int(cari_id) if cari_id else 0
+    if secili_cari < 0:
+        raise ValueError("Cari kimliği geçersiz.")
     kaynak = kaynak or {"tur": KAYNAK_GIDER_FISI}
     kaynak_tur = kaynak.get("tur") or KAYNAK_GIDER_FISI
     if kaynak_tur not in (KAYNAK_SABIT, KAYNAK_GIDER_FISI):
@@ -712,14 +1008,26 @@ def kart_ile_ode(*, istek_anahtari: str, kredi_karti_id: int, islem_tarihi: date
                 s, kart=kart, kk_hesap=kk_hesap, gko_id=g.id, tarih=islem_tarihi, satirlar=satirlar,
                 cekim_turu="TEK_CEKIM" if len(satirlar) == 1 else "TAKSITLI",
                 aciklama=f"Kartla gider ödemesi {fis.belge_no} ({taksit_metin})"
-                         + (f" — {aciklama}" if aciklama else ""), finansman_farki=fark)
+                         + (f" — {aciklama}" if aciklama else ""), finansman_farki=fark,
+                cari_id=secili_cari or None)
             g.kk_odeme_id = ko.id
             fis.bagli_belge_no = ko.belge_no
+            if secili_cari > 0:
+                _gider_cari_ayaklari_yaz(
+                    s,
+                    cari_id=secili_cari,
+                    tarih=islem_tarihi,
+                    tutar=gider_tutari,
+                    gider_belge_no=fis.belge_no,
+                    odeme_belge_no=ko.belge_no,
+                    aciklama=aciklama or None,
+                )
             if ucret_satiri is not None:
                 uk = _kart_odemesi_yaz(
                     s, kart=kart, kk_hesap=kk_hesap, gko_id=g.id, tarih=islem_tarihi,
                     satirlar=[{**ucret_satiri, "taksit_no": 1}], cekim_turu="TEK_CEKIM",
-                    aciklama=f"Banka ücreti — kartla gider ödemesi {fis.belge_no}", finansman_farki=SIFIR)
+                    aciklama=f"Banka ücreti — kartla gider ödemesi {fis.belge_no}", finansman_farki=SIFIR,
+                    cari_id=0)
                 g.ucret_kk_odeme_id = uk.id
             if donem is not None:
                 b = sg._baglanti_yaz(s, donem, fis.belge_no, gider_tutari, tarih=islem_tarihi,
@@ -1321,6 +1629,8 @@ def kk_odeme_guncelle(
     aciklama: str | None = None,
     referans_no: str | None = None,
     faiz_durumu: str = FAIZSIZ,
+    cari_id: int | None = None,
+    cari_uygula: bool = False,
 ) -> dict:
     """Mevcut GIDER kaynaklı kart ödemesini aynı belge no ile günceller (ikinci KKO/GDF üretmez).
 
@@ -1487,6 +1797,13 @@ def kk_odeme_guncelle(
             muhasebe_hook("kart_odeme_fisi", int(ko.id), session=s)
         except Exception:
             pass
+        cari_sonuc = None
+        if cari_uygula:
+            cari_sonuc = gider_kk_cari_session_uygula(
+                s,
+                kk_odeme_belge_no=bn,
+                cari_id=cari_id,
+            )
 
         return {
             "belge_no": bn,
@@ -1496,6 +1813,8 @@ def kk_odeme_guncelle(
             "gider_fisi_id": int(g.gider_fisi_id),
             "gider_kart_odeme_id": int(g.id),
             "mevcut": False,
+            "cari_id": (cari_sonuc or {}).get("cari_id", int(ko.cari_id or 0)),
+            "cari_ayak": bool((cari_sonuc or {}).get("ayak")),
         }
 
 
@@ -1887,6 +2206,10 @@ def duzelt(gider_kart_odeme_id: int, *, istek_anahtari: str, neden: str, gider_t
             yeni_kayitlar: list[KrediKartiOdeme] = []
             eski_kayitlar: list[str] = []
             if tur == DUZELTME_TAM:
+                korunan_cari = 0
+                ana0 = s.get(KrediKartiOdeme, int(g.kk_odeme_id)) if g.kk_odeme_id else None
+                if ana0 is not None:
+                    korunan_cari = int(ana0.cari_id or 0)
                 for o in _kart_odemeleri(s, g):
                     if o.durum != "AÇIK":
                         continue
@@ -1909,7 +2232,7 @@ def duzelt(gider_kart_odeme_id: int, *, istek_anahtari: str, neden: str, gider_t
                     s, kart=kart, kk_hesap=kk_hesap, gko_id=g.id, tarih=g.islem_tarihi, hareket_tarihi=tarih,
                     satirlar=satirlar, cekim_turu="TEK_CEKIM" if len(satirlar) == 1 else "TAKSITLI",
                     aciklama=f"Kartla gider ödemesi {fis.belge_no} ({taksit_metin}) — {etiket}",
-                    finansman_farki=fark, duzeltme_id=log.id)
+                    finansman_farki=fark, duzeltme_id=log.id, cari_id=korunan_cari or None)
                 yeni_kayitlar.append(ko)
                 g.kk_odeme_id, g.ucret_kk_odeme_id = ko.id, None
                 if ucret_satiri is not None:
@@ -1917,7 +2240,7 @@ def duzelt(gider_kart_odeme_id: int, *, istek_anahtari: str, neden: str, gider_t
                         s, kart=kart, kk_hesap=kk_hesap, gko_id=g.id, tarih=g.islem_tarihi, hareket_tarihi=tarih,
                         satirlar=[{**ucret_satiri, "taksit_no": 1}], cekim_turu="TEK_CEKIM",
                         aciklama=f"Banka ücreti — kartla gider ödemesi {fis.belge_no} — {etiket}",
-                        finansman_farki=SIFIR, duzeltme_id=log.id)
+                        finansman_farki=SIFIR, duzeltme_id=log.id, cari_id=0)
                     g.ucret_kk_odeme_id = uk.id
                     yeni_kayitlar.append(uk)
                 g.kredi_karti_id, g.ilk_kesim = kart.id, satirlar[0]["kesim"]
