@@ -1278,7 +1278,15 @@ class SatirIciUrunGirisi:
         self._seq += 1
         seq = self._seq
         parametre = self._arama_parametreleri(self._rol)
-        anahtar = (metin.casefold(), parametre["depo_ad"], parametre["sadece_stokta"], limit)
+        from database.stok_service import StokService
+
+        anahtar = (
+            metin.casefold(),
+            parametre["depo_ad"],
+            parametre["sadece_stokta"],
+            limit,
+            StokService.liste_surumu(),
+        )
         kayit = self._onbellek.get(anahtar)
         if kayit is not None and time.monotonic() - kayit[0] < ONBELLEK_SN:
             self._sonuc_uygula(seq, metin, kayit[1])

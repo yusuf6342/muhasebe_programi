@@ -1272,14 +1272,20 @@ class RaporService:
             seviye: str = "kalem",
             kaynak: str = "",
             tutar_b=None,
+            detay: str = "yok",
+            bilesen=None,
         ) -> dict[str, Any]:
-            return {
+            satir = {
                 "etiket": etiket,
                 "tutar": Decimal(str(tutar or 0)),
                 "tutar_b": None if tutar_b is None else Decimal(str(tutar_b)),
                 "seviye": seviye,
                 "kaynak": kaynak,
+                "detay": detay,
             }
+            if bilesen is not None:
+                satir["bilesen"] = bilesen
+            return satir
 
         def _tek_donem(b0: date, e0: date) -> dict[str, Any]:
             onceki_gun = date.fromordinal(b0.toordinal() - 1)
@@ -1350,25 +1356,6 @@ class RaporService:
                     alis_iade_brut += Decimal(str(t["ara_toplam"]))
                     alis_iade_iskonto += Decimal(str(t["iskonto"]))
 
-                from database.models.hizmet_faturasi import HizmetFaturasi
-                from database.hizmet_faturasi_service import HizmetFaturasiService
-
-                for fatura in session.scalars(
-                    select(HizmetFaturasi)
-                    .where(HizmetFaturasi.durum != "İPTAL")
-                    .options(selectinload(HizmetFaturasi.satirlar))
-                ).all():
-                    if fatura.fatura_tarihi < b0 or fatura.fatura_tarihi > e0:
-                        continue
-                    net = Decimal(str(HizmetFaturasiService.toplam(fatura.satirlar).get("ara_toplam") or 0)) - Decimal(
-                        str(HizmetFaturasiService.toplam(fatura.satirlar).get("iskonto") or 0)
-                    )
-                    tur = (fatura.fatura_turu or "").upper()
-                    if tur == "GELIR":
-                        hizmet_gelir += net
-                    elif tur == "GELIR_IADE":
-                        hizmet_gelir -= net
-
             maliyete_aktarilan = MasrafDagitimService.maliyete_aktarilan_toplam(b0, e0)
             satis_iade_net = satis_iade_brut - satis_iade_iskonto
             # Satır toplamı (ara − iskonto − iade). Belge geneli indirim/masraf/yuvarlama yok.
@@ -1393,7 +1380,11 @@ class RaporService:
             )
             smm = Decimal(str(_ka.ozet.get("maliyet") or 0))
             smm_mutabakat = smm_stok_denklemi - smm
-            # Tek kaynak: KA net (genel indirim/masraf/yuvarlama payları dahil).
+            # Ürün neti hizmeti içermez. Düzeltme satırı, hizmet ayrımından önceki köprüyü korur.
+            hizmet_gelir = Decimal(str(_ka.ozet.get("hizmet_net") or 0))
+            hizmet_maliyet = Decimal(str(_ka.ozet.get("hizmet_maliyet") or 0))
+            hizmet_katki = Decimal(str(_ka.ozet.get("hizmet_katki") or 0))
+            hizmet_eksik = Decimal(str(_ka.ozet.get("hizmet_bulunamayan") or 0))
             net_satislar = Decimal(str(_ka.ozet.get("net_satis") or 0))
             maliyetli_net = Decimal(str(_ka.ozet.get("maliyetli_net") or 0))
             # Yalnız «maliyet bulunamadı» (gerçek sıfır kâra dahil; burada yok)
@@ -1401,7 +1392,7 @@ class RaporService:
                 str(_ka.ozet.get("bulunamayan_net") or _ka.ozet.get("sifir_satis") or 0)
             )
             dogrulanmis_sifir_net = Decimal(str(_ka.ozet.get("dogrulanmis_sifir_net") or 0))
-            satis_belge_duzeltme = net_satislar - net_satir_bazli
+            satis_belge_duzeltme = (net_satislar + hizmet_gelir) - net_satir_bazli
             # Brüt kâr = (bilinen + gerçek sıfır) net − SMM; bulunamayan kesin kâr sayılmaz.
             brut_kar = Decimal(str(_ka.ozet.get("brut_kar") or (maliyetli_net - smm)))
             kar_eksik = bool(_ka.ozet.get("kar_eksik"))
@@ -1412,6 +1403,8 @@ class RaporService:
             from database.gelir_fisi_service import GelirFisiService
 
             banka_faiz_geliri = GelirFisiService.faiz_geliri_tl(b0, e0)
+            from database.gelir_tablosu_detay import toplam_brut_kar_hesapla
+
             kaynak = GiderRaporService.kaynak_satirlari(b0, e0)
             gider_ozet = GiderRaporService._grupla(kaynak)
             O = Decimal(str(gider_ozet["O"]))
@@ -1420,8 +1413,17 @@ class RaporService:
             O = O - maliyete_aktarilan if O >= maliyete_aktarilan else sifir
             E = O + F
             # Hizmet geliri KA net satış / brüt kâra dahil (1.3+); ikinci kez ekleme.
-            # Banka faiz geliri satış değildir; komisyon düzeltmesi E içinde eksidir.
-            yonetim = brut_kar - E + banka_faiz_geliri
+            # Banka faiz geliri satış kârında yoktur; toplam brüt kâra bir kez girer.
+            # Komisyon düzeltmesi E içinde eksidir, burada tekrar gelir sayılmaz.
+            kar_toplam = toplam_brut_kar_hesapla(
+                brut_kar=brut_kar,
+                hizmet_katki=hizmet_katki,
+                banka_faiz=banka_faiz_geliri,
+                faaliyet=O,
+                finansman=F,
+            )
+            toplam_brut_kar = kar_toplam["toplam_brut_kar"]
+            yonetim = kar_toplam["yonetim_sonucu"]
 
             return {
                 "baslangic": b0,
@@ -1448,7 +1450,12 @@ class RaporService:
                 "smm_mutabakat": smm_mutabakat,
                 "smm": smm,
                 "brut_kar": brut_kar,
+                "toplam_brut_kar": toplam_brut_kar,
+                "ek_gelir": kar_toplam["ek_gelir"],
                 "hizmet_gelir": hizmet_gelir,
+                "hizmet_maliyet": hizmet_maliyet,
+                "hizmet_katki": hizmet_katki,
+                "hizmet_eksik": hizmet_eksik,
                 "banka_faiz_geliri": banka_faiz_geliri,
                 "O": O,
                 "F": F,
@@ -1497,13 +1504,23 @@ class RaporService:
                     kaynak="satis_belge_duzeltme",
                 )
             )
+        if a.get("hizmet_gelir") or (b and b.get("hizmet_gelir")):
+            satirlar.append(
+                _satir(
+                    "Hizmet gelirleri (ürün netinden çıkarıldı) (−)",
+                    -(a.get("hizmet_gelir") or sifir),
+                    tutar_b=None if b is None else -(b.get("hizmet_gelir") or sifir),
+                    kaynak="hizmet_gelir_cikarim",
+                )
+            )
         satirlar.append(
             _satir(
-                "Net satışlar",
+                "Ürün net satışları",
                 a["net_satislar"],
                 tutar_b=_b("net_satislar"),
                 seviye="ara_toplam",
                 kaynak="net_satis",
+                detay="belge",
             )
         )
         if a.get("dogrulanmis_sifir_net"):
@@ -1590,16 +1607,17 @@ class RaporService:
             )
         satirlar.append(
             _satir(
-                "Satılan malın maliyeti",
+                "Ürün satılan malın maliyeti",
                 a["smm"],
                 tutar_b=_b("smm"),
                 seviye="ara_toplam",
                 kaynak="smm",
+                detay="belge",
             )
         )
         satirlar.append(
             _satir(
-                "Doğrulanmış brüt kâr (maliyeti bilinen kapsam)",
+                "Doğrulanmış ürün brüt kârı (maliyeti bilinen kapsam)",
                 a["brut_kar"],
                 tutar_b=_b("brut_kar"),
                 seviye="toplam",
@@ -1607,42 +1625,122 @@ class RaporService:
             )
         )
 
+        if a["hizmet_gelir"] or (b and b.get("hizmet_gelir")):
+            satirlar.append(
+                _satir(
+                    "Hizmet gelirleri (ürün satışına dahil değil)",
+                    a["hizmet_gelir"],
+                    tutar_b=_b("hizmet_gelir"),
+                    seviye="kalem",
+                    kaynak="hizmet_gelir",
+                    detay="belge",
+                )
+            )
+        if a.get("hizmet_maliyet") or (b and b.get("hizmet_maliyet")):
+            satirlar.append(
+                _satir(
+                    "Hizmet doğrudan maliyeti (−)",
+                    -(a.get("hizmet_maliyet") or sifir),
+                    tutar_b=None if b is None else -(b.get("hizmet_maliyet") or sifir),
+                    kaynak="hizmet_maliyet",
+                    detay="belge",
+                )
+            )
+        if (a.get("hizmet_katki") or sifir) != (a.get("hizmet_gelir") or sifir) or (
+            b and (b.get("hizmet_katki") or sifir) != (b.get("hizmet_gelir") or sifir)
+        ):
+            satirlar.append(
+                _satir(
+                    "Hizmet katkısı (doğrulanmış)",
+                    a.get("hizmet_katki") or sifir,
+                    tutar_b=_b("hizmet_katki"),
+                    seviye="ara_toplam",
+                    kaynak="hizmet_katki",
+                )
+            )
         if a.get("banka_faiz_geliri") or (b and b.get("banka_faiz_geliri")):
             satirlar.append(
                 _satir(
-                    "Banka faiz ve diğer banka gelirleri",
+                    "Banka faiz ve diğer banka gelirleri (ürün kârında yok)",
                     a.get("banka_faiz_geliri") or sifir,
                     tutar_b=_b("banka_faiz_geliri"),
                     kaynak="banka_faiz_geliri",
+                    detay="belge",
                 )
             )
 
-        if a["hizmet_gelir"] or (b and b["hizmet_gelir"]):
-            # Bilgi satırı: tutar net satış / brüt kâra dahil; yönetim hesabına tekrar eklenmez
-            satirlar.append(
-                _satir(
-                    "Hizmet satışları (net satışa dahil, maliyet 0)",
-                    a["hizmet_gelir"],
-                    tutar_b=_b("hizmet_gelir"),
-                    seviye="detay",
-                    kaynak="hizmet_gelir",
-                )
+        toplam_bilesen = [
+            {
+                "ad": "Doğrulanmış ürün brüt kârı",
+                "tutar": a["brut_kar"],
+                "tutar_b": _b("brut_kar"),
+                "eklenen": True,
+            },
+            {
+                "ad": "Hizmet katkısı",
+                "tutar": a.get("hizmet_katki") or sifir,
+                "tutar_b": _b("hizmet_katki"),
+                "eklenen": True,
+            },
+            {
+                "ad": "Banka faiz ve diğer banka gelirleri",
+                "tutar": a.get("banka_faiz_geliri") or sifir,
+                "tutar_b": _b("banka_faiz_geliri"),
+                "eklenen": True,
+            },
+        ]
+        if a.get("hizmet_eksik"):
+            toplam_bilesen.append(
+                {
+                    "ad": "Maliyeti bulunamayan hizmet geliri",
+                    "tutar": a.get("hizmet_eksik") or sifir,
+                    "tutar_b": _b("hizmet_eksik"),
+                    "eklenen": False,
+                    "neden": "Doğrulanmış hizmet katkısına alınmadı",
+                }
             )
+        if a.get("kar_eksik") or a.get("sifir_eksik_satis"):
+            toplam_bilesen.append(
+                {
+                    "ad": "Maliyeti bulunamayan net satış",
+                    "tutar": a.get("sifir_eksik_satis") or sifir,
+                    "tutar_b": _b("sifir_eksik_satis"),
+                    "eklenen": False,
+                    "neden": "Kesin kâra dahil değil; bu toplam tam dönem kârı değildir",
+                }
+            )
+        satirlar.append(
+            _satir(
+                "Toplam brüt kâr (ürün + hizmet katkısı + diğer gelirler)",
+                a["toplam_brut_kar"],
+                tutar_b=_b("toplam_brut_kar"),
+                seviye="toplam",
+                kaynak="toplam_brut_kar",
+                detay="bilesen",
+                bilesen=toplam_bilesen,
+            )
+        )
 
         # Faaliyet giderleri — grup ağacı (belge türü değil)
         satirlar.append(_satir("FAALİYET GİDERLERİ (O)", sifir, seviye="baslik"))
+        sinif_sira = {"ISLETME": 0, "PERSONEL": 1, "ARAC": 2, "SINIFSIZ": 3}
         a_grup = {k: v for k, v in a["gruplar"].items() if v.get("sonuc_yeri") != "F"}
         b_grup = {k: v for k, v in (b["gruplar"] if b else {}).items() if v.get("sonuc_yeri") != "F"}
-        for kod in sorted(set(a_grup) | set(b_grup), key=lambda k: -(a_grup.get(k, {}).get("net") or sifir)):
-            ga = a_grup.get(kod, {"ad": (b_grup.get(kod) or {}).get("ad", kod), "net": sifir, "alt": {}})
+        def _sinif_anahtar(k: str) -> tuple:
+            kod = (a_grup.get(k) or b_grup.get(k) or {}).get("kod") or k
+            return (sinif_sira.get(kod, 9), kod)
+
+        for kod in sorted(set(a_grup) | set(b_grup), key=_sinif_anahtar):
+            ga = a_grup.get(kod, {"ad": (b_grup.get(kod) or {}).get("ad", kod), "kod": kod, "net": sifir, "alt": {}})
             gb = b_grup.get(kod)
+            sinif_kod = ga.get("kod") or kod
             satirlar.append(
                 _satir(
                     ga.get("ad") or kod,
                     ga.get("net") or sifir,
                     tutar_b=None if gb is None else gb.get("net"),
                     seviye="grup",
-                    kaynak=f"grup:{kod}",
+                    kaynak=f"grup:{sinif_kod}",
                 )
             )
             alt_kodlar = set(ga.get("alt") or {}) | set((gb or {}).get("alt") or {})
@@ -1655,7 +1753,7 @@ class RaporService:
                         aa.get("net") or sifir,
                         tutar_b=None if bb is None else bb.get("net"),
                         seviye="alt",
-                        kaynak=f"alt:{kod}:{ak}",
+                        kaynak=f"alt:{sinif_kod}:{ak}",
                     )
                 )
         if a["maliyete_aktarilan"]:
@@ -1675,23 +1773,57 @@ class RaporService:
         a_f = {k: v for k, v in a["gruplar"].items() if v.get("sonuc_yeri") == "F"}
         b_f = {k: v for k, v in (b["gruplar"] if b else {}).items() if v.get("sonuc_yeri") == "F"}
         for kod in sorted(set(a_f) | set(b_f), key=lambda k: -(a_f.get(k, {}).get("net") or sifir)):
-            ga = a_f.get(kod, {"ad": kod, "net": sifir})
+            ga = a_f.get(kod, {"ad": kod, "kod": kod, "net": sifir})
             gb = b_f.get(kod)
+            sinif_kod = ga.get("kod") or kod
             satirlar.append(
                 _satir(
-                    ga.get("ad") or kod,
+                    ga.get("ad") or sinif_kod,
                     ga.get("net") or sifir,
                     tutar_b=None if gb is None else gb.get("net"),
                     seviye="grup",
-                    kaynak=f"finans:{kod}",
+                    kaynak=f"finans:{sinif_kod}",
                 )
             )
+            alt_kodlar = set((ga.get("alt") or {})) | set(((gb or {}).get("alt") or {}))
+            for ak in sorted(alt_kodlar):
+                aa = (ga.get("alt") or {}).get(ak, {"ad": ak, "net": sifir})
+                bb = ((gb or {}).get("alt") or {}).get(ak)
+                satirlar.append(
+                    _satir(
+                        "  " + (aa.get("ad") or ak),
+                        aa.get("net") or sifir,
+                        tutar_b=None if bb is None else bb.get("net"),
+                        seviye="alt",
+                        kaynak=f"alt:{sinif_kod}:{ak}",
+                    )
+                )
         satirlar.append(
             _satir("Finansman giderleri toplamı", a["F"], tutar_b=_b("F"), seviye="ara_toplam", kaynak="F")
         )
         satirlar.append(
             _satir("Toplam giderler (E = O + F)", a["E"], tutar_b=_b("E"), seviye="ara_toplam", kaynak="E")
         )
+        yonetim_bilesen = [
+            {
+                "ad": "Toplam brüt kâr (ürün + hizmet katkısı + diğer gelirler)",
+                "tutar": a["toplam_brut_kar"],
+                "tutar_b": _b("toplam_brut_kar"),
+                "eklenen": True,
+            },
+            {
+                "ad": "Faaliyet giderleri (−)",
+                "tutar": -a["O"],
+                "tutar_b": None if b is None else -b["O"],
+                "eklenen": True,
+            },
+            {
+                "ad": "Finansman giderleri (−)",
+                "tutar": -a["F"],
+                "tutar_b": None if b is None else -b["F"],
+                "eklenen": True,
+            },
+        ]
         satirlar.append(
             _satir(
                 "Vergi öncesi yönetim sonucu",
@@ -1699,7 +1831,49 @@ class RaporService:
                 tutar_b=_b("yonetim_sonucu"),
                 seviye="toplam",
                 kaynak="yonetim_sonucu",
+                detay="bilesen",
+                bilesen=yonetim_bilesen,
             )
+        )
+
+        for s in satirlar:
+            k = s.get("kaynak") or ""
+            if s.get("detay") == "yok" and (
+                k in ("O", "F", "E", "masraf_dagitimi")
+                or k.startswith(("grup:", "alt:", "finans:"))
+            ):
+                s["detay"] = "belge"
+
+        def _bilesen_bagla(kaynak: str, bilesen: list) -> None:
+            for s in satirlar:
+                if s.get("kaynak") == kaynak and "bilesen" not in s:
+                    s["bilesen"] = bilesen
+                    s["detay"] = "bilesen"
+                    return
+
+        _bilesen_bagla(
+            "brut_kar",
+            [
+                {
+                    "ad": "Net satış (maliyeti bilinen + gerçek sıfır)",
+                    "tutar": a.get("maliyetli_net") or sifir,
+                    "tutar_b": _b("maliyetli_net"),
+                    "eklenen": True,
+                },
+                {
+                    "ad": "Satılan malın maliyeti (−)",
+                    "tutar": -a["smm"],
+                    "tutar_b": None if b is None else -b["smm"],
+                    "eklenen": True,
+                },
+                {
+                    "ad": "Maliyeti bulunamayan net satış",
+                    "tutar": a.get("sifir_eksik_satis") or sifir,
+                    "tutar_b": _b("sifir_eksik_satis"),
+                    "eklenen": False,
+                    "neden": "Kesin brüt kâra dahil edilmedi",
+                },
+            ],
         )
 
         sonuc = {
@@ -1731,7 +1905,13 @@ class RaporService:
                 "smm_mutabakat": a["smm_mutabakat"],
                 "smm": a["smm"],
                 "brut_kar": a["brut_kar"],
+                "toplam_brut_kar": a["toplam_brut_kar"],
+                "ek_gelir": a.get("ek_gelir"),
                 "hizmet_gelir": a["hizmet_gelir"],
+                "hizmet_maliyet": a.get("hizmet_maliyet"),
+                "hizmet_katki": a.get("hizmet_katki"),
+                "hizmet_eksik": a.get("hizmet_eksik"),
+                "banka_faiz_geliri": a.get("banka_faiz_geliri"),
                 "toplam_giderler": a["E"],
                 "faaliyet_gider": a["O"],
                 "finansman_gider": a["F"],
@@ -1739,14 +1919,18 @@ class RaporService:
                 "net_kar": a["yonetim_sonucu"],  # geriye uyum
             },
             "notlar": (
-                "Tutarlar KDV hariçtir. Giderler belge türüne göre değil gider grubu altında bir kez "
-                "toplanır. Son satır vergi öncesi yönetim sonucudur (tahminî vergi üretilmez). "
+                "Tutarlar KDV hariçtir. Gider sınıfı karttaki güncel gider sınıfıdır; "
+                "eski hareketin eski grup adı sınıfı değiştirmez. Dört sınıf ve "
+                "sınıflandırılmamış satırlar bir kez toplanır. Son satır vergi öncesi yönetim sonucudur (tahminî vergi üretilmez). "
                 f"Dönem başı emtia {a['onceki_gun'].strftime('%d.%m.%Y')}; dönem sonu bitiş günü. "
                 "Net satış ve SMM, Satış Kâr Analizi ile aynı motordan gelir (belge geneli "
                 "indirim/masraf/yuvarlama net satışa dahildir). Brüt kâr = (maliyeti bilinen + "
                 "gerçek sıfır maliyetli) net − SMM. «Maliyet bulunamadı» kesin kâra dahil edilmez; "
                 "kayıtlı 0 tek başına gerçek sıfır değildir. Stok denklemi ile satış FIFO farkı "
                 "mutabakatta gösterilir; mutabakat farkı kaynaksız açılış yazılmaz. "
+                "Ürün net satışı ve ürün brüt kârı hizmeti içermez. "
+                "Toplam brüt kâr = ürün brüt kârı + doğrulanmış hizmet katkısı + banka geliri. "
+                "Maliyeti bulunamayan satış ve maliyeti bulunamayan hizmet kesin kâra dahil değildir. "
                 f"Hesaplama sürümü: {a.get('hesaplama_surum')}."
             ),
         }
@@ -1758,6 +1942,7 @@ class RaporService:
                     "net_satislar": b["net_satislar"],
                     "smm": b["smm"],
                     "brut_kar": b["brut_kar"],
+                    "toplam_brut_kar": b["toplam_brut_kar"],
                     "toplam_giderler": b["E"],
                     "yonetim_sonucu": b["yonetim_sonucu"],
                 },

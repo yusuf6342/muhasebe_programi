@@ -220,9 +220,9 @@ def satis_kar_analizi_goster(app) -> None:
         kpi_labels[anahtar] = lbl
 
     for k, t in (
-        ("net", "Net satış"),
-        ("maliyet", "Satışların maliyeti"),
-        ("kar", "Doğrulanmış brüt kâr"),
+        ("net", "Ürün net satış"),
+        ("maliyet", "Ürün maliyeti"),
+        ("kar", "Ürün brüt kâr"),
         ("marj", "Kâr marjı"),
         ("markup", "Maliyet üzerine kâr"),
         ("miktar", "Net miktar"),
@@ -463,6 +463,8 @@ def satis_kar_analizi_goster(app) -> None:
             f"Dönem {sonuc.filtre.baslangic:%d.%m.%Y}–{sonuc.filtre.bitis:%d.%m.%Y}  |  "
             f"Yöntem: {sonuc.filtre.maliyet_yontemi}  |  "
             f"Belgeler: {o['belge_sayisi']}  |  Satırlar: {o['satir_sayisi']}"
+            f"  |  Hizmet geliri {_para(o.get('hizmet_net'))} TL"
+            f"  |  Hizmet katkısı {_para(o.get('hizmet_katki'))} TL"
             f"{eksik_not}"
         )
         bulgu_lbl.configure(text="\n".join(f"• {b}" for b in sonuc.bulgular) or "Belirgin bulgu yok.")

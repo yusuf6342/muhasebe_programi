@@ -303,6 +303,10 @@ class StokGrupService:
             )
             g.kod = kod_n
             g.ad = ad_n
+            if eski.get("ad") != ad_n or ("aktif" in alanlar and bool(alanlar.get("aktif")) != bool(eski.get("aktif"))):
+                from database.stok_service import StokService
+
+                StokService.liste_surumunu_artir()
             if "aciklama" in alanlar:
                 g.aciklama = _norm(alanlar.get("aciklama")) or None
             if "sira_no" in alanlar:
@@ -710,3 +714,182 @@ class StokGrupService:
                 s["miktar"] = f"{s['miktar']:f}".rstrip("0").rstrip(".")
                 s["fifo_deger"] = float(s["fifo_deger"])
             return satirlar
+
+    @staticmethod
+    def _zincir(session, g: StokGrubu) -> tuple:
+        if int(g.seviye) == SEVIYE_ALT:
+            tali = session.get(StokGrubu, g.parent_id) if g.parent_id else None
+            ana = session.get(StokGrubu, tali.parent_id) if tali and tali.parent_id else None
+            return ana, tali, g
+        if int(g.seviye) == SEVIYE_TALI:
+            ana = session.get(StokGrubu, g.parent_id) if g.parent_id else None
+            return ana, g, None
+        return g, None, None
+
+    @staticmethod
+    def _aktif_alt_kume(by_parent: dict, kok_id: int, aktif_ids: set[int]) -> set[int]:
+        sonuc: set[int] = set()
+
+        def gez(gid: int) -> None:
+            if gid not in aktif_ids or gid in sonuc:
+                return
+            sonuc.add(gid)
+            for c in by_parent.get(gid, []):
+                gez(int(c.id))
+
+        gez(int(kok_id))
+        return sonuc
+
+    @staticmethod
+    def hizli_agac_dugumleri() -> list[dict]:
+        """Hızlı Satış ağacı: aktif gruplar, ürünsüzler dahil.
+
+        Aktif altın pasif üstü seçilemez yol olarak durur; kendiliğinden aktifleşmez.
+        Adet, alt dallarla birlikte tekil stok kartı sayısıdır.
+        """
+        from database.stok_service import StokService
+
+        with get_session() as session:
+            gruplar = list(session.scalars(select(StokGrubu).order_by(StokGrubu.sira_no, StokGrubu.ad)).all())
+            by_id = {int(g.id): g for g in gruplar}
+            by_parent: dict[int | None, list[StokGrubu]] = {}
+            for g in gruplar:
+                by_parent.setdefault(g.parent_id, []).append(g)
+            aktif_ids = {int(g.id) for g in gruplar if g.aktif}
+            stoklar = list(
+                session.execute(
+                    select(
+                        StokKarti.id,
+                        StokKarti.ana_grup_id,
+                        StokKarti.tali_grup_id,
+                        StokKarti.alt_grup_id,
+                    ).where(*StokService._aktif_stok_kosulu())
+                ).all()
+            )
+
+            def altinda_aktif(gid: int) -> bool:
+                for c in by_parent.get(gid, []):
+                    cid = int(c.id)
+                    if cid in aktif_ids or altinda_aktif(cid):
+                        return True
+                return False
+
+            goster = []
+            for g in gruplar:
+                gid = int(g.id)
+                if gid in aktif_ids or altinda_aktif(gid):
+                    goster.append(g)
+
+            dugumler = []
+            for g in goster:
+                gid = int(g.id)
+                kapsam = StokGrupService._aktif_alt_kume(by_parent, gid, aktif_ids)
+                adet = 0
+                for _sid, ana, tali, alt in stoklar:
+                    bag = {int(x) for x in (ana, tali, alt) if x}
+                    if bag & kapsam:
+                        adet += 1
+                yol_parca = [g.ad]
+                cur = g
+                while cur.parent_id and int(cur.parent_id) in by_id:
+                    cur = by_id[int(cur.parent_id)]
+                    yol_parca.insert(0, cur.ad)
+                dugumler.append(
+                    {
+                        "id": gid,
+                        "parent_id": int(g.parent_id) if g.parent_id else None,
+                        "ad": g.ad or "",
+                        "kod": g.kod or "",
+                        "seviye": int(g.seviye),
+                        "yol": " > ".join(p for p in yol_parca if p),
+                        "adet": adet,
+                        "secilebilir": gid in aktif_ids,
+                        "aktif": bool(g.aktif),
+                    }
+                )
+            return dugumler
+
+    @staticmethod
+    def secim_listesi() -> list[dict]:
+        """Yeni atama: yalnız aktif stok grupları. Kart türü ve pasif grup yok.
+
+        Pasif üst, aktif altın yolunda görünür; seçilen kayıt altın kendi kimliğidir.
+        """
+        return [d for d in StokGrupService.hizli_agac_dugumleri() if d.get("secilebilir")]
+
+    @staticmethod
+    def hedefe_tasi(
+        stok_idler: list[int],
+        grup_id: int,
+        beklenen: dict | None = None,
+    ) -> dict:
+        """Tek asıl grup: eski üyelik kalkar, ürün kopyalanmaz.
+
+        ``beklenen`` stok_id → (ana, tali, alt). Kayıt bu arada değiştiyse o kart atlanır.
+        """
+        yazma_zorunlu("stok_duzenleme", "stok_grup_yonetme", "duzenleme")
+        idler = [int(i) for i in (stok_idler or []) if int(i) > 0]
+        if not idler:
+            raise ValueError("Ürün seçilmedi.")
+        with get_session() as session:
+            g = session.get(StokGrubu, int(grup_id))
+            if g is None or not g.aktif:
+                raise ValueError("Hedef grup bulunamadı veya pasif. Atama yapılmadı.")
+            ana, tali, alt = StokGrupService._zincir(session, g)
+            for ust in (ana, tali):
+                if ust is not None and not ust.aktif:
+                    raise ValueError("Hedefin üst grubu pasif. Üst grup açılmadı; atama yapılmadı.")
+            hedef = (
+                int(ana.id) if ana else None,
+                int(tali.id) if tali else None,
+                int(alt.id) if alt else None,
+            )
+            yol = StokGrupService.yol_metni(ana, tali, alt)
+            atanan = tasinan = zaten = 0
+            atlanan: list[dict] = []
+            plan: list = []
+            for sid in idler:
+                stok = session.get(StokKarti, sid)
+                if stok is None or getattr(stok, "is_deleted", False):
+                    raise ValueError(f"Stok kartı bulunamadı (id={sid}). Hiçbir kart yazılmadı.")
+                simdiki = (
+                    int(stok.ana_grup_id) if stok.ana_grup_id else None,
+                    int(stok.tali_grup_id) if stok.tali_grup_id else None,
+                    int(stok.alt_grup_id) if stok.alt_grup_id else None,
+                )
+                if beklenen and sid in beklenen:
+                    eski = beklenen[sid]
+                    eski_t = tuple(int(x) if x else None for x in eski)
+                    if eski_t != simdiki:
+                        atlanan.append({"stok_id": sid, "neden": "eşzamanlı değişti"})
+                        continue
+                plan.append((stok, simdiki))
+            if atlanan:
+                raise ValueError(
+                    f"{len(atlanan)} kart siz bakarken değişmiş. Hiçbir kart yazılmadı."
+                )
+            for stok, simdiki in plan:
+                if simdiki == hedef:
+                    zaten += 1
+                    continue
+                if any(simdiki):
+                    tasinan += 1
+                stok.ana_grup_id, stok.tali_grup_id, stok.alt_grup_id = hedef
+                stok.rapor_grubu = yol
+                atanan += 1
+            if atanan:
+                session.flush()
+                audit_document(
+                    "stok_grup_hizli_ata",
+                    modul="stok",
+                    kayit_id=str(grup_id),
+                    yeni={"yol": yol, "atanan": atanan, "tasinan": tasinan, "adet": len(idler)},
+                )
+            return {
+                "atanan": atanan,
+                "tasinan": tasinan,
+                "zaten": zaten,
+                "atlanan": atlanan,
+                "yol": yol,
+                "grup_id": int(g.id),
+            }

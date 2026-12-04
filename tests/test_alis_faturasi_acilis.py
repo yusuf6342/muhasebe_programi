@@ -213,5 +213,46 @@ class AlisFaturasiAcilisTest(unittest.TestCase):
                 pass
 
 
+    def test_yeni_fatura_dugmesi_bos_form_acar_eskiyi_tasimaz(self):
+        from alis_ui import AlisFaturasiDialog
+        from types import SimpleNamespace
+        import tkinter.messagebox as mb
+
+        root = tk.Tk()
+        root.withdraw()
+        eski_ask = mb.askyesnocancel
+        try:
+            dlg = AlisFaturasiDialog(root)
+            dlg.update_idletasks()
+            self.assertEqual(dlg.yeni_fatura_btn.cget("text"), "Yeni Fatura")
+            self.assertEqual(str(dlg.yeni_fatura_btn.cget("state")), "normal")
+            dlg.fatura = SimpleNamespace(id=106, fatura_no="ARAY000106", onaylandi=True, durum="AÇIK")
+            dlg.satirlar = [{"urun_kodu": "A", "urun_adi": "Eski"}]
+            dlg._toolbar_guncelle()
+            self.assertEqual(str(dlg.yeni_fatura_btn.cget("state")), "normal")
+            mb.askyesnocancel = lambda *_a, **_k: None
+            dlg._fatura_form_kirli = True
+            dlg.fatura = None
+            dlg._alis_yeni_fatura_ac()
+            self.assertTrue(dlg.winfo_exists())
+            self.assertEqual(dlg.satirlar[0]["urun_adi"], "Eski")
+            mb.askyesnocancel = lambda *_a, **_k: False
+            dlg._alis_yeni_fatura_ac()
+            self.assertFalse(dlg.winfo_exists())
+            acik = [w for w in root.winfo_children() if isinstance(w, AlisFaturasiDialog)]
+            self.assertEqual(len(acik), 1)
+            yeni = acik[0]
+            self.assertIsNone(yeni.fatura)
+            self.assertEqual(yeni.satirlar, [])
+            yeni._alis_yeni_fatura_ac()
+            self.assertEqual(len([w for w in root.winfo_children() if isinstance(w, AlisFaturasiDialog)]), 1)
+            yeni.destroy()
+        finally:
+            mb.askyesnocancel = eski_ask
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
 if __name__ == "__main__":
     unittest.main()

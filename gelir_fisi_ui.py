@@ -33,10 +33,40 @@ def _para(tutar, pb="TRY") -> str:
     return f"{metin} {pb}"
 
 
+def _iliski_yuklu(nesne, ad: str) -> bool:
+    """Kapalı oturumda yüklenmemiş ilişkiyi okumadan False döner."""
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        return ad not in sa_inspect(nesne).unloaded
+    except Exception:
+        return False
+
+
+def _kart_adi(h) -> str:
+    ad = getattr(h, "banka_adi_gorunen", None) or getattr(h, "banka_adi", None) or ""
+    if ad or h is None or not _iliski_yuklu(h, "banka_karti"):
+        return ad or ""
+    kart = h.banka_karti
+    return (getattr(kart, "banka_adi", None) or "") if kart else ""
+
+
+def _bakiye_guvenli(h):
+    if h is None:
+        return Decimal("0")
+    if _iliski_yuklu(h, "hareketler"):
+        return FinansService.isletme_bakiyesi(h)
+    hid = getattr(h, "id", None)
+    if not hid:
+        return Decimal("0")
+    taze = FinansService.hesap_getir(int(hid))
+    return FinansService.isletme_bakiyesi(taze) if taze is not None else Decimal("0")
+
+
 def _hesap_etiket(h) -> str:
-    banka = getattr(getattr(h, "banka_karti", None), "banka_adi", None) or getattr(h, "banka_adi", None) or ""
+    banka = _kart_adi(h)
     pb = FinansService.hesap_pb(h)
-    bak = FinansService.isletme_bakiyesi(h)
+    bak = _bakiye_guvenli(h)
     ad = h.hesap_adi or "Hesap"
     onek = f"{banka} — " if banka else ""
     return f"{onek}{ad} · {pb} · bakiye {_para(bak, pb)}"
@@ -53,7 +83,7 @@ class GelirFisiDialog(tk.Toplevel):
         self._fisi_id = int(fisi_id) if fisi_id else None
         self._istek = uuid.uuid4().hex
         self._kaydediyor = False
-        self.title("Gelir Fişi" + (" — Düzenle" if fisi_id else ""))
+        self.title("Gelir Fişi — Mevcut kaydı düzenle" if fisi_id else "Gelir Fişi — Yeni kayıt")
         self.geometry("760x640")
         self.minsize(680, 560)
         self.transient(parent)
@@ -149,7 +179,9 @@ class GelirFisiDialog(tk.Toplevel):
         alt = ttk.Frame(self, padding=(12, 8))
         alt.pack(fill="x", side="bottom")
         ttk.Button(alt, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        self.kaydet_btn = ttk.Button(alt, text="Kaydet", width=12, command=self.kaydet)
+        self.kaydet_btn = ttk.Button(
+            alt, text="Güncelle" if fisi_id else "Kaydet", width=12, command=self.kaydet
+        )
         self.kaydet_btn.pack(side="right")
 
         self._hesap_sec(finans_hesap_id, banka_karti_id)
@@ -468,11 +500,27 @@ def gelir_fisi_onizle(parent, belge_no: str, *, fis_id: int | None = None) -> bo
 
     def _sil():
         from database.access import yetki_var
+        from belge_onizleme_ui import _kalici_sil_uyari_penceresi
 
         if not yetki_var("finans_duzenleme"):
             messagebox.showerror("Yetki", "Bu fişi silme yetkiniz yok.", parent=dialog)
             return
-        neden = simple_neden(dialog)
+        hesap = getattr(fis, "finans_hesap", None)
+        neden = _kalici_sil_uyari_penceresi(
+            dialog,
+            baslik="Gelir fişini kalıcı sil",
+            metin=(
+                "Bu işlem iptal değildir. Fiş ve yalnız ona ait banka girişi ile gelir/gider kartı "
+                "hareketi silinir. Başka evrak değişmez.\n\n"
+                f"Belge: {fis.belge_no}\n"
+                f"Tarih: {fis.tarih.strftime('%d.%m.%Y') if fis.tarih else '—'}\n"
+                f"Tür: {etiket(fis.islem_turu)}\n"
+                f"Tutar: {_para(fis.tutar, fis.para_birimi or 'TRY')}\n"
+                f"Banka: {_hesap_etiket(hesap) if hesap else '—'}\n"
+                f"Açıklama: {fis.aciklama or '—'}"
+            ),
+            onay_etiket="Kalıcı Sil",
+        )
         if not neden:
             return
         try:

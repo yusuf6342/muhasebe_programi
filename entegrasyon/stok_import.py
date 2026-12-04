@@ -298,7 +298,8 @@ def kaydet_veya_guncelle(
         birlesik = list(mevcut_fiyat.items())
         if barkod and _barkod_baska_kullaniyor_mu(barkod, haric_stok_id=mevcut.id):
             veriler["barkod"] = mevcut.barkod  # çakışmada eskiyi bırak
-        kayit = {**veriler, "stok_id": mevcut.id}
+        # Yerelde düzeltilmiş kart adı Evo kaynağıyla geri yazılmaz.
+        kayit = {**veriler, "stok_id": mevcut.id, "stok_adi": mevcut.stok_adi}
         try:
             StokService.stok_kaydi(kayit, birlesik, barkodlar=barkodlar, **acilis_kw)
         except ValueError as exc:

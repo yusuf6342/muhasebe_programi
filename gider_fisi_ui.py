@@ -162,7 +162,7 @@ class GiderFisiDialog(tk.Toplevel):
         self._cari_arama = CariAramaAlani(
             self,
             self._cari_entry,
-            cari_turu="Tedarikçi/Kurum",
+            cari_turu="EVRAK",
             on_secim=self._cari_secildi,
             on_temizle=self._cari_temizle,
             secili_ad=lambda: self._secili_cari_ad,
@@ -416,7 +416,7 @@ class GiderFisiDuzenleDialog(tk.Toplevel):
             self._cari_arama = CariAramaAlani(
                 self,
                 self._cari_entry,
-                cari_turu="Tedarikçi/Kurum",
+                cari_turu="EVRAK",
                 on_secim=self._cari_secildi,
                 on_temizle=self._cari_temizle,
                 secili_ad=lambda: self._secili_cari_ad,

@@ -394,6 +394,111 @@ class GelirFisiMevduatTest(unittest.TestCase):
         self.assertIn(self.usd_id, kimlikler)
         self.assertIn(yeni_id, kimlikler)
 
+    def test_oturum_sonrasi_ac_tutar_hesap_ve_kalici_sil(self):
+        from gelir_fisi_ui import _hesap_etiket
+
+        fis = GelirFisiService.kaydet(
+            {
+                "tarih": date(2026, 12, 4),
+                "islem_turu": FAIZ_GELIRI,
+                "finans_hesap_id": self.kmh_id,
+                "hizmet_id": self.gelir_id,
+                "tutar": Decimal("100.00"),
+                "aciklama": "ilk",
+                "istek_anahtari": "ac-sil-1",
+            }
+        )
+        acik = GelirFisiService.getir(int(fis.id))
+        self.assertIsNotNone(acik)
+        etiket = _hesap_etiket(acik.finans_hesap)
+        self.assertIn("Enpara", etiket)
+        self.assertIn("Enpara KMH", etiket)
+        once = FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.kmh_id))
+        ayni = GelirFisiService.guncelle(
+            fis.id,
+            {
+                "tarih": date(2026, 12, 4),
+                "islem_turu": FAIZ_GELIRI,
+                "finans_hesap_id": self.kmh_id,
+                "hizmet_id": self.gelir_id,
+                "tutar": Decimal("100.00"),
+                "aciklama": "yalnız açıklama",
+            },
+        )
+        self.assertEqual(ayni.belge_no, fis.belge_no)
+        self.assertEqual(ayni.aciklama, "yalnız açıklama")
+        self.assertEqual(
+            FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.kmh_id)),
+            once,
+        )
+        GelirFisiService.guncelle(
+            fis.id,
+            {
+                "tarih": date(2026, 12, 4),
+                "islem_turu": FAIZ_GELIRI,
+                "finans_hesap_id": self.kmh_id,
+                "hizmet_id": self.gelir_id,
+                "tutar": Decimal("150.00"),
+                "aciklama": "tutar",
+            },
+        )
+        self.assertEqual(
+            FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.kmh_id)),
+            once + Decimal("50.00"),
+        )
+        with company_db.get_session() as s:
+            self.assertEqual(
+                int(
+                    s.scalar(
+                        select(func.count())
+                        .select_from(FinansHareketi)
+                        .where(FinansHareketi.belge_no == fis.belge_no)
+                    )
+                ),
+                1,
+            )
+        borc_once = FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.borc_id))
+        GelirFisiService.guncelle(
+            fis.id,
+            {
+                "tarih": date(2026, 12, 4),
+                "islem_turu": FAIZ_GELIRI,
+                "finans_hesap_id": self.borc_id,
+                "hizmet_id": self.gelir_id,
+                "tutar": Decimal("150.00"),
+                "aciklama": "hesap değişti",
+            },
+        )
+        self.assertEqual(
+            FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.kmh_id)),
+            once - Decimal("100.00"),
+        )
+        self.assertEqual(
+            FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.borc_id)),
+            borc_once + Decimal("150.00"),
+        )
+        for h in GelirFisiService.mevduat_hesaplari():
+            _hesap_etiket(h)
+        GelirFisiService.kalici_sil(int(fis.id), "test kalıcı sil")
+        self.assertIsNone(GelirFisiService.getir(int(fis.id)))
+        self.assertEqual(
+            FinansService.isletme_bakiyesi(FinansService.hesap_getir(self.borc_id)),
+            borc_once,
+        )
+        with company_db.get_session() as s:
+            self.assertEqual(
+                int(
+                    s.scalar(
+                        select(func.count())
+                        .select_from(HizmetHareketi)
+                        .where(HizmetHareketi.belge_no == fis.belge_no)
+                    )
+                ),
+                0,
+            )
+        with self.assertRaises(ValueError):
+            GelirFisiService.kalici_sil(int(fis.id), "ikinci silme")
+
 
 if __name__ == "__main__":
     unittest.main()

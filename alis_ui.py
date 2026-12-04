@@ -2434,6 +2434,14 @@ class AlisFaturasiDialog(tk.Toplevel):
         )
         _pack(liste_btn)
         self._tooltip_bagla(liste_btn, "Alış Fatura Listesini Aç")
+        self.yeni_fatura_btn = ftema.oval_buton(
+            bp, "Yeni Fatura", self._alis_yeni_fatura_ac, rol="petrol", grup="dis"
+        )
+        _pack(self.yeni_fatura_btn)
+        self._tooltip_bagla(
+            self.yeni_fatura_btn,
+            "Yeni boş alış faturası aç (mevcut belge kopyalanmaz)",
+        )
         self.kaydet_btn = ftema.oval_buton(bp, "Kaydet (F1)", self.kaydet, rol="kaydet", grup="dis")
         _pack(self.kaydet_btn)
         self.onayla_btn = ftema.oval_buton(bp, "Onayla", self.onayla, rol="onayla", grup="dis")
@@ -2983,6 +2991,48 @@ class AlisFaturasiDialog(tk.Toplevel):
         self._faturayi_doldur()
         self._toolbar_guncelle()
         return True
+
+    def _alis_yeni_fatura_ac(self):
+        """Üst çubuk: kaydedilmemiş işi sorar, sonra boş alış faturası açar."""
+        if getattr(self, "_yeni_fatura_aciliyor", False):
+            return
+        if getattr(self, "_kaydet_isleniyor", False) or getattr(self, "_onay_isleniyor", False):
+            return
+        self._yeni_fatura_aciliyor = True
+        try:
+            if self._fatura_kirli_mi():
+                secim = messagebox.askyesnocancel(
+                    "Yeni fatura",
+                    "Kaydedilmemiş değişiklikler var.\n\n"
+                    "Evet = Kaydet ve devam et\n"
+                    "Hayır = Kaydetmeden devam et\n"
+                    "İptal = Vazgeç",
+                    parent=self,
+                )
+                if secim is None:
+                    return
+                if secim is True and not self._kaydet_kapatmadan():
+                    return
+            parent = self.master
+            cari_ac = getattr(self, "cari_ac", None)
+            try:
+                self.destroy()
+            except tk.TclError:
+                pass
+            try:
+                AlisFaturasiDialog(parent, cari_ac=cari_ac)
+            except Exception as hata:
+                messagebox.showerror(
+                    "Yeni fatura",
+                    f"Yeni alış faturası açılamadı:\n{hata}",
+                    parent=parent,
+                )
+        finally:
+            try:
+                if self.winfo_exists():
+                    self._yeni_fatura_aciliyor = False
+            except tk.TclError:
+                pass
 
     def kapat_istegi(self):
         """Kaydedilmemiş değişiklik varsa sorar; kayıt başarısızsa pencere açık kalır."""

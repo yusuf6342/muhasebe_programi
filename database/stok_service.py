@@ -1501,6 +1501,8 @@ class StokService:
 
     SIK_SATILANLAR_KOD = "__SIK_SATILANLAR__"
     GRUP_YOK_KOD = "__GRUP_YOK__"
+    TUM_URUNLER_KOD = "__TUM_URUNLER__"
+    GRUPLANACAKLAR_KOD = "__GRUPLANACAKLAR__"
 
     @staticmethod
     def _aktif_stok_kosulu():
@@ -1601,6 +1603,9 @@ class StokService:
             "mevcut_stok": mevcut,
             "resim_yolu": StokService._hizli_satis_resim_yolu(stok),
             "rapor_grubu": (stok.rapor_grubu or "").strip() or None,
+            "ana_grup_id": int(stok.ana_grup_id) if stok.ana_grup_id else None,
+            "tali_grup_id": int(stok.tali_grup_id) if stok.tali_grup_id else None,
+            "alt_grup_id": int(stok.alt_grup_id) if stok.alt_grup_id else None,
             "fiyat_listesi": (fiyat_adi or "").strip() or None,
             "kdv_orani": decimal(kdv, "KDV", Decimal("0")),
         }
@@ -1816,7 +1821,60 @@ class StokService:
                 }
 
             kosullar = list(StokService._aktif_stok_kosulu())
-            if kod == StokService.GRUP_YOK_KOD or not kod:
+            if kod == StokService.TUM_URUNLER_KOD:
+                pass
+            elif kod == StokService.GRUPLANACAKLAR_KOD or kod == StokService.GRUP_YOK_KOD:
+                from database.models.stok import StokGrubu
+
+                aktif_grup = select(StokGrubu.id).where(StokGrubu.aktif.is_(True))
+                kosullar.append(
+                    or_(
+                        and_(
+                            StokKarti.ana_grup_id.is_(None),
+                            StokKarti.tali_grup_id.is_(None),
+                            StokKarti.alt_grup_id.is_(None),
+                        ),
+                        and_(
+                            StokKarti.alt_grup_id.is_not(None),
+                            ~StokKarti.alt_grup_id.in_(aktif_grup),
+                        ),
+                        and_(
+                            StokKarti.alt_grup_id.is_(None),
+                            StokKarti.tali_grup_id.is_not(None),
+                            ~StokKarti.tali_grup_id.in_(aktif_grup),
+                        ),
+                        and_(
+                            StokKarti.alt_grup_id.is_(None),
+                            StokKarti.tali_grup_id.is_(None),
+                            StokKarti.ana_grup_id.is_not(None),
+                            ~StokKarti.ana_grup_id.in_(aktif_grup),
+                        ),
+                    )
+                )
+            elif kod.startswith("SG:"):
+                from database.stok_grup_service import StokGrupService
+                from database.models.stok import StokGrubu
+
+                gid = int(kod.split(":", 1)[1])
+
+                hepsi = list(session.scalars(select(StokGrubu)).all())
+                by_parent: dict = {}
+                aktif_ids = set()
+                for gg in hepsi:
+                    by_parent.setdefault(gg.parent_id, []).append(gg)
+                    if gg.aktif:
+                        aktif_ids.add(int(gg.id))
+                kapsam = StokGrupService._aktif_alt_kume(by_parent, gid, aktif_ids)
+                if not kapsam:
+                    return {"urunler": [], "toplam": 0, "limit": limit, "offset": offset}
+                kosullar.append(
+                    or_(
+                        StokKarti.ana_grup_id.in_(kapsam),
+                        StokKarti.tali_grup_id.in_(kapsam),
+                        StokKarti.alt_grup_id.in_(kapsam),
+                    )
+                )
+            elif kod == StokService.GRUP_YOK_KOD or not kod:
                 kosullar.append(
                     or_(StokKarti.rapor_grubu.is_(None), StokKarti.rapor_grubu == "")
                 )
@@ -2704,6 +2762,17 @@ class StokService:
             )
 
     _teklif_arama_onbellek: dict = {}
+    _liste_surum: int = 0
+
+    @staticmethod
+    def liste_surumu() -> int:
+        """Kart veya grup adı değişince arama önbelleği bu sürümle düşer."""
+        return int(StokService._liste_surum)
+
+    @staticmethod
+    def liste_surumunu_artir() -> None:
+        StokService._liste_surum = int(StokService._liste_surum) + 1
+        StokService._teklif_arama_onbellek.clear()
     _TEKLIF_ARAMA_TTL_SN = 4.0
     _TEKLIF_ARAMA_MIN = 3
     _TEKLIF_ARAMA_LIMIT = 50
@@ -3201,7 +3270,11 @@ class StokService:
                 session.flush()
 
             stok.stok_kodu = yeni_kod
-            stok.stok_adi = veriler["stok_adi"].strip()
+            yeni_ad = veriler["stok_adi"].strip()
+            ad_degisti = (stok.stok_adi or "") != yeni_ad
+            stok.stok_adi = yeni_ad
+            if ad_degisti:
+                StokService.liste_surumunu_artir()
             yeni_birim = (veriler.get("birim") or "Adet").strip() or "Adet"
             eski_birim = (stok.birim or "").strip()
             if eski_birim and eski_birim != yeni_birim:

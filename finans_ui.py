@@ -625,6 +625,19 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
     if belge_no in ("", "—", "-", "None"):
         messagebox.showinfo("Evrakı Sil", "Bu satırda belge numarası yok.", parent=parent)
         return "break"
+    tur_ust = tur.upper()
+    if belge_no.startswith("GLF-") or tur_ust in ("GELİR FİŞİ", "GELIR FISI"):
+        return _gelir_fisi_listeden_sil(parent, belge_no, yenile)
+    if belge_no.startswith("GDF-") or tur_ust in ("GİDER FİŞİ", "GIDER FISI", "GIDER FİŞİ"):
+        from belge_onizleme_ui import gider_fisi_sil
+
+        gider_fisi_sil(parent, belge_no=belge_no)
+        if callable(yenile):
+            try:
+                yenile()
+            except tk.TclError:
+                pass
+        return "break"
     hareket_id = None
     if str(iid).startswith("h") and str(iid)[1:].isdigit():
         hareket_id = int(str(iid)[1:])
@@ -678,11 +691,15 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
             f"Tür: {har.get('hareket_turu') or tur or '—'}\n"
             f"Tutar: {_para(har.get('tutar'))}\n"
             f"Bağlı: {bagli_metin}\n\n"
-            "Bu banka hareketi kalıcı silinsin mi?\n"
-            "Eş cari EVB-BNC (varsa) kaldırılır; yeniden aktarım engellenir.\n"
-            "İptal/ters hareket üretilmez. Virman karşı bacak ayrıca seçilmedikçe silinmez."
+            "Bu banka hareketi kalıcı silinsin mi? İptal/ters kayıt üretilmez.\n"
+            "Eş cari EVB-BNC varsa birlikte kalkar.\n"
+            + (
+                "Virman karşı bacağı da aynı işlemde silinir."
+                if any((b.get("tur") == "virman_karsi") for b in bagli)
+                else "Karşı bacak bulunamadı; yalnız bu satır silinir."
+            )
         ),
-        onay_etiket="Evrakı Sil",
+        onay_etiket="Kalıcı Sil",
     )
     if not n:
         return "break"
@@ -690,12 +707,67 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
         evo_banka_hareket_sil(
             hareket_id=int(har["id"]),
             neden=n,
-            virman_karsiyi_de_sil=False,
+            virman_karsiyi_de_sil=any((b.get("tur") == "virman_karsi") for b in bagli),
         )
     except (ValueError, PermissionError) as hata:
         messagebox.showerror("Silinemedi", str(hata), parent=parent)
         return "break"
     messagebox.showinfo("Silindi", f"Belge silindi: {har.get('belge_no')}", parent=parent)
+    if callable(yenile):
+        try:
+            yenile()
+        except tk.TclError:
+            pass
+    return "break"
+
+
+def _gelir_fisi_listeden_sil(parent, belge_no: str, yenile=None):
+    """Liste satırındaki GLF fişini başlık kimliğiyle kalıcı siler. Tutarla aramaz."""
+    from belge_onizleme_ui import _kalici_sil_uyari_penceresi, _para, _tarih
+    from database.gelir_fisi_service import GelirFisiService
+    from gelir_fisi_ui import _hesap_etiket, etiket
+
+    try:
+        fis_id = GelirFisiService.birebir_id(belge_no)
+    except ValueError as hata:
+        messagebox.showerror("Evrakı Sil", str(hata), parent=parent)
+        return "break"
+    fis = GelirFisiService.getir(int(fis_id)) if fis_id else None
+    if fis is None:
+        messagebox.showinfo(
+            "Evrakı Sil",
+            f"{belge_no} bulunamadı. Liste yenilenecek.",
+            parent=parent,
+        )
+        if callable(yenile):
+            try:
+                yenile()
+            except tk.TclError:
+                pass
+        return "break"
+    hesap = getattr(fis, "finans_hesap", None)
+    neden = _kalici_sil_uyari_penceresi(
+        parent,
+        baslik="Gelir fişini kalıcı sil",
+        metin=(
+            "İptal değildir. Fiş, banka girişi ve gelir/gider kartı hareketi birlikte silinir.\n\n"
+            f"Belge: {fis.belge_no}\n"
+            f"Tarih: {_tarih(fis.tarih)}\n"
+            f"Tür: {etiket(fis.islem_turu)}\n"
+            f"Tutar: {_para(fis.tutar)} {fis.para_birimi or 'TRY'}\n"
+            f"Banka: {_hesap_etiket(hesap) if hesap else '—'}\n"
+            f"Açıklama: {fis.aciklama or '—'}"
+        ),
+        onay_etiket="Kalıcı Sil",
+    )
+    if not neden:
+        return "break"
+    try:
+        GelirFisiService.kalici_sil(int(fis.id), neden)
+    except (ValueError, PermissionError) as hata:
+        messagebox.showerror("Silinemedi", str(hata), parent=parent)
+        return "break"
+    messagebox.showinfo("Silindi", f"{fis.belge_no} kalıcı silindi.", parent=parent)
     if callable(yenile):
         try:
             yenile()
@@ -8833,7 +8905,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         self.tutar.bind("<KeyRelease>", lambda _e: self._vade_ve_plan_guncelle())
 
         row = 6
-        self._cari_baslik_lbl = ttk.Label(self, text="Ödeme yapılan kişi/kurum *")
+        self._cari_baslik_lbl = ttk.Label(self, text="Ödeme yapılan cari / kişi / kurum *")
         self._cari_baslik_lbl.grid(row=row, column=0, padx=12, pady=6, sticky="w")
         self.cari = ttk.Entry(self, width=42)
         self.cari.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
@@ -8843,18 +8915,18 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         self._cari_bakiye_lbl.grid(row=row, column=3, sticky="w", padx=(4, 0))
         self._cari_kod_lbl = ttk.Label(
             self,
-            text="Tedarikçi / resmi kurum (SGK, vergi dairesi…) · kod veya unvan ara",
+            text="Tüm cariler · kod veya güncel unvan ara",
             foreground="#555",
         )
         self._cari_kod_lbl.grid(row=row + 1, column=1, columnspan=2, padx=12, sticky="w")
         self._cari_arama = CariAramaAlani(
             self,
             self.cari,
-            cari_turu="Tedarikçi/Kurum",
+            cari_turu="EVRAK",
             on_secim=self._cari_secildi,
             on_temizle=self._cari_temizle,
             secili_ad=lambda: self._secili_cari_ad,
-            kayit_adi="Tedarikçi / Kurum",
+            kayit_adi="Cari",
             min_harf=1,
             bakiye_label=self._cari_bakiye_lbl,
         )
@@ -9111,14 +9183,14 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         giderli = self._gider_modu in ("OLUSTUR", "MEVCUT")
         if hasattr(self, "_cari_baslik_lbl"):
             self._cari_baslik_lbl.configure(
-                text="Ödeme yapılan kişi/kurum (opsiyonel)" if giderli else "Ödeme yapılan kişi/kurum *"
+                text="Ödeme yapılan cari / kişi / kurum (opsiyonel)" if giderli else "Ödeme yapılan cari / kişi / kurum *"
             )
         if not self._secili_cari_id and hasattr(self, "_cari_kod_lbl"):
             self._cari_kod_lbl.configure(
                 text=(
                     "Giderde cari seçilirse kart ve cari ekstresinde görünür; seçilmezse «Cari seçilmedi»."
                     if giderli
-                    else "Tedarikçi / resmi kurum (SGK, vergi dairesi…) · kod veya unvan ara"
+                    else "Tüm cariler · kod veya güncel unvan ara"
                 )
             )
         for btn, st in (
@@ -9329,7 +9401,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         self._secili_cari_ad = ""
         self._cari_bakiye = None
         self._cari_kod_lbl.configure(
-            text="Tedarikçi / resmi kurum (SGK, vergi dairesi…) · kod veya unvan ara"
+            text="Tüm cariler · kod veya güncel unvan ara"
         )
         cari_bakiye_label_yaz(getattr(self, "_cari_bakiye_lbl", None), None)
         self._etki_ozet()

@@ -86,4 +86,6 @@ def test_hizmet_iskonto_sonrasi_net():
         ek={"hizmet_satiri": True},
     )
     assert a.net_satis == Decimal("900.00")
-    assert a.brut_kar == Decimal("900.00")
+    assert a.maliyet_kodu == "MISSING_COST"
+    assert a.brut_kar is None
+    assert a.kapsam == "hizmet"

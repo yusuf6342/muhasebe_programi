@@ -112,6 +112,10 @@ class HizliSatisUrunPanel:
         self.secili_grup: str | None = None
         self._offset = 0
         self._toplam = 0
+        self.gruplama_modu = False
+        self._secimler: dict[int, dict] = {}
+        self._acik_dallar: set[str] = set()
+        self._yol_harita: dict[str, str] = {}
         self._foto_refs: list = []
         self._grup_dugmeleri: dict[str, tk.Button] = {}
         self._son_urunler: list[dict] = []
@@ -127,108 +131,175 @@ class HizliSatisUrunPanel:
 
         kabuk = tk.Frame(sol, bg=self.bg)
         kabuk.pack(fill="both", expand=True)
-        kabuk.rowconfigure(0, weight=1)
+        kabuk.rowconfigure(1, weight=1)
         kabuk.columnconfigure(0, weight=1)
 
-        self.grup_canvas = tk.Canvas(kabuk, bg=self.bg, highlightthickness=0, width=168)
-        self.grup_canvas.grid(row=0, column=0, sticky="nsew")
-        sb = ttk.Scrollbar(kabuk, orient="vertical", command=self.grup_canvas.yview)
-        sb.grid(row=0, column=1, sticky="ns")
-        self.grup_canvas.configure(yscrollcommand=sb.set)
+        self.grup_ara_var = tk.StringVar()
+        ara = ttk.Entry(kabuk, textvariable=self.grup_ara_var)
+        ara.grid(row=0, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 4))
+        ara.bind("<KeyRelease>", lambda _e: self._grup_filtre_zamanla())
+        self._grup_filtre_is = None
 
-        self.grup_icerik = tk.Frame(self.grup_canvas, bg=self.bg)
-        self._grup_pencere = self.grup_canvas.create_window(
-            (0, 0), window=self.grup_icerik, anchor="nw"
-        )
-        self.grup_icerik.bind(
-            "<Configure>",
-            lambda _e: self.grup_canvas.configure(scrollregion=self.grup_canvas.bbox("all")),
-        )
-        self.grup_canvas.bind(
-            "<Configure>",
-            lambda e: self.grup_canvas.itemconfigure(self._grup_pencere, width=e.width),
-        )
+        self.grup_agac = ttk.Treeview(kabuk, show="tree", selectmode="browse")
+        self.grup_agac.grid(row=1, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(kabuk, orient="vertical", command=self.grup_agac.yview)
+        sb.grid(row=1, column=1, sticky="ns")
+        self.grup_agac.configure(yscrollcommand=sb.set)
+        self.grup_agac.tag_configure("pasif", foreground="#9CA3AF")
+        self.grup_agac.bind("<<TreeviewSelect>>", self._agac_secildi)
+        self.grup_agac.bind("<Motion>", self._agac_ipucu)
 
-    def gruplari_yenile(self) -> None:
-        onceki = self.secili_grup
-        for w in self.grup_icerik.winfo_children():
-            w.destroy()
-        self._grup_dugmeleri.clear()
+        alt = tk.Frame(kabuk, bg=self.bg)
+        alt.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        tk.Button(
+            alt,
+            text="Yenile",
+            command=self.gruplari_yenile,
+            bg=KOYU_GRI,
+            fg=SARİ,
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            cursor="hand2",
+        ).pack(side="left", fill="x", expand=True)
+        tk.Button(
+            alt,
+            text="Yönet",
+            command=self._grup_yonet,
+            bg=LACIVERT,
+            fg="white",
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            cursor="hand2",
+        ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
+    def gruplari_yenile(self, *, urunleri_koru: bool = False) -> None:
+        from database.stok_grup_service import StokGrupService
+
+        acik: set[str] = set()
         try:
-            gruplar = StokService.hizli_satis_gruplari()
+            for iid in self.grup_agac.get_children(""):
+                acik |= self._acik_topla(iid)
+        except tk.TclError:
+            acik = set()
+        self.grup_agac.delete(*self.grup_agac.get_children())
+        self._yol_harita = {}
+        for kod, ad in (
+            (StokService.SIK_SATILANLAR_KOD, "Sık Satılanlar"),
+            (StokService.TUM_URUNLER_KOD, "Tüm Ürünler"),
+            (StokService.GRUPLANACAKLAR_KOD, "Gruplanacaklar"),
+        ):
+            self.grup_agac.insert("", "end", iid=kod, text=ad)
+            self._yol_harita[kod] = ad
+        try:
+            dugumler = StokGrupService.hizli_agac_dugumleri()
         except Exception as exc:
-            tk.Label(
-                self.grup_icerik,
-                text=f"Gruplar yüklenemedi:\n{exc}",
-                bg=self.bg,
-                fg="#C62828",
-                justify="left",
-                wraplength=150,
-                font=("Segoe UI", 8),
-            ).pack(fill="x", pady=8)
+            self.grup_agac.insert("", "end", iid="hata", text=f"Yüklenemedi: {exc}")
             return
+        filtre = (self.grup_ara_var.get() or "").strip().casefold()
+        by_id = {int(d["id"]): d for d in dugumler}
+        if filtre:
+            tut: set[int] = set()
+            for d in dugumler:
+                if (
+                    filtre in (d["ad"] or "").casefold()
+                    or filtre in (d["yol"] or "").casefold()
+                    or filtre in (d["kod"] or "").casefold()
+                ):
+                    tut.add(int(d["id"]))
+                    pid = d.get("parent_id")
+                    while pid and int(pid) in by_id:
+                        tut.add(int(pid))
+                        pid = by_id[int(pid)].get("parent_id")
+            dugumler = [d for d in dugumler if int(d["id"]) in tut]
+        yerlestirilen: set[int] = set()
 
-        if not gruplar:
-            tk.Label(
-                self.grup_icerik,
-                text="Tanımlı grup yok.\nÜRÜN EKLE ile başlayın.",
-                bg=self.bg,
-                fg="#6B7280",
-                font=("Segoe UI", 9),
-            ).pack(pady=16)
-            return
-
-        for g in gruplar:
-            kod = g["kod"]
-            ad = g["ad"]
-            dugme = tk.Button(
-                self.grup_icerik,
-                text=ad,
-                bg=SARİ,
-                fg=KOYU_GRI,
-                activebackground="#E6B800",
-                activeforeground=KOYU_GRI,
-                font=("Segoe UI", 10, "bold"),
-                relief="flat",
-                bd=0,
-                padx=10,
-                pady=14,
-                cursor="hand2",
-                wraplength=140,
-                justify="center",
-                command=lambda k=kod: self.grup_sec(k),
+        def ekle(d: dict) -> None:
+            gid = int(d["id"])
+            if gid in yerlestirilen:
+                return
+            pid = d.get("parent_id")
+            parent_iid = ""
+            if pid and int(pid) in by_id and any(int(x["id"]) == int(pid) for x in dugumler):
+                if int(pid) not in yerlestirilen:
+                    ekle(by_id[int(pid)])
+                parent_iid = f"SG:{int(pid)}"
+            iid = f"SG:{gid}"
+            etiket = d["ad"]
+            if not d.get("secilebilir"):
+                etiket = f"{etiket} (pasif yol)"
+            self.grup_agac.insert(
+                parent_iid,
+                "end",
+                iid=iid,
+                text=f"{etiket}  ({d.get('adet') or 0})",
+                tags=(() if d.get("secilebilir") else ("pasif",)),
             )
-            dugme.pack(fill="x", pady=3, padx=2)
-            self._grup_dugmeleri[kod] = dugme
+            self._yol_harita[iid] = d.get("yol") or d["ad"]
+            yerlestirilen.add(gid)
+            if iid in acik or filtre:
+                self.grup_agac.item(iid, open=True)
 
-        if onceki and onceki in self._grup_dugmeleri:
-            self.grup_sec(onceki)
-        elif StokService.SIK_SATILANLAR_KOD in self._grup_dugmeleri:
-            self.grup_sec(StokService.SIK_SATILANLAR_KOD)
-        else:
-            self.grup_sec(gruplar[0]["kod"])
+        for d in dugumler:
+            ekle(d)
+        onceki = self.secili_grup
+        if onceki and self.grup_agac.exists(onceki):
+            self.grup_agac.selection_set(onceki)
+            self.grup_agac.see(onceki)
+            if not urunleri_koru:
+                self.grup_sec(onceki)
+        elif not urunleri_koru:
+            self.grup_sec(StokService.TUM_URUNLER_KOD)
+
+    def _acik_topla(self, iid: str) -> set[str]:
+        acik: set[str] = set()
+        try:
+            if self.grup_agac.item(iid, "open"):
+                acik.add(iid)
+            for c in self.grup_agac.get_children(iid):
+                acik |= self._acik_topla(c)
+        except tk.TclError:
+            return acik
+        return acik
+
+    def _grup_filtre_zamanla(self) -> None:
+        if self._grup_filtre_is:
+            try:
+                self.grup_agac.after_cancel(self._grup_filtre_is)
+            except tk.TclError:
+                pass
+        self._grup_filtre_is = self.grup_agac.after(180, lambda: self.gruplari_yenile(urunleri_koru=True))
+
+    def _agac_secildi(self, _event=None) -> None:
+        sec = self.grup_agac.selection()
+        if not sec:
+            return
+        iid = sec[0]
+        if iid == "hata":
+            return
+        if str(iid).startswith("SG:") and "pasif" in self.grup_agac.item(iid, "tags"):
+            return
+        if iid != self.secili_grup:
+            self.grup_sec(iid)
+
+    def _agac_ipucu(self, event) -> None:
+        iid = self.grup_agac.identify_row(event.y)
+        self._ipucu_yol = self._yol_harita.get(iid or "", "")
+
+    def _grup_yonet(self) -> None:
+        try:
+            from stok_grup_ui import stok_grup_yonetimi_goster
+
+            app = getattr(self.parent_for_dialog, "app", None) or self.parent_for_dialog
+            stok_grup_yonetimi_goster(app)
+        except Exception as exc:
+            messagebox.showerror("Gruplar", str(exc), parent=self.parent_for_dialog)
 
     def grup_sec(self, grup_kod: str) -> None:
         self.secili_grup = grup_kod
         self._offset = 0
-        for kod, dugme in self._grup_dugmeleri.items():
-            if kod == grup_kod:
-                dugme.configure(
-                    bg=KOYU_GRI,
-                    fg=SARİ,
-                    activebackground="#1a1d20",
-                    activeforeground=SARİ,
-                    relief="sunken",
-                )
-            else:
-                dugme.configure(
-                    bg=SARİ,
-                    fg=KOYU_GRI,
-                    activebackground="#E6B800",
-                    activeforeground=KOYU_GRI,
-                    relief="flat",
-                )
+        yol = self._yol_harita.get(grup_kod, grup_kod)
+        if getattr(self, "yol_lbl", None) is not None:
+            self.yol_lbl.configure(text=yol)
         self.kartlari_yenile()
 
     def _merkez_kur(self, merkez: tk.Misc) -> None:
@@ -258,6 +329,60 @@ class HizliSatisUrunPanel:
             cursor="hand2",
         )
         self.urun_ekle_btn.pack(side="left")
+        self.yol_lbl = tk.Label(
+            ust, text="", bg=self.bg, fg=LACIVERT, font=("Segoe UI", 9, "bold"), anchor="w"
+        )
+        self.yol_lbl.pack(side="left", padx=8, fill="x", expand=True)
+        tk.Button(
+            ust,
+            text="Gruba Ürün Ekle",
+            command=self._gruba_urun_ekle,
+            bg=LACIVERT,
+            fg="white",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=8,
+            pady=8,
+            cursor="hand2",
+        ).pack(side="left", padx=2)
+        self.gruplama_btn = tk.Button(
+            ust,
+            text="Ürünleri Grupla",
+            command=self._gruplama_ac,
+            bg=KOYU_GRI,
+            fg=SARİ,
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=8,
+            pady=8,
+            cursor="hand2",
+        )
+        self.gruplama_btn.pack(side="left", padx=2)
+        self.sayfa_sec_btn = tk.Button(
+            ust,
+            text="Bu Sayfadakileri Seç",
+            command=self._sayfa_sec,
+            bg=SARİ,
+            fg=KOYU_GRI,
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            padx=6,
+            pady=8,
+            cursor="hand2",
+        )
+        self.ata_btn = tk.Button(
+            ust,
+            text="Seçilenleri Gruba Ata",
+            command=self._secilenleri_ata,
+            bg=LACIVERT,
+            fg="white",
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            padx=6,
+            pady=8,
+            cursor="hand2",
+        )
+        self.secim_lbl = tk.Label(ust, text="", bg=self.bg, fg=KOYU_GRI, font=("Segoe UI", 8))
         try:
             from tip_balloon import ToolTip  # type: ignore
 
@@ -375,6 +500,131 @@ class HizliSatisUrunPanel:
 
     def _pin_sonrasi_yenile(self) -> None:
         self.gruplari_yenile()
+
+    def _gruba_urun_ekle(self) -> None:
+        from hizli_satis_grup_ata_ui import HizliSatisGrupAtaDialog
+
+        dlg = HizliSatisGrupAtaDialog(
+            self.parent_for_dialog,
+            hedef_kod=self.secili_grup if str(self.secili_grup or "").startswith("SG:") else None,
+        )
+        self.parent_for_dialog.wait_window(dlg)
+        if dlg.sonuc:
+            self.gruplari_yenile()
+
+    def _gruplama_ac(self) -> None:
+        self.gruplama_modu = not self.gruplama_modu
+        if not self.gruplama_modu:
+            self._secimler.clear()
+        self.gruplama_btn.configure(text="Satışa Dön" if self.gruplama_modu else "Ürünleri Grupla")
+        if self.gruplama_modu:
+            self.sayfa_sec_btn.pack(side="left", padx=2)
+            self.ata_btn.pack(side="left", padx=2)
+            self.secim_lbl.pack(side="left", padx=4)
+            self._secim_yazi()
+            try:
+                self._eski_baslik = self.parent_for_dialog.title()
+                self.parent_for_dialog.title("Ürün gruplandırma")
+            except tk.TclError:
+                pass
+        else:
+            self.sayfa_sec_btn.pack_forget()
+            self.ata_btn.pack_forget()
+            self.secim_lbl.pack_forget()
+            try:
+                self.parent_for_dialog.title(getattr(self, "_eski_baslik", None) or "Hızlı Satış")
+            except tk.TclError:
+                pass
+            try:
+                self.parent_for_dialog.barkod_entry.focus_set()
+            except Exception:
+                pass
+        self.kartlari_yenile()
+
+    def _secim_yazi(self) -> None:
+        self.secim_lbl.configure(
+            text=f"{len(self._secimler)} seçili · seçim sayfa değişince durur, Satışa Dön siler"
+        )
+
+    def _secim_toggle(self, urun: dict) -> None:
+        sid = int(urun.get("stok_id") or 0)
+        if not sid:
+            return
+        if sid in self._secimler:
+            self._secimler.pop(sid, None)
+        else:
+            self._secimler[sid] = urun
+        self._secim_yazi()
+        self._izgara_yeniden_diz()
+
+    def _sayfa_sec(self) -> None:
+        for u in self._son_urunler:
+            sid = int(u.get("stok_id") or 0)
+            if sid:
+                self._secimler[sid] = u
+        self._secim_yazi()
+        self._izgara_yeniden_diz()
+
+    def _secilenleri_ata(self) -> None:
+        if not self._secimler:
+            messagebox.showinfo("Seçim", "Önce kart seçin.", parent=self.parent_for_dialog)
+            return
+        from hizli_satis_grup_ata_ui import HizliSatisGrupAtaDialog
+
+        dlg = HizliSatisGrupAtaDialog(
+            self.parent_for_dialog,
+            stoklar=list(self._secimler.values()),
+            hedef_kod=self.secili_grup if str(self.secili_grup or "").startswith("SG:") else None,
+        )
+        self.parent_for_dialog.wait_window(dlg)
+        if dlg.sonuc:
+            self._secimler.clear()
+            self._secim_yazi()
+            self.gruplari_yenile()
+
+    def gruplama_barkod(self, barkod: str) -> None:
+        """Gruplama modunda okutma satış satırı açmaz; kartı seçer."""
+        bulunan = StokService.barkod_ile_bul(barkod)
+        if not bulunan or not bulunan.get("stok_id"):
+            messagebox.showinfo("Barkod", f"Bulunamadı: {barkod}", parent=self.parent_for_dialog)
+            return
+        try:
+            from database.database import get_session
+            from database.models.stok import StokKarti
+
+            with get_session() as session:
+                kart = session.get(StokKarti, int(bulunan["stok_id"]))
+                if kart is not None:
+                    bulunan["ana_grup_id"] = int(kart.ana_grup_id) if kart.ana_grup_id else None
+                    bulunan["tali_grup_id"] = int(kart.tali_grup_id) if kart.tali_grup_id else None
+                    bulunan["alt_grup_id"] = int(kart.alt_grup_id) if kart.alt_grup_id else None
+                    bulunan["rapor_grubu"] = kart.rapor_grubu
+                    bulunan["stok_adi"] = kart.stok_adi
+        except Exception:
+            pass
+        self._secimler[int(bulunan["stok_id"])] = bulunan
+        self._secim_yazi()
+        self._izgara_yeniden_diz()
+
+    def _kart_menu(self, event, urun: dict) -> None:
+        menu = tk.Menu(self.kart_icerik, tearoff=0)
+        menu.add_command(label="Grubunu Değiştir", command=lambda: self._tek_ata(urun))
+        if urun.get("pin_id"):
+            menu.add_separator()
+            menu.add_command(label="Düzenle…", command=lambda: self._pin_duzenle(urun))
+            menu.add_command(label="Hızlı listede gruba taşı…", command=lambda: self._pin_tasi(urun))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _tek_ata(self, urun: dict) -> None:
+        from hizli_satis_grup_ata_ui import HizliSatisGrupAtaDialog
+
+        dlg = HizliSatisGrupAtaDialog(self.parent_for_dialog, stoklar=[urun])
+        self.parent_for_dialog.wait_window(dlg)
+        if dlg.sonuc:
+            self.gruplari_yenile()
 
     def _kart_genislik_ayarla(self, event) -> None:
         self.kart_canvas.itemconfigure(self._kart_pencere, width=event.width)
@@ -521,6 +771,12 @@ class HizliSatisUrunPanel:
 
         if not urunler:
             mesaj = "Bu grupta ürün yok."
+            if self.secili_grup == StokService.GRUPLANACAKLAR_KOD:
+                mesaj = "Gruplanacak ürün yok."
+            elif self.secili_grup == StokService.TUM_URUNLER_KOD:
+                mesaj = "Aktif ürün yok."
+            elif str(self.secili_grup).startswith("SG:"):
+                mesaj = "Bu grupta ürün yok. Gruba Ürün Ekle ile atayın."
             if self.secili_grup == StokService.SIK_SATILANLAR_KOD:
                 mesaj = (
                     "Sık satılan ürün henüz yok.\n"
@@ -703,6 +959,9 @@ class HizliSatisUrunPanel:
         fiyat_lbl.pack(pady=(3, 2))
 
         def tikla(_event=None, u=urun):
+            if self.gruplama_modu:
+                self._secim_toggle(u)
+                return
             self.on_urun_sec(u)
 
         hover_hedefler = [
@@ -735,12 +994,14 @@ class HizliSatisUrunPanel:
                 except tk.TclError:
                     pass
 
+        secili = int(urun.get("stok_id") or 0) in self._secimler
+        if secili:
+            kart.configure(highlightbackground=LACIVERT, highlightthickness=3)
         for w in hover_hedefler:
             w.bind("<Button-1>", tikla)
             w.bind("<Enter>", hover_in)
             w.bind("<Leave>", hover_out)
-            if urun.get("pin_id"):
-                w.bind("<Button-3>", lambda e, u=urun: self._pin_menu(e, u))
+            w.bind("<Button-3>", lambda e, u=urun: self._kart_menu(e, u))
 
         return kart
 

@@ -21,14 +21,14 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
 from database.access import kar_zorunlu, maliyet_zorunlu
 from database.database import get_session
 from database.models.cari import Cari
 from database.models.satis_faturasi import SatisFaturasi, SatisFaturasiSatiri
-from database.models.satis_iade_faturasi import SatisIadeFaturasi
+from database.models.satis_iade_faturasi import SatisIadeFaturasi, SatisIadeFaturasiSatiri
 from database.models.stok import StokHareketi, StokKarti, StokLotu
 from database.satis_faturasi_service import SatisFaturasiService
 from database.satis_maliyet_motoru import GECMIS_YONTEMLER, MaliyetMotoru, satis_belge_nolari
@@ -191,6 +191,7 @@ class SatirAnaliz:
     kur_tarihi: date | None = None
     kur_kaynagi: str = ""
     maliyet_durumu: str = ""  # Kesin | Gerçek sıfır | Maliyet bulunamadı | Kısmi | Kaynaksız iade
+    kapsam: str = "urun"  # urun | hizmet — hizmet ürün net/SMM/brüt dışındadır
     kaynak_belge_no: str = ""
     kaynak_bagli: bool | None = None
     maliyet_bilinen_miktar: Decimal | None = None
@@ -521,7 +522,7 @@ class SatisKarAnalizService:
         return True
 
     @staticmethod
-    def _satirlari_yukle(filtre: KarAnalizFiltre) -> list[SatirAnaliz]:
+    def _satirlari_yukle(filtre: KarAnalizFiltre, *, yalniz_hizmet: bool = False) -> list[SatirAnaliz]:
         from database.hizli_satis_service import _hizli_satis_mi
 
         alan = _MALIYET_ALAN[filtre.maliyet_yontemi]
@@ -535,10 +536,64 @@ class SatisKarAnalizService:
 
         out: list[SatirAnaliz] = []
         with get_session() as session:
-            stok_map: dict[str, StokKarti] = {
-                s.stok_kodu: s
-                for s in session.scalars(select(StokKarti)).all()
-            }
+            hizmet_kod = select(StokKarti.stok_kodu).where(
+                func.lower(func.coalesce(StokKarti.kart_turu, "")).in_(("hizmet", "hizmet kartı"))
+            )
+            hizmet_fatura_id = select(SatisFaturasiSatiri.fatura_id).where(
+                or_(
+                    SatisFaturasiSatiri.hizmet_satiri.is_(True),
+                    SatisFaturasiSatiri.hizmet_id.isnot(None),
+                    SatisFaturasiSatiri.urun_kodu.in_(hizmet_kod),
+                )
+            )
+            if yalniz_hizmet:
+                donem_fatura = select(SatisFaturasi.id).where(
+                    SatisFaturasi.fatura_tarihi >= filtre.baslangic,
+                    SatisFaturasi.fatura_tarihi <= filtre.bitis,
+                    SatisFaturasi.durum != "İPTAL",
+                    SatisFaturasi.onaylandi.is_(True),
+                    or_(SatisFaturasi.is_deleted.is_(False), SatisFaturasi.is_deleted.is_(None)),
+                    SatisFaturasi.id.in_(hizmet_fatura_id),
+                )
+                donem_iade = select(SatisIadeFaturasi.id).where(
+                    SatisIadeFaturasi.iade_tarihi >= filtre.baslangic,
+                    SatisIadeFaturasi.iade_tarihi <= filtre.bitis,
+                    SatisIadeFaturasi.durum != "İPTAL",
+                )
+                kodlar = {
+                    k
+                    for k in session.scalars(
+                        select(SatisFaturasiSatiri.urun_kodu).where(
+                            SatisFaturasiSatiri.fatura_id.in_(donem_fatura)
+                        )
+                    ).all()
+                    if k
+                }
+                kodlar.update(
+                    k
+                    for k in session.scalars(
+                        select(SatisIadeFaturasiSatiri.urun_kodu).where(
+                            SatisIadeFaturasiSatiri.iade_id.in_(donem_iade),
+                            SatisIadeFaturasiSatiri.urun_kodu.in_(hizmet_kod),
+                        )
+                    ).all()
+                    if k
+                )
+                stok_map = (
+                    {
+                        s.stok_kodu: s
+                        for s in session.scalars(
+                            select(StokKarti).where(StokKarti.stok_kodu.in_(kodlar))
+                        ).all()
+                    }
+                    if kodlar
+                    else {}
+                )
+            else:
+                stok_map = {
+                    s.stok_kodu: s
+                    for s in session.scalars(select(StokKarti)).all()
+                }
             grup_ad = SatisKarAnalizService._grup_adlari(session)
             motor = None
             if filtre.maliyet_yontemi in GECMIS_YONTEMLER:
@@ -565,6 +620,8 @@ class SatisKarAnalizService:
                 fq = fq.where(SatisFaturasi.cari_id == int(filtre.cari_id))
             if filtre.sube_id:
                 fq = fq.where(SatisFaturasi.sube_id == int(filtre.sube_id))
+            if yalniz_hizmet:
+                fq = fq.where(SatisFaturasi.id.in_(hizmet_fatura_id))
             faturalar = list(session.scalars(fq).all())
 
             for fatura in faturalar:
@@ -596,17 +653,21 @@ class SatisKarAnalizService:
                 }
                 for satir in fatura.satirlar:
                     stok = stok_map.get(satir.urun_kodu)
+                    kart_turu = str(getattr(stok, "kart_turu", "") or "").casefold()
                     hizmet_sat = bool(
                         getattr(satir, "hizmet_satiri", False) or getattr(satir, "hizmet_id", None)
-                    )
+                    ) or kart_turu in ("hizmet", "hizmet kartı")
+                    if yalniz_hizmet and not hizmet_sat:
+                        continue
                     if not SatisKarAnalizService._stok_uygun(stok, satir, filtre, urun_f, marka_f, grup_f):
                         continue
                     ek_mal: dict[str, Any] = {}
                     if hizmet_sat:
                         ek_mal["hizmet_satiri"] = True
-                        ek_mal["maliyet_sinif"] = VERIFIED_ZERO
                         ek_mal["ana_grup"] = ek_mal.get("ana_grup") or "Hizmet"
-                        mb, kaynak = SIFIR, "hizmet — maliyet aranmaz"
+                    if hizmet_sat and stok is None:
+                        ek_mal["maliyet_sinif"] = VERIFIED_ZERO
+                        mb, kaynak = SIFIR, "hizmet satırı — stok kartı yok, doğrudan maliyet kaydı yok"
                     elif motor is not None:
                         mb, kaynak = motor.birim_maliyet(
                             filtre.maliyet_yontemi, stok, fatura.fatura_tarihi,
@@ -703,6 +764,14 @@ class SatisKarAnalizService:
                     iq = iq.where(SatisIadeFaturasi.cari_id == int(filtre.cari_id))
                 if filtre.sube_id:
                     iq = iq.where(SatisIadeFaturasi.sube_id == int(filtre.sube_id))
+                if yalniz_hizmet:
+                    iq = iq.where(
+                        SatisIadeFaturasi.id.in_(
+                            select(SatisIadeFaturasiSatiri.iade_id).where(
+                                SatisIadeFaturasiSatiri.urun_kodu.in_(hizmet_kod)
+                            )
+                        )
+                    )
                 for iade in session.scalars(iq).all():
                     if depo_f and depo_f not in turkce_normalize(iade.depo or ""):
                         continue
@@ -728,6 +797,11 @@ class SatisKarAnalizService:
                     }
                     for satir in iade.satirlar:
                         stok = stok_map.get(satir.urun_kodu)
+                        if yalniz_hizmet and str(getattr(stok, "kart_turu", "") or "").casefold() not in (
+                            "hizmet",
+                            "hizmet kartı",
+                        ):
+                            continue
                         if not SatisKarAnalizService._stok_uygun(stok, satir, filtre, urun_f, marka_f, grup_f):
                             continue
                         kaynak_satir = None
@@ -855,7 +929,7 @@ class SatisKarAnalizService:
                                 dusuk_esik=filtre.dusuk_marj_esigi,
                                 personel="",
                                 isaret=isaret_h,
-                                maliyet=(SIFIR, "hizmet — maliyet aranmaz"),
+                                maliyet=(SIFIR, "hizmet faturası — stok çıkışı yok, doğrudan maliyet kaydı yok"),
                                 ek={
                                     "satir_id": int(hs.id) if hs.id else None,
                                     "kanal": "Hizmet Fatura",
@@ -905,20 +979,27 @@ class SatisKarAnalizService:
             ham_maliyet, maliyet_kaynagi = getattr(satir, alan, None), f"satır.{alan}"
         else:
             ham_maliyet, maliyet_kaynagi = maliyet
-        hizmet = bool(ek.get("hizmet_satiri")) or "hizmet" in str(
-            getattr(stok, "kart_turu", "") or ""
-        ).casefold()
-        # Normal fatura satırında HizmetKarti / işaret
-        if not hizmet and getattr(satir, "hizmet_satiri", False):
-            hizmet = True
+        kart_turu = str(getattr(stok, "kart_turu", "") or "").casefold()
+        hizmet = bool(ek.get("hizmet_satiri")) or bool(getattr(satir, "hizmet_satiri", False)) or bool(
+            getattr(satir, "hizmet_id", None)
+        ) or kart_turu in ("hizmet", "hizmet kartı")
         sinif_ek = ek.get("maliyet_sinif")
         maliyet_kodu = None
         birim_maliyet: Decimal | None
         if hizmet:
-            # Maliyet arama yok; boş/NULL/0 geçerli — brüt kâr = net satış
-            maliyet_kodu = None
-            birim_maliyet = SIFIR
-            maliyet_kaynagi = maliyet_kaynagi or "hizmet — maliyet aranmaz"
+            # Kayıtlı 0 veya boş maliyet, kaynak doğrulaması olmadan gerçek sıfır sayılmaz.
+            if sinif_ek == VERIFIED_ZERO:
+                maliyet_kodu = VERIFIED_ZERO
+                birim_maliyet = SIFIR
+                maliyet_kaynagi = maliyet_kaynagi or "hizmet — doğrudan maliyet kaydı yok"
+            elif sinif_ek == MISSING_COST or ham_maliyet is None or _d(ham_maliyet) == 0:
+                maliyet_kodu = MISSING_COST
+                birim_maliyet = None
+                maliyet_kaynagi = maliyet_kaynagi or "hizmet maliyeti bulunamadı"
+            else:
+                maliyet_kodu = None
+                birim_maliyet = _d(ham_maliyet)
+                maliyet_kaynagi = maliyet_kaynagi or "hizmet doğrudan maliyeti"
         elif sinif_ek == MISSING_COST:
             maliyet_kodu = MISSING_COST
             birim_maliyet = None
@@ -1049,6 +1130,7 @@ class SatisKarAnalizService:
             temel_birim=temel_birim,
             belge_duzeltme=duzeltme,
             maliyet_durumu=maliyet_durumu,
+            kapsam="hizmet" if hizmet else "urun",
             **{k: v for k, v in ek.items() if k in _EK_ALANLAR},
         )
 
@@ -1099,8 +1181,17 @@ class SatisKarAnalizService:
         bulunamayan_net = SIFIR
         dusuk_adet = 0
         dusuk_tutar = SIFIR
+        hizmet_net = hizmet_maliyet = hizmet_katki = hizmet_bulunamayan = SIFIR
 
         for s in filtrelenmis:
+            if getattr(s, "kapsam", "urun") == "hizmet":
+                hizmet_net += s.net_satis
+                if s.brut_kar is None or s.maliyet_kodu in _KAR_HARIC_KODLAR:
+                    hizmet_bulunamayan += s.net_satis
+                else:
+                    hizmet_maliyet += s.toplam_maliyet or SIFIR
+                    hizmet_katki += s.brut_kar or SIFIR
+                continue
             brut += s.brut_satis
             iskonto += s.iskonto
             net += s.net_satis
@@ -1173,6 +1264,10 @@ class SatisKarAnalizService:
             "iskonto": _q2(iskonto),
             "iade_tutari": _q2(iade_tutar),
             "net_satis": _q2(net),
+            "hizmet_net": _q2(hizmet_net),
+            "hizmet_maliyet": _q2(hizmet_maliyet),
+            "hizmet_katki": _q2(hizmet_katki),
+            "hizmet_bulunamayan": _q2(hizmet_bulunamayan),
             "maliyet": maliyet_q,
             "brut_kar": brut_kar_ozet,
             "kar_marji": _oran(brut_kar_ozet, marj_payda),
@@ -1212,6 +1307,8 @@ class SatisKarAnalizService:
         )
 
         for s in filtrelenmis:
+            if getattr(s, "kapsam", "urun") == "hizmet":
+                continue
             u = urun.setdefault(
                 s.urun_kodu,
                 {
@@ -1364,6 +1461,16 @@ class SatisKarAnalizService:
     def _bulgular(sonuc: KarAnalizSonuc) -> list[str]:
         o = sonuc.ozet
         bulgular = []
+        if o.get("hizmet_net"):
+            bulgular.append(
+                f"Hizmet geliri {o.get('hizmet_net')} TL ürün net satışına ve ürün brüt kârına dahil değildir. "
+                f"Doğrulanmış hizmet katkısı {o.get('hizmet_katki')} TL"
+                + (
+                    f"; maliyeti bulunamayan hizmet {o.get('hizmet_bulunamayan')} TL kesin katkı sayılmadı."
+                    if o.get("hizmet_bulunamayan")
+                    else "."
+                )
+            )
         if o.get("dogrulanmis_sifir_satir"):
             bulgular.append(
                 f"Gerçek sıfır maliyetli: {o['dogrulanmis_sifir_satir']} satır / "

@@ -16,8 +16,12 @@ Kurallar (özet)
 5. Satış Kâr Analizi, Gelir Tablosu SMM/brüt ve bu modülün dönem özetleri
    aynı motoru kullanır (SatisKarAnalizService).
 6. Faaliyet / finansman giderleri belge etkili tarihine göre dönem aralığında
-   toplanır. Hizmet satış geliri brüt kâr içinde (KA 1.3+); yönetim =
-   brüt − O − F (hizmet ayrıca eklenmez).
+   toplanır. Sınıf, karttaki güncel gider_sinifi alanıdır (İşletme, Personel,
+   Finans ve mali, Araç); eski rapor grubu, kod öneki veya ad tahmini sınıfı
+   ezmez. Finans sınıfı finansman (F), diğerleri faaliyet (O) yerindedir;
+   kartta kayıtlı sonuc_yeri varsa o korunur. Sınıflandırılmamış satır düşmez.
+   Ürün brüt kârı hizmeti içermez. Birleşik sonuç =
+   ürün brüt + doğrulanmış hizmet katkısı − O − F.
 7. Geçmişe etkili kayıt değişince sonuç kaynaklardan yeniden üretilir;
    ``ozet_karsilastir`` önceki/yeni farkı izlenebilir kılar. Hatalı rakam
    sabitlenmez.
@@ -34,8 +38,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 # Sürüm: maliyet sınıflama / dönem sabiti / GT köprüsü kurallarının kimliği
-# 1.3: hizmet satış faturaları net satış + brüt kâra dahil (maliyet 0; çift sayım yok)
-HESAPLAMA_SURUM = "1.3"
+# 1.5: gider raporu karttaki güncel gider sınıfını kullanır; O+F toplamı aynı kalır
+HESAPLAMA_SURUM = "1.5"
 
 SIFIR = Decimal("0")
 _K = Decimal("0.01")
@@ -122,16 +126,15 @@ def donem_kar_zarar_ozeti(
     brut = donem_brut_kar_ozeti(baslangic, bitis, maliyet_yontemi=maliyet_yontemi)
     satirlar = GiderRaporService.kaynak_satirlari(baslangic, bitis)
     g = GiderRaporService._grupla(satirlar)
-    # Bilgi: hizmet neti (KA brüt/net satışa zaten dahil; buraya tekrar eklenmez)
-    hizmet = _hizmet_gelir_net(baslangic, bitis)
+    # Hizmet ürün brütünün dışındadır; doğrulanmış katkısı birleşik sonuca bir kez girer.
     O = _q2(g.get("O"))
     F = _q2(g.get("F"))
     E = _q2(g.get("E"))
     B = _q2(brut.get("brut_kar"))
-    I = _q2(hizmet)
-    # Brüt (stok + hizmet) − faaliyet giderleri; hizmet ikinci kez eklenmez
-    faaliyet = _q2(B - O)
-    net = _q2(B - O - F)
+    I = _q2(brut.get("hizmet_net"))
+    katki = _q2(brut.get("hizmet_katki"))
+    faaliyet = _q2(B + katki - O)
+    net = _q2(B + katki - O - F)
     return {
         "hesaplama_surum": HESAPLAMA_SURUM,
         "baslangic": baslangic,

@@ -13,6 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.orm import selectinload
 
 from database.access import yazma_zorunlu
 from database.database import Base, get_session
@@ -95,11 +96,20 @@ class GelirFisiService:
         from database.models.finans import mevduat_kmh_turu_mu
 
         hesaplar = FinansService.alt_hesaplar_listele(aktif_only=True)
-        return [
-            h
-            for h in hesaplar
-            if (h.hesap_turu or "").upper() == "BANKA" and mevduat_kmh_turu_mu(h.alt_hesap_turu)
-        ]
+        sonuc = []
+        for h in hesaplar:
+            if (h.hesap_turu or "").upper() != "BANKA" or not mevduat_kmh_turu_mu(h.alt_hesap_turu):
+                continue
+            try:
+                from sqlalchemy import inspect as sa_inspect
+
+                if "banka_karti" not in sa_inspect(h).unloaded:
+                    kart = h.banka_karti
+                    h.banka_adi_gorunen = (kart.banka_adi if kart else "") or ""
+            except Exception:
+                pass
+            sonuc.append(h)
+        return sonuc
 
     @staticmethod
     def bakiye_onizleme(finans_hesap_id: int, net_tutar) -> dict:
@@ -240,8 +250,19 @@ class GelirFisiService:
             )
             if fis is None:
                 return None
-            hesap = session.get(FinansHesabi, int(fis.finans_hesap_id))
+            hesap = session.scalar(
+                select(FinansHesabi)
+                .where(FinansHesabi.id == int(fis.finans_hesap_id))
+                .options(
+                    selectinload(FinansHesabi.banka_karti),
+                    selectinload(FinansHesabi.hareketler),
+                )
+            )
             hizmet = session.get(HizmetKarti, int(fis.hizmet_id)) if fis.hizmet_id else None
+            if hesap is not None:
+                kart = hesap.banka_karti
+                hesap.banka_adi_gorunen = (kart.banka_adi if kart else "") or ""
+                list(hesap.hareketler or [])
             fis.finans_hesap = hesap
             fis.hizmet = hizmet
             return fis
@@ -299,28 +320,82 @@ class GelirFisiService:
         return toplam
 
     @staticmethod
-    def faiz_geliri_tl(baslangic: date, bitis: date) -> Decimal:
-        """Faiz ve diğer banka geliri — net satışa eklenmez, TL karşılığı."""
+    def _faiz_pb_ve_tl(fis) -> tuple[Decimal, Decimal, str]:
+        pb = (fis.para_birimi or "TRY").upper()
+        if fis.brut_tutar is not None:
+            pb_tutar = _q(fis.brut_tutar)
+        else:
+            pb_tutar = _q(fis.tutar)
+        if pb == "TRY":
+            tl = pb_tutar
+        elif fis.brut_tutar is None:
+            tl = _q(fis.tl_karsiligi)
+        else:
+            tl = _q(pb_tutar * Decimal(str(fis.kur or 0)))
+        return pb_tutar, tl, pb
+
+    @staticmethod
+    def faiz_geliri_kayitlari(baslangic: date, bitis: date) -> list[dict]:
+        """Faiz / diğer banka geliri fişleri. Tutar, faiz_geliri_tl ile aynıdır."""
         sema_hazirla()
         with get_session() as session:
-            fisler = session.scalars(
-                select(GelirFisi).where(
-                    GelirFisi.durum != "IPTAL",
-                    GelirFisi.islem_turu.in_(GELIR_TURLERI),
-                    GelirFisi.tarih >= baslangic,
-                    GelirFisi.tarih <= bitis,
+            fisler = list(
+                session.scalars(
+                    select(GelirFisi)
+                    .where(
+                        GelirFisi.durum != "IPTAL",
+                        GelirFisi.islem_turu.in_(GELIR_TURLERI),
+                        GelirFisi.tarih >= baslangic,
+                        GelirFisi.tarih <= bitis,
+                    )
+                    .options(selectinload(GelirFisi.finans_hesap).selectinload(FinansHesabi.banka_karti))
+                ).all()
+            )
+            kart_ids = {int(f.hizmet_id) for f in fisler if f.hizmet_id}
+            kartlar = {
+                int(k.id): k
+                for k in session.scalars(select(HizmetKarti).where(HizmetKarti.id.in_(kart_ids or [-1]))).all()
+            }
+            kayitlar = []
+            for fis in fisler:
+                pb_tutar, tl, pb = GelirFisiService._faiz_pb_ve_tl(fis)
+                hesap = fis.finans_hesap
+                kart = hesap.banka_karti if hesap is not None else None
+                banka = (kart.banka_adi if kart else "") or ""
+                hesap_ad = (hesap.hesap_adi if hesap else "") or ""
+                hizmet = kartlar.get(int(fis.hizmet_id)) if fis.hizmet_id else None
+                hesap_etiket = " — ".join(p for p in (banka, hesap_ad) if p) or "—"
+                kart_etiket = (
+                    f"{hizmet.hizmet_kodu} — {hizmet.hizmet_adi}" if hizmet else etiket(fis.islem_turu)
                 )
-            ).all()
+                kayitlar.append(
+                    {
+                        "tarih": fis.tarih,
+                        "evrak_turu": "Gelir fişi",
+                        "belge_no": fis.belge_no or "",
+                        "cari_banka": hesap_etiket,
+                        "hesap": kart_etiket,
+                        "aciklama": fis.aciklama or etiket(fis.islem_turu),
+                        "belge_tutar": pb_tutar,
+                        "katki": tl,
+                        "pb": pb,
+                        "tl": tl,
+                        "ac": {
+                            "modul": "gelir_fis",
+                            "id": int(fis.id),
+                            "belge_no": fis.belge_no or "",
+                        },
+                    }
+                )
+        kayitlar.sort(key=lambda r: (r["tarih"] or date.min, r["belge_no"], r["ac"]["id"]))
+        return kayitlar
+
+    @staticmethod
+    def faiz_geliri_tl(baslangic: date, bitis: date) -> Decimal:
+        """Faiz ve diğer banka geliri — net satışa eklenmez, TL karşılığı."""
         toplam = Decimal("0")
-        for fis in fisler:
-            if fis.brut_tutar is not None:
-                pb_tutar = _q(fis.brut_tutar)
-            else:
-                pb_tutar = _q(fis.tutar)
-            if (fis.para_birimi or "TRY").upper() == "TRY":
-                toplam += pb_tutar
-            else:
-                toplam += _q(fis.tl_karsiligi if fis.brut_tutar is None else pb_tutar * Decimal(str(fis.kur or 0)))
+        for kayit in GelirFisiService.faiz_geliri_kayitlari(baslangic, bitis):
+            toplam += kayit["tl"]
         return _q(toplam)
 
     @staticmethod

@@ -6557,7 +6557,7 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         self.kaydet_onay_btn.pack(side="left", padx=2, in_=sag)
         self.onay_btn = self.kaydet_onay_btn  # geriye uyumluluk
         self.yeni_btn = ftema.oval_buton(
-            bp, "Yeni", self._fatura_yeni_ac, rol="petrol", grup="dis"
+            bp, "Yeni Fatura", self._fatura_yeni_ac, rol="petrol", grup="dis"
         )
         self.yeni_btn.pack(side="left", padx=2, in_=sag)
         self._tooltip_bagla(self.yeni_btn, "Yeni boş satış faturası aç")

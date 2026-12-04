@@ -23,7 +23,7 @@ from database.models.gider_rapor import (
     GiderDagitimAnahtari,
     GiderDagitimPay,
 )
-from database.models.hizmet import HizmetKarti, gider_sinifi_etiket
+from database.models.hizmet import GIDER_SINIFLARI, GIDER_SINIF_KODLARI, HizmetKarti, gider_sinifi_etiket
 from database.models.hizmet_faturasi import HizmetFaturasi
 from database.models.finans import GiderFisi
 from database.hizmet_faturasi_service import HizmetFaturasiService
@@ -150,42 +150,66 @@ class GiderRaporService:
 
     @staticmethod
     def kart_siniflandirma(kart: HizmetKarti | None) -> dict[str, str]:
-        """Karttan kararlı rapor yolu üretir; boşsa sınıflandırılmamış."""
-        if kart is None:
+        """Rapor sınıfı = karttaki güncel gider_sinifi. Eski rapor grubu ezmez."""
+        if kart is None or (getattr(kart, "gider_sinifi", None) or "").strip().upper() not in GIDER_SINIF_KODLARI:
             return {
-                "ana_grup_kod": "DIGER",
-                "ana_grup_ad": "Sınıflandırılmamış",
-                "alt_grup_kod": "",
-                "alt_grup_ad": "",
+                "ana_grup_kod": "SINIFSIZ",
+                "ana_grup_ad": "Sınıflandırılmamış giderler",
+                "alt_grup_kod": str(getattr(kart, "id", "") or ""),
+                "alt_grup_ad": (
+                    f"{getattr(kart, 'hizmet_kodu', '')} — {getattr(kart, 'hizmet_adi', '')}".strip(" —")
+                    if kart is not None
+                    else ""
+                ),
                 "sonuc_yeri": "O",
                 "siniflandirilmamis": True,
-                "maliyet_davranisi": "BELIRSIZ",
-                "duzenlilik": "",
+                "maliyet_davranisi": (getattr(kart, "maliyet_davranisi", None) or "BELIRSIZ").upper() if kart else "BELIRSIZ",
+                "duzenlilik": (getattr(kart, "duzenlilik", None) or "").upper() if kart else "",
+                "hizmet_id": getattr(kart, "id", None),
+                "hizmet_kodu": getattr(kart, "hizmet_kodu", None),
+                "hizmet_adi": getattr(kart, "hizmet_adi", None),
+                "gider_sinifi": "",
             }
-        ana = (kart.rapor_ana_grup or "").strip().upper()
-        if not ana:
-            ana = SINIF_ANA_GRUP.get((kart.gider_sinifi or "").upper(), "")
-        yer = (kart.sonuc_yeri or "").strip().upper()
-        if not yer:
-            yer = "F" if ana == "FINANSMAN" or (kart.gider_sinifi or "").upper() == "FINANS_MALI" else "O"
-        ad_harita = {k: a for k, a, _ in GIDER_ANA_GRUPLAR}
-        siniflandirilmamis = not ana
-        if siniflandirilmamis:
-            ana = "DIGER"
+        sinif = (kart.gider_sinifi or "").strip().upper()
+        yer = (getattr(kart, "sonuc_yeri", None) or "").strip().upper()
+        if yer not in ("O", "F"):
+            yer = "F" if sinif == "FINANS_MALI" else "O"
         return {
-            "ana_grup_kod": ana or "DIGER",
-            "ana_grup_ad": ad_harita.get(ana, gider_sinifi_etiket(kart.gider_sinifi) if siniflandirilmamis else ana),
-            "alt_grup_kod": (kart.rapor_alt_grup or "").strip().upper(),
-            "alt_grup_ad": (kart.rapor_alt_grup or "").strip(),
-            "sonuc_yeri": yer if yer in ("O", "F") else "O",
-            "siniflandirilmamis": siniflandirilmamis and not (kart.gider_sinifi or "").strip(),
-            "maliyet_davranisi": (kart.maliyet_davranisi or "BELIRSIZ").upper(),
-            "duzenlilik": (kart.duzenlilik or "").upper(),
+            "ana_grup_kod": sinif,
+            "ana_grup_ad": gider_sinifi_etiket(sinif),
+            "alt_grup_kod": str(kart.id),
+            "alt_grup_ad": f"{kart.hizmet_kodu} — {kart.hizmet_adi}",
+            "sonuc_yeri": yer,
+            "siniflandirilmamis": False,
+            "maliyet_davranisi": (getattr(kart, "maliyet_davranisi", None) or "BELIRSIZ").upper(),
+            "duzenlilik": (getattr(kart, "duzenlilik", None) or "").upper(),
             "hizmet_id": kart.id,
             "hizmet_kodu": kart.hizmet_kodu,
             "hizmet_adi": kart.hizmet_adi,
-            "gider_sinifi": kart.gider_sinifi or "",
+            "gider_sinifi": sinif,
         }
+
+    @staticmethod
+    def fis_sinifi(kart: HizmetKarti | None, gider_turu: str | None = None) -> dict:
+        """Kart sınıfı varsa fiş türü onu ezmez. Kartsız kredi gideri doğrulanmış F eşlemesidir."""
+        sinif = GiderRaporService.kart_siniflandirma(kart)
+        if sinif.get("gider_sinifi"):
+            return sinif
+        from database.kredi_gider_fisi_service import FINANSMAN_GIDER_TURLERI
+
+        tur = (gider_turu or "").upper()
+        if tur in FINANSMAN_GIDER_TURLERI:
+            return {
+                **sinif,
+                "ana_grup_kod": "FINANS_MALI",
+                "ana_grup_ad": gider_sinifi_etiket("FINANS_MALI"),
+                "alt_grup_kod": "KARTSIZ",
+                "alt_grup_ad": "Kartsız kredi / finansman hareketi",
+                "sonuc_yeri": "F",
+                "siniflandirilmamis": False,
+                "gider_sinifi": "FINANS_MALI",
+            }
+        return sinif
 
     # ----------------------------------------------------------- kaynak satırlar
     @staticmethod
@@ -273,26 +297,8 @@ class GiderRaporService:
                 if fis.tarih < baslangic or fis.tarih > bitis:
                     continue
                 kart = kartlar.get(fis.hizmet_id) if fis.hizmet_id else None
-                sinif = GiderRaporService.kart_siniflandirma(kart)
-                # Kredi / nakit avans faiz-masraf → finansman (anapara asla buraya gelmez)
                 tur = (fis.gider_turu or "").upper()
-                if tur in FINANSMAN_GIDER_TURLERI and not (kart and kart.rapor_ana_grup):
-                    sinif = {
-                        **sinif,
-                        "ana_grup_kod": "FINANSMAN",
-                        "ana_grup_ad": "Finansman giderleri",
-                        "sonuc_yeri": "F",
-                        "siniflandirilmamis": False,
-                    }
-                # POS komisyon / kesinti — POS grubu (ikinci kez FINANSMAN'a eklenmez)
-                if tur in ("POS_KOMISYON", "POS_KESINTI") and not (kart and kart.rapor_ana_grup):
-                    sinif = {
-                        **sinif,
-                        "ana_grup_kod": "POS",
-                        "ana_grup_ad": "POS ve banka hizmetleri",
-                        "sonuc_yeri": "O",
-                        "siniflandirilmamis": False,
-                    }
+                sinif = GiderRaporService.fis_sinifi(kart, tur)
                 mh_durum = (getattr(fis, "muhasebe_durum", None) or "").strip().upper()
                 if tur in FINANSMAN_GIDER_TURLERI and not mh_durum:
                     mh_durum = (
@@ -341,15 +347,27 @@ class GiderRaporService:
     @staticmethod
     def _grupla(satirlar: list[dict]) -> dict[str, Any]:
         gruplar: dict[str, dict] = {}
+        for kod, ad in GIDER_SINIFLARI:
+            yer0 = "F" if kod == "FINANS_MALI" else "O"
+            gruplar[f"{kod}|{yer0}"] = {
+                "kod": kod,
+                "ad": ad,
+                "sonuc_yeri": yer0,
+                "net": _SIFIR,
+                "alt": {},
+                "kartlar": {},
+                "satirlar": [],
+            }
         o = f = sinifsiz = _SIFIR
         for s in satirlar:
             kod = s["ana_grup_kod"]
+            yer = s.get("sonuc_yeri") or "O"
             g = gruplar.setdefault(
-                kod,
+                f"{kod}|{yer}",
                 {
                     "kod": kod,
                     "ad": s["ana_grup_ad"],
-                    "sonuc_yeri": s["sonuc_yeri"],
+                    "sonuc_yeri": yer,
                     "net": _SIFIR,
                     "alt": {},
                     "kartlar": {},
@@ -362,7 +380,7 @@ class GiderRaporService:
             alt_ad = s.get("alt_grup_ad") or "Doğrudan gruba kayıtlı"
             alt = g["alt"].setdefault(alt_kod, {"kod": alt_kod, "ad": alt_ad, "net": _SIFIR})
             alt["net"] += s["net"]
-            kid = s.get("hizmet_kodu") or f"kaynak:{s['kaynak']}"
+            kid = str(s.get("hizmet_id") or f"kaynak:{s['kaynak']}:{s.get('kaynak_id')}")
             kart = g["kartlar"].setdefault(
                 kid,
                 {
@@ -379,6 +397,11 @@ class GiderRaporService:
             if s.get("siniflandirilmamis"):
                 sinifsiz += s["net"]
         for g in gruplar.values():
+            yerler = {x.get("sonuc_yeri") for x in g["satirlar"]}
+            if yerler == {"F"}:
+                g["sonuc_yeri"] = "F"
+            elif yerler == {"O"}:
+                g["sonuc_yeri"] = "O"
             g["net"] = _q(g["net"])
             for a in g["alt"].values():
                 a["net"] = _q(a["net"])
@@ -399,7 +422,7 @@ class GiderRaporService:
 
         Onaysız/taslak satışlar dahil edilmez. Ay/yıl özel yama yok; dönem aralığı yeter.
         """
-        from database.kar_maliyet_kurallari import donem_brut_kar_ozeti, _hizmet_gelir_net
+        from database.kar_maliyet_kurallari import donem_brut_kar_ozeti
         from database.rapor_service import RaporService
         from database.masraf_dagitim_service import MasrafDagitimService
         from database.models.alis_faturasi import AlisFaturasi
@@ -414,7 +437,7 @@ class GiderRaporService:
         S = _q(ka.get("net_satis"))
         M = _q(ka.get("maliyet"))
         B = _q(ka.get("brut_kar"))
-        I = _q(_hizmet_gelir_net(baslangic, bitis))
+        I = _q(ka.get("hizmet_katki"))
 
         # Stok denklemi SMM — mutabakat / bilgilendirme (sonucu B'ye zorla eşitlemez)
         alis_brut = alis_iskonto = alis_iade_brut = alis_iade_iskonto = _SIFIR

@@ -42,6 +42,13 @@ def on_doldurma(metin: str) -> dict[str, str]:
     }
 
 
+def _grup_secimleri() -> list[dict]:
+    """Aktif stok grupları; kart türü ve pasif grup bu listede yok."""
+    from database.stok_grup_service import StokGrupService
+
+    return list(StokGrupService.secim_listesi() or [])
+
+
 def _secenekler(tur: str, varsayilan: tuple[str, ...] = ()) -> list[str]:
     try:
         from database.stok_service import StokService
@@ -95,12 +102,15 @@ def kisa_stok_olustur(veri: dict[str, Any], *, kaynak: str = "Satın Alma – K�
         "stok_adi": veri["stok_adi"],
         "birim": veri["birim"],
         "kdv_orani": veri["kdv_orani"],
-        "rapor_grubu": veri.get("rapor_grubu") or None,
         "kart_turu": "Ticari Mal",
         "minimum_stok": "0",
         "yalniz_yeni": True,
     }
     stok = StokService.stok_kaydi(kart, [], birimler=None, barkodlar=barkodlar)
+    if veri.get("grup_id"):
+        from database.stok_grup_service import StokGrupService
+
+        StokGrupService.hedefe_tasi([int(stok.id)], int(veri["grup_id"]))
     try:
         StokService._teklif_arama_onbellek.clear()
     except Exception:
@@ -161,8 +171,11 @@ class KisaUrunPaneli(tk.Toplevel):
         self.kdv = ttk.Combobox(govde, width=16, values=("0", "1", "10", "20"))
         self.kdv.grid(row=3, column=3, sticky="we", pady=2)
         _etiket("Ürün grubu", 4, 0)
-        self.grup = ttk.Combobox(govde, width=16, values=_secenekler("rapor_grubu"))
-        self.grup.grid(row=4, column=1, sticky="we", pady=2)
+        self._gruplar = _grup_secimleri()
+        self._grup_yol = {g["yol"]: int(g["id"]) for g in self._gruplar}
+        self.grup = ttk.Combobox(govde, width=36, values=tuple(self._grup_yol))
+        self.grup.grid(row=4, column=1, columnspan=3, sticky="we", pady=2)
+        self.grup.bind("<KeyRelease>", self._grup_filtre)
         self.kod_bilgi = tk.Label(govde, text="", bg="#FFFFFF", fg="#64748B", font=("Segoe UI", 8))
         self.kod_bilgi.grid(row=4, column=2, columnspan=2, sticky="w", padx=(12, 0))
         self.hata_lbl = tk.Label(govde, text="", bg="#FFFFFF", fg="#B91C1C", font=("Segoe UI", 8),
@@ -321,8 +334,22 @@ class KisaUrunPaneli(tk.Toplevel):
             "barkod": barkod,
             "birim": (self.birim.get() or "Adet").strip() or "Adet",
             "kdv_orani": kdv,
-            "rapor_grubu": (self.grup.get() or "").strip() or None,
+            "grup_id": self._grup_id(),
         }
+
+    def _grup_id(self) -> int | None:
+        yol = (self.grup.get() or "").strip()
+        if not yol:
+            return None
+        gid = self._grup_yol.get(yol)
+        if gid is None:
+            raise ValueError("Ürün grubunu listeden seçin. Kart türü burada grup olmaz.")
+        return gid
+
+    def _grup_filtre(self, _e=None) -> None:
+        metin = (self.grup.get() or "").strip().casefold()
+        yollar = [y for y in self._grup_yol if not metin or metin in y.casefold()]
+        self.grup.configure(values=tuple(yollar[:80]))
 
     def _mevcut_sec(self, stok, neden: str) -> bool:
         return messagebox.askyesno(

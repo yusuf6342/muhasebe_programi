@@ -540,7 +540,7 @@ class HizliSatisPencere(tk.Toplevel):
         self._ORTA_SOL_ORAN = 0.60
         self._ORTA_SEPET_ORAN = 0.40
         self._orta_pad_x = 6
-        self._grup_genislik = 168  # soldaki %60 içindeki grup şeridi (kart kalanı alır)
+        self._grup_genislik = 260  # soldaki %60 içindeki grup şeridi (kart kalanı alır)
 
         sol_blok = tk.Frame(orta, bg=KOYU_GRI)
         sol_blok.rowconfigure(0, weight=1)
@@ -557,7 +557,23 @@ class HizliSatisPencere(tk.Toplevel):
             padx=6,
             pady=6,
         )
-        sol.grid(row=0, column=0, sticky="nsew", padx=(0, self._orta_pad_x))
+        sol.grid(row=0, column=0, sticky="nsew")
+        sash = tk.Frame(sol_blok, width=6, bg=KOYU_GRI, cursor="sb_h_double_arrow")
+        sash.grid(row=0, column=1, sticky="ns")
+        sol_blok.columnconfigure(1, weight=0)
+        sol_blok.columnconfigure(2, weight=1)
+
+        def _sash_basla(event, blok=sol_blok):
+            self._sash_x = event.x_root
+            self._sash_w = int(self._grup_genislik)
+
+        def _sash_surukle(event, blok=sol_blok):
+            w = max(180, min(520, int(self._sash_w) + int(event.x_root) - int(self._sash_x)))
+            self._grup_genislik = w
+            blok.columnconfigure(0, minsize=w)
+
+        sash.bind("<ButtonPress-1>", _sash_basla)
+        sash.bind("<B1-Motion>", _sash_surukle)
 
         merkez = tk.LabelFrame(
             sol_blok,
@@ -568,7 +584,7 @@ class HizliSatisPencere(tk.Toplevel):
             padx=6,
             pady=6,
         )
-        merkez.grid(row=0, column=1, sticky="nsew")
+        merkez.grid(row=0, column=2, sticky="nsew", padx=(self._orta_pad_x, 0))
 
         sag = tk.LabelFrame(
             orta,
@@ -1281,6 +1297,12 @@ class HizliSatisPencere(tk.Toplevel):
     def _barkod_okut(self, _event=None):
         barkod = self.barkod_entry.get().strip()
         self.barkod_entry.delete(0, "end")
+        panel = getattr(self, "urun_panel", None)
+        if panel is not None and getattr(panel, "gruplama_modu", False):
+            if barkod:
+                panel.gruplama_barkod(barkod)
+            self._barkod_odak()
+            return "break"
         if not barkod:
             self._barkod_odak()
             return "break"

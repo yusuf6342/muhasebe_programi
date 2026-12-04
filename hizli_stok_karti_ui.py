@@ -186,7 +186,11 @@ class HizliStokKartiDialog(tk.Toplevel):
         for zorunlu in ("Adet", "Kilogram", "Metre", "Koli", "Paket", "Torba", "Boy", "Top"):
             if zorunlu not in birimler:
                 birimler.append(zorunlu)
-        gruplar = list(StokService.secenekleri_listele("rapor_grubu") or [])
+        from database.stok_grup_service import StokGrupService
+
+        self._gruplar = list(StokGrupService.secim_listesi() or [])
+        self._grup_yol = {g["yol"]: int(g["id"]) for g in self._gruplar}
+        gruplar = list(self._grup_yol)
         try:
             from database.models.stok import Depo
             from database.stok_service import StokService as _SS
@@ -219,7 +223,8 @@ class HizliStokKartiDialog(tk.Toplevel):
         _satir("KDV oranı *", r, self.kdv)
         r += 1
         self.grup = ttk.Combobox(govde, values=tuple(gruplar), width=33)
-        self.grup.set(bas.get("rapor_grubu") or (gruplar[0] if gruplar else ""))
+        mevcut_yol = next((g["yol"] for g in self._gruplar if g["yol"] == (bas.get("rapor_grubu") or "")), "")
+        self.grup.set(mevcut_yol)
         _satir("Stok grubu *", r, self.grup)
         r += 1
         self.barkod = ttk.Entry(govde, width=36)
@@ -355,12 +360,13 @@ class HizliStokKartiDialog(tk.Toplevel):
         ad = self.ad.get().strip()
         birim = (self.birim.get() or "Adet").strip() or "Adet"
         grup = (self.grup.get() or "").strip()
+        grup_id = self._grup_yol.get(grup) if grup else None
         if not kod:
             raise ValueError("Stok kodu zorunludur.")
         if not ad:
             raise ValueError("Ürün adı zorunludur.")
-        if not grup:
-            raise ValueError("Stok grubu zorunludur.")
+        if not grup_id:
+            raise ValueError("Stok grubunu listeden seçin. Kart türü burada grup olmaz.")
         kdv = decimal(self.kdv.get() or firma_varsayilan_kdv_orani(), "KDV oranı")
         acilis = decimal(self.acilis.get() or 0, "Açılış stok", Decimal("0"))
         if acilis < 0:
@@ -372,7 +378,7 @@ class HizliStokKartiDialog(tk.Toplevel):
             "stok_adi": ad,
             "birim": birim,
             "kdv_orani": kdv,
-            "rapor_grubu": grup,
+            "grup_id": grup_id,
             "barkod": self.barkod.get().strip(),
             "marka": self.marka.get().strip() or None,
             "alis_fiyati": self.alis.get().strip(),
@@ -547,7 +553,6 @@ class HizliStokKartiDialog(tk.Toplevel):
             "stok_adi": veri["stok_adi"],
             "birim": veri["birim"],
             "kdv_orani": veri["kdv_orani"],
-            "rapor_grubu": veri["rapor_grubu"],
             "marka": veri.get("marka"),
             "raf_yeri": veri.get("raf_yeri"),
             "minimum_stok": veri.get("minimum_stok") or "0",
@@ -560,6 +565,10 @@ class HizliStokKartiDialog(tk.Toplevel):
             birimler=None,
             barkodlar=barkodlar or None,
         )
+        if veri.get("grup_id"):
+            from database.stok_grup_service import StokGrupService
+
+            StokGrupService.hedefe_tasi([int(stok.id)], int(veri["grup_id"]))
         try:
             StokService._teklif_arama_onbellek.clear()
         except Exception:

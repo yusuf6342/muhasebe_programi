@@ -49,10 +49,11 @@ def gelir_tablosu_sayfasi_goster(app):
     ttk.Label(
         app.icerik,
         text=(
-            "Doğrulanmış brüt kâr = maliyeti bilinen (+kaynakla doğrulanmış gerçek sıfır) net − SMM. "
-            "Maliyeti bulunamayan satış tutarı kâr değildir (katkı bilinmiyor). "
-            "Kapsam eksikken (`kar_eksik`) bu tutar tam dönem kesin brüt kârı değildir. "
-            "Tarih veya maliyet değişince otomatik yenilenir."
+            "Ürün brüt kârı = maliyeti bilinen ürün neti − ürün SMM. Hizmet geliri bu rakamın dışındadır. "
+            "Toplam brüt kâr = ürün brüt kârı + doğrulanmış hizmet katkısı + banka geliri. "
+            "Maliyeti bulunamayan tutar kesin kâr değildir. "
+            "Giderler karttaki güncel gider sınıfına göredir (eski rapor grubu kullanılmaz). "
+            "Gelir veya gider tutarına bir kez tıklayınca o kalemin evrakları açılır."
         ),
     ).pack(anchor="w", pady=(8, 4))
 
@@ -109,6 +110,23 @@ def gelir_tablosu_sayfasi_goster(app):
 
     filtre2 = ttk.Frame(app.icerik)
     filtre2.pack(fill="x", pady=(2, 4))
+    ttk.Label(filtre2, text="Sınıf:").pack(side="left")
+    sinif_var = tk.StringVar(value="Tümü")
+    sinif_kutu = ttk.Combobox(
+        filtre2,
+        textvariable=sinif_var,
+        width=28,
+        state="readonly",
+        values=(
+            "Tümü",
+            "İşletme giderleri",
+            "Personel giderleri",
+            "Finans ve mali giderler",
+            "Araç giderleri",
+            "Sınıflandırılmamış giderler",
+        ),
+    )
+    sinif_kutu.pack(side="left", padx=(4, 10))
     ttk.Label(filtre2, text="Kısayol:").pack(side="left")
 
     def _kisayol(mod: str):
@@ -184,6 +202,16 @@ def gelir_tablosu_sayfasi_goster(app):
 
     durum = {"istek": 0, "timer": None, "son_basarili": None, "kapali": False}
 
+    def _sinif_kodu() -> str:
+        return {
+            "Tümü": "",
+            "İşletme giderleri": "ISLETME",
+            "Personel giderleri": "PERSONEL",
+            "Finans ve mali giderler": "FINANS_MALI",
+            "Araç giderleri": "ARAC",
+            "Sınıflandırılmamış giderler": "SINIFSIZ",
+        }.get(sinif_var.get(), "")
+
     def _kalem_ara_uygula(_e=None):
         veri = durum.get("son_basarili")
         if not veri:
@@ -194,6 +222,7 @@ def gelir_tablosu_sayfasi_goster(app):
             veri,
             karsilastir=bool(veri.get("karsilastirma")),
             kalem_filtre=kf,
+            sinif_kod=_sinif_kodu(),
         )
         if kf:
             gorunum_ozet.configure(
@@ -209,6 +238,7 @@ def gelir_tablosu_sayfasi_goster(app):
     ttk.Button(kalem_ara_btn, text="Ara", command=_kalem_ara_uygula).pack(side="left", padx=2)
     ttk.Button(kalem_ara_btn, text="Temizle", command=_kalem_ara_temizle).pack(side="left", padx=2)
     kalem_ara.bind("<Return>", _kalem_ara_uygula)
+    sinif_kutu.bind("<<ComboboxSelected>>", _kalem_ara_uygula)
 
     def _sutun_gorunum():
         if karsilastir_var.get():
@@ -268,6 +298,7 @@ def gelir_tablosu_sayfasi_goster(app):
                 veri,
                 karsilastir=bool(veri.get("karsilastirma")),
                 kalem_filtre=(kalem_ara.get() or "").strip(),
+                sinif_kod=_sinif_kodu(),
             )
             o = veri["ozet"]
             k = o.get("yonetim_sonucu", o.get("net_kar"))
@@ -283,7 +314,8 @@ def gelir_tablosu_sayfasi_goster(app):
                     )
                     + f"  |  {veri['maliyet_yontemi']}  |  "
                     f"Net satış {_para(o['net_satislar'])}  |  SMM {_para(o['smm'])}  |  "
-                    f"Brüt kâr {_para(o['brut_kar'])}"
+                    f"Brüt kâr {_para(o['brut_kar'])}  |  "
+                    f"Toplam brüt kâr {_para(o.get('toplam_brut_kar'))}"
                     + (
                         f" (kapsam; bulunamayan {_para(o.get('sifir_eksik_satis'))} TL kesin değil)"
                         if o.get("kar_eksik")
@@ -356,6 +388,48 @@ def gelir_tablosu_sayfasi_goster(app):
     def _kapanis(_e=None):
         durum["kapali"] = True
 
+    def _satir_meta(iid):
+        return (getattr(tablo, "_gt_meta", None) or {}).get(iid) or {}
+
+    def _detay_ac(iid, taraf):
+        bilgi = _satir_meta(iid)
+        if not bilgi or bilgi.get("detay") == "yok" or bilgi.get("seviye") == "baslik":
+            durum_etiket.configure(text="Bu satırın gelir/gider evrak listesi yok.")
+            return
+        veri = durum.get("son_basarili") or {}
+        _kalem_detay_goster(
+            app,
+            bilgi,
+            veri,
+            taraf=taraf,
+            yenile_rapor=doldur,
+        )
+
+    def _tikla(olay):
+        region = tablo.identify_region(olay.x, olay.y)
+        if region in ("nothing", "heading", "separator", "tree"):
+            return
+        iid = tablo.identify_row(olay.y)
+        if not iid:
+            return
+        kolon = tablo.identify_column(olay.x)
+        if kolon == "#2":
+            taraf = "B"
+        elif kolon == "#4":
+            taraf = "AB"
+        else:
+            taraf = "A"
+        _detay_ac(iid, taraf)
+
+    def _enter(_olay=None):
+        sec = tablo.selection()
+        if sec:
+            _detay_ac(sec[0], "A")
+        return "break"
+
+    tablo.bind("<ButtonRelease-1>", _tikla)
+    tablo.bind("<Return>", _enter)
+
     app.bind("<Destroy>", _kapanis, add="+")
     _sutun_gorunum()
     doldur()
@@ -379,11 +453,36 @@ def _degisim_metin(a: Decimal, b: Decimal | None) -> str:
     return "Uygun değil"
 
 
-def _tabloyu_doldur(tablo: ttk.Treeview, veri: dict, *, karsilastir: bool, kalem_filtre: str = ""):
+def _tabloyu_doldur(
+    tablo: ttk.Treeview,
+    veri: dict,
+    *,
+    karsilastir: bool,
+    kalem_filtre: str = "",
+    sinif_kod: str = "",
+):
     from database.turkce_normalize import turkce_normalize
 
     for item in tablo.get_children():
         tablo.delete(item)
+    meta: dict[str, dict] = {}
+    sira = {"n": 0}
+
+    def _koy(parent, text, vals, tags, satir, *, acik=False):
+        sira["n"] += 1
+        iid = f"gt{sira['n']}"
+        tablo.insert(parent, "end", iid=iid, text=text, values=vals, tags=tags, open=acik)
+        meta[iid] = {
+            "kaynak": satir.get("kaynak") or "",
+            "etiket": satir.get("etiket") or "",
+            "detay": satir.get("detay") or "yok",
+            "bilesen": satir.get("bilesen"),
+            "tutar": satir.get("tutar"),
+            "tutar_b": satir.get("tutar_b"),
+            "seviye": satir.get("seviye") or "",
+        }
+        return iid
+
     satirlar = veri.get("satirlar") or []
     parent_stack: list[str] = []
     ara = turkce_normalize((kalem_filtre or "").strip())
@@ -391,6 +490,12 @@ def _tabloyu_doldur(tablo: ttk.Treeview, veri: dict, *, karsilastir: bool, kalem
         seviye = s.get("seviye") or "kalem"
         etiket = s.get("etiket") or ""
         # DOC5: formül / ara toplam / başlık her zaman; yalnız detay kalemleri görüntüde süzülür
+        kaynak = s.get("kaynak") or ""
+        if sinif_kod and seviye in ("grup", "alt"):
+            parca = kaynak.split(":")
+            grup_kod = parca[1] if len(parca) > 1 else ""
+            if grup_kod != sinif_kod:
+                continue
         if ara and seviye in ("kalem", "alt", "grup") and ara not in turkce_normalize(etiket):
             if seviye == "grup":
                 # Grup başlığı eşleşmezse altları da atlanır; ara_toplam/toplam aşağıda kalır
@@ -404,7 +509,7 @@ def _tabloyu_doldur(tablo: ttk.Treeview, veri: dict, *, karsilastir: bool, kalem
         if seviye == "baslik":
             vals = (etiket, "", "", "", "")
             tags = ("baslik",)
-            iid = tablo.insert("", "end", text="", values=vals, tags=tags, open=True)
+            iid = _koy("", "", vals, tags, s, acik=True)
             parent_stack = [iid]
             continue
         a_txt = _para(a)
@@ -423,10 +528,13 @@ def _tabloyu_doldur(tablo: ttk.Treeview, veri: dict, *, karsilastir: bool, kalem
             parent = ""
         elif seviye == "grup":
             tags = ("ara_toplam",)
-            parent = parent_stack[0] if parent_stack else ""
-            iid = tablo.insert(parent, "end", text="▸", values=vals, tags=tags, open=bool(ara))
-            # alt satırlar için parent
+            kok = parent_stack[0] if parent_stack else ""
+            iid = _koy(kok, "▸", vals, tags, s, acik=True)
             s["_iid"] = iid
+            if parent_stack:
+                parent_stack[:] = [parent_stack[0], iid]
+            else:
+                parent_stack[:] = [iid]
             continue
         elif seviye == "alt":
             tags = ("kalem",)
@@ -434,4 +542,252 @@ def _tabloyu_doldur(tablo: ttk.Treeview, veri: dict, *, karsilastir: bool, kalem
         else:
             tags = ("kalem",)
             parent = s.get("_parent_iid") or ""
-        tablo.insert(parent or "", "end", text="", values=vals, tags=tags)
+        _koy(parent or "", "", vals, tags, s)
+    tablo._gt_meta = meta
+
+
+def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapor) -> None:
+    """Seçilen gelir/gider kaleminin evraklarını tek pencerede gösterir."""
+    from database.gelir_tablosu_detay import belge_detay, bilesen_detay
+
+    kaynak = bilgi.get("kaynak") or ""
+    etiket = (bilgi.get("etiket") or "").strip()
+    a0, a1 = veri.get("baslangic"), veri.get("bitis")
+    kars = veri.get("karsilastirma") or {}
+    b0, b1 = kars.get("baslangic"), kars.get("bitis")
+    yontem = veri.get("maliyet_yontemi") or "FIFO"
+    if taraf == "B" and (b0 is None or b1 is None):
+        messagebox.showinfo("Gelir Tablosu", "Karşılaştırma dönemi seçili değil.", parent=app)
+        return
+
+    pencere = getattr(app, "_gt_detay", None)
+    if pencere is None or not pencere.winfo_exists():
+        pencere = tk.Toplevel(app)
+        pencere.title("Kalem evrakları")
+        pencere.geometry("1100x560")
+        app._gt_detay = pencere
+        bas = ttk.Label(pencere, text="", font=("Segoe UI", 10, "bold"), wraplength=1060)
+        bas.pack(anchor="w", padx=8, pady=(8, 2))
+        uyari = ttk.Label(pencere, text="", foreground="#b71c1c", wraplength=1060)
+        uyari.pack(anchor="w", padx=8)
+        govde = ttk.Frame(pencere)
+        govde.pack(fill="both", expand=True, padx=8, pady=4)
+        kolonlar = (
+            "tarih",
+            "tur",
+            "belge",
+            "cari",
+            "grup",
+            "aciklama",
+            "belge_tutar",
+            "katki",
+            "katki_b",
+        )
+        agac = ttk.Treeview(govde, columns=kolonlar, show="headings", selectmode="browse")
+        basliklar = (
+            ("tarih", "Tarih", 90),
+            ("tur", "Evrak türü", 140),
+            ("belge", "Belge no", 140),
+            ("cari", "Cari / banka", 180),
+            ("grup", "Hesap / grup", 160),
+            ("aciklama", "Açıklama", 180),
+            ("belge_tutar", "Belge tutarı", 110),
+            ("katki", "Katkı", 110),
+            ("katki_b", "Katkı B", 110),
+        )
+        for k, ad, w in basliklar:
+            agac.heading(k, text=ad)
+            agac.column(k, width=w, anchor="e" if k in ("belge_tutar", "katki", "katki_b") else "w")
+        dik = ttk.Scrollbar(govde, orient="vertical", command=agac.yview)
+        agac.configure(yscrollcommand=dik.set)
+        agac.pack(side="left", fill="both", expand=True)
+        dik.pack(side="right", fill="y")
+        alt = ttk.Frame(pencere)
+        alt.pack(fill="x", padx=8, pady=6)
+        ozet = ttk.Label(alt, text="")
+        ozet.pack(side="left")
+        ttk.Button(alt, text="Evrak Aç", command=lambda: _evrak_ac()).pack(side="right")
+        pencere._gt = {"bas": bas, "uyari": uyari, "agac": agac, "ozet": ozet, "kayit": {}}
+        agac.bind("<Double-1>", lambda _e: _evrak_ac())
+
+        def _evrak_ac(_e=None):
+            sec = agac.selection()
+            if not sec:
+                return
+            kayit = pencere._gt["kayit"].get(sec[0]) or {}
+            ac = kayit.get("ac") or {}
+            if not ac.get("id"):
+                messagebox.showinfo("Evrak", "Bu satır açılacak bir kaynak evrak değil.", parent=pencere)
+                return
+            modul = ac.get("modul")
+            belge = ac.get("belge_no") or ""
+            try:
+                if modul == "gelir_fis":
+                    from gelir_fisi_ui import gelir_fisi_onizle
+
+                    gelir_fisi_onizle(pencere, belge, fis_id=int(ac["id"]))
+                elif modul == "gider_fis":
+                    from belge_onizleme_ui import gider_fisi_onizle
+
+                    gider_fisi_onizle(pencere, belge, fis_id=int(ac["id"]))
+                elif modul == "hizmet_fatura":
+                    from hizmet_fatura_ui import HizmetFaturaDialog
+
+                    dlg = HizmetFaturaDialog(pencere, fatura_id=int(ac["id"]))
+                    pencere.wait_window(dlg)
+                elif modul == "satis_fatura":
+                    from app import SatisFaturasiDialog
+                    from database.satis_faturasi_service import SatisFaturasiService
+
+                    fatura = SatisFaturasiService.getir(int(ac["id"]))
+                    if fatura is None or (belge and (fatura.fatura_no or "") != belge):
+                        messagebox.showerror("Evrak", "Seçilen satış faturası bulunamadı.", parent=pencere)
+                        return
+                    dlg = SatisFaturasiDialog(pencere, fatura=fatura)
+                    pencere.wait_window(dlg)
+                else:
+                    messagebox.showinfo("Evrak", "Bu evrak türü bu listeden açılmıyor.", parent=pencere)
+                    return
+            except Exception as exc:
+                messagebox.showerror("Evrak", str(exc), parent=pencere)
+                return
+            yukleyici = getattr(pencere, "_gt_yukle", None)
+            if callable(yukleyici):
+                yukleyici(zorla=True)
+
+    else:
+        pencere.deiconify()
+        pencere.lift()
+
+    def _anahtar_kalem():
+        return (kaynak, str(a0), str(a1), str(b0), str(b1), taraf, yontem, etiket)
+
+    def _yukleniyor_goster() -> None:
+        if not pencere.winfo_exists():
+            return
+        agac = pencere._gt["agac"]
+        for i in agac.get_children():
+            agac.delete(i)
+        pencere._gt["kayit"] = {}
+        donem = f"{a0:%d.%m.%Y}–{a1:%d.%m.%Y}" if taraf != "B" else f"{b0:%d.%m.%Y}–{b1:%d.%m.%Y}"
+        if taraf == "AB":
+            donem = f"A {a0:%d.%m.%Y}–{a1:%d.%m.%Y}  ·  B {b0:%d.%m.%Y}–{b1:%d.%m.%Y}"
+        pencere._gt["bas"].configure(text=f"{etiket}  ·  {donem}  ·  {yontem}")
+        pencere._gt["uyari"].configure(text="")
+        pencere._gt["ozet"].configure(text="Evraklar yükleniyor…")
+
+    def _yukle(zorla: bool = False):
+        anahtar = _anahtar_kalem()
+        if (
+            not zorla
+            and getattr(pencere, "_gt_gosterilen", None) == anahtar
+            and not getattr(pencere, "_gt_yuklenen", None)
+        ):
+            pencere.lift()
+            return
+        if not zorla and getattr(pencere, "_gt_yuklenen", None) == anahtar:
+            pencere.lift()
+            return
+        pencere._gt_nesil = int(getattr(pencere, "_gt_nesil", 0)) + 1
+        nesil = pencere._gt_nesil
+        pencere._gt_yuklenen = anahtar
+        pencere._gt_gosterilen = None
+        _yukleniyor_goster()
+
+        def _is():
+            if bilgi.get("detay") == "bilesen":
+                if taraf == "AB" and b0 and b1:
+                    return ("ab", bilesen_detay(bilgi.get("bilesen") or [], taraf="A"), bilesen_detay(bilgi.get("bilesen") or [], taraf="B"))
+                return ("tek", bilesen_detay(bilgi.get("bilesen") or [], taraf="B" if taraf == "B" else "A"), None)
+            bek_a = bilgi.get("tutar")
+            bek_b = bilgi.get("tutar_b")
+            if taraf == "B":
+                return ("tek", belge_detay(kaynak, b0, b1, beklenen=bek_b, maliyet_yontemi=yontem), None)
+            if taraf == "AB" and b0 and b1:
+                return (
+                    "ab",
+                    belge_detay(kaynak, a0, a1, beklenen=bek_a, maliyet_yontemi=yontem),
+                    belge_detay(kaynak, b0, b1, beklenen=bek_b, maliyet_yontemi=yontem),
+                )
+            return ("tek", belge_detay(kaynak, a0, a1, beklenen=bek_a, maliyet_yontemi=yontem), None)
+
+        def _ok(sonuc):
+            if not pencere.winfo_exists() or getattr(pencere, "_gt_nesil", None) != nesil:
+                return
+            pencere._gt_yuklenen = None
+            pencere._gt_gosterilen = anahtar
+            mod, bir, iki = sonuc
+            _doldur(mod, bir, iki)
+
+        def _err(exc):
+            if not pencere.winfo_exists() or getattr(pencere, "_gt_nesil", None) != nesil:
+                return
+            pencere._gt_yuklenen = None
+            pencere._gt["ozet"].configure(text="")
+            messagebox.showerror("Kalem evrakları", str(exc), parent=pencere)
+
+        from ui_bg import arka_planda
+
+        arka_planda(pencere, _is, on_ok=_ok, on_err=_err)
+
+    def _anahtar(kayit):
+        ac = kayit.get("ac") or {}
+        return (ac.get("modul"), ac.get("id"), kayit.get("satir_id"), kayit.get("belge_no"), kayit.get("hesap"))
+
+    def _doldur(mod, bir, iki):
+        agac = pencere._gt["agac"]
+        for i in agac.get_children():
+            agac.delete(i)
+        kayitlar = {}
+        if mod == "ab" and iki is not None:
+            birlesik: dict[tuple, dict] = {}
+            for s in bir.get("satirlar") or []:
+                birlesik[_anahtar(s)] = {**s, "katki_b": Decimal("0")}
+            for s in iki.get("satirlar") or []:
+                k = _anahtar(s)
+                if k in birlesik:
+                    birlesik[k]["katki_b"] = s.get("katki") or 0
+                else:
+                    birlesik[k] = {**s, "katki": Decimal("0"), "katki_b": s.get("katki") or 0}
+            satirlar = list(birlesik.values())
+            uyari = " ".join(p for p in (bir.get("uyari"), iki.get("uyari")) if p)
+            adet = len(satirlar)
+            toplam = sum((Decimal(str(s.get("katki") or 0)) for s in satirlar), Decimal("0"))
+            toplam_b = sum((Decimal(str(s.get("katki_b") or 0)) for s in satirlar), Decimal("0"))
+            ozet_txt = f"{adet} kayıt · A {_para(toplam)} · B {_para(toplam_b)}"
+        else:
+            satirlar = bir.get("satirlar") or []
+            uyari = bir.get("uyari") or ""
+            ozet_txt = f"{bir.get('adet') or 0} kayıt · katkı {_para(bir.get('katki_toplam'))}"
+        donem = f"{a0:%d.%m.%Y}–{a1:%d.%m.%Y}" if taraf != "B" else f"{b0:%d.%m.%Y}–{b1:%d.%m.%Y}"
+        if taraf == "AB":
+            donem = f"A {a0:%d.%m.%Y}–{a1:%d.%m.%Y}  ·  B {b0:%d.%m.%Y}–{b1:%d.%m.%Y}"
+        pencere._gt["bas"].configure(text=f"{etiket}  ·  {donem}  ·  {yontem}  ·  {taraf}")
+        pencere._gt["uyari"].configure(text=uyari or ("Bu filtrede kayıt yok." if not satirlar else ""))
+        pencere._gt["ozet"].configure(text=ozet_txt)
+        for n, s in enumerate(satirlar, 1):
+            tarih = s.get("tarih")
+            iid = f"d{n}"
+            agac.insert(
+                "",
+                "end",
+                iid=iid,
+                values=(
+                    tarih.strftime("%d.%m.%Y") if hasattr(tarih, "strftime") else "—",
+                    s.get("evrak_turu") or "",
+                    s.get("belge_no") or "",
+                    s.get("cari_banka") or "",
+                    s.get("hesap") or "",
+                    s.get("aciklama") or "",
+                    _para(s.get("belge_tutar")),
+                    _para(s.get("katki")),
+                    _para(s.get("katki_b")) if mod == "ab" else "",
+                ),
+            )
+            kayitlar[iid] = s
+        pencere._gt["kayit"] = kayitlar
+        if uyari and callable(yenile_rapor):
+            yenile_rapor()
+
+    pencere._gt_yukle = _yukle
+    _yukle()
