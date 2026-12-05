@@ -19,6 +19,42 @@ from database.database import get_session
 from database.models.cari import Cari, CariIslem
 
 SIFIR = Decimal("0.00")
+ACILIS_ONEK = ("EVB-ACL-", "EVB-AK-", "EVB-DEVIR", "CAB-")
+
+
+def acilis_evragi_mi(islem_turu: str | None, belge_no: str | None) -> bool:
+    """Açılış, cari devir ve açılış düzeltmesi satırı."""
+    tur = (islem_turu or "").strip().casefold()
+    no = (belge_no or "").strip().upper()
+    if tur.startswith("açılış") or tur.startswith("acilis") or tur in {"devir", "cari devir"}:
+        return True
+    return no.startswith(ACILIS_ONEK)
+
+
+def acilis_satiri_acilir(
+    islem_turu: str | None, belge_no: str | None, kaynak: str | None = None
+) -> bool:
+    """Cari kartındaki açılış satırı. Kasa açılışı bu kapsama girmez."""
+    no = (belge_no or "").strip().upper()
+    tur = (islem_turu or "").strip().casefold()
+    if no.startswith(ACILIS_ONEK):
+        return True
+    if tur in {"cari devir", "açılış düzeltmesi", "acilis duzeltmesi", "açılış iptali", "acilis iptali"}:
+        return True
+    if (kaynak or "") == "cari_islem" and (
+        tur.startswith("açılış") or tur.startswith("acilis") or tur in {"devir", "cari devir"}
+    ):
+        return True
+    return False
+
+
+def kaynakli_devir_mi(islem_turu: str | None, belge_no: str | None) -> bool:
+    """İçe aktarılmış veya devir kaynaklı satır: fiziksel silme yerine ters kayıt."""
+    tur = (islem_turu or "").strip().casefold()
+    no = (belge_no or "").strip().upper()
+    if no.startswith(("EVB-ACL-", "EVB-AK-", "EVB-DEVIR")):
+        return True
+    return tur in {"devir", "cari devir"}
 DEKONT_BORC = "BORC"
 DEKONT_ALACAK = "ALACAK"
 NITELIK_GELIR = "GELIR"
@@ -109,10 +145,12 @@ class CariDekontService:
         cari_id: int, *, hedef_tutar, yon: str
     ) -> dict[str, Any]:
         """Hedef açılış (B/A) − mevcut açılış neti → işlenecek fark."""
-        y = (yon or "").strip().upper()[:1]
-        if y not in (CARI_BORCLU, CARI_ALACAKLI):
-            raise ValueError("Yön B (borç) veya A (alacak) olmalıdır.")
         hedef = _q(hedef_tutar)
+        y = (yon or "").strip().upper()[:1]
+        if hedef == 0 and y not in (CARI_BORCLU, CARI_ALACAKLI):
+            y = CARI_BORCLU
+        elif y not in (CARI_BORCLU, CARI_ALACAKLI):
+            raise ValueError("Yön B (borç) veya A (alacak) olmalıdır.")
         if hedef < 0:
             raise ValueError("Hedef tutar negatif olamaz; yönü B/A ile seçin.")
         ozet = CariDekontService.acilis_net_ozet(cari_id)
@@ -179,6 +217,14 @@ class CariDekontService:
         metin = (aciklama or "Açılış Düzeltmesi").strip() or "Açılış Düzeltmesi"
         if anahtar:
             metin = f"{metin} [IA:{anahtar}]"
+        plan = CariDekontService.acilis_fark_hesapla(cari_id, hedef_tutar=hedef_tutar, yon=yon)
+        if not plan["fark_yon"] or plan["fark_tutar"] <= 0:
+            return {
+                "yazildi": False,
+                "belge_no": None,
+                "plan": plan,
+                "mesaj": "Kapsam zaten hedefte. Yeni evrak üretilmedi.",
+            }
         islem, anlam = CariService.acilis_bakiyesi_ekle(
             int(cari_id),
             tarih_t,
@@ -205,6 +251,49 @@ class CariDekontService:
             "anlam": anlam.aciklama,
             "muhasebe": anlam.muhasebe_metni,
         }
+
+    @staticmethod
+    def acilis_evragi_getir(islem_id: int) -> dict[str, Any]:
+        kayit = CariService.acilis_fisi_getir(islem_id=int(islem_id))
+        if kayit is None:
+            raise ValueError("Açılış evrakı bulunamadı.")
+        if not acilis_evragi_mi(kayit.get("islem_turu"), kayit.get("belge_no")):
+            raise ValueError("Bu kayıt açılış, devir veya açılış düzeltmesi değil.")
+        return kayit
+
+    @staticmethod
+    def acilis_evragi_guncelle(
+        islem_id: int,
+        *,
+        tarih: date,
+        borc,
+        alacak,
+        aciklama: str | None,
+    ) -> dict[str, Any]:
+        """Aynı tutar, yön, tarih ve açıklamada mali etki üretmez."""
+        kayit = CariDekontService.acilis_evragi_getir(islem_id)
+        borc_t, alacak_t = _q(borc), _q(alacak)
+        ayni = (
+            kayit["tarih"] == tarih
+            and _q(kayit["borc"]) == borc_t
+            and _q(kayit["alacak"]) == alacak_t
+            and (kayit.get("aciklama") or "") == (aciklama or "")
+        )
+        if ayni:
+            return {**kayit, "degisti": False}
+        sonuc = CariService.acilis_fisi_guncelle(
+            int(islem_id),
+            tarih=tarih,
+            borc=borc_t,
+            alacak=alacak_t,
+            aciklama=aciklama,
+        )
+        sonuc["degisti"] = True
+        return sonuc
+
+    @staticmethod
+    def acilis_evragi_iptal(islem_id: int, *, neden: str) -> dict[str, Any]:
+        return CariService.acilis_evragi_iptal(int(islem_id), neden=neden)
 
     @staticmethod
     def dekont_cari_tutarlari(cari_turu: str | None, dekont_tur: str, tutar: Decimal) -> tuple[Decimal, Decimal]:

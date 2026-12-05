@@ -1,0 +1,264 @@
+"""Açılış hedefi, evrak iptali ve fatura içi tahsilatın tek sayılması."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.orm import sessionmaker
+
+from database.cari_dekont_service import CariDekontService
+from database.cari_service import CariService
+from database.database import Base, _aktif_engine_bagla, company_db, get_session
+from database.giris_ozet_service import _Baglam, cari_bakiyeleri
+from database.models.cari import Cari, CariIslem, CariKapatma, SatisHareketi
+from database.models.donem import Donem
+from database.models.firma import Firma
+from database.session_manager import oturum
+
+GUN = date(2026, 12, 5)
+
+
+def _pragma(dbapi_connection, _connection_record):
+    cur = dbapi_connection.cursor()
+    cur.execute("PRAGMA foreign_keys=ON")
+    cur.close()
+
+
+class AcilisVeBakiyeTest(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "acilis.db"
+        eng = create_engine(
+            f"sqlite:///{self.db_path.as_posix()}",
+            connect_args={"check_same_thread": False},
+        )
+        event.listen(eng, "connect", _pragma)
+        import database.models.alis_faturasi  # noqa: F401
+        import database.models.alis_iade_faturasi  # noqa: F401
+        import database.models.alis_irsaliyesi  # noqa: F401
+        import database.models.alis_masraf  # noqa: F401
+        import database.models.alis_siparisi  # noqa: F401
+        import database.models.cari  # noqa: F401
+        import database.models.donem  # noqa: F401
+        import database.models.finans  # noqa: F401
+        import database.models.firma  # noqa: F401
+        import database.models.kart_turu  # noqa: F401
+        import database.models.satis_faturasi  # noqa: F401
+        import database.models.satis_iade_faturasi  # noqa: F401
+        import database.models.satis_irsaliyesi  # noqa: F401
+        import database.models.satis_siparisi  # noqa: F401
+        import database.models.stok  # noqa: F401
+        import database.models.sube  # noqa: F401
+
+        Base.metadata.create_all(eng)
+        Session = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+        with Session() as s:
+            firma = Firma(firma_kodu="TST", unvan="Test", aktif=True)
+            s.add(firma)
+            s.flush()
+            s.add(
+                Donem(
+                    firma_id=firma.id,
+                    donem_adi="2026",
+                    baslangic_tarihi=date(2026, 1, 1),
+                    bitis_tarihi=date(2026, 12, 31),
+                    aktif=True,
+                    kapali=False,
+                    varsayilan=True,
+                )
+            )
+            musteri = Cari(cari_kodu="M100", unvan="Musteri", cari_turu="Müşteri", aktif=True)
+            personel = Cari(cari_kodu="P100", unvan="Personel", cari_turu="Personel", aktif=True)
+            s.add_all([musteri, personel])
+            s.commit()
+            self.musteri = int(musteri.id)
+            self.personel = int(personel.id)
+            d = s.scalar(select(Donem).limit(1))
+            self.donem_id = int(d.id)
+        _aktif_engine_bagla(eng)
+        company_db._engine = eng
+        company_db._session_factory = Session
+        company_db._company_id = 1
+        company_db._db_path = self.db_path
+        oturum.clear()
+        oturum.set_user(
+            user_id=1,
+            kullanici_adi="admin",
+            ad_soyad="Admin",
+            role_kod="YONETICI",
+            role_ad="Yönetici",
+            permissions=set(),
+        )
+        oturum.set_company(
+            company_id=1,
+            firma_kodu="TST",
+            firma_unvan="Test",
+            firma_uid="tst",
+            db_path=str(self.db_path),
+        )
+        oturum.set_period(self.donem_id, "2026")
+
+    def tearDown(self):
+        eng = company_db._engine
+        if eng is not None:
+            eng.dispose()
+        self._tmpdir.cleanup()
+
+    def _net(self, cari_id: int) -> Decimal:
+        return CariDekontService.acilis_net_ozet(cari_id)["net"]
+
+    def _say(self, cari_id: int) -> int:
+        with get_session() as s:
+            return int(
+                s.scalar(
+                    select(func.count(CariIslem.id)).where(CariIslem.cari_id == cari_id)
+                )
+                or 0
+            )
+
+    def test_hedef_sifir_ve_tekrar_yok(self):
+        CariService.acilis_fisi_ekle(
+            self.musteri, date(2026, 8, 31), borc=Decimal("240515.10"), alacak=0, belge_no="EVB-AK-1"
+        )
+        ilk = CariDekontService.acilis_hedef_uygula(
+            self.musteri, hedef_tutar=0, yon="B", tarih=GUN, aciklama="Sıfırla"
+        )
+        self.assertTrue(ilk["yazildi"])
+        self.assertEqual(ilk["plan"]["fark_tutar"], Decimal("240515.10"))
+        self.assertEqual(ilk["plan"]["fark_yon"], "A")
+        self.assertEqual(self._net(self.musteri), Decimal("0.00"))
+        ikinci = CariDekontService.acilis_hedef_uygula(
+            self.musteri, hedef_tutar=0, yon="", tarih=GUN
+        )
+        self.assertFalse(ikinci["yazildi"])
+        self.assertEqual(self._say(self.musteri), 2)
+
+    def test_karsi_yone_gecis_cift_fark(self):
+        CariService.acilis_fisi_ekle(
+            self.musteri, date(2026, 8, 31), borc=Decimal("240515.10"), alacak=0, belge_no="EVB-AK-2"
+        )
+        sonuc = CariDekontService.acilis_hedef_uygula(
+            self.musteri, hedef_tutar=Decimal("240515.10"), yon="A", tarih=GUN
+        )
+        self.assertEqual(sonuc["plan"]["fark_tutar"], Decimal("481030.20"))
+        self.assertEqual(sonuc["plan"]["fark_yon"], "A")
+
+    def test_alacaktan_sifir_borc_farki(self):
+        CariService.acilis_fisi_ekle(
+            self.personel, date(2026, 8, 31), borc=0, alacak=Decimal("240515.10"), belge_no="CAB-P-1"
+        )
+        sonuc = CariDekontService.acilis_hedef_uygula(
+            self.personel, hedef_tutar=0, yon="A", tarih=GUN
+        )
+        self.assertEqual(sonuc["plan"]["fark_yon"], "B")
+        self.assertEqual(sonuc["plan"]["fark_tutar"], Decimal("240515.10"))
+
+    def test_sifirdan_sifir_evrak_yok(self):
+        sonuc = CariDekontService.acilis_hedef_uygula(self.musteri, hedef_tutar=0, yon="")
+        self.assertFalse(sonuc["yazildi"])
+        self.assertEqual(self._say(self.musteri), 0)
+
+    def test_duzenleme_bir_kez_ve_ayni_kayit_etkisiz(self):
+        islem = CariService.acilis_fisi_ekle(
+            self.musteri, GUN, borc=Decimal("100"), alacak=0, belge_no="CAB-2026-0099"
+        )
+        ayni = CariDekontService.acilis_evragi_guncelle(
+            int(islem.id), tarih=GUN, borc=Decimal("100"), alacak=0, aciklama=islem.aciklama or ""
+        )
+        self.assertFalse(ayni["degisti"])
+        CariDekontService.acilis_evragi_guncelle(
+            int(islem.id), tarih=GUN, borc=Decimal("40"), alacak=0, aciklama="düzeltildi"
+        )
+        self.assertEqual(self._net(self.musteri), Decimal("40.00"))
+        self.assertEqual(self._say(self.musteri), 1)
+
+    def test_bagimsiz_silinir_kaynakli_bir_kez_ters(self):
+        bagimsiz = CariService.acilis_fisi_ekle(
+            self.musteri, GUN, borc=Decimal("15"), alacak=0, belge_no="CAB-2026-0100"
+        )
+        sil = CariDekontService.acilis_evragi_iptal(int(bagimsiz.id), neden="test sil")
+        self.assertEqual(sil["yontem"], "silindi")
+        self.assertEqual(self._say(self.musteri), 0)
+        devir = CariService.acilis_fisi_ekle(
+            self.musteri,
+            date(2026, 8, 31),
+            borc=Decimal("80"),
+            alacak=0,
+            belge_no="CAB-DEVIR-1",
+        )
+        with get_session() as s:
+            kayit = s.get(CariIslem, int(devir.id))
+            kayit.islem_turu = "Cari Devir"
+        ters = CariDekontService.acilis_evragi_iptal(int(devir.id), neden="test iptal")
+        self.assertEqual(ters["yontem"], "ters_kayit")
+        self.assertEqual(self._net(self.musteri), Decimal("0.00"))
+        with self.assertRaises(ValueError):
+            CariDekontService.acilis_evragi_iptal(int(devir.id), neden="ikinci")
+
+    def test_acilis_gercek_tahsilat_sayilmaz(self):
+        duzeltme = SimpleNamespace(islem_turu="Açılış Düzeltmesi", alacak=Decimal("100"), borc=0)
+        tahsilat = SimpleNamespace(islem_turu="Tahsilat", alacak=Decimal("100"), borc=0)
+        self.assertEqual(CariService._odeme_borc_dusurur_mu(duzeltme, False), Decimal("0"))
+        self.assertEqual(CariService._odeme_borc_dusurur_mu(tahsilat, False), Decimal("100"))
+
+    def test_fatura_ici_tahsilat_bir_kez(self):
+        with get_session() as s:
+            cari = s.get(Cari, self.musteri)
+            sh = SatisHareketi(
+                cari_id=cari.id,
+                satis_tarihi=GUN,
+                belge_no="RAY-1",
+                satis_tutari=Decimal("1000.00"),
+                kalan_acik_tutar=Decimal("0.00"),
+            )
+            s.add(sh)
+            s.flush()
+            bakiye = cari_bakiyeleri(_Baglam(s, GUN, GUN, None))[0].get(cari.id, Decimal("0"))
+            self.assertEqual(bakiye, Decimal("0.00"))
+            sh2 = SatisHareketi(
+                cari_id=cari.id,
+                satis_tarihi=GUN,
+                belge_no="RAY-2",
+                satis_tutari=Decimal("40000.00"),
+                kalan_acik_tutar=Decimal("20000.00"),
+            )
+            s.add(sh2)
+            s.flush()
+            for no, tutar in (("TMK-1", Decimal("10000")), ("TMK-2", Decimal("10000"))):
+                s.add(
+                    CariIslem(
+                        cari_id=cari.id,
+                        tarih=GUN,
+                        islem_turu="Tahsilat",
+                        belge_no=no,
+                        alacak=tutar,
+                        borc=0,
+                    )
+                )
+                s.add(
+                    CariKapatma(
+                        islem_kimligi=no,
+                        cari_id=cari.id,
+                        kaynak_belge_no=no,
+                        kaynak_tur="TAHSILAT",
+                        hedef_hareket_id=int(sh2.id),
+                        hedef_belge_no="RAY-2",
+                        tutar=tutar,
+                        tarih=GUN,
+                        yontem="EVRAK",
+                        iptal=False,
+                    )
+                )
+            s.flush()
+            bakiye2 = cari_bakiyeleri(_Baglam(s, GUN, GUN, None))[0].get(cari.id, Decimal("0"))
+            self.assertEqual(bakiye2, Decimal("20000.00"))

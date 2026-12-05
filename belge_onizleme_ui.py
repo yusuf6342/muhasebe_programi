@@ -1937,6 +1937,42 @@ def belge_id_ile_ac(parent, *, belge_id: int | None, belge_turu: str | None = No
             pass
         parent.wait_window(dialog)
         return True
+    if tur in {"alis", "alış", "alis_faturasi", "alış faturası"} or kay in {
+        "alış faturası",
+        "alis faturasi",
+    }:
+        from alis_ui import AlisFaturasiDialog
+        from app import CariDialog
+        from database.alis_faturasi_service import AlisFaturasiService
+
+        fatura = AlisFaturasiService.getir(int(belge_id))
+        if not fatura:
+            raise ValueError("Alış faturası bulunamadı.")
+        dialog = AlisFaturasiDialog(
+            parent, fatura=fatura, cari_ac=lambda c: CariDialog(parent, c, cari_turu="Tedarikçi"),
+        )
+        try:
+            dialog.lift()
+            dialog.focus_force()
+        except tk.TclError:
+            pass
+        parent.wait_window(dialog)
+        return True
+    if tur in {"alis_iade", "alış iadesi", "alis iadesi"} or kay in {"alış iadesi", "alis iadesi"}:
+        from alis_ui import AlisIadeFaturasiDialog
+        from database.alis_iade_faturasi_service import AlisIadeFaturasiService
+
+        iade = AlisIadeFaturasiService.getir(int(belge_id))
+        if not iade:
+            raise ValueError("Alış iade faturası bulunamadı.")
+        dialog = AlisIadeFaturasiDialog(parent, iade=iade)
+        try:
+            dialog.lift()
+            dialog.focus_force()
+        except tk.TclError:
+            pass
+        parent.wait_window(dialog)
+        return True
     return False
 
 
@@ -2015,6 +2051,32 @@ def hareket_belgeyi_ac(
                     belge_no=baglilar[0].get("belge_no"),
                     pos_valor_id=baglilar[0].get("pos_valor_id"),
                 )
+
+    from database.cari_dekont_service import acilis_satiri_acilir
+
+    if acilis_satiri_acilir(tur, belge_no, kaynak):
+        from cari_acilis_ui import acilis_evragi_ac
+        from database.database import get_session
+        from database.models.cari import CariIslem
+        from sqlalchemy import func, select
+
+        hedef_id = int(kayit_id) if kayit_id and (kaynak or "") == "cari_islem" else None
+        if hedef_id is None:
+            with get_session() as session:
+                aday = list(
+                    session.scalars(
+                        select(CariIslem.id).where(func.upper(CariIslem.belge_no) == belge_no.upper())
+                    ).all()
+                )
+            if len(aday) != 1:
+                messagebox.showerror(
+                    "Açılış evrakı",
+                    f"{belge_no} için tek kayıt bulunamadı. Satır kimliği olmadan başka evrak açılmadı.",
+                    parent=parent,
+                )
+                return True
+            hedef_id = int(aday[0])
+        return acilis_evragi_ac(parent, hedef_id)
 
     if finans_belge_ac(parent, tur, belge_no):
         return True

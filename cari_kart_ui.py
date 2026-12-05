@@ -2744,6 +2744,13 @@ class CariDialog(tk.Toplevel):
         tk_buton(filtre, "Excel", self._hareketleri_excel_aktar, rol="excel").pack(
             side="left", padx=(8, 0)
         )
+        tk_buton(filtre, "Evrakı Aç", self._hareket_belge_ac, rol="ara").pack(side="left", padx=(8, 0))
+        tk_buton(filtre, "Düzenle", self._hareket_duzenle_veya_acilis, rol="ara").pack(
+            side="left", padx=(4, 0)
+        )
+        tk_buton(filtre, "Sil / İptal Et", self._hareket_sil_veya_acilis, rol="tehlike").pack(
+            side="left", padx=(4, 0)
+        )
         tk_buton(filtre, "TL / USD Karşılığı", self._usd_karsilik_raporu_ac, rol="ikincil").pack(
             side="left", padx=(8, 0)
         )
@@ -2989,6 +2996,9 @@ class CariDialog(tk.Toplevel):
         self.after(140, self._hareket_sutunlari_sigdir)
         self._hareket_menu = tk.Menu(self, tearoff=0)
         self._hareket_menu.add_command(label="Belgeyi Aç", command=self._hareket_belge_ac)
+        self._hareket_menu.add_command(label="Evrakı Aç", command=self._hareket_belge_ac)
+        self._hareket_menu.add_command(label="Düzenle", command=self._hareket_duzenle_veya_acilis)
+        self._hareket_menu.add_command(label="Sil / İptal Et", command=self._hareket_sil_veya_acilis)
         self._hareket_menu.add_command(label="Fişi Düzenle", command=self._hareket_fisi_duzenle)
         self._hareket_menu.add_command(
             label="Fişi Kalıcı Sil", command=self._hareket_fisi_kalici_sil
@@ -4035,12 +4045,13 @@ class CariDialog(tk.Toplevel):
                 if h.get("genisletilebilir") and h.get("fatura_id")
             ]
         elif tur == "Açılış":
+            from database.cari_dekont_service import acilis_satiri_acilir
+
             gorunen = [
                 h
                 for h in genel_set
-                if (h.get("tur") or "").startswith(("Açılış", "Devir"))
-                or str(h.get("belge_no") or "").upper().startswith(
-                    ("EVB-ACL-", "EVB-AK-", "EVB-DEVIR", "CAB-")
+                if acilis_satiri_acilir(
+                    h.get("tur"), h.get("belge_no"), h.get("hareket_kaynak")
                 )
             ]
         elif tur == "Borç Dekontu":
@@ -4813,17 +4824,103 @@ class CariDialog(tk.Toplevel):
             self._expand_invoice_row(iid)
             self.hareket_tablosu.item(iid, open=True, text="▼")
 
-    def _hareket_belge_ac(self, _event=None):
+    def _acilis_satir_mi(self, meta: dict | None) -> bool:
+        if not meta:
+            return False
+        from database.cari_dekont_service import acilis_satiri_acilir
+
+        return acilis_satiri_acilir(
+            meta.get("tur"), meta.get("belge_no"), meta.get("hareket_kaynak")
+        )
+
+    def _acilis_secili_ac(self, duzenle: bool = False):
+        meta = self._secili_hareket_meta("Açılış evrakı")
+        if meta is None:
+            return
+        if not self._acilis_satir_mi(meta):
+            messagebox.showinfo(
+                "Açılış evrakı",
+                "Seçilen satır açılış, cari devir veya açılış düzeltmesi değil.",
+                parent=self,
+            )
+            return
+        if meta.get("hareket_kaynak") != "cari_islem" or not meta.get("hareket_id"):
+            messagebox.showerror(
+                "Açılış evrakı",
+                "Satırın cari hareket kimliği yok. Başka evrak açılmadı.",
+                parent=self,
+            )
+            return
+        from cari_acilis_ui import acilis_evragi_ac
+
+        acilis_evragi_ac(self, int(meta["hareket_id"]), duzenle=duzenle)
+        self.yenile()
+
+    def _hareket_duzenle_veya_acilis(self):
+        meta = self._secili_hareket_meta("Düzenle")
+        if meta is None:
+            return
+        if self._acilis_satir_mi(meta):
+            self._acilis_secili_ac(duzenle=True)
+            return
+        self._hareket_fisi_duzenle()
+
+    def _hareket_sil_veya_acilis(self):
+        meta = self._secili_hareket_meta("Sil / İptal Et")
+        if meta is None:
+            return
+        if self._acilis_satir_mi(meta):
+            if meta.get("hareket_kaynak") != "cari_islem" or not meta.get("hareket_id"):
+                messagebox.showerror(
+                    "Sil / İptal Et",
+                    "Satırın cari hareket kimliği yok. İptal uygulanmadı.",
+                    parent=self,
+                )
+                return
+            if not messagebox.askyesno(
+                "Sil / İptal Et",
+                (
+                    f"{meta.get('belge_no')}  {meta.get('tur')}\n"
+                    "Bağımsız açılış fişi silinir. Kaynaklı devir tek ters kayıtla kapatılır. "
+                    "Kasa veya banka hareketi üretilmez."
+                ),
+                parent=self,
+            ):
+                return
+            from database.cari_dekont_service import CariDekontService
+
+            try:
+                CariDekontService.acilis_evragi_iptal(
+                    int(meta["hareket_id"]), neden="Kullanıcı iptali"
+                )
+            except Exception as exc:
+                messagebox.showerror("İptal edilemedi", str(exc), parent=self)
+                return
+            self.yenile()
+            return
+        self._hareket_fisi_kalici_sil()
+
+    def _hareket_belge_ac(self, event=None):
         if getattr(self, "_belge_aciliyor", False):
             return "break"
         if not self.hareket_tablosu:
             return "break"
         # Tree sütununda (#0) çift tık — belge açma
-        secim = self.hareket_tablosu.selection()
-        if not secim:
-            messagebox.showinfo("Belge", "Lütfen açılacak hareket satırını seçin.", parent=self)
-            return "break"
-        iid = secim[0]
+        iid = None
+        if event is not None and getattr(event, "num", None):
+            if self.hareket_tablosu.identify_region(event.x, event.y) not in ("cell", "tree"):
+                return "break"
+            iid = self.hareket_tablosu.identify_row(event.y)
+            if not iid:
+                return "break"
+            self.hareket_tablosu.selection_set(iid)
+            self.hareket_tablosu.focus(iid)
+        else:
+            secim = self.hareket_tablosu.selection()
+            if not secim:
+                messagebox.showinfo("Belge", "Lütfen açılacak hareket satırını seçin.", parent=self)
+                return "break"
+            iid = secim[0]
         # Detay satırıysa üst faturayı aç
         if iid not in self._hareket_iid_meta:
             parent = self.hareket_tablosu.parent(iid)

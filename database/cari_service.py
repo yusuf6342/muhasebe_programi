@@ -1513,6 +1513,83 @@ class CariService:
             )
 
     @staticmethod
+    def acilis_evragi_iptal(islem_id: int, *, neden: str) -> dict:
+        """Bağımsız açılış fişini siler; kaynaklı devri tek ters kayıtla kapatır."""
+        from database.cari_dekont_service import acilis_evragi_mi, kaynakli_devir_mi
+
+        yazma_zorunlu("cari_duzenleme", "iptal", mesaj="Açılış evrakını iptal etmek için cari düzenleme yetkisi gerekir.")
+        neden_t = (neden or "").strip()
+        if not neden_t:
+            raise ValueError("İptal nedeni zorunludur.")
+        with get_session() as session:
+            islem = session.get(CariIslem, int(islem_id))
+            if islem is None:
+                raise ValueError("Açılış evrakı bulunamadı.")
+            if not acilis_evragi_mi(islem.islem_turu, islem.belge_no):
+                raise ValueError("Bu kayıt açılış, devir veya açılış düzeltmesi değil.")
+            aciklama = islem.aciklama or ""
+            if "[IPTAL:" in aciklama or "[KAYNAK:" in aciklama:
+                raise ValueError("Bu evrak zaten iptal edilmiş. İkinci kez iptal edilmez.")
+            bagli = session.scalar(
+                select(CariIslem.id).where(
+                    CariIslem.aciklama.isnot(None),
+                    CariIslem.aciklama.like(f"%[KAYNAK:{int(islem.id)}]%"),
+                )
+            )
+            if bagli is not None:
+                raise ValueError("Bu evrakın iptal kaydı zaten var.")
+            kaynakli = kaynakli_devir_mi(islem.islem_turu, islem.belge_no)
+            belge = (islem.belge_no or "").strip()
+            cari_id = int(islem.cari_id)
+            if kaynakli:
+                engel = CariService._acilis_bagli_odeme_engeli(session, cari_id, belge)
+                if engel:
+                    raise ValueError(engel)
+                from database.acik_kalem_service import AcikKalemService
+                from database.cari_dekont_service import CariDekontService
+                from database.evo_belge_engel_service import evo_belge_engel_yaz
+                from database.muhasebe_service import kapali_donem_zorunlu_degil
+
+                kapali_donem_zorunlu_degil(session, islem.tarih, "Açılış evrakı")
+                borc_t = Decimal(str(islem.borc or 0)).quantize(Decimal("0.01"))
+                alacak_t = Decimal(str(islem.alacak or 0)).quantize(Decimal("0.01"))
+                yeni_belge = CariDekontService._belge_no(session, "CAB")
+                if borc_t > 0:
+                    AcikKalemService.alacak_etkisi(
+                        session, cari_id, borc_t, belge_no=yeni_belge, tarih=date.today(), kaynak_tur="DEVIR"
+                    )
+                    yeni_borc, yeni_alacak = Decimal("0.00"), borc_t
+                else:
+                    AcikKalemService.borc_etkisi(
+                        session, cari_id, alacak_t, belge_no=yeni_belge, tarih=date.today()
+                    )
+                    yeni_borc, yeni_alacak = alacak_t, Decimal("0.00")
+                ters = CariIslem(
+                    cari_id=cari_id,
+                    tarih=date.today(),
+                    islem_turu="Açılış İptali",
+                    belge_no=yeni_belge,
+                    aciklama=f"İptal {belge} [KAYNAK:{int(islem.id)}] {neden_t}"[:500],
+                    borc=yeni_borc,
+                    alacak=yeni_alacak,
+                )
+                session.add(ters)
+                islem.aciklama = f"{aciklama} [IPTAL:{yeni_belge}]"[:500]
+                if belge.upper().startswith("EVB-"):
+                    evo_belge_engel_yaz(
+                        session, belge_no=belge, belge_turu=islem.islem_turu or "Devir", neden=neden_t
+                    )
+                session.flush()
+                return {
+                    "yontem": "ters_kayit",
+                    "belge_no": belge,
+                    "ters_belge_no": yeni_belge,
+                    "cari_id": cari_id,
+                }
+        CariService.acilis_fisi_sil(int(islem_id), neden=neden_t)
+        return {"yontem": "silindi", "belge_no": belge, "ters_belge_no": None, "cari_id": cari_id}
+
+    @staticmethod
     def evo_cari_hareket_guncelle(
         islem_id: int,
         *,
@@ -3183,6 +3260,14 @@ class CariService:
                 if dusen <= 0:
                     dusen = Decimal(str(islem.alacak or 0))
                 return dusen if dusen > 0 else Decimal("0")
+            return Decimal("0")
+        tur_cf = tur.casefold()
+        if (
+            tur_cf.startswith("açılış")
+            or tur_cf.startswith("acilis")
+            or tur_cf in {"devir", "cari devir"}
+        ):
+            # Teknik açılış/devir/düzeltme gerçek tahsilat değildir; kapanan valöre girmez.
             return Decimal("0")
         dusen = Decimal(str(islem.alacak or 0))
         return dusen if dusen > 0 else Decimal("0")

@@ -78,6 +78,10 @@ TEDARIKCI_TURLERI = ("Tedarikçi", "Tedarikci")
 
 NAKIT, HAVALE, KART = "Nakit", "Alınan havale", "Kredi kartı"
 GERCEK_YONTEMLER = (NAKIT, HAVALE, KART)
+ODEME_NAKIT = "Nakit ödeme"
+ODEME_HAVALE = "Gönderilen havale"
+ODEME_KART = "Firma kredi kartıyla ödeme"
+GERCEK_ODEME_YONTEMLER = (ODEME_NAKIT, ODEME_HAVALE, ODEME_KART)
 VIRMAN, MUS_TED = "Cari virman aktarımı", "Müşteriden tedarikçiye"
 TEDARIKCI_ACIK = "Tedarikçi açık borcu"
 TEDARIKCI_ACIK_ALACAK = "Tedarikçi açık alacağı"
@@ -87,6 +91,8 @@ BELIRSIZ = "Yöntemi belirlenemeyen"
 
 TAHSILAT_FH = ("TAHSİLAT MAKBUZU", "CARİ TAHSİLAT", "ALINAN HAVALE", "POS TAHSİLAT", "FATURA TAHSİLATI")
 IADE_ODEME_FH = ("ÖDEME MAKBUZU", "CARİ ÖDEME", "GÖNDERİLEN HAVALE", "SATIŞ İADE ÖDEMESİ")
+# Ticari karşı cari ödemesi. Ekstre kapama, kredi ve iç aktarım bu listeye girmez.
+TICARI_ODEME_FH = ("ÖDEME MAKBUZU", "CARİ ÖDEME", "GÖNDERİLEN HAVALE", "FATURA ÖDEMESİ", "KK ÖDEME")
 
 KREDI, KK, KMH, SABIT, DIGER = ("kredi", "kart", "kmh", "sabit", "diger")
 TAKVIM_SATIRLARI = (
@@ -241,6 +247,14 @@ def tahsilat_orani(tahsilat: Decimal, net_satis: Decimal) -> tuple[Decimal | Non
     return _q2(_d(tahsilat) / _d(net_satis) * 100), ""
 
 
+def odeme_orani(odeme: Decimal, net_alis: Decimal) -> tuple[Decimal | None, str]:
+    """Ödeme / net alış. Payda yoksa tanımsız; %100 üstü kırpılmaz."""
+    if _d(net_alis) <= 0:
+        return None, ("Net alış sıfır; oran hesaplanmadı." if _d(net_alis) == 0
+                      else "Net alış negatif; oran hesaplanmadı.")
+    return _q2(_d(odeme) / _d(net_alis) * 100), ""
+
+
 def _icinde(t: date | None, aralik: tuple[date, date]) -> bool:
     return t is not None and aralik[0] <= t <= aralik[1]
 
@@ -332,6 +346,7 @@ def yetkiler() -> dict[str, bool]:
     stok = yetki_var("stok_goruntuleme", "stok_duzenleme")
     return {
         "satis": yetki_var("satis_goruntuleme", "satis_duzenleme", "goruntuleme"),
+        "alis": yetki_var("alis_goruntuleme", "alis_duzenleme", "goruntuleme"),
         "finans": finans,
         "cari": yetki_var("cari_goruntuleme", "cari_duzenleme", "goruntuleme") or finans,
         "stok": stok and maliyet_gorunur(),
@@ -435,6 +450,9 @@ def hesap_sinifi(h) -> str:
 
 def _hesap_yontemi(h) -> str | None:
     sinif = hesap_sinifi(h)
+    alt = (getattr(h, "alt_hesap_turu", None) or "").upper()
+    if alt == "KREDI_KARTI":
+        return KART
     return {"KASA": NAKIT, "POS": KART, "BANKA": HAVALE, "KMH": HAVALE}.get(sinif)
 
 
@@ -444,7 +462,9 @@ def _hesap_adindan_yontem(b: _Baglam, ad: str | None) -> str | None:
         return None
     h = b.hesap_adi_haritasi().get(metin.casefold())
     if h is not None:
-        return _hesap_yontemi(h)
+        ym = _hesap_yontemi(h)
+        if ym:
+            return ym
     ust = metin.upper().replace("İ", "I")
     if "POS" in ust or "KART" in ust:
         return KART
@@ -979,66 +999,603 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                   cek_alinan=cek_alinan, uyarilar=uyarilar, notlar=notlar)
 
 
+def _kdv_haric_baslik(f, tutar: Decimal, fon: Decimal) -> Decimal | None:
+    """KDV hariç — seçilen KDV dahil tutarla aynı başlıktan. Satış ve alış özeti ortak."""
+    if tutar == 0:
+        return SIFIR
+    tl_baslik = _q2(_d(getattr(f, "tl_genel_toplam", 0)))
+    tl_matrah = _d(getattr(f, "tl_matrah", 0))
+    tl_kdv = _d(getattr(f, "tl_kdv", 0))
+    kdv_alan = getattr(f, "tl_kdv", None)
+    if tl_baslik > 0 and abs(tutar - tl_baslik) <= TOLERANS:
+        if tl_matrah > 0 and abs(tl_matrah + tl_kdv - tl_baslik) <= TOLERANS:
+            return _q2(tl_matrah + fon)
+        if kdv_alan is not None:
+            if tl_kdv == 0 and tl_matrah > 0 and abs(tl_matrah - tl_baslik) > TOLERANS:
+                return _q2(tutar + fon)
+            return _q2(tl_baslik - tl_kdv + fon)
+        if tl_matrah > 0:
+            return _q2(min(tl_matrah, tl_baslik) + fon)
+        return None
+    if tl_baslik > 0 and tl_matrah > 0 and abs(tl_matrah + tl_kdv - tl_baslik) <= TOLERANS:
+        return _q2(tutar * (tl_matrah + fon) / tl_baslik)
+    if tl_baslik > 0 and kdv_alan is not None:
+        return _q2(tutar * (tl_baslik - tl_kdv) / tl_baslik)
+    return None
+
+
+def _odeme_yontemi_hesap(h) -> str | None:
+    if h is None:
+        return None
+    sinif = hesap_sinifi(h)
+    alt = (getattr(h, "alt_hesap_turu", None) or "").upper()
+    if sinif == "KASA":
+        return ODEME_NAKIT
+    if sinif in ("BANKA", "KMH"):
+        return ODEME_HAVALE
+    if alt == "KREDI_KARTI" or sinif == "BORC_HESABI" and alt == "KREDI_KARTI":
+        return ODEME_KART
+    return None
+
+
+def _odeme_yontemi_ad(b: _Baglam, ad: str | None, hareket_turu: str | None = None) -> str | None:
+    tur = (hareket_turu or "").upper()
+    if tur == "KK ÖDEME":
+        return ODEME_KART
+    if tur == "GÖNDERİLEN HAVALE":
+        return ODEME_HAVALE
+    ham = _hesap_adindan_yontem(b, ad)
+    return {NAKIT: ODEME_NAKIT, HAVALE: ODEME_HAVALE, KART: ODEME_KART}.get(ham or "")
+
+
+# ----------------------------------------------------------------------------- alış (ürün faturası; hizmet/gider faturası dışarıda)
+def alis_bolumu(b: _Baglam) -> dict:
+    from database.alis_faturasi_service import AlisFaturasiService
+    from database.alis_iade_faturasi_service import ONAYLI_DURUMLAR, AlisIadeFaturasiService
+    from database.belge_kdv import EKSIK as KDV_EKSIK
+    from database.belge_kdv import alis_faturasi_kdv, belge_kdv
+    from database.models.alis_faturasi import AlisFaturasi
+    from database.models.alis_iade_faturasi import AlisIadeFaturasi
+    from database.models.cari import CariIslem, SatisHareketi
+    from database.models.hizmet_faturasi import HizmetFaturasi
+
+    dn = donemler(b.d)
+    bas, bit = dn["onceki_ay"][0], b.d
+    uyarilar: list[str] = []
+    haric = defaultdict(int)
+    kalemler: list[dict] = []
+
+    faturalar = b.s.scalars(
+        select(AlisFaturasi).where(AlisFaturasi.fatura_tarihi >= bas, AlisFaturasi.fatura_tarihi <= bit)
+    ).all()
+    nolari = [(f.fatura_no or "").strip() for f in faturalar if (f.fatura_no or "").strip()]
+    # Aynı belge no iki faturada olabilir. Hareket yalnız kendi carisine yazılır.
+    kayitli: dict[tuple[int, str], Decimal] = defaultdict(lambda: SIFIR)
+    if nolari:
+        for cid, bn, t in b.s.execute(
+            select(SatisHareketi.cari_id, SatisHareketi.belge_no, SatisHareketi.satis_tutari).where(
+                SatisHareketi.belge_no.in_(nolari)
+            )
+        ).all():
+            bn_s = (bn or "").strip()
+            if not bn_s or cid is None:
+                continue
+            kayitli[(int(cid), bn_s)] += _d(t)
+
+    for f in faturalar:
+        if getattr(f, "is_deleted", False):
+            haric["silinmiş"] += 1
+            continue
+        if (f.durum or "") == "İPTAL":
+            haric["iptal"] += 1
+            continue
+        if not f.onaylandi:
+            haric["taslak"] += 1
+            continue
+        if b.sube_id is not None and f.sube_id != b.sube_id:
+            if f.sube_id is None:
+                haric["şubesi boş"] += 1
+            continue
+        pb = (f.para_birimi or "TRY").upper()
+        aciklama = f"{pb} fatura — kayıtlı TL karşılığı (kur {_d(f.kur):f})" if pb != "TRY" else ""
+        fatura_no = (f.fatura_no or "").strip()
+        tl_baslik = _q2(_d(getattr(f, "tl_genel_toplam", 0)))
+        fon = _d(getattr(f, "fon_ek_bedel_tutari", 0))
+        anahtar = (int(f.cari_id), fatura_no) if f.cari_id else None
+        kendi = kayitli.get(anahtar) if anahtar else None
+        if kendi is not None and kendi != 0:
+            tutar_sh = _q2(abs(kendi))
+            if tl_baslik > 0 and abs(tutar_sh - tl_baslik) > TOLERANS:
+                uyarilar.append(
+                    f"{f.fatura_no}: başlık tutarı {_tl(tl_baslik)}, bu carinin kaydı {_tl(tutar_sh)}. "
+                    "Özette fatura başlığı kullanıldı."
+                )
+                tutar = tl_baslik
+            else:
+                tutar = tl_baslik if tl_baslik > 0 else tutar_sh
+        elif tl_baslik > 0:
+            tutar = tl_baslik
+            if any(no == fatura_no and cid != int(f.cari_id) for (cid, no) in kayitli):
+                uyarilar.append(
+                    f"{f.fatura_no}: bu cariye ait hareket yok; başlık {_tl(tl_baslik)} yazıldı. "
+                    "Aynı numaralı başka carinin kaydı bu belgeye eklenmedi."
+                )
+        else:
+            tutar = _q2(AlisFaturasiService.toplam(f.satirlar)["genel_toplam"])
+        kdv_haric = _kdv_haric_baslik(f, tutar, fon)
+        if kdv_haric is None and tl_baslik <= 0 and (anahtar is None or anahtar not in kayitli):
+            kdv = alis_faturasi_kdv(f)
+            kdv_haric = None if kdv["durum"] == KDV_EKSIK else _q2(kdv["matrah"] + fon)
+        kalemler.append(_kalem(
+            "Alış faturası", tutar, belge_no=fatura_no, tarih=f.fatura_tarihi,
+            cari=b.cari_adi(f.cari_id), aciklama=aciklama, tur="alis",
+            belge_id=int(f.id), belge_turu="alis", cari_id=int(f.cari_id) if f.cari_id else None,
+            kdv_haric=kdv_haric, gercek_borc=False, islem_saati=f.islem_saati,
+        ))
+
+    for hf in b.s.scalars(
+        select(HizmetFaturasi).where(
+            HizmetFaturasi.fatura_tarihi >= bas,
+            HizmetFaturasi.fatura_tarihi <= bit,
+            HizmetFaturasi.fatura_turu.in_(("GIDER", "GIDER_IADE")),
+        )
+    ).all():
+        if (hf.durum or "") == "İPTAL":
+            haric["iptal hizmet"] += 1
+            continue
+        haric["hizmet alış faturası (özet dışı)"] += 1
+
+    iade_kayit = {
+        (cid, tarih, bn): _d(borc)
+        for cid, tarih, bn, borc in b.s.execute(
+            select(CariIslem.cari_id, CariIslem.tarih, CariIslem.belge_no, func.sum(CariIslem.borc)).where(
+                CariIslem.islem_turu == "Alış İadesi", CariIslem.tarih >= bas, CariIslem.tarih <= bit,
+            ).group_by(CariIslem.cari_id, CariIslem.tarih, CariIslem.belge_no)
+        ).all()
+    }
+    iadeler = b.s.scalars(
+        select(AlisIadeFaturasi).options(selectinload(AlisIadeFaturasi.satirlar))
+        .where(AlisIadeFaturasi.iade_tarihi >= bas, AlisIadeFaturasi.iade_tarihi <= bit)
+    ).all()
+    for i in iadeler:
+        durum = i.durum or ""
+        if durum == "İPTAL":
+            haric["iptal iade"] += 1
+            continue
+        if durum not in ONAYLI_DURUMLAR:
+            haric["taslak iade"] += 1
+            continue
+        if b.sube_id is not None and i.sube_id != b.sube_id:
+            continue
+        hesap = _q2(AlisIadeFaturasiService.toplam(i.satirlar)["genel_toplam"])
+        tutar = iade_kayit.get((i.cari_id, i.iade_tarihi, i.iade_no))
+        if tutar is None or tutar == 0:
+            baslik = _q2(_d(i.tl_genel_toplam))
+            tutar = baslik if baslik > 0 else hesap
+            if tutar == hesap and hesap <= 0:
+                uyarilar.append(f"{i.iade_no}: iadenin cari kaydı yok; iade servis toplamı kullanıldı.")
+        elif hesap > 0 and abs(_q2(tutar) - hesap) > TOLERANS:
+            uyarilar.append(
+                f"{i.iade_no}: iade toplamı {_tl(hesap)}, cari kaydı {_tl(tutar)} (kayıtlı tutar esas)."
+            )
+        kdv = belge_kdv(i, AlisIadeFaturasiService.toplam)
+        kdv_haric = None if kdv["durum"] == KDV_EKSIK else _q2(kdv["matrah"])
+        kalemler.append(_kalem(
+            "Alış iadesi", -_d(tutar), belge_no=i.iade_no, tarih=i.iade_tarihi,
+            cari=b.cari_adi(i.cari_id), tur="iade", belge_id=int(i.id), belge_turu="alis_iade",
+            kdv_haric=None if kdv_haric is None else -kdv_haric, gercek_borc=False,
+            islem_saati=getattr(i, "olusturma_tarihi", None),
+        ))
+
+    def say(aralik):
+        sec = [x for x in kalemler if _icinde(x["tarih"], aralik)]
+        al = [x for x in sec if x["tur"] == "alis"]
+        ida = [x for x in sec if x["tur"] == "iade"]
+        kdv_bilinmeyen = sum(1 for x in sec if x["kdv_haric"] is None)
+        net_kdv = SIFIR
+        for x in sec:
+            kh = x.get("kdv_haric")
+            if kh is None:
+                continue
+            net_kdv += _d(x["tutar"]) - _d(kh)
+        return {
+            "belge_adedi": len(al), "satis_tutari": _q2(sum((x["tutar"] for x in al), SIFIR)),
+            "iade_adedi": len(ida), "iade_tutari": _q2(-sum((x["tutar"] for x in ida), SIFIR)),
+            "net": _q2(sum((x["tutar"] for x in sec), SIFIR)),
+            "kdv_haric_net": _q2(sum((x["kdv_haric"] for x in sec if x["kdv_haric"] is not None), SIFIR)),
+            "net_kdv": _q2(net_kdv),
+            "kdv_bilinmeyen": kdv_bilinmeyen,
+        }
+
+    satirlar = {}
+    for ad, simdi, onceki in (("bugun", "bugun", "onceki_gun"), ("ay", "ay", "onceki_ay")):
+        o, p = say(dn[simdi]), say(dn[onceki])
+        yuzde, mesaj = yuzde_degisim(o["net"], p["net"])
+        satirlar[ad] = {
+            **o, "onceki_net": p["net"], "fark": _q2(o["net"] - p["net"]), "yuzde": yuzde,
+            "yuzde_mesaj": mesaj, "aralik": dn[simdi], "onceki_aralik": dn[onceki], "onceki": p,
+        }
+    notlar = [
+        "Hizmet alış ve gider faturaları hariç. Ürün/mal alış faturaları ve alış iadeleri.",
+        f"Karşılaştırma: {dn['bugun'][0]:%d.%m.%Y} ↔ {dn['onceki_gun'][0]:%d.%m.%Y}; "
+        f"{dn['ay'][0]:%d.%m.%Y}–{dn['ay'][1]:%d.%m.%Y} ↔ {dn['onceki_ay'][0]:%d.%m.%Y}–{dn['onceki_ay'][1]:%d.%m.%Y}.",
+        "Net alış = alış − alış iadesi (KDV dahil, indirim sonrası). "
+        "KDV hariç net = aynı belgelerin KDV hariç tutarları − iade KDV hariç. "
+        "Net alış KDV'si = net − KDV hariç net. İade kendi tarihinde düşülür.",
+    ]
+    if haric:
+        notlar.append("Kapsam dışı: " + ", ".join(f"{v} {k}" for k, v in sorted(haric.items())) + " belge.")
+    if b.sube_id is not None and haric.get("şubesi boş"):
+        uyarilar.append(f"Şubesi boş {haric['şubesi boş']} alış belgesi seçili şubeye dahil edilmedi.")
+    if any(satirlar[a]["kdv_bilinmeyen"] for a in satirlar):
+        notlar.append("KDV'si belirlenemeyen belgeler KDV hariç net alışa katılmadı.")
+    durum = HAZIR if kalemler else BOS
+    return _bolum(durum, satirlar=satirlar, kalemler=kalemler, uyarilar=uyarilar, notlar=notlar,
+                  gun_devam=b.d == b.bugun)
+
+
+def _mus_ted_kalemleri(b: _Baglam, bas: date, bit: date, sube_uygun) -> list[dict]:
+    """Müşteriden tedarikçiye kapanış — tahsilat ve ödeme panelleri aynı belgeleri görür."""
+    from database.models.finans import CariVirmanMakbuzu
+    from database.models.kk_cekimi import KkCekimi
+
+    mus_ted: list[dict] = []
+    mus_ted_belge: set[str] = set()
+    for m in b.s.scalars(select(CariVirmanMakbuzu).where(
+            CariVirmanMakbuzu.tarih >= bas, CariVirmanMakbuzu.tarih <= bit)).all():
+        if (m.durum or "").upper() == "IPTAL" or not sube_uygun(m.sube_id):
+            continue
+        bn = (m.makbuz_no or m.belge_no or "").strip()
+        bagli = {(m.tahsilat_belge_no or "").strip(), (m.odeme_belge_no or "").strip(), bn} - {""}
+        if bagli & mus_ted_belge:
+            continue
+        mus_ted_belge |= bagli
+        mus_ted.append(_kalem(
+            MUS_TED, m.tutar, belge_no=bn or (m.tahsilat_belge_no or ""),
+            tarih=m.tarih, cari=b.cari_adi(m.tedarikci_id), yontem="Cari virman makbuzu",
+            aciklama=f"Müşteri: {b.cari_adi(m.musteri_id)}", gercek_borc=False,
+            bagli_belgeler=tuple(sorted(bagli)),
+        ))
+    if b.sube_id is None:
+        from sqlalchemy import inspect as sa_inspect
+
+        if sa_inspect(b.s.bind).has_table(KkCekimi.__tablename__):
+            for k in b.s.scalars(select(KkCekimi).where(KkCekimi.tarih >= bas, KkCekimi.tarih <= bit)).all():
+                if (k.durum or "") == "İPTAL":
+                    continue
+                bn = (k.belge_no or "").strip()
+                if not bn or bn in mus_ted_belge:
+                    continue
+                mus_ted_belge.add(bn)
+                mus_ted.append(_kalem(
+                    MUS_TED, k.tutar, belge_no=bn, tarih=k.tarih, cari=b.cari_adi(k.tedarikci_id),
+                    yontem="Müşteri kartıyla tedarikçiye çekim",
+                    aciklama=f"Müşteri: {b.cari_adi(k.musteri_id)}", gercek_borc=False,
+                    bagli_belgeler=(bn,),
+                ))
+    return mus_ted
+
+
+# ----------------------------------------------------------------------------- ticari ödemeler
+def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
+    """Gerçekleşmiş karşı cari ödemesi. Ekstre kapama, taksit satırı ve iç aktarım şişirmez."""
+    from database.models.cari import CariIslem
+    from database.models.finans import FinansHareketi, KasaMakbuzu, KrediKartiOdeme
+
+    dn = donemler(b.d)
+    bas, bit = dn["onceki_ay"][0], b.d
+    uyarilar: list[str] = []
+    notlar: list[str] = []
+    hesaplar = b.hesaplar()
+    islemler = b.s.execute(
+        select(CariIslem.belge_no, CariIslem.cari_id, CariIslem.tarih, CariIslem.islem_turu, CariIslem.borc,
+               CariIslem.alacak, CariIslem.hesap_adi)
+        .where(CariIslem.tarih >= bas, CariIslem.tarih <= bit)
+    ).all()
+    hareketler = b.s.execute(
+        select(FinansHareketi.id, FinansHareketi.belge_no, FinansHareketi.hesap_id, FinansHareketi.tarih,
+               FinansHareketi.hareket_turu, FinansHareketi.tutar, FinansHareketi.sube_id, FinansHareketi.aciklama)
+        .where(
+            FinansHareketi.tarih >= bas, FinansHareketi.tarih <= bit,
+            FinansHareketi.hareket_turu.in_(TICARI_ODEME_FH + ("KK EKSTRE ÖDEME",)),
+        )
+    ).all()
+    fh_by = defaultdict(list)
+    for h in hareketler:
+        if (h.hareket_turu or "") == "KK EKSTRE ÖDEME":
+            continue
+        if (h.belge_no or "").upper().startswith("KKE-"):
+            continue
+        if "KK_ODEME_KOPRU" in (h.aciklama or ""):
+            continue
+        fh_by[h.belge_no].append(h)
+    makbuz_sube = {
+        bn: sid for bn, sid in b.s.execute(
+            select(KasaMakbuzu.belge_no, KasaMakbuzu.sube_id).where(
+                KasaMakbuzu.tarih >= bas, KasaMakbuzu.tarih <= bit, KasaMakbuzu.makbuz_turu == "ODEME",
+            )
+        ).all()
+    }
+    satirlar: list[dict] = []
+    subesi_belirsiz = 0
+    musteri_iade_adet = 0
+
+    def sube_uygun(sid) -> bool:
+        nonlocal subesi_belirsiz
+        if b.sube_id is None:
+            return True
+        if sid is None:
+            subesi_belirsiz += 1
+            return False
+        return int(sid) == int(b.sube_id)
+
+    def ekle(kaynak, tutar, belge, tarih, cari_id, yontem, *, aciklama="", belge_id=None, belge_turu=""):
+        satirlar.append(_kalem(
+            kaynak, tutar, belge_no=belge, tarih=tarih, cari=b.cari_adi(cari_id) if cari_id else "",
+            yontem=yontem or BELIRSIZ, aciklama=aciklama, gercek_borc=False,
+            belge_id=belge_id, belge_turu=belge_turu or "odeme",
+            eksik_alan=("hesap türü" if not yontem else ""),
+        ))
+
+    belge_top: dict[str, list] = {}
+    for bn, cid, tarih, tur, borc, alacak, hesap_adi in islemler:
+        if tur == "Ödeme" and _d(borc) > 0 and b.musteri_mi(cid):
+            if _icinde(tarih, dn["ay"]):
+                musteri_iade_adet += 1
+            continue
+        if tur != "Ödeme" or _d(borc) <= 0:
+            continue
+        if (bn or "").upper().startswith("KKE-"):
+            continue
+        kay = belge_top.setdefault(bn, [tarih, cid, SIFIR, hesap_adi])
+        kay[2] += _d(borc)
+    gorulen: set[str] = set()
+    for bn, (tarih, cid, toplam, hesap_adi) in sorted(belge_top.items(), key=lambda x: (x[1][0], x[0] or "")):
+        sube = makbuz_sube.get(bn)
+        if sube is None:
+            sube = next((h.sube_id for h in fh_by.get(bn, []) if h.sube_id is not None), None)
+        if not sube_uygun(sube):
+            continue
+        legs = [h for h in fh_by.get(bn, []) if h.hareket_turu in TICARI_ODEME_FH]
+        leg_sum = _q2(sum((_d(h.tutar) for h in legs), SIFIR))
+        if legs and abs(leg_sum - _q2(toplam)) <= TOLERANS:
+            for h in legs:
+                hs = hesaplar.get(int(h.hesap_id)) if h.hesap_id is not None else None
+                yontem = _odeme_yontemi_ad(b, getattr(hs, "hesap_adi", None), h.hareket_turu) or _odeme_yontemi_hesap(hs)
+                ekle("Ödeme", _d(h.tutar), bn, h.tarih, cid, yontem, aciklama=getattr(hs, "hesap_adi", "") or "")
+        else:
+            if legs and abs(leg_sum - _q2(toplam)) > TOLERANS:
+                uyarilar.append(
+                    f"{bn}: cari ödeme {_tl(toplam)}; bağlı hareketler {_tl(leg_sum)}. "
+                    "Taksit ve mahsup payı ayrıca sayılmadı; belge tutarı bir kez alındı."
+                )
+            yontem = _odeme_yontemi_ad(b, hesap_adi)
+            ekle("Ödeme", toplam, bn, tarih, cid, yontem, aciklama=hesap_adi or "")
+        gorulen.add(bn)
+        if bn.startswith("FZO-"):
+            gorulen.add(bn[4:])
+
+    fatura_grup: dict[str, list] = defaultdict(list)
+    for h in hareketler:
+        if h.hareket_turu != "FATURA ÖDEMESİ":
+            continue
+        if h.belge_no in gorulen or f"FZO-{h.belge_no}" in gorulen:
+            continue
+        if (h.belge_no or "").upper().startswith("KKE-"):
+            continue
+        fatura_grup[h.belge_no].append(h)
+    for bn, legs in fatura_grup.items():
+        if not sube_uygun(next((h.sube_id for h in legs if h.sube_id is not None), None)):
+            continue
+        for h in legs:
+            hs = hesaplar.get(int(h.hesap_id)) if h.hesap_id is not None else None
+            yontem = _odeme_yontemi_ad(b, getattr(hs, "hesap_adi", None), h.hareket_turu) or _odeme_yontemi_hesap(hs)
+            ekle("Fatura ödemesi", h.tutar, bn, h.tarih, None, yontem, aciklama=getattr(hs, "hesap_adi", "") or "")
+        gorulen.add(bn)
+
+    from sqlalchemy import inspect as sa_inspect
+
+    kk_odemeler = []
+    if sa_inspect(b.s.bind).has_table(KrediKartiOdeme.__tablename__):
+        kk_odemeler = b.s.scalars(
+            select(KrediKartiOdeme).where(KrediKartiOdeme.tarih >= bas, KrediKartiOdeme.tarih <= bit)
+        ).all()
+    for o in kk_odemeler:
+        if (o.durum or "") == "İPTAL":
+            continue
+        if (o.cekim_turu or "").upper() == "IADE":
+            continue
+        if (o.kaynak_turu or "CARI").upper() == "NAKIT_AVANS":
+            continue
+        bn = (o.belge_no or "").strip()
+        if not bn or bn in gorulen or bn.upper().startswith("KKE-"):
+            continue
+        if b.sube_id is not None:
+            subesi_belirsiz += 1
+            continue
+        ekle(
+            "Kartla ödeme", o.tutar, bn, o.tarih, o.cari_id or None, ODEME_KART,
+            aciklama="Taksit planı ayrı ödeme sayılmaz", belge_id=int(o.id), belge_turu="kk_odeme",
+        )
+        gorulen.add(bn)
+
+    virmanlar = []
+    for bn, cid, tarih, tur, borc, _alacak, _h in islemler:
+        if tur == "Cari Virman" and _d(borc) > 0 and b.sube_id is None:
+            virmanlar.append(_kalem(
+                VIRMAN, borc, belge_no=bn, tarih=tarih, cari=b.cari_adi(cid), yontem=VIRMAN, gercek_borc=False,
+            ))
+
+    mus_ted = _mus_ted_kalemleri(b, bas, bit, sube_uygun)
+
+    def say(aralik, liste, yontem=None):
+        sec = [x for x in liste if _icinde(x["tarih"], aralik) and (yontem is None or x["yontem"] == yontem)]
+        belgeler = {x["belge_no"] for x in sec if x["tutar"] > 0}
+        return {"adet": len(belgeler), "tutar": _q2(sum((x["tutar"] for x in sec), SIFIR))}
+
+    gercek = [x for x in satirlar if x["yontem"] in GERCEK_ODEME_YONTEMLER]
+    gercek_belgeler = {x["belge_no"] for x in gercek if x.get("belge_no")}
+    mus_ted_gercek = []
+    for x in mus_ted:
+        bagli = {x.get("belge_no")} | set(x.get("bagli_belgeler") or ())
+        bagli.discard("")
+        bagli.discard(None)
+        if bagli & gercek_belgeler:
+            continue
+        mus_ted_gercek.append(x)
+    belirsiz_kalemler = [x for x in satirlar if x["yontem"] == BELIRSIZ]
+    gercek_toplam_liste = gercek + mus_ted_gercek + belirsiz_kalemler
+    tur_satirlari = []
+    for ad, liste, yontem in (
+        (ODEME_NAKIT, gercek, ODEME_NAKIT),
+        (ODEME_HAVALE, gercek, ODEME_HAVALE),
+        (ODEME_KART, gercek, ODEME_KART),
+        (VIRMAN, virmanlar, None),
+        (MUS_TED, mus_ted, None),
+    ):
+        tur_satirlari.append({
+            "tur": ad, "bugun": say(dn["bugun"], liste, yontem), "ay": say(dn["ay"], liste, yontem),
+        })
+    if belirsiz_kalemler:
+        b_bugun, b_ay = say(dn["bugun"], belirsiz_kalemler), say(dn["ay"], belirsiz_kalemler)
+        if b_bugun["tutar"] or b_ay["tutar"] or b_bugun["adet"] or b_ay["adet"]:
+            tur_satirlari.append({"tur": BELIRSIZ, "bugun": b_bugun, "ay": b_ay})
+    toplam = {}
+    for ad, simdi, onceki in (("bugun", "bugun", "onceki_gun"), ("ay", "ay", "onceki_ay")):
+        o, p = say(dn[simdi], gercek_toplam_liste), say(dn[onceki], gercek_toplam_liste)
+        yuzde, mesaj = yuzde_degisim(o["tutar"], p["tutar"])
+        oran, oran_mesaj = (
+            odeme_orani(o["tutar"], net_alis[ad]) if net_alis is not None
+            else (None, "Alış özeti görüntülenemiyor.")
+        )
+        toplam[ad] = {
+            **o, "onceki_adet": p["adet"], "onceki_tutar": p["tutar"], "fark": _q2(o["tutar"] - p["tutar"]),
+            "yuzde": yuzde, "yuzde_mesaj": mesaj, "oran": oran, "oran_mesaj": oran_mesaj,
+        }
+    belirsiz = [x for x in satirlar if x["yontem"] == BELIRSIZ and _icinde(x["tarih"], dn["ay"])]
+    if belirsiz:
+        belgeler = {}
+        for x in belirsiz:
+            bn = x["belge_no"]
+            belgeler.setdefault(bn, SIFIR)
+            belgeler[bn] += _d(x["tutar"])
+        uyarilar.append(
+            f"Yöntemi belirlenemeyen {len(belgeler)} ödeme belgesi "
+            f"({_tl(sum(belgeler.values(), SIFIR))}) hesap türünden çözülemedi. "
+            "Tutar genel toplama bir kez eklendi; nakit, havale veya kart diye yazılmadı."
+        )
+    if musteri_iade_adet:
+        notlar.append(
+            f"Müşteriye iade ödemesi ({musteri_iade_adet} cari satırı) ticari ödeme toplamına dahil edilmez."
+        )
+    if subesi_belirsiz:
+        uyarilar.append(
+            f"Şubesi belirlenemeyen {subesi_belirsiz} ödeme hareketi seçili şubeye dahil edilmedi."
+        )
+    notlar.append(
+        "Gerçek ödeme = nakit, gönderilen havale ve firma kartıyla karşı cariye yapılan ödeme. "
+        "Bir belge birden çok yöntemle ödendiyse yöntem satırlarında payı görünür; "
+        "genel adet tekil belgeyi, genel tutar payları bir kez sayar. "
+        "Taksit planı, ekstre kapama, mahsup dilimi, kredi ödemesi, iç virman ve POS'tan bankaya geçiş "
+        "bu toplamı şişirmez. Gider fişi ödeme yapılmadan nakit sayılmaz. "
+        "Müşteriden tedarikçiye kapanış bu panelde bir kez durur; aynı belge nakit/havale/kartta da varsa "
+        "toplamda ikinci kez eklenmez. Cari virman bilgi satırıdır, gerçek ödeme değildir. "
+        "Ödeme / net alış oranı aynı gün veya ayın ürün alış netine göredir; %100'ü aşabilir."
+    )
+    tum = gercek + virmanlar + mus_ted + [x for x in satirlar if x["yontem"] not in GERCEK_ODEME_YONTEMLER]
+    durum = HAZIR if tum else BOS
+    return _bolum(
+        durum, turler=tur_satirlari, toplam=toplam, kalemler=satirlar, gercek=gercek,
+        gercek_toplam=gercek_toplam_liste, virmanlar=virmanlar, mus_ted=mus_ted,
+        uyarilar=uyarilar, notlar=notlar,
+    )
+
+
 # ----------------------------------------------------------------------------- cari bakiyeleri
 def cari_bakiyeleri(b: _Baglam) -> tuple[dict[int, Decimal], list[str]]:
     """D sonu cari net bakiye (borç − alacak; türden bağımsız).
 
     net > 0 → cari borçlu (bize borçlu) · net < 0 → cari alacaklı (biz borçluyuz).
-    Alış SatisHareketi tutarları negatiftir; cari listesiyle aynı formül.
-    Fatura içi tahsilat / ödeme (FATURA TAHSİLATI, FATURA ÖDEMESİ, SATIŞ İADE ÖDEMESİ) cariye ayrı satır
-    yazmaz; tutarı yalnızca "bilinen fark" notu olarak bildirilir.
+    Cari listesiyle aynı kaynak: CariIslem + çift kayıtsız SatisHareketi.
+    Fatura içi tahsilat kalanı düşmüşse sessiz alacak bir kez sayılır; aynı paranın
+    ayrı makbuzdaki CariIslem'i ikinci kez düşülmez.
     """
-    from database.cari_bakiye_service import _DEFTER_ATLA_ONEK
-    from database.models.alis_faturasi import AlisFaturasi
+    from database.cari_bakiye_service import (
+        _defterde_kapanan_toplamlari,
+        _satis_fatura_belge_seti,
+        _satis_hareketi_borc_alacak,
+        _sh_defterden_atla,
+    )
     from database.models.cari import CariIslem, SatisHareketi
-    from database.models.finans import FinansHareketi
-    from database.models.satis_faturasi import SatisFaturasi
-    from database.models.satis_iade_faturasi import SatisIadeFaturasi
 
     d = b.d
     bak: dict[int, Decimal] = defaultdict(lambda: SIFIR)
-    for cid, borc, alacak in b.s.execute(
-            select(CariIslem.cari_id, func.sum(func.round(CariIslem.borc, 2)),
-                   func.sum(func.round(CariIslem.alacak, 2)))
-            .where(CariIslem.tarih <= d).group_by(CariIslem.cari_id)).all():
-        bak[int(cid)] += _d(str(borc or 0)) - _d(str(alacak or 0))
-    islem_belge = {(int(c), bn or "") for c, bn in b.s.execute(
-        select(CariIslem.cari_id, CariIslem.belge_no).distinct()).all()}
-    doviz = 0
-    for cid, bn, t, tutar, pb in b.s.execute(
-            select(SatisHareketi.cari_id, SatisHareketi.belge_no, SatisHareketi.satis_tarihi,
-                   SatisHareketi.satis_tutari, SatisHareketi.para_birimi)).all():
+    islem_belge: dict[int, set[str]] = defaultdict(set)
+    sh_belge: dict[int, set[str]] = defaultdict(set)
+    ci_satirlar = list(
+        b.s.execute(
+            select(
+                CariIslem.cari_id,
+                CariIslem.belge_no,
+                CariIslem.tarih,
+                CariIslem.borc,
+                CariIslem.alacak,
+            )
+        ).all()
+    )
+    sh_satirlar = list(
+        b.s.execute(
+            select(
+                SatisHareketi.id,
+                SatisHareketi.cari_id,
+                SatisHareketi.belge_no,
+                SatisHareketi.satis_tarihi,
+                SatisHareketi.satis_tutari,
+                SatisHareketi.kalan_acik_tutar,
+                SatisHareketi.para_birimi,
+            )
+        ).all()
+    )
+    for cid, bn, _tarih, _borc, _alacak in ci_satirlar:
+        islem_belge[int(cid)].add(bn or "")
+    for _hid, cid, bn, _tarih, _tutar, _kalan, _pb in sh_satirlar:
+        sh_belge[int(cid)].add(bn or "")
+    ortak: set[str] = set()
+    for cid, nolar in islem_belge.items():
+        ortak |= {n for n in nolar if n and n in sh_belge.get(cid, set())}
+    fatura_mask = _satis_fatura_belge_seti(b.s, ortak)
+    sh_idler: dict[int, list[int]] = defaultdict(list)
+    for hid, cid, _bn, _tarih, _tutar, _kalan, _pb in sh_satirlar:
+        sh_idler[int(cid)].append(int(hid))
+    defterde: dict[int, Decimal] = {}
+    for cid, idler in sh_idler.items():
+        defterde.update(
+            _defterde_kapanan_toplamlari(b.s, idler, islem_belge.get(cid, set()))
+        )
+    for cid, bn, tarih, borc, alacak in ci_satirlar:
+        if tarih is not None and tarih > d:
+            continue
         bn = bn or ""
-        if (int(cid), bn) in islem_belge or bn.startswith(_DEFTER_ATLA_ONEK) or t is None or t > d:
+        if bn in fatura_mask and bn in sh_belge.get(int(cid), set()):
+            continue
+        bak[int(cid)] += _d(borc) - _d(alacak)
+    doviz = 0
+    for hid, cid, bn, tarih, tutar, kalan, pb in sh_satirlar:
+        bn = bn or ""
+        if tarih is None or tarih > d:
+            continue
+        if _sh_defterden_atla(bn, islem_belge.get(int(cid), set()), fatura_mask):
             continue
         if (pb or "TRY").upper() != "TRY":
             doviz += 1
-        bak[int(cid)] += _d(tutar)
-
-    fark: dict[int, Decimal] = defaultdict(lambda: SIFIR)
-    fark_belge = 0
-    fh = b.s.execute(select(FinansHareketi.belge_no, FinansHareketi.hareket_turu,
-                            func.sum(func.round(FinansHareketi.tutar, 2)))
-                     .where(FinansHareketi.tarih <= d,
-                            FinansHareketi.hareket_turu.in_(("FATURA TAHSİLATI", "FATURA ÖDEMESİ",
-                                                             "SATIŞ İADE ÖDEMESİ")))
-                     .group_by(FinansHareketi.belge_no, FinansHareketi.hareket_turu)).all()
-    if fh:
-        sat = dict(b.s.execute(select(SatisFaturasi.fatura_no, SatisFaturasi.cari_id)).all())
-        alis = dict(b.s.execute(select(AlisFaturasi.fatura_no, AlisFaturasi.cari_id)).all())
-        iade = dict(b.s.execute(select(SatisIadeFaturasi.iade_no, SatisIadeFaturasi.cari_id)).all())
-        for bn, tur, top in fh:
-            cid, isaret = {"FATURA TAHSİLATI": (sat.get(bn), -1), "FATURA ÖDEMESİ": (alis.get(bn), -1),
-                           "SATIŞ İADE ÖDEMESİ": (iade.get(bn), 1)}[tur]
-            if cid is not None:
-                fark[int(cid)] += isaret * _d(str(top))
-                fark_belge += 1
-    notlar = []
-    if fark:
-        notlar.append(f"Bilinen fark: fatura içinde tahsil / ödeme edilen {fark_belge} belge "
-                      f"({len(fark)} cari, net {_tl(sum(fark.values(), SIFIR))}) cari kartına ayrı satır "
-                      f"yazmıyor. Bakiyeler cari listesiyle aynı tutuldu; tahsilat başka makbuzla da "
-                      f"girilmiş olabileceğinden otomatik düzeltme yapılmadı.")
+        borc_ek, alacak_ek = _satis_hareketi_borc_alacak(
+            tutar, kalan, defterde_kapanan=defterde.get(int(hid), SIFIR)
+        )
+        bak[int(cid)] += borc_ek - alacak_ek
+    notlar = [
+        "Fatura içi tahsilat, faturanın kapanan tutarında bir kez sayılır. "
+        "Aynı ödemenin ayrı makbuzu ikinci kez düşülmez."
+    ]
     if doviz:
         notlar.append(f"{doviz} dövizli cari hareket kayıtlı TL tutarıyla alındı (D tarihli kur değerlemesi yok).")
     return {k: _q2(v) for k, v in bak.items()}, notlar
@@ -2054,6 +2611,10 @@ def hesapla(tarih: date | None = None, sube_id: int | None = None, *, bugun: dat
         net = ({k: satis["satirlar"][k]["net"] for k in ("bugun", "ay")}
                if satis["durum"] in (HAZIR, BOS) else None)
         tahsilat = _guvenli("tahsilat", lambda: tahsilat_bolumu(b, net), sureler, yetki=y["finans"])
+        alis = _guvenli("alis", lambda: alis_bolumu(b), sureler, yetki=y["alis"])
+        net_alis = ({k: alis["satirlar"][k]["net"] for k in ("bugun", "ay")}
+                    if alis["durum"] in (HAZIR, BOS) else None)
+        odeme = _guvenli("odeme", lambda: odeme_bolumu(b, net_alis), sureler, yetki=y["finans"])
         bakiyeler, cari_notlari = None, []
         if y["finans"]:
             t1 = time.perf_counter()
@@ -2087,7 +2648,8 @@ def hesapla(tarih: date | None = None, sube_id: int | None = None, *, bugun: dat
         odeme_durum=(borc or {}).get("durum") if isinstance(borc, dict) else HATA,
     )
     return {"tarih": d, "bugun": bugun, "sube_id": sube_id, "zaman": datetime.now(), "yetki": y,
-            "satis": satis, "tahsilat": tahsilat, "borc": borc, "likit": likit,
+            "satis": satis, "tahsilat": tahsilat, "alis": alis, "odeme": odeme,
+            "borc": borc, "likit": likit,
             "karsilama": karsilama,
             "mutabakat": mutabakat, "tedarikci_acik": ted,
             "sureler": sureler}
@@ -2101,7 +2663,7 @@ def _anahtar(tarih: date, sube_id) -> tuple:
     from branding import APP_VERSION
 
     return (oturum.company_id, oturum.db_path, tarih, sube_id, oturum.user_id, oturum.role_kod,
-            frozenset(oturum.permissions or ()), APP_VERSION, "aylik-odeme-v1")
+            frozenset(oturum.permissions or ()), APP_VERSION, "alis-cari-v2")
 
 
 def ozet(tarih: date | None = None, sube_id: int | None = None, *, zorla: bool = False,

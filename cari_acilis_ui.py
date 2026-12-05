@@ -45,7 +45,7 @@ class CariAcilisBakiyesiDialog(tk.Toplevel):
         self.tarih.grid(row=0, column=1, sticky="w", padx=8)
         self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
 
-        ttk.Label(form, text="Bu kapsam için hedef açılış bakiyesi").grid(
+        ttk.Label(form, text="Hedef bakiye (açılış kapsamı)").grid(
             row=1, column=0, sticky="w", pady=4
         )
         self.hedef = ttk.Entry(form, width=18)
@@ -58,6 +58,10 @@ class CariAcilisBakiyesiDialog(tk.Toplevel):
         )
         self.yon.grid(row=2, column=1, sticky="w", padx=8)
         self.yon.set("B — Cari borçlu")
+        ttk.Label(
+            form,
+            text="0,00 geçerli hedeftir; sıfırda yön gerekmez. Kapsam: açılış, devir ve açılış düzeltmesi.",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
         ttk.Label(form, text="Açıklama").grid(row=3, column=0, sticky="w", pady=4)
         self.aciklama = ttk.Entry(form, width=42)
@@ -134,18 +138,20 @@ class CariAcilisBakiyesiDialog(tk.Toplevel):
             self.ozet_lbl.configure(text=str(exc))
             return
         mevcut = f"{tr_tutar(plan['net_mutlak'], birim='TL')} {plan['net_etiket']}"
+        hedef = f"{tr_tutar(plan['hedef_tutar'], birim='TL')} {plan['hedef_yon']}"
         if plan["fark_yon"]:
             fark = f"{tr_tutar(plan['fark_tutar'], birim='TL')} {plan['fark_yon']}"
         else:
-            fark = "0 (yeni hareket yok)"
+            fark = "0,00 — yeni evrak yok"
+        sonra = hedef
         self.ozet_lbl.configure(
             text=(
-                f"Mevcut açılış neti: {mevcut}\n"
-                f"Hedef: {tr_tutar(plan['hedef_tutar'], birim='TL')} {plan['hedef_yon']}\n"
-                f"İşlenecek fark: {fark}\n"
+                f"Mevcut kapsam bakiyesi: {mevcut}\n"
+                f"Hedef bakiye: {hedef}\n"
+                f"Oluşacak fark: {fark}\n"
+                f"İşlem sonrası beklenen bakiye: {sonra}\n"
                 f"Etki: {plan['fark_anlam']}\n"
-                f"Muhasebe: {plan['muhasebe']}\n"
-                f"(Açılış kasa/banka veya dönem geliri/gideri üretmez.)"
+                f"(Açılış kasa, banka veya gelir/gider üretmez. Dönem içi fatura ve tahsilat bu kapsama girmez.)"
             )
         )
 
@@ -199,4 +205,173 @@ class CariAcilisBakiyesiDialog(tk.Toplevel):
             f"Belge: {sonuc['belge_no']}\nFark işlendi.\n{sonuc.get('anlam') or ''}",
             parent=self,
         )
+        self.destroy()
+
+
+def acilis_evragi_ac(parent, islem_id: int, *, duzenle: bool = False):
+    """Aynı açılış evrakı için tek pencere."""
+    acik = getattr(parent, "_acilis_evrak_pencere", None)
+    if acik is not None:
+        try:
+            if acik.winfo_exists() and int(getattr(acik, "islem_id", 0)) == int(islem_id):
+                if duzenle:
+                    acik._duzenlemeye_gec()
+                acik.deiconify()
+                acik.lift()
+                acik.focus_force()
+                return True
+            acik.destroy()
+        except tk.TclError:
+            pass
+    pencere = CariAcilisEvrakDialog(parent, int(islem_id), duzenle=duzenle)
+    parent._acilis_evrak_pencere = pencere
+    pencere.lift()
+    pencere.focus_force()
+    if hasattr(parent, "wait_window"):
+        parent.wait_window(pencere)
+    return True
+
+
+class CariAcilisEvrakDialog(tk.Toplevel):
+    """Kayıtlı açılış / devir / açılış düzeltmesi. Açmak hareket üretmez."""
+
+    def __init__(self, parent, islem_id: int, *, duzenle: bool = False):
+        super().__init__(parent)
+        self.islem_id = int(islem_id)
+        self._duzenle = bool(duzenle)
+        self._kayit = CariDekontService.acilis_evragi_getir(self.islem_id)
+        kod = self._kayit.get("cari_kodu") or ""
+        self.title(f"Açılış Evrakı — {self._kayit.get('belge_no') or kod}")
+        self.transient(parent)
+        self.grab_set()
+        try:
+            from ui_pencere import pencere_os_krom_ac
+
+            pencere_os_krom_ac(self)
+        except Exception:
+            pass
+        govde = ttk.Frame(self, padding=12)
+        govde.pack(fill="both", expand=True)
+        self.ozet = ttk.Label(govde, justify="left")
+        self.ozet.pack(anchor="w")
+        form = ttk.Frame(govde)
+        form.pack(fill="x", pady=8)
+        self.tarih = ttk.Entry(form, width=14)
+        self.tutar = ttk.Entry(form, width=16)
+        tutar_alani(self.tutar)
+        self.yon = ttk.Combobox(
+            form, values=("B — Borç", "A — Alacak"), state="readonly", width=18
+        )
+        self.aciklama = ttk.Entry(form, width=48)
+        for i, (etiket, widget) in enumerate(
+            (
+                ("Tarih", self.tarih),
+                ("Tutar", self.tutar),
+                ("Yön", self.yon),
+                ("Açıklama", self.aciklama),
+            )
+        ):
+            ttk.Label(form, text=etiket).grid(row=i, column=0, sticky="w", pady=3)
+            widget.grid(row=i, column=1, sticky="w", padx=8)
+        alt = ttk.Frame(govde)
+        alt.pack(fill="x", pady=(8, 0))
+        self._duzenle_btn = ttk.Button(alt, text="Düzenle", command=self._duzenlemeye_gec)
+        self._duzenle_btn.pack(side="left")
+        self._iptal_btn = ttk.Button(alt, text="Sil / İptal Et", command=self._iptal)
+        self._iptal_btn.pack(side="left", padx=6)
+        self._vazgec_btn = ttk.Button(alt, text="Vazgeç", command=self.destroy)
+        self._vazgec_btn.pack(side="right")
+        self._kaydet_btn = ttk.Button(alt, text="Kaydet", command=self._kaydet)
+        self._kaydet_btn.pack(side="right", padx=6)
+        self._doldur()
+        if duzenle:
+            self._duzenlemeye_gec()
+        else:
+            self._salt()
+        self.geometry("640x280")
+
+    def _doldur(self):
+        k = self._kayit
+        t = k["tarih"]
+        self.tarih.delete(0, "end")
+        self.tarih.insert(0, t.strftime("%d.%m.%Y") if hasattr(t, "strftime") else str(t))
+        borc, alacak = Decimal(str(k["borc"] or 0)), Decimal(str(k["alacak"] or 0))
+        if borc > 0:
+            tutar, yon = borc, "B — Borç"
+        else:
+            tutar, yon = alacak, "A — Alacak"
+        self.tutar.delete(0, "end")
+        self.tutar.insert(0, tr_tutar(tutar))
+        self.yon.set(yon)
+        self.aciklama.delete(0, "end")
+        self.aciklama.insert(0, k.get("aciklama") or "")
+        self.ozet.configure(
+            text=(
+                f"Belge: {k.get('belge_no')}   Tür: {k.get('islem_turu')}\n"
+                f"Cari: {k.get('cari_kodu')} — {k.get('cari_unvan')}   Para birimi: TRY\n"
+                f"Kaynak kimlik: {k.get('id')}"
+                + ("   [iptal edilmiş]" if "[IPTAL:" in (k.get("aciklama") or "") else "")
+            )
+        )
+
+    def _salt(self):
+        for w in (self.tarih, self.tutar, self.aciklama):
+            w.configure(state="readonly")
+        self.yon.configure(state="disabled")
+        self._kaydet_btn.configure(state="disabled")
+
+    def _duzenlemeye_gec(self):
+        self._duzenle = True
+        for w in (self.tarih, self.tutar, self.aciklama):
+            w.configure(state="normal")
+        self.yon.configure(state="readonly")
+        self._kaydet_btn.configure(state="normal")
+
+    def _kaydet(self):
+        if not self._duzenle:
+            return
+        try:
+            tarih = __import__("datetime").datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
+            tutar = Decimal(str(tutar_coz(self.tutar.get()) or 0))
+        except Exception as exc:
+            messagebox.showerror("Açılış evrakı", str(exc), parent=self)
+            return
+        if str(self.yon.get()).startswith("A"):
+            borc, alacak = Decimal("0"), tutar
+        else:
+            borc, alacak = tutar, Decimal("0")
+        try:
+            sonuc = CariDekontService.acilis_evragi_guncelle(
+                self.islem_id,
+                tarih=tarih,
+                borc=borc,
+                alacak=alacak,
+                aciklama=self.aciklama.get().strip(),
+            )
+        except Exception as exc:
+            messagebox.showerror("Kaydedilemedi", str(exc), parent=self)
+            return
+        if not sonuc.get("degisti"):
+            messagebox.showinfo("Açılış evrakı", "Değişiklik yok. Yeni hareket üretilmedi.", parent=self)
+        self.destroy()
+
+    def _iptal(self):
+        k = self._kayit
+        if not messagebox.askyesno(
+            "Sil / İptal Et",
+            (
+                f"{k.get('belge_no')}  {k.get('cari_kodu')}\n"
+                f"Borç {tr_tutar(k.get('borc'))}  Alacak {tr_tutar(k.get('alacak'))}\n\n"
+                "Bağımsız fiş silinir. Kaynaklı devir ters kayıtla kapatılır; "
+                "kasa/banka hareketi üretilmez."
+            ),
+            parent=self,
+        ):
+            return
+        neden = "Kullanıcı iptali"
+        try:
+            CariDekontService.acilis_evragi_iptal(self.islem_id, neden=neden)
+        except Exception as exc:
+            messagebox.showerror("İptal edilemedi", str(exc), parent=self)
+            return
         self.destroy()
