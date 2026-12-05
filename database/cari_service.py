@@ -2425,7 +2425,11 @@ class CariService:
         limit = max(1, min(int(limit or 50), 200))
         with get_session() as session:
             statement = select(Cari).where(
-                tr_icerir(Cari.unvan, ara),
+                or_(
+                    tr_icerir(Cari.unvan, ara),
+                    tr_icerir(Cari.cari_kodu, ara),
+                    tr_icerir(Cari.telefon, ara),
+                ),
                 or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)),
             )
             statement = CariService._cari_turu_filtresi(statement, cari_turu)
@@ -2606,14 +2610,18 @@ class CariService:
     def secim_etiketleri(cari_turu: str | None = None) -> list[dict[str, Any]]:
         """Seçim kutuları için hafif liste (id, kod, ünvan, tür); bakiye/özet hesaplamaz."""
         with get_session() as session:
-            sorgu = select(Cari.id, Cari.cari_kodu, Cari.unvan, Cari.cari_turu, Cari.aktif).where(
+            sorgu = select(
+                Cari.id, Cari.cari_kodu, Cari.unvan, Cari.cari_turu, Cari.aktif,
+                Cari.telefon, Cari.il, Cari.ilce,
+            ).where(
                 or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None))
             )
             if cari_turu:
                 sorgu = CariService._cari_turu_filtresi(sorgu, cari_turu)
             return [
                 {"id": int(s.id), "cari_kodu": s.cari_kodu or "", "unvan": s.unvan or "",
-                 "cari_turu": s.cari_turu or "", "aktif": bool(s.aktif)}
+                 "cari_turu": s.cari_turu or "", "aktif": bool(s.aktif),
+                 "telefon": s.telefon or "", "il": s.il or "", "ilce": s.ilce or ""}
                 for s in session.execute(sorgu.order_by(Cari.cari_kodu)).all()
             ]
 

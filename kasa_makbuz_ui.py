@@ -308,16 +308,25 @@ class _CariAramaKutusu:
             self.popup.transient(self.sahibi)
             cerceve = tk.Frame(self.popup, bg=LACIVERT, bd=1)
             cerceve.pack(fill="both", expand=True)
-            self.liste = tk.Listbox(
+            self.liste = ttk.Treeview(
                 cerceve,
-                activestyle="dotbox",
-                exportselection=False,
-                font=font(11, "bold", self.sahibi),
-                selectbackground=SARI,
-                selectforeground=KOYU_LACIVERT,
-                relief="flat",
-                highlightthickness=0,
+                columns=("kod", "unvan", "tur", "yer", "tel", "bakiye", "yon", "durum"),
+                show="headings",
+                selectmode="browse",
+                height=8,
             )
+            for kolon, baslik, gen, hiza in (
+                ("kod", "Kod", 78, "w"),
+                ("unvan", "Ünvan", 200, "w"),
+                ("tur", "Tür", 90, "w"),
+                ("yer", "İl / İlçe", 110, "w"),
+                ("tel", "Telefon", 90, "w"),
+                ("bakiye", "Bakiye", 90, "e"),
+                ("yon", "B/A", 70, "center"),
+                ("durum", "Durum", 60, "w"),
+            ):
+                self.liste.heading(kolon, text=baslik)
+                self.liste.column(kolon, width=gen, anchor=hiza, stretch=kolon == "unvan")
             kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=self.liste.yview)
             self.liste.configure(yscrollcommand=kaydir.set)
             self.liste.pack(side="left", fill="both", expand=True)
@@ -328,15 +337,46 @@ class _CariAramaKutusu:
             self.liste.bind("<Escape>", lambda _e: (self.gizle(), self.entry.focus_set()))
             self.liste.bind("<Up>", self._liste_yukari)
             self.liste.bind("<FocusOut>", lambda _e: self.sahibi.after(180, self._odak_kontrol))
-        self.liste.delete(0, "end")
-        for etiket, _n, _i in self.eslesen:
-            self.liste.insert("end", etiket)
-        self.liste.configure(height=min(8, len(self.eslesen)))
+        self.liste.delete(*self.liste.get_children())
+        from database.cari_bakiye_service import bakiye_bilgisi, liste_bakiyeleri
+        from tutar_bicim import tr_tutar
+
+        ayrinti = getattr(self.sahibi, "_cari_ayrinti", {})
+        try:
+            bakiyeler = liste_bakiyeleri([cid for _e, _n, cid in self.eslesen])
+        except Exception:
+            bakiyeler = None
+        for etiket, _n, cid in self.eslesen:
+            bilgi_kart = ayrinti.get(int(cid), {})
+            if bakiyeler is None:
+                bakiye_yazi, yon = "okunamadı", ""
+            else:
+                bilgi = bakiye_bilgisi(
+                    bakiyeler.get(int(cid), 0),
+                    tedarikci_modu=(bilgi_kart.get("tur") or "") == "Tedarikçi",
+                )
+                bakiye_yazi, yon = tr_tutar(bilgi["tutar"]), bilgi.get("yon") or ""
+            yer = " / ".join(x for x in (bilgi_kart.get("il"), bilgi_kart.get("ilce")) if x)
+            self.liste.insert(
+                "",
+                "end",
+                iid=str(cid),
+                values=(
+                    bilgi_kart.get("kod") or etiket.split(" - ", 1)[0],
+                    bilgi_kart.get("unvan") or etiket,
+                    bilgi_kart.get("tur") or "",
+                    yer,
+                    bilgi_kart.get("telefon") or "",
+                    bakiye_yazi,
+                    yon,
+                    "Aktif" if bilgi_kart.get("aktif", True) else "Pasif",
+                ),
+            )
         self.entry.update_idletasks()
         x = self.entry.winfo_rootx()
         y = self.entry.winfo_rooty() + self.entry.winfo_height()
-        genislik = max(self.entry.winfo_width(), 320)
-        yukseklik = min(8, len(self.eslesen)) * 24 + 6
+        genislik = 820
+        yukseklik = min(8, max(1, len(self.eslesen))) * 24 + 28
         self.popup.geometry(f"{genislik}x{yukseklik}+{x}+{y}")
         self.popup.deiconify()
         self.popup.lift()
@@ -361,11 +401,31 @@ class _CariAramaKutusu:
         self.entry.icursor("end")
         self.on_secim(cari_id)
 
+    def _secili_indeks(self) -> int | None:
+        if self.liste is None:
+            return None
+        try:
+            secim = self.liste.selection()
+        except tk.TclError:
+            return None
+        if not secim:
+            return None
+        try:
+            cid = int(secim[0])
+        except (TypeError, ValueError):
+            return None
+        for i, (_e, _n, kid) in enumerate(self.eslesen):
+            if int(kid) == cid:
+                return i
+        return None
+
     def _listeden_sec(self):
         if self.liste is None:
             return "break"
-        secim = self.liste.curselection()
-        self.sec(secim[0] if secim else 0)
+        indeks = self._secili_indeks()
+        if indeks is None:
+            return "break"
+        self.sec(indeks)
         try:
             self.entry.tk_focusNext().focus_set()
         except (tk.TclError, AttributeError):
@@ -378,21 +438,32 @@ class _CariAramaKutusu:
             if not self.eslesen:
                 return None
             self._goster()
+        if self.liste is None:
+            return "break"
+        cocuklar = self.liste.get_children()
+        if not cocuklar:
+            return "break"
         self.liste.focus_set()
-        self.liste.selection_clear(0, "end")
-        self.liste.selection_set(0)
-        self.liste.activate(0)
+        self.liste.selection_set(cocuklar[0])
+        self.liste.focus(cocuklar[0])
         return "break"
 
     def _liste_yukari(self, _e=None):
-        if self.liste is not None and self.liste.curselection() in ((0,), ()):
+        if self.liste is None:
+            return None
+        cocuklar = self.liste.get_children()
+        secim = self.liste.selection()
+        if cocuklar and (not secim or secim[0] == cocuklar[0]):
             self.entry.focus_set()
             return "break"
         return None
 
     def _enter(self, _e=None):
         if self.acik_mi() and self.eslesen:
-            self.sec(0)
+            indeks = self._secili_indeks()
+            if indeks is None:
+                return "break"
+            self.sec(indeks)
             try:
                 self.entry.tk_focusNext().focus_set()
             except (tk.TclError, AttributeError):
@@ -474,6 +545,8 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.makbuz = None
         self.mod = "yeni"
         self.satirlar: list[dict] = []
+        self._kayitli_satirlar: list[dict] = []
+        self._hesap_bakiye_onbellek: dict[int, Decimal] = {}
         self._duzenlenen_satir: int | None = None
         self._kirli = False
         self._yukleniyor = True
@@ -654,6 +727,7 @@ class KasaMakbuzDialog(tk.Toplevel):
         self._musteri_kayitlari: list[tuple[str, str, int]] = []
         self._tedarikci_kayitlari: list[tuple[str, str, int]] = []
         self._cari_turleri: dict[int, str] = {}
+        self._cari_ayrinti: dict[int, dict] = {}
         gorulen = set()
         # Seçim kutusu yalnız kod/ünvan/tür ister; bakiye özetli tam liste açılışı saniyelerce yavaşlatıyordu.
         for o in CariService.secim_etiketleri():
@@ -666,8 +740,21 @@ class KasaMakbuzDialog(tk.Toplevel):
 
     def _cari_kaydi_ekle(self, cari, *, basa: bool = False):
         etiket = _cari_etiket(cari)
-        kayit = (etiket, turkce_normalize(etiket), int(cari.id))
+        telefon = str(getattr(cari, "telefon", "") or "")
+        il = str(getattr(cari, "il", "") or "")
+        ilce = str(getattr(cari, "ilce", "") or "")
+        arama = turkce_normalize(" ".join(x for x in (etiket, telefon, il, ilce) if x))
+        kayit = (etiket, arama, int(cari.id))
         self._cari_turleri[int(cari.id)] = cari.cari_turu or ""
+        self._cari_ayrinti[int(cari.id)] = {
+            "kod": getattr(cari, "cari_kodu", "") or "",
+            "unvan": getattr(cari, "unvan", "") or "",
+            "tur": cari.cari_turu or "",
+            "telefon": telefon,
+            "il": il,
+            "ilce": ilce,
+            "aktif": bool(getattr(cari, "aktif", True)),
+        }
         hedefler = [self._cari_kayitlari]
         if musteri_mi(cari.cari_turu):
             hedefler.append(self._musteri_kayitlari)
@@ -887,9 +974,22 @@ class KasaMakbuzDialog(tk.Toplevel):
             self, self.cari_entry, self.cari_var, self._cari_kayitlari, self._cari_degisti
         )
 
-        self.bakiye_etiket_lbl = self._etiket(p, "Güncel bakiye", 2, 2)
-        self.bakiye_lbl = tk.Label(p, text="—", bg=BEYAZ, fg=IKINCIL, font=font(13, "bold", self), anchor="w")
+        self.bakiye_etiket_lbl = self._etiket(p, "Cari bakiyesi", 2, 2)
+        self.bakiye_lbl = tk.Label(p, text="Henüz seçilmedi", bg=BEYAZ, fg=IKINCIL, font=font(13, "bold", self), anchor="w")
         self.bakiye_lbl.grid(row=2, column=3, sticky="w", pady=5)
+        self.cari_ozet_lbl = tk.Label(
+            p, text="", bg=BEYAZ, fg=IKINCIL, font=font(9, root=self), anchor="w", justify="left", wraplength=780
+        )
+        self.cari_ozet_lbl.grid(row=6, column=0, columnspan=6, sticky="ew", padx=8)
+        self.taslak_lbl = tk.Label(
+            p, text="", bg=BEYAZ, fg=LACIVERT, font=font(9, root=self), anchor="w", justify="left", wraplength=780
+        )
+        self.taslak_lbl.grid(row=7, column=0, columnspan=6, sticky="ew", padx=8, pady=(0, 4))
+        dugme = tk.Frame(p, bg=BEYAZ)
+        dugme.grid(row=8, column=0, columnspan=6, sticky="w", padx=8, pady=(0, 6))
+        ttk.Button(dugme, text="Cari Kartı Aç", command=self._secili_cari_karti_ac).pack(side="left")
+        ttk.Button(dugme, text="Cari Ekstre", command=self._secili_cari_ekstre).pack(side="left", padx=6)
+        ttk.Button(dugme, text="Açık Borç/Alacaklar", command=self._secili_cari_acik_kalem).pack(side="left")
 
         self._etiket(p, "Şube *", 3, 0)
         from sube_ui import sube_secim_hazirla
@@ -943,6 +1043,7 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.hesap_cb = ttk.Combobox(p, textvariable=self.hesap_var, state="readonly", width=36)
         self.hesap_cb.grid(row=0, column=3, columnspan=2, sticky="ew", pady=5)
         self.hesap_cb.bind("<KeyRelease>", self._hesap_yazildi, add="+")
+        self.hesap_cb.bind("<<ComboboxSelected>>", lambda _e: self._hesap_ozeti_guncelle(), add="+")
         self.btn_kart_ac = ttk.Button(p, text="Kart", width=6, command=self._secili_kart_ac, takefocus=0)
         self.btn_kart_ac.grid(row=0, column=5, sticky="e", pady=5, padx=(6, 0))
         self.btn_kart_ac.grid_remove()
@@ -1063,6 +1164,10 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.btn_satir_sil.pack(side="left", padx=6)
         self.toplam_lbl = tk.Label(tablo_alt, text="Toplam: 0,00 TL", bg=BEYAZ, fg=LACIVERT, font=font(15, "bold", self))
         self.toplam_lbl.pack(side="right")
+        self.hesap_ozet_lbl = tk.Label(
+            p, text="Hesap seçilmedi", bg=BEYAZ, fg=IKINCIL, font=font(9, root=self), anchor="w", justify="left", wraplength=780
+        )
+        self.hesap_ozet_lbl.grid(row=6, column=0, columnspan=6, sticky="ew", pady=(4, 0))
         tk.Frame(parent, bg=ACIK_BG, height=10).pack(fill="x")
 
         for entry in (self.satir_tarih_entry, self.tutar_entry, self.satir_aciklama_entry):
@@ -1676,6 +1781,7 @@ class KasaMakbuzDialog(tk.Toplevel):
                 if etiket:
                     self.sube.set(etiket)
             self.satirlar = self._satirlari_oku(makbuz)
+            self._kayitli_satirlar = [dict(s) for s in self.satirlar]
             self._satir_listesini_yenile()
             self._satir_alanlarini_temizle()
             self._kilit_nedeni = (
@@ -1805,13 +1911,17 @@ class KasaMakbuzDialog(tk.Toplevel):
     def _bakiye_guncelle(self, cari_id):
         if not cari_id:
             self.bakiye_ozeti = None
-            self.bakiye_lbl.configure(text="—", fg=IKINCIL)
+            self.bakiye_lbl.configure(text="Henüz seçilmedi", fg=IKINCIL)
+            if getattr(self, "cari_ozet_lbl", None) is not None:
+                self.cari_ozet_lbl.configure(text="")
+            self._taslak_guncelle()
             return
         try:
             ozet = FinansService.cari_bakiye_ozeti(int(cari_id))
         except Exception as hata:  # noqa: BLE001
             self.bakiye_ozeti = None
             self.bakiye_lbl.configure(text=f"Bakiye okunamadı: {hata}", fg=UYARI)
+            self._taslak_guncelle()
             return
         self.bakiye_ozeti = ozet
         from cari_borc_alacak_ozet import bakiye_rengi, tedarikci_ana_turu_mu
@@ -1841,9 +1951,162 @@ class KasaMakbuzDialog(tk.Toplevel):
         renk = bakiye_rengi(net, tedarikci_modu=tedarikci)
         yazi = cari_ad_bakiye_gosterimi(unvan, net, tedarikci_modu=tedarikci)
         self.bakiye_lbl.configure(text=yazi, fg=renk)
+        kart = (getattr(self, "_cari_ayrinti", {}) or {}).get(int(cari_id), {})
+        yer = " / ".join(x for x in (kart.get("il"), kart.get("ilce")) if x)
+        parcalar = [
+            f"Cari: {kart.get('kod') or ''} {kart.get('unvan') or unvan}".strip(),
+            kart.get("tur") or "",
+            f"Tel: {kart.get('telefon')}" if kart.get("telefon") else "",
+            yer,
+            "Bugünkü bakiye · CİN kayıtlarına göre",
+        ]
+        try:
+            makbuz_tarih = _tarih_oku(self.tarih_var.get())
+        except (ValueError, tk.TclError):
+            makbuz_tarih = None
+        if makbuz_tarih and makbuz_tarih != date.today():
+            try:
+                from database.cari_bakiye_service import net_bakiye
+
+                tarihli = Decimal(str(net_bakiye(int(cari_id), as_of_datetime=makbuz_tarih)["bakiye"]))
+                parcalar.append(
+                    f"Makbuz tarihi {makbuz_tarih:%d.%m.%Y}: "
+                    + cari_ad_bakiye_gosterimi(unvan, tarihli, tedarikci_modu=tedarikci)
+                )
+            except Exception:
+                parcalar.append(f"Makbuz tarihi {makbuz_tarih:%d.%m.%Y}: bakiye okunamadı")
+        if getattr(self, "cari_ozet_lbl", None) is not None:
+            self.cari_ozet_lbl.configure(text=" · ".join(p for p in parcalar if p))
+        self._taslak_guncelle()
 
     def bakiye_metni(self) -> str:
         return self.bakiye_lbl.cget("text")
+
+    def _secili_cari_karti_ac(self):
+        cari_id = self.secili_cari_id()
+        if not cari_id:
+            messagebox.showinfo("Cari", "Önce listeden bir cari seçin.", parent=self)
+            return
+        try:
+            from cari_kart_ui import CariDialog
+            from database.cari_service import CariService
+
+            cari = CariService.getir(int(cari_id))
+            if cari is None:
+                messagebox.showerror("Cari", "Cari bulunamadı.", parent=self)
+                return
+            CariDialog(self, cari=cari, cari_turu=cari.cari_turu or "Müşteri")
+        except Exception as hata:
+            messagebox.showwarning("Cari", f"Cari kartı açılamadı:\n{hata}", parent=self)
+
+    def _secili_cari_ekstre(self):
+        cari_id = self.secili_cari_id()
+        if not cari_id:
+            messagebox.showinfo("Cari", "Önce listeden bir cari seçin.", parent=self)
+            return
+        try:
+            from cari_ekstre_ui import StokDetayliCariEkstreDialog
+            from database.cari_service import CariService
+
+            cari = CariService.getir(int(cari_id))
+            if cari is None:
+                messagebox.showerror("Cari", "Cari bulunamadı.", parent=self)
+                return
+            StokDetayliCariEkstreDialog(self, cari)
+        except Exception as hata:
+            messagebox.showwarning("Cari", f"Ekstre açılamadı:\n{hata}", parent=self)
+
+    def _secili_cari_acik_kalem(self):
+        cari_id = self.secili_cari_id()
+        if not cari_id:
+            messagebox.showinfo("Cari", "Önce listeden bir cari seçin.", parent=self)
+            return
+        try:
+            from acik_kalemler_ui import CariAcikKalemlerDialog
+
+            kart = (getattr(self, "_cari_ayrinti", {}) or {}).get(int(cari_id), {})
+            CariAcikKalemlerDialog(self, int(cari_id), kart.get("unvan") or "")
+        except Exception as hata:
+            messagebox.showwarning("Cari", f"Açık kalemler açılamadı:\n{hata}", parent=self)
+
+    def _hesap_ozeti_guncelle(self, _e=None):
+        etiket = getattr(self, "hesap_ozet_lbl", None)
+        if etiket is None:
+            return
+        secim = (getattr(self, "_hesap_secenekleri", {}) or {}).get(self.hesap_var.get()) or {}
+        if secim.get("kredi_karti_id") and not secim.get("finans_hesap_id"):
+            etiket.configure(text="Firma kredi kartı seçildi. Kart borcu kasa/banka bakiyesi değildir. CİN kaydı.")
+            return
+        hid = secim.get("finans_hesap_id")
+        if not hid:
+            etiket.configure(text="Hesap seçilmedi")
+            return
+        try:
+            from tutar_bicim import tr_tutar
+
+            hesap = FinansService.hesap_getir(int(hid))
+            bak, _turler = FinansService.hesap_bakiyeleri_toplu([hesap])
+            tutar = bak.get(int(hid))
+            if tutar is None:
+                etiket.configure(text="Hesap bakiyesi okunamadı")
+                return
+            self._hesap_bakiye_onbellek[int(hid)] = tutar
+            pb = FinansService.hesap_pb(hesap)
+            tur = getattr(hesap, "hesap_turu", "") or ""
+            etiket.configure(
+                text=f"{hesap.hesap_adi} · {tur} · {pb} · bakiye {tr_tutar(tutar)} (CİN kaydı, çevrimiçi banka sorgu değil)"
+            )
+        except Exception as hata:
+            etiket.configure(text=f"Hesap bakiyesi okunamadı: {hata}")
+        self._taslak_guncelle()
+
+    def _taslak_guncelle(self):
+        etiket = getattr(self, "taslak_lbl", None)
+        if etiket is None:
+            return
+        if not self.satirlar:
+            etiket.configure(text="")
+            return
+        for satir in self.satirlar:
+            hid = satir.get("finans_hesap_id")
+            if not hid or int(hid) in self._hesap_bakiye_onbellek:
+                continue
+            try:
+                hesap = FinansService.hesap_getir(int(hid))
+                bak, _turler = FinansService.hesap_bakiyeleri_toplu([hesap])
+                if int(hid) in bak:
+                    self._hesap_bakiye_onbellek[int(hid)] = bak[int(hid)]
+            except Exception:
+                pass
+        if not self.bakiye_ozeti or self.bakiye_ozeti.get("bakiye") is None:
+            etiket.configure(text="Kaydedilirse beklenen bakiye hesaplanamadı — cari bakiyesi okunmadı. Henüz kaydedilmedi.")
+            return
+        from database.makbuz_taslak import taslak_beklenen
+        from tutar_bicim import tr_tutar
+
+        eski = self._kayitli_satirlar if getattr(self, "makbuz", None) is not None else []
+        sonuc = taslak_beklenen(
+            cari_net=self.bakiye_ozeti.get("bakiye"),
+            tahsilat=bool(self.tahsilat),
+            satirlar=self.satirlar,
+            hesap_bakiyeleri=self._hesap_bakiye_onbellek,
+            eski_satirlar=eski,
+        )
+        parcalar = [f"cari {tr_tutar(sonuc['cari'])}"]
+        for hid, tutar in sonuc["hesaplar"].items():
+            ad = next(
+                (
+                    (s.get("etiket") or s.get("hesap") or str(hid))
+                    for s in list(self.satirlar) + list(eski)
+                    if s.get("finans_hesap_id") == hid
+                ),
+                str(hid),
+            )
+            if self._hesap_bakiye_onbellek.get(hid) is None and hid not in self._hesap_bakiye_onbellek:
+                parcalar.append(f"{ad} bakiye okunamadı")
+            else:
+                parcalar.append(f"{ad} {tr_tutar(tutar)}")
+        etiket.configure(text="Kaydedilirse beklenen bakiye — henüz kaydedilmedi: " + " · ".join(parcalar))
 
     def _cari_uyari_goster(self):
         cari_id = self.secili_cari_id()
@@ -1965,6 +2228,7 @@ class KasaMakbuzDialog(tk.Toplevel):
             self.hesap_var.set(degerler[0] if len(degerler) == 1 else "")
         self._kart_alanlarini_ayarla()
         self._kk_plan_onizle()
+        self._hesap_ozeti_guncelle()
 
     def _hesap_yazildi(self, _event=None):
         """Firma KK listesinde yazarak filtrele; seçim iptali mevcut kimliği silmez."""
@@ -2317,6 +2581,7 @@ class KasaMakbuzDialog(tk.Toplevel):
                 ),
             )
         self.toplam_lbl.configure(text=f"Toplam: {_para(toplam)}")
+        self._taslak_guncelle()
 
     # ─── Kaydet / düzenle / iptal ───────────────────────────────
     def _virman_verilerini_topla(self) -> dict:

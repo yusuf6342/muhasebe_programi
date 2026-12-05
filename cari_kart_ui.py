@@ -411,6 +411,10 @@ class UnvanAramaKutusu:
                             "cari_kodu": c.cari_kodu or "",
                             "unvan": c.unvan or "",
                             "cari_turu": c.cari_turu or "",
+                            "telefon": getattr(c, "telefon", "") or "",
+                            "il": getattr(c, "il", "") or "",
+                            "ilce": getattr(c, "ilce", "") or "",
+                            "aktif": bool(getattr(c, "aktif", True)),
                         },
                     )()
                 )
@@ -441,7 +445,7 @@ class UnvanAramaKutusu:
             self.bakiyeler = liste_bakiyeleri([c.id for c in self.sonuclar])
         except Exception as exc:
             _unvan_arama_gunluk("BAKIYE_HATA", hata=str(exc))
-            self.bakiyeler = {}
+            self.bakiyeler = None
         self._goster()
         satir = 0
         try:
@@ -481,17 +485,21 @@ class UnvanAramaKutusu:
         self._liste_ic = ic
         self.liste = ttk.Treeview(
             ic,
-            columns=("kod", "unvan", "bakiye", "yon", "pb"),
+            columns=("kod", "unvan", "tur", "yer", "tel", "bakiye", "yon", "pb", "durum"),
             show="headings",
             selectmode="browse",
             height=8,
         )
         for kolon, baslik, genislik, hiza in (
-            ("kod", "Kod", 80, "w"),
-            ("unvan", "Ünvan", 280, "w"),
-            ("bakiye", "Bakiye", 100, "e"),
+            ("kod", "Kod", 78, "w"),
+            ("unvan", "Ünvan", 220, "w"),
+            ("tur", "Tür", 80, "w"),
+            ("yer", "İl / İlçe", 100, "w"),
+            ("tel", "Telefon", 90, "w"),
+            ("bakiye", "Bakiye", 90, "e"),
             ("yon", "B/A", 60, "center"),
             ("pb", "Döviz", 46, "center"),
+            ("durum", "Durum", 56, "w"),
         ):
             self.liste.heading(kolon, text=baslik)
             self.liste.column(kolon, width=genislik, anchor=hiza, stretch=kolon == "unvan")
@@ -561,10 +569,15 @@ class UnvanAramaKutusu:
         else:
             self._listeyi_goster_pack()
             for i, c in enumerate(self.sonuclar):
-                bilgi = bakiye_bilgisi(
-                    self.bakiyeler.get(c.id, 0),
-                    tedarikci_modu=(c.cari_turu or "") == "Tedarikçi",
-                )
+                if self.bakiyeler is None:
+                    bakiye_yazi, yon, pb = "okunamadı", "", ""
+                else:
+                    bilgi = bakiye_bilgisi(
+                        self.bakiyeler.get(c.id, 0),
+                        tedarikci_modu=(c.cari_turu or "") == "Tedarikçi",
+                    )
+                    bakiye_yazi, yon, pb = tr_tutar(bilgi["tutar"]), bilgi["yon"], bilgi["para_birimi"]
+                yer = " / ".join(x for x in (getattr(c, "il", "") or "", getattr(c, "ilce", "") or "") if x)
                 self.liste.insert(
                     "",
                     "end",
@@ -572,9 +585,13 @@ class UnvanAramaKutusu:
                     values=(
                         c.cari_kodu or "",
                         c.unvan or "",
-                        tr_tutar(bilgi["tutar"]),
-                        bilgi["yon"],
-                        bilgi["para_birimi"],
+                        c.cari_turu or "",
+                        yer,
+                        getattr(c, "telefon", "") or "",
+                        bakiye_yazi,
+                        yon,
+                        pb,
+                        "Aktif" if getattr(c, "aktif", True) else "Pasif",
                     ),
                 )
             if len(self.sonuclar) >= self.AZAMI_SONUC:
