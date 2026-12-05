@@ -919,6 +919,22 @@ class FinansService:
             return
         # Yeniden kayıtta mükerrer FZO olmasın
         FinansService._havale_cari_geri_al(session, fzo)
+        # Fatura ekranından girilen ödeme önce bu faturanın açığına yazılır.
+        # Artan tutar başka faturaya FIFO ile gitmez.
+        from database.models.cari import SatisHareketi
+
+        plan = None
+        hareket = session.scalar(
+            select(SatisHareketi).where(
+                SatisHareketi.belge_no == (belge_no or "").strip(),
+                SatisHareketi.cari_id == int(cari_id),
+            )
+        )
+        if hareket is not None:
+            acik = abs(Decimal(str(hareket.kalan_acik_tutar or 0)))
+            pay = min(tutar_q, acik)
+            if pay > 0:
+                plan = {"dagitim": {int(hareket.id): pay}, "fazla": "AVANS"}
         FinansService._cari_odeme_satiri(
             session,
             int(cari_id),
@@ -927,6 +943,7 @@ class FinansService:
             fzo,
             hesap_adi,
             (odeme_sekli or "").strip() or "Fatura ödeme",
+            plan=plan,
         )
 
     @staticmethod
@@ -9671,7 +9688,6 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 session.scalars(
                     select(GiderFisi)
                     .options(selectinload(GiderFisi.finans_hesap))
-                    .where(GiderFisi.gider_turu.in_(("HIZMET", "POS_KOMISYON", "POS_KESINTI")))
                     .order_by(GiderFisi.tarih.desc(), GiderFisi.id.desc())
                     .limit(limit)
                 ).all()
@@ -9744,7 +9760,6 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 session.scalars(
                     select(GiderFisi)
                     .options(selectinload(GiderFisi.finans_hesap))
-                    .where(GiderFisi.gider_turu.in_(("HIZMET", "POS_KOMISYON", "POS_KESINTI")))
                     .order_by(GiderFisi.tarih.desc(), GiderFisi.id.desc())
                     .limit(limit)
                 ).all()
@@ -9811,12 +9826,15 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     ko = kk_map.get(int(g.kk_odeme_id)) if g is not None and g.kk_odeme_id else None
                     odeme_no = (ko.belge_no if ko else None) or (fis.bagli_belge_no or "")
                     kaynak = "Kart" if g is not None or (odeme_no or "").upper().startswith("KKO") else "Manuel"
-                if tur_u == "POS_KOMISYON":
-                    belge_turu = "POS Komisyon"
-                elif tur_u == "POS_KESINTI":
-                    belge_turu = "POS Kesinti"
-                else:
-                    belge_turu = "Gider Fişi"
+                belge_turu = {
+                    "POS_KOMISYON": "POS Komisyon",
+                    "POS_KESINTI": "POS Kesinti",
+                    "HIZMET": "Gider Fişi",
+                    "KREDI_FAIZ": "Kredi Faiz",
+                    "KREDI_MASRAF": "Kredi Masraf",
+                    "NAKIT_AVANS_FAIZ": "Nakit Avans Faiz",
+                    "NAKIT_AVANS_KUL_MASRAF": "Nakit Avans Masraf",
+                }.get(tur_u, tur_u or "Gider Fişi")
                 hesap = fis.finans_hesap
                 pb_kod = "TRY"
                 if hesap is not None:
@@ -9848,6 +9866,31 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     }
                 )
 
+        hizmet_nolari = [
+            s["belge_no"] for s in satirlar if s["kayit_turu"] == "HIZMET_FATURA" and s.get("belge_no")
+        ]
+        if hizmet_nolari:
+            from database.models.cari import CariIslem
+
+            with get_session() as session:
+                belgeler = list(
+                    session.scalars(
+                        select(CariIslem.belge_no).where(CariIslem.belge_no.like("FZO-%"))
+                    ).all()
+                )
+            for s in satirlar:
+                if s["kayit_turu"] != "HIZMET_FATURA":
+                    continue
+                kok = f"FZO-{s['belge_no']}"
+                eslesen = sorted(
+                    {
+                        b
+                        for b in belgeler
+                        if b == kok or (b.startswith(kok + "-") and b[len(kok) + 1 :].isdigit())
+                    }
+                )
+                if eslesen:
+                    s["odeme_belge_no"] = ", ".join(eslesen)
         satirlar.sort(
             key=lambda s: (
                 s["tarih"] or date.min,

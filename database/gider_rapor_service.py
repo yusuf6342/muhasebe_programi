@@ -313,6 +313,17 @@ class GiderRaporService:
                         else "HAZIR"
                     )
                 net = _q(_d(fis.tutar))
+                cari_id = None
+                cari_ad = fis.aciklama or "—"
+                if tur not in ("POS_KOMISYON", "POS_KESINTI"):
+                    from database.gider_fisi_liste_service import gider_fisi_cari_coz
+
+                    coz = gider_fisi_cari_coz(session, fis)
+                    if len(coz.get("cari_idler") or []) == 1:
+                        cari_id = int(coz["cari_idler"][0])
+                        cari_ad = coz.get("cari_etiket") or cari_ad
+                    elif coz.get("cari_idler"):
+                        cari_ad = coz.get("cari_etiket") or "Birden fazla cari"
                 satirlar.append(
                     {
                         "kaynak": "gider_fis",
@@ -321,8 +332,8 @@ class GiderRaporService:
                         "belge_no": fis.belge_no or f"GF-{fis.id}",
                         "tarih": fis.tarih,
                         "vade": fis.tarih,
-                        "cari_id": None,
-                        "cari_ad": fis.aciklama or "—",
+                        "cari_id": cari_id,
+                        "cari_ad": cari_ad,
                         "net": net,
                         "vergi": _SIFIR,
                         "brut": net,

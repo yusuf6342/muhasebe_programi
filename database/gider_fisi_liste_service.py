@@ -96,11 +96,15 @@ def gider_fisi_cari_coz(session, fis: GiderFisi) -> dict[str, Any]:
     # 2) Bağlı belge no → alış / hizmet alış faturası
     belge = (fis.bagli_belge_no or "").strip()
     if not idler and belge:
-        af = session.scalar(
-            select(AlisFaturasi)
-            .options(selectinload(AlisFaturasi.cari))
-            .where(AlisFaturasi.fatura_no == belge)
-        )
+        from database.alis_fatura_kimlik import alis_tekil
+
+        af = alis_tekil(session, belge)
+        if af is not None:
+            af = session.scalar(
+                select(AlisFaturasi)
+                .options(selectinload(AlisFaturasi.cari))
+                .where(AlisFaturasi.id == int(af.id))
+            )
         if af is not None and af.cari_id:
             cid = int(af.cari_id)
             idler = [cid]
@@ -120,6 +124,27 @@ def gider_fisi_cari_coz(session, fis: GiderFisi) -> dict[str, Any]:
                 idler = [cid]
                 etiketler[cid] = _cari_etiket(hf.cari)
                 kaynak = "bagli_hizmet"
+
+    # 3) Aynı gider belgesinin cari hareketi. POS tahsilat carisi ve ödeme satırı alınmaz.
+    tur = (getattr(fis, "gider_turu", None) or "").upper()
+    if not idler and tur not in ("POS_KOMISYON", "POS_KESINTI") and (fis.belge_no or "").strip():
+        from database.models.cari import CariIslem
+
+        cari_idler = []
+        for cid in session.scalars(
+            select(CariIslem.cari_id).where(
+                CariIslem.belge_no == fis.belge_no,
+                CariIslem.islem_turu == "Gider",
+            )
+        ).all():
+            if cid and int(cid) not in cari_idler:
+                cari_idler.append(int(cid))
+        for cid in cari_idler:
+            cari = session.get(Cari, cid)
+            idler.append(cid)
+            etiketler[cid] = _cari_etiket(cari)
+        if idler:
+            kaynak = "cari_gider"
 
     if not idler:
         return {
@@ -159,7 +184,6 @@ def gider_fisi_liste_satirlari(*, limit: int = 5000) -> list[dict[str, Any]]:
             session.scalars(
                 select(GiderFisi)
                 .options(selectinload(GiderFisi.finans_hesap))
-                .where(GiderFisi.gider_turu.in_(("HIZMET", "POS_KOMISYON", "POS_KESINTI")))
                 .order_by(GiderFisi.tarih.desc(), GiderFisi.id.desc())
                 .limit(limit)
             ).all()
