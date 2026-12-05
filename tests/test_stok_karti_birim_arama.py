@@ -49,6 +49,7 @@ class _TemelDB(unittest.TestCase):
         import database.models.cari  # noqa: F401
         import database.models.finans  # noqa: F401
         import database.models.hizli_satis  # noqa: F401
+        import database.models.kart_turu  # noqa: F401
         import database.models.satis_faturasi  # noqa: F401
         import database.models.satis_iade_faturasi  # noqa: F401
         import database.models.satis_irsaliyesi  # noqa: F401
@@ -453,7 +454,7 @@ class EtiketKurallariTest(_EkranTemel):
 
         self.assertIn("tanımlı değil", etiket_barkod_durumu(""))
         self.assertIn("karakter", etiket_barkod_durumu("ÇAY-01"))
-        self.assertIn("kontrol basamağı", etiket_barkod_durumu("8690000000001"))
+        self.assertIsNone(etiket_barkod_durumu("8690000000001"))
         self.assertIsNone(etiket_barkod_durumu("0000000000000"))
         self.assertIsNone(etiket_barkod_durumu("8690000000005"))
         self.assertIsNone(etiket_barkod_durumu("ABC-123"))
@@ -462,7 +463,7 @@ class EtiketKurallariTest(_EkranTemel):
         from stok_barkod_ui import etiket_barkod_durumu
 
         self.assertIsNone(etiket_barkod_durumu("0012345678905"))
-        self.assertIn("kontrol basamağı", etiket_barkod_durumu("0012345678900"))
+        self.assertIsNone(etiket_barkod_durumu("0012345678900"))
         self.assertIn("tanımlı değil", etiket_barkod_durumu("   "))
         self.assertIn("karakter", etiket_barkod_durumu("ŞEKER1"))
         dlg = self._yeni(stok=StokService.stok_getir(self.stok_id))
@@ -488,8 +489,10 @@ class EtiketKurallariTest(_EkranTemel):
         dlg = self._yeni(stok=StokService.stok_getir(self.stok_id))
         dlg.barkodlar = [{"barkod": "8690000000001", "birim": "Adet"}]
         dlg._etiket_durumu_guncelle()
-        self.assertEqual(str(dlg.etiket_btn.cget("state")), "disabled")
-        self.assertIn("kontrol basamağı", dlg.etiket_neden_lbl.cget("text"))
+        self.assertEqual(str(dlg.etiket_btn.cget("state")), "normal")
+        self.assertEqual(dlg.etiket_neden_lbl.cget("text"), "")
+        gecerli, _neden = dlg._etiket_kayitlari()
+        self.assertEqual(gecerli[0]["barkod"], "8690000000001")
 
         dlg.barkodlar = [{"barkod": "0000000000000", "birim": "Adet"}]
         dlg._etiket_durumu_guncelle()

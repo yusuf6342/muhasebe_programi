@@ -182,9 +182,10 @@ class EtiketBarkodYerlesimTest(unittest.TestCase):
         self.assertIn("size: 58mm 30mm", html)
 
     def test_ornek_gecersiz_ean13_durumu(self):
-        neden = etiket_barkod_durumu("2575765502612")
-        self.assertIsNotNone(neden)
-        self.assertIn("kontrol basamağı", neden)
+        self.assertIsNone(etiket_barkod_durumu("2575765502612"))
+        from stok_barkod_ui import etiket_barkod_aciklama
+
+        self.assertIn("Code 128", etiket_barkod_aciklama("2573744083742"))
 
     def test_cift_tik_ve_yeniden_olustur_bagli(self):
         self.assertTrue(hasattr(StokBarkodBasimSayfasi, "_satir_cift_tik"))

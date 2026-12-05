@@ -44,21 +44,30 @@ def _para(tutar):
 
 
 def etiket_barkod_durumu(barkod) -> str | None:
-    """Etikete basılabilirlik: None = geçerli; aksi halde kullanıcıya gösterilecek neden.
+    """Etikete basılabilirlik: None = Code 128 ile basılır; aksi halde neden.
 
-    Barkod metin olarak ele alınır (baştaki sıfırlar korunur). 13 haneli sayısal barkodda
-    EAN-13 kontrol basamağı aranır.
+    Barkod metin olarak ele alınır (baştaki sıfırlar korunur). EAN-13 kontrol
+    basamağı uyuşmazlığı baskı engeli değildir; numara değiştirilmeden Code 128 basılır.
     """
-    from database.stok_kodu_barkod_service import gs1_kontrol_basamagi_dogru
-
     kod = str(barkod or "").strip()
     if not kod:
         return "Stokta barkod tanımlı değil."
     if any(not (32 <= ord(ch) <= 126) for ch in kod):
         return f"«{kod}» barkodunda etikete basılamayan karakter var (Türkçe harf / özel karakter)."
-    if kod.isdigit() and len(kod) == 13 and not gs1_kontrol_basamagi_dogru(kod):
-        return f"«{kod}» 13 haneli ancak EAN-13 kontrol basamağı hatalı."
     return None
+
+
+def etiket_barkod_aciklama(barkod) -> str:
+    """Liste durumu. Baskıyı kesen neden ile Code 128 yedek yolu ayrıdır."""
+    neden = etiket_barkod_durumu(barkod)
+    if neden:
+        return neden
+    from database.stok_kodu_barkod_service import gs1_kontrol_basamagi_dogru
+
+    kod = str(barkod or "").strip()
+    if kod.isdigit() and len(kod) == 13 and not gs1_kontrol_basamagi_dogru(kod):
+        return "Basılabilir — Code 128 (mevcut kod aynen korunur)"
+    return "Basılabilir"
 
 
 def code128_bitleri(metin: str) -> str:
@@ -167,6 +176,8 @@ def etiket_kayitlari(stoklar=None):
                         "barkod": kod,
                         "birim": (b.birim or stok.birim or "Adet"),
                         "fiyat": etiket_fiyati(stok, b),
+                        "fiyat_metin": _para(etiket_fiyati(stok, b)),
+                        "para_birimi": str(getattr(stok, "para_birimi", "") or ""),
                     }
                 )
         ana = (stok.barkod or "").strip()
@@ -180,6 +191,8 @@ def etiket_kayitlari(stoklar=None):
                     "barkod": ana,
                     "birim": stok.birim or "Adet",
                     "fiyat": etiket_fiyati(stok, None),
+                    "fiyat_metin": _para(etiket_fiyati(stok, None)),
+                    "para_birimi": str(getattr(stok, "para_birimi", "") or ""),
                 },
             )
         kayitlar.extend(birimler)
@@ -623,6 +636,17 @@ class StokBarkodBasimSayfasi:
         self.kopya = ttk.Spinbox(ust, from_=1, to=99, width=5)
         self.kopya.set(str(ayar.get("kopya", 1)))
         self.kopya.pack(side="left")
+        ttk.Label(ust, text="Basılacak Etiket").pack(side="left", padx=(12, 4))
+        from database.etiket_tasarim import secenekler
+
+        self._sablon_secenek = secenekler()
+        self.sablon_secim = ttk.Combobox(
+            ust, values=[ad for _i, ad in self._sablon_secenek], state="readonly", width=34
+        )
+        self.sablon_secim.current(0)
+        self.sablon_secim.pack(side="left")
+        self.sablon_secim.bind("<<ComboboxSelected>>", self._sablon_secildi)
+        ttk.Button(ust, text="Etiket Tasarımcısı", command=self._tasarimci).pack(side="left", padx=4)
         ttk.Button(ust, text="← Stoklar Menüsü", command=lambda: app.sayfa_goster("stoklar")).pack(
             side="right"
         )
@@ -702,6 +726,7 @@ class StokBarkodBasimSayfasi:
             self.tablo.delete(item)
         for i, k in enumerate(self._kayitlar):
             neden = etiket_barkod_durumu(k["barkod"])
+            durum = etiket_barkod_aciklama(k["barkod"])
             self.tablo.insert(
                 "",
                 "end",
@@ -713,7 +738,7 @@ class StokBarkodBasimSayfasi:
                     k["stok_adi"],
                     k["birim"],
                     _para(k["fiyat"]),
-                    neden or "Basılabilir",
+                    durum,
                 ),
             )
 
@@ -842,7 +867,7 @@ class StokBarkodBasimSayfasi:
             c.create_text(cx, kart_y0 + kart_h / 2, text="Barkod seçince önizleme burada", fill="#999")
             c.create_text(
                 kart_x0 + kart_w + 24, kart_y0 + 40, anchor="w", justify="left",
-                text="Üst: Barkod (%50 çubuk)+numara\nOrta: tek satır ad\nAlt: birim + fiyat",
+                text=self._onizleme_aciklama(),
                 font=("Segoe UI", 10),
             )
             return
@@ -866,16 +891,87 @@ class StokBarkodBasimSayfasi:
         c.create_text(cx, bar_alt + 11, text=barkod, font=("Consolas", 9))
         ad = (etiket["stok_adi"] or "")
         c.create_text(cx, bar_alt + 26, text=ad, font=("Segoe UI", 8, "bold"))
-        c.create_text(
-            cx, bar_alt + 40,
-            text=f"{etiket['birim']}    {_para(etiket['fiyat'])}",
-            font=("Segoe UI", 8),
-        )
+        if self._secili_sablon() == "":
+            c.create_text(
+                cx, bar_alt + 40,
+                text=f"{etiket['birim']}    {_para(etiket['fiyat'])}",
+                font=("Segoe UI", 8),
+            )
         c.create_text(
             kart_x0 + kart_w + 24, kart_y0 + 40, anchor="w", justify="left",
-            text="Üst: Barkod (%50)+numara\nOrta: tek satır ad\nAlt: birim + fiyat\n\nÇift tık → stok kartı",
+            text=self._onizleme_aciklama() + "\n\nÇift tık → stok kartı",
             font=("Segoe UI", 10),
         )
+
+    def _onizleme_aciklama(self) -> str:
+        kimlik = self._secili_sablon() if hasattr(self, "sablon_secim") else ""
+        if not kimlik:
+            return "Mevcut etiket:\nbarkod, ürün adı,\nbirim ve fiyat"
+        from database.etiket_tasarim import sablon_bul
+
+        sablon = sablon_bul(kimlik)
+        if sablon is None:
+            return "Seçilen etiket bulunamadı"
+        if {a.tur for a in sablon.alanlar} <= {"urun_adi", "barkod"}:
+            return f"{sablon.ad}\nYalnız ürün adı ve barkod"
+        return sablon.ad
+
+    def _sablon_secildi(self, _e=None):
+        from database.etiket_tasarim import sablon_bul
+
+        kimlik = self._secili_sablon()
+        if not kimlik:
+            self._sablon_ciz(self._secili_liste()[:1][0] if self._secili_liste() else None)
+            return
+        sablon = sablon_bul(kimlik)
+        if sablon is None:
+            messagebox.showwarning(
+                "Etiket",
+                "Seçilen etiket şablonu bulunamadı. Başka etikete geçilmedi; listeden yeniden seçin.",
+                parent=self.app,
+            )
+            self.sablon_secim.current(0)
+            return
+        self.genislik_mm.delete(0, "end")
+        self.genislik_mm.insert(0, f"{sablon.en_mm:g}")
+        self.yukseklik_mm.delete(0, "end")
+        self.yukseklik_mm.insert(0, f"{sablon.boy_mm:g}")
+        self._boyut_eslestir(sablon.en_mm, sablon.boy_mm)
+        self._sablon_ciz(self._secili_liste()[:1][0] if self._secili_liste() else None)
+
+    def _secili_sablon(self) -> str:
+        idx = self.sablon_secim.current()
+        if idx <= 0:
+            return ""
+        return self._sablon_secenek[idx][0]
+
+    def _tasarimci(self):
+        from etiket_tasarimci_ui import etiket_tasarimci_ac
+
+        kayit = self._secili_liste()[:1]
+        etiket_tasarimci_ac(self.app, kayit[0] if kayit else None)
+
+    def _sablon_yazdir(self, liste, kopya, en, boy):
+        from database.etiket_tasarim import sablon_bul
+        from etiket_tasarimci_ui import sablon_pdf_ac
+
+        kimlik = self._secili_sablon()
+        sablon = sablon_bul(kimlik)
+        if sablon is not None and (abs(sablon.en_mm - en) > 0.05 or abs(sablon.boy_mm - boy) > 0.05):
+            sablon.en_mm, sablon.boy_mm = en, boy
+        yol, atlanan, kullanilan = sablon_pdf_ac(kimlik, liste, [kopya] * len(liste), en, boy)
+        if atlanan:
+            messagebox.showwarning("Atlanan", "\n".join(atlanan), parent=self.app)
+        if yol and kullanilan:
+            fiyat = any(a.tur == "fiyat" for a in kullanilan.alanlar)
+            messagebox.showinfo(
+                "Yazdırma",
+                f"{len(liste)} ürün × {kopya} — {kullanilan.ad}\n"
+                f"{kullanilan.en_mm:g}×{kullanilan.boy_mm:g} mm PDF. "
+                + ("Seçilen etikette fiyat var." if fiyat else "Bu etikette fiyat basılmaz.")
+                + " Tarayıcı kopyasını 1 bırakın.",
+                parent=self.app,
+            )
 
     def yazdir(self):
         tum = self._secili_liste()
@@ -897,6 +993,9 @@ class StokBarkodBasimSayfasi:
             messagebox.showerror("Boyut", str(hata), parent=self.app)
             return
         etiket_ayarlarini_kaydet({"genislik_mm": en, "yukseklik_mm": boy, "kopya": kopya})
+        if self._secili_sablon():
+            self._sablon_yazdir(liste, kopya, en, boy)
+            return
         html = etiket_html(liste, kopya=kopya, genislik_mm=en, yukseklik_mm=boy)
         klasor = Path(tempfile.gettempdir()) / "muhasebe_etiket"
         klasor.mkdir(exist_ok=True)
@@ -964,9 +1063,25 @@ class EtiketYazdirDialog(tk.Toplevel):
         alt.grid(row=4, column=0, columnspan=2, sticky="e", pady=(10, 0))
         ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
         ttk.Button(alt, text="Yazdır…", command=self.yazdir).pack(side="right", padx=(0, 8))
+        ttk.Button(alt, text="Şablonu Düzenle", command=self._tasarimci).pack(side="right", padx=(0, 8))
+        from database.etiket_tasarim import secenekler
+
+        self._sablon_secenek = secenekler()
+        self.sablon_secim = ttk.Combobox(
+            govde, values=[ad for _i, ad in self._sablon_secenek], state="readonly", width=34
+        )
+        self.sablon_secim.current(0)
+        self.sablon_secim.grid(row=5, column=1, sticky="w", padx=(6, 0), pady=(8, 0))
+        self.sablon_secim.bind("<<ComboboxSelected>>", lambda _e: self._ciz())
+        ttk.Label(govde, text="Basılacak Etiket").grid(row=5, column=0, sticky="w", pady=(8, 0))
         self.bind("<Escape>", lambda _e: self.destroy())
         self._ciz()
         self.grab_set()
+
+    def _tasarimci(self):
+        from etiket_tasarimci_ui import etiket_tasarimci_ac
+
+        etiket_tasarimci_ac(self, self.secili())
 
     def secili(self) -> dict:
         return self.etiketler[max(0, self.barkod_cb.current())]
@@ -988,9 +1103,10 @@ class EtiketYazdirDialog(tk.Toplevel):
             x += modul
         c.create_text(170, 84, text=et["barkod"], font=("Consolas", 10))
         c.create_text(170, 106, text=(et.get("stok_adi") or "")[:40], font=("Segoe UI", 10, "bold"))
-        c.create_text(
-            170, 128, text=f"{et.get('birim') or 'Adet'}    {_para(et.get('fiyat') or 0)}", font=("Segoe UI", 9)
-        )
+        if self.sablon_secim.current() <= 0:
+            c.create_text(
+                170, 128, text=f"{et.get('birim') or 'Adet'}    {_para(et.get('fiyat') or 0)}", font=("Segoe UI", 9)
+            )
 
     def yazdir(self):
         try:
@@ -999,6 +1115,23 @@ class EtiketYazdirDialog(tk.Toplevel):
             adet = 0
         if adet < 1:
             messagebox.showwarning("Etiket", "Etiket adedi en az 1 olmalıdır.", parent=self)
+            return
+        if self.sablon_secim.current() > 0:
+            from etiket_tasarimci_ui import sablon_pdf_ac
+
+            kimlik = self._sablon_secenek[self.sablon_secim.current()][0]
+            yol, atlanan, sablon = sablon_pdf_ac(kimlik, [self.secili()], [adet])
+            if atlanan:
+                messagebox.showwarning("Atlanan", "\n".join(atlanan), parent=self)
+            if not yol:
+                return
+            self.yazdirildi = True
+            messagebox.showinfo(
+                "Yazdırma",
+                f"{adet} etiket — {sablon.en_mm:g}×{sablon.boy_mm:g} mm PDF.",
+                parent=self,
+            )
+            self.destroy()
             return
         _dosya, en, boy = etiket_dosyasi_ac([self.secili()], adet)
         self.yazdirildi = True

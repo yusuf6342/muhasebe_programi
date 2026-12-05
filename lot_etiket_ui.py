@@ -255,6 +255,15 @@ class LotEtiketYazdirDialog(tk.Toplevel):
 
         alt = ttk.Frame(self, padding=8)
         alt.pack(fill="x")
+        from database.etiket_tasarim import secenekler
+
+        self._sablon_secenek = secenekler()
+        ttk.Label(alt, text="Basılacak Etiket").pack(side="left")
+        self.sablon_secim = ttk.Combobox(
+            alt, values=[ad for _i, ad in self._sablon_secenek], state="readonly", width=32
+        )
+        self.sablon_secim.current(0)
+        self.sablon_secim.pack(side="left", padx=6)
         ttk.Button(alt, text="Önizleme", command=self._onizle).pack(side="left")
         ttk.Button(alt, text="Yazıcıya gönder", command=self._yazdir).pack(side="left", padx=8)
         ttk.Button(alt, text="Etiketleme tamamlandı", command=self._tamamla).pack(side="left", padx=8)
@@ -356,7 +365,39 @@ class LotEtiketYazdirDialog(tk.Toplevel):
             sonuc.append(s)
         return sonuc
 
+    def _sade_pdf(self) -> Path | None:
+        from etiket_tasarimci_ui import sablon_pdf_ac
+
+        kayitlar = []
+        adetler = []
+        by_id = {int(s["id"]): s for s in (self._is.get("satirlar") or [])}
+        for sid in self._secili:
+            s = by_id.get(sid) or {}
+            if not s:
+                continue
+            try:
+                adet = int(self.tablo.set(str(sid), "adet") or 1)
+            except (tk.TclError, ValueError):
+                adet = 1
+            kayitlar.append({
+                "stok_adi": s.get("stok_adi") or "",
+                "barkod": s.get("barkod") or "",
+                "stok_kodu": s.get("stok_kodu") or "",
+                "birim": s.get("birim") or "",
+            })
+            adetler.append(max(1, adet))
+        if not kayitlar:
+            messagebox.showinfo("Etiket", "En az bir satır seçin.", parent=self)
+            return None
+        kimlik = self._sablon_secenek[self.sablon_secim.current()][0]
+        yol, atlanan, _sablon = sablon_pdf_ac(kimlik, kayitlar, adetler)
+        if atlanan:
+            messagebox.showwarning("Atlanan", "\n".join(atlanan), parent=self)
+        return yol
+
     def _html_yaz(self) -> Path | None:
+        if self.sablon_secim.current() > 0:
+            return self._sade_pdf()
         satirlar = self._secili_satirlar()
         if not satirlar:
             if self._secili:
