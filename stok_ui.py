@@ -1880,9 +1880,10 @@ class StokFiyatAnalizDialog(tk.Toplevel):
 class StokHareketleriDialog(tk.Toplevel):
     """Stok hareket ekstresi: Giriş / Çıkış / Kalan + satır FIFO kalan değeri."""
 
-    def __init__(self, parent, stok):
+    def __init__(self, parent, stok, odak_belge_no: str | None = None):
         super().__init__(parent)
         self.stok = stok
+        self._odak_belge = (odak_belge_no or "").strip()
         self._sonuc = None
         self._evrak_aciliyor = False
         self.title(f"Stok Hareketleri — {stok.stok_kodu} / {stok.stok_adi}")
@@ -2104,6 +2105,19 @@ class StokHareketleriDialog(tk.Toplevel):
                 }
             )
         self._listeyi_goster()
+        self._odak_sec()
+
+    def _odak_sec(self) -> None:
+        hedef = getattr(self, "_odak_belge", "") or ""
+        if not hedef:
+            return
+        for iid in self.tablo.get_children():
+            parca = str(iid).split(":")
+            if len(parca) >= 2 and parca[1] == hedef:
+                self.tablo.selection_set(iid)
+                self.tablo.focus(iid)
+                self.tablo.see(iid)
+                return
 
     def _filtreli_satirlar(self):
         from liste_filtre_ui import tutar_aralik_uygun, tutar_oku

@@ -789,7 +789,7 @@ def pos_fisi_sil(
     pos_valor_id=None,
     cari_id=None,
 ) -> bool:
-    """Ortak POS silme: uyarı (varsayılan Vazgeç) → mevcut iptal mekanizması."""
+    """Ortak POS silme: uyarı (varsayılan Vazgeç) → kalıcı kayıt silme."""
     from database.access import yetki_var
     from database.finans_service import FinansService
 
@@ -816,7 +816,7 @@ def pos_fisi_sil(
         return False
 
     win = tk.Toplevel(parent)
-    win.title("POS tahsilatını sil")
+    win.title("POS tahsilatını tamamen sil")
     win.transient(parent)
     win.grab_set()
     from ui_pencere import pencere_os_krom_ac
@@ -825,7 +825,7 @@ def pos_fisi_sil(
     onay: dict = {"ok": False}
     govde = ttk.Frame(win, padding=14)
     govde.pack(fill="both", expand=True)
-    ttk.Label(govde, text="POS tahsilatı silinsin mi?", style="Baslik.TLabel").pack(
+    ttk.Label(govde, text="POS tahsilatı tamamen silinsin mi?", style="Baslik.TLabel").pack(
         anchor="w", pady=(0, 8)
     )
     satirlar = [
@@ -841,10 +841,18 @@ def pos_fisi_sil(
     for b in ozet.get("baglilar") or []:
         satirlar.append(f"• {b}")
     satirlar.append("")
-    satirlar.append(
-        "Onaylanırsa cari / POS / banka aktarım etkileri mevcut iptal akışıyla geri alınır.\n"
-        "Banka veya POS sağlayıcısına otomatik iade talimatı gönderilmez."
-    )
+    if ozet.get("zaten_iptal"):
+        satirlar.append(
+            "Onaylanırsa bu POS kaydı listeden kalıcı olarak silinir.\n"
+            "Kayıt zaten iptal olduğu için cari, banka ve komisyon etkisi yeniden çevrilmez.\n"
+            "Satış faturası silinmez. Bankaya otomatik iade talimatı gönderilmez."
+        )
+    else:
+        satirlar.append(
+            "Onaylanırsa bu POS kaydı listeden kalıcı olarak silinir.\n"
+            "Cari, POS ve banka aktarım payı bir kez geri alınır; satış faturası silinmez.\n"
+            "Banka veya POS sağlayıcısına otomatik iade talimatı gönderilmez."
+        )
     ttk.Label(govde, text="\n".join(satirlar), justify="left", wraplength=480).pack(
         anchor="w"
     )
@@ -861,21 +869,21 @@ def pos_fisi_sil(
 
     vazgec = ttk.Button(alt, text="Vazgeç", command=_vazgec)
     vazgec.pack(side="right")
-    ttk.Button(alt, text="Sil", command=_sil).pack(side="right", padx=(0, 8))
+    ttk.Button(alt, text="Tamamen Sil", command=_sil).pack(side="right", padx=(0, 8))
     vazgec.focus_set()
     win.bind("<Escape>", lambda _e: _vazgec())
     parent.wait_window(win)
     if not onay["ok"]:
         return False
     try:
-        FinansService.tahsilat_detay_iptal(
-            pos_valor_id=int(ozet["id"]),
-            neden=f"POS tahsilat silindi {ozet['belge_no']}",
+        FinansService.pos_tamamen_sil(
+            int(ozet["id"]),
+            neden=f"POS tahsilatı tamamen silindi {ozet['belge_no']}",
         )
-    except (ValueError, PermissionError) as hata:
+    except (ValueError, PermissionError, RuntimeError) as hata:
         messagebox.showerror("Silinemedi", str(hata), parent=parent)
         return False
-    messagebox.showinfo("Silindi", f"{ozet['belge_no']} iptal edildi.", parent=parent)
+    messagebox.showinfo("Silindi", f"{ozet['belge_no']} tamamen silindi.", parent=parent)
     _cari_ve_pos_yenile(parent)
     return True
 
@@ -2089,7 +2097,11 @@ def hareket_belgeyi_ac(
             kayit = session.scalar(select(model).where(getattr(model, alan_adi) == deger))
             return kayit.id if kayit else None
 
-    if belge_no.startswith("IAD-") or tur == "Satış İadesi":
+    if (
+        belge_no.startswith("IAD-")
+        or belge_no.upper().startswith("EVB-SI-")
+        or tur in ("Satış İadesi", "Satış İade Faturası")
+    ):
         from app import SatisIadeFaturasiDialog
         from database.models.satis_iade_faturasi import SatisIadeFaturasi
         from database.satis_iade_faturasi_service import SatisIadeFaturasiService
@@ -2180,6 +2192,26 @@ def hareket_belgeyi_ac(
             fatura=fatura,
         )
         parent.wait_window(dialog)
+        return True
+
+    from database.models.cari import CariIslem
+    from sqlalchemy import select as _select
+
+    with get_session() as session:
+        tahsilatlar = list(
+            session.scalars(
+                _select(CariIslem).where(
+                    CariIslem.belge_no == belge_no,
+                    CariIslem.islem_turu == "Tahsilat",
+                    CariIslem.alacak > 0,
+                )
+            ).all()
+        )
+    cariler = {int(i.cari_id) for i in tahsilatlar}
+    if len(cariler) == 1:
+        from kapatma_detay_ui import kapatma_detayi_ac
+
+        kapatma_detayi_ac(parent, belge_no, cariler.pop())
         return True
 
     return False

@@ -178,6 +178,7 @@ class SatirAnaliz:
     durum: str  # karli | dusuk_marj | basa_bas | zararina | maliyeti_belirsiz | bedelsiz
     personel: str
     satir_id: int | None = None
+    stok_id: int | None = None
     sube_id: int | None = None
     kanal: str = ""
     ana_grup: str = ""
@@ -1126,6 +1127,7 @@ class SatisKarAnalizService:
             maliyet_kodu=maliyet_kodu,
             durum=durum,
             personel=personel,
+            stok_id=int(stok.id) if stok is not None and getattr(stok, "id", None) else None,
             temel_miktar=temel_miktar,
             temel_birim=temel_birim,
             belge_duzeltme=duzeltme,
@@ -1331,8 +1333,11 @@ class SatisKarAnalizService:
                     "musteri": set(),
                     "son_satis": s.tarih,
                     "eksik": 0,
+                    "stok_id": s.stok_id,
                 },
             )
+            if u.get("stok_id") is None and s.stok_id:
+                u["stok_id"] = s.stok_id
             if s.temel_miktar is not None:
                 mik_s = s.temel_miktar
             else:

@@ -801,24 +801,20 @@ class InvoicePostingService:
         if not no:
             return None
         if draft.yon == "ALIS":
-            from database.models.alis_faturasi import AlisFaturasi
+            from database.alis_fatura_kimlik import alis_tekil
+            from database.alis_faturasi_service import AlisFaturasiService
 
-            q = select(AlisFaturasi).where(
-                AlisFaturasi.fatura_no == no,
-                AlisFaturasi.durum != "İPTAL",
-            )
-            if draft.cari_id:
-                q = q.where(AlisFaturasi.cari_id == int(draft.cari_id))
-            row = session.scalar(q.limit(1))
+            row = alis_tekil(session, no, int(draft.cari_id) if draft.cari_id else None)
             if row is None and draft.cari_id:
-                row = session.scalar(
-                    select(AlisFaturasi)
-                    .where(
-                        AlisFaturasi.tedarikci_fatura_no == no,
-                        AlisFaturasi.cari_id == int(draft.cari_id),
-                        AlisFaturasi.durum != "İPTAL",
-                    )
-                    .limit(1)
+                row = AlisFaturasiService.mukerrer_tedarikci_faturasi(
+                    session,
+                    int(draft.cari_id),
+                    no,
+                    kaynak_kimlik=(getattr(draft, "ettn", None) or "").strip() or None,
+                )
+            elif row is None and (getattr(draft, "ettn", None) or "").strip():
+                row = AlisFaturasiService.mukerrer_tedarikci_faturasi(
+                    session, None, None, kaynak_kimlik=draft.ettn.strip()
                 )
             if row is not None:
                 return int(row.id), "ALIS"

@@ -76,6 +76,78 @@ class OncekiDevirTest(unittest.TestCase):
         top, _ = _onceki_devir(donemler, kesim=date(2026, 11, 16), as_of=date(2026, 11, 16))
         self.assertEqual(top, D("1000.00"))
 
+    def test_kapanmis_banka_ekstresi_pc_farkini_tasimaz(self):
+        """Banka 1.000 / PC 800 / ödeme 1.000: fark sonraki kesime borç olmaz."""
+        donemler = [
+            {
+                "kesim_tarihi": date(2026, 10, 17),
+                "tl_tutar": D("800.00"),
+                "banka_referans_borc": D("1000.00"),
+                "banka_odeme_belgesi": "PAY-1",
+                "odemeler": [
+                    {
+                        "id": 1,
+                        "tarih": date(2026, 10, 27),
+                        "tutar": D("1000.00"),
+                        "iptal": False,
+                        "finans_belge_no": "PAY-1",
+                        "belge_no": "PAY-1",
+                    }
+                ],
+            }
+        ]
+        once, det = _onceki_devir(
+            donemler, kesim=date(2026, 11, 17), as_of=date(2026, 10, 26)
+        )
+        sonra, _ = _onceki_devir(
+            donemler, kesim=date(2026, 11, 17), as_of=date(2026, 10, 27)
+        )
+        self.assertEqual(once, D("1000.00"))
+        self.assertEqual(det[0]["kalan"], D("1000.00"))
+        self.assertEqual(sonra, D("0.00"))
+
+    def test_ekim_pc_farki_kasima_devir_olmaz(self):
+        donemler = [
+            {
+                "kesim_tarihi": date(2026, 10, 17),
+                "tl_tutar": D("27704.68"),
+                "banka_referans_borc": D("46531.93"),
+                "banka_odeme_belgesi": "EVB-BN-21481",
+                "odemeler": [
+                    {
+                        "id": 11,
+                        "tarih": date(2026, 10, 27),
+                        "tutar": D("4937.20"),
+                        "iptal": False,
+                        "finans_belge_no": "EVB-BN-21481",
+                        "belge_no": "KKE-EVO-21481-S11",
+                    }
+                ],
+            },
+            {
+                "kesim_tarihi": date(2026, 9, 17),
+                "tl_tutar": D("18898.52"),
+                "odemeler": [
+                    {
+                        "id": 9,
+                        "tarih": date(2026, 10, 27),
+                        "tutar": D("41594.73"),
+                        "iptal": False,
+                        "finans_belge_no": "EVB-BN-21481",
+                        "belge_no": "KKE-EVO-21481-S9",
+                    }
+                ],
+            },
+        ]
+        sonra, _ = _onceki_devir(
+            donemler, kesim=date(2026, 11, 17), as_of=date(2026, 11, 17)
+        )
+        once, _ = _onceki_devir(
+            donemler, kesim=date(2026, 11, 17), as_of=date(2026, 10, 20)
+        )
+        self.assertEqual(sonra, D("0.00"))
+        self.assertEqual(once, D("46531.93") + D("18898.52"))
+
 
 class YuruyenBakiyeTest(unittest.TestCase):
     def test_borc_eksi_odeme_arti(self):

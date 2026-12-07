@@ -143,6 +143,31 @@ def degisim_sayaci() -> int:
     return _degisim_sayaci
 
 
+def kk_ekstre_odeme_imzasi() -> tuple:
+    """Ekstre ödemesinin süreçler arası imzası. Başka penceredeki kayıt önbelleği bayat bırakmasın."""
+    from sqlalchemy import case
+
+    from database.models.finans import KrediKartiEkstreOdeme
+
+    with get_session() as s:
+        adet, son, iptal = s.execute(
+            select(
+                func.count(KrediKartiEkstreOdeme.id),
+                func.coalesce(func.max(KrediKartiEkstreOdeme.id), 0),
+                func.coalesce(
+                    func.sum(case((KrediKartiEkstreOdeme.iptal.is_(True), 1), else_=0)),
+                    0,
+                ),
+            )
+        ).one()
+    return (int(adet or 0), int(son or 0), int(iptal or 0))
+
+
+def giris_degisim_imzasi() -> tuple:
+    """Satış belgesi ve kredi kartı ekstre ödemesi. Biri değişince açık giriş özeti yenilenir."""
+    return (satis_degisim_imzasi(), kk_ekstre_odeme_imzasi())
+
+
 def satis_degisim_imzasi() -> tuple:
     """Satış/iade belgelerinin süreçler arası hafif imzası (MAX/COUNT; şema değişikliği yok).
 
@@ -780,6 +805,58 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
         select(SatisIadeFaturasi.iade_no, SatisIadeFaturasi.cari_id, SatisIadeFaturasi.sube_id)
         .where(SatisIadeFaturasi.iade_no.in_([h.belge_no for h in hareketler
                                                if h.hareket_turu == "SATIŞ İADE ÖDEMESİ"] or [""]))).all()}
+    # POS satırı cari defterde yoksa: önce POS valör kaydının kendi cari id'si,
+    # yoksa aynı belge numarasındaki satış veya hizmet faturası. Ekranda yazılmaz.
+    pos_aday = sorted({
+        h.belge_no for h in hareketler
+        if h.hareket_turu == "POS TAHSİLAT" and h.belge_no
+        and h.belge_no not in makbuz_sube and h.belge_no not in tum_cari_belge
+    })
+    pos_cari: dict[str, int] = {}
+    pos_saat: dict[str, str] = {}
+    fatura_saat: dict[str, str] = {}
+    fat_nolar = [h.belge_no for h in hareketler if h.hareket_turu == "FATURA TAHSİLATI"] or [""]
+    for no, saat in b.s.execute(
+        select(SatisFaturasi.fatura_no, SatisFaturasi.islem_saati).where(
+            SatisFaturasi.fatura_no.in_(fat_nolar)
+        )
+    ):
+        if saat and no not in fatura_saat:
+            fatura_saat[no] = saat
+    if pos_aday:
+        from database.kasa_hareket_cari import _modelleri_hazirla
+        from database.models.finans import PosValorKaydi
+        from database.models.hizmet_faturasi import HizmetFaturasi
+
+        _modelleri_hazirla()
+
+        for no, cid, saat in b.s.execute(
+            select(PosValorKaydi.belge_no, PosValorKaydi.cari_id, PosValorKaydi.islem_saati).where(
+                PosValorKaydi.belge_no.in_(pos_aday)
+            )
+        ):
+            if cid and no not in pos_cari:
+                pos_cari[no] = int(cid)
+            if saat and no not in pos_saat:
+                pos_saat[no] = saat
+        for no, cid, saat in b.s.execute(
+            select(SatisFaturasi.fatura_no, SatisFaturasi.cari_id, SatisFaturasi.islem_saati).where(
+                SatisFaturasi.fatura_no.in_(pos_aday)
+            )
+        ):
+            if cid and no not in pos_cari:
+                pos_cari[no] = int(cid)
+            if saat and no not in pos_saat:
+                pos_saat[no] = saat
+        for no, cid, saat in b.s.execute(
+            select(HizmetFaturasi.fatura_no, HizmetFaturasi.cari_id, HizmetFaturasi.islem_saati).where(
+                HizmetFaturasi.fatura_no.in_(pos_aday)
+            )
+        ):
+            if cid and no not in pos_cari:
+                pos_cari[no] = int(cid)
+            if saat and no not in pos_saat:
+                pos_saat[no] = saat
 
     # (belge, tarih, cari, yöntem, tutar, kaynak, şube)
     satirlar: list[dict] = []
@@ -878,6 +955,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                 ym = (_hesap_yontemi(hs) if hs else None) or BELIRSIZ
                 satirlar.append(_kalem("Fatura tahsilatı", h.tutar, belge_no=bn, tarih=h.tarih,
                                        cari=b.cari_adi(cid), yontem=ym,
+                                       islem_saati=fatura_saat.get(bn),
                                        aciklama=getattr(hs, "hesap_adi", "") or "",
                                        eksik_alan=("hesap türü" if ym == BELIRSIZ else ""),
                                        gercek_borc=False))
@@ -894,8 +972,15 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
             elif h.hareket_turu == "POS TAHSİLAT" and bn not in makbuz_sube:
                 if not sube_uygun(h.sube_id):
                     continue
-                satirlar.append(_kalem("POS tahsilatı", h.tutar, belge_no=bn, tarih=h.tarih, yontem=KART,
-                                       aciklama="Cari bağlantısı yok", gercek_borc=False))
+                cid = pos_cari.get(bn)
+                cari_ad = b.cari_adi(cid) if cid else ""
+                satirlar.append(_kalem(
+                    "POS tahsilatı", h.tutar, belge_no=bn, tarih=h.tarih, yontem=KART,
+                    cari=cari_ad,
+                    aciklama="" if cari_ad else "Cari bağlantısı yok",
+                    islem_saati=pos_saat.get(bn),
+                    gercek_borc=False,
+                ))
 
     # 3) Cari virman (müşteriler arası; tek bacak) ve müşteriden tedarikçiye doğrudan ödeme
     virmanlar = []

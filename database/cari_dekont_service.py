@@ -213,6 +213,22 @@ class CariDekontService:
                 )
                 if var is not None:
                     raise ValueError("Bu işlem anahtarıyla açılış zaten kaydedilmiş.")
+                from database.evo_belge_engel_service import schema_hazirla
+                from database.models.evo_belge_engel import EvoBelgeEngel
+
+                schema_hazirla()
+
+                silindi = session.scalar(
+                    select(EvoBelgeEngel.id).where(
+                        EvoBelgeEngel.kaynak_sistem == "CIN",
+                        EvoBelgeEngel.kaynak_kimlik == anahtar[:80],
+                    )
+                )
+                if silindi is not None:
+                    raise ValueError(
+                        "Bu açılış düzeltmesi kalıcı olarak silindi. "
+                        "Aynı işlem anahtarıyla yeniden yazılmaz."
+                    )
             belge = CariDekontService._belge_no(session, "CAB")
         metin = (aciklama or "Açılış Düzeltmesi").strip() or "Açılış Düzeltmesi"
         if anahtar:

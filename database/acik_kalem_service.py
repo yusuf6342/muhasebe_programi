@@ -414,6 +414,48 @@ class AcikKalemService:
 
     # --- Kapatma ---
     @staticmethod
+    def _tahsilat_butcesi(session, cari_id: int, belge_no: str) -> Decimal | None:
+        """Bu kaynak belgenin yeni tahsise açık tutarı. Kaynak yoksa sınır uygulanmaz."""
+        from database.models.cari import CariIslem
+        from database.models.finans import KasaMakbuzu, SatisFaturaMakbuzBagi
+
+        makbuz = session.scalar(
+            select(KasaMakbuzu).where(
+                KasaMakbuzu.belge_no == belge_no,
+                KasaMakbuzu.cari_id == int(cari_id),
+            )
+        )
+        if makbuz is not None and (makbuz.durum or "") not in {"IPTAL", "İPTAL"}:
+            butce = _d(makbuz.tutar)
+            bag = session.scalar(
+                select(SatisFaturaMakbuzBagi).where(SatisFaturaMakbuzBagi.makbuz_id == int(makbuz.id))
+            )
+            if bag is not None and _d(bag.fatura_kapanan) > 0:
+                kendi = _d(
+                    session.scalar(
+                        select(func.sum(CariKapatma.tutar)).where(
+                            CariKapatma.cari_id == int(cari_id),
+                            CariKapatma.kaynak_belge_no == belge_no,
+                            CariKapatma.hedef_belge_no == (bag.fatura_no or ""),
+                            CariKapatma.iptal.is_(False),
+                        )
+                    )
+                    or 0
+                )
+                butce -= max(Decimal("0"), _d(bag.fatura_kapanan) - kendi)
+            return _kurus(max(Decimal("0"), butce))
+        alacak = session.scalar(
+            select(func.sum(CariIslem.alacak)).where(
+                CariIslem.cari_id == int(cari_id),
+                CariIslem.belge_no == belge_no,
+                CariIslem.islem_turu == "Tahsilat",
+            )
+        )
+        if _d(alacak) > 0:
+            return _kurus(alacak)
+        return None
+
+    @staticmethod
     def kapat(
         session,
         cari_id: int,
@@ -438,11 +480,28 @@ class AcikKalemService:
         """
         tutar = _kurus(tutar)
         kimlik = islem_kimligi or str(uuid.uuid4())
-        sonuc = KapatmaSonucu(Decimal("0"), tutar, kimlik, [])
         if tutar <= 0:
-            return sonuc
+            return KapatmaSonucu(Decimal("0"), tutar, kimlik, [])
         session.flush()
         kayit_yaz = AcikKalemService._tablo_var(session)
+        if kayit_yaz and belge_no:
+            butce = AcikKalemService._tahsilat_butcesi(session, int(cari_id), belge_no)
+            if butce is not None:
+                kullanilan = _d(
+                    session.scalar(
+                        select(func.sum(CariKapatma.tutar)).where(
+                            CariKapatma.cari_id == int(cari_id),
+                            CariKapatma.kaynak_belge_no == belge_no,
+                            CariKapatma.iptal.is_(False),
+                        )
+                    )
+                    or 0
+                )
+                kalan_butce = _kurus(butce - kullanilan)
+                if kalan_butce <= 0:
+                    return KapatmaSonucu(Decimal("0"), tutar, kimlik, [])
+                tutar = min(tutar, kalan_butce)
+        sonuc = KapatmaSonucu(Decimal("0"), tutar, kimlik, [])
         kid, kadi = _kullanici()
         tarih = tarih or date.today()
         pb = (para_birimi or "TRY").upper()
@@ -837,6 +896,304 @@ class AcikKalemService:
         return _kurus(geri_toplam)
 
     @staticmethod
+    def bagli_faturanin_cift_tahsisini_geri_al(session, cari_id: int) -> list[str]:
+        """Makbuzun tamamı bağlı faturaya yazılmışken aynı tutar başka belgelere de kapatılmışsa onu geri alır.
+
+        Bağlı faturanın kendi kapatmasına dokunmaz. Tahsilat belgesi ve tutarı durur.
+        İkinci çağrı yeni kapatma açmaz; uygun kayıt kalmadıysa boş döner.
+        """
+        from database.models.cari import CariIslem
+        from database.models.finans import KasaMakbuzu, SatisFaturaMakbuzBagi
+        from database.models.satis_faturasi import SatisFaturasi
+
+        cid = int(cari_id)
+        session.flush()
+        baglar = session.execute(
+            select(SatisFaturaMakbuzBagi, KasaMakbuzu, SatisFaturasi)
+            .join(KasaMakbuzu, KasaMakbuzu.id == SatisFaturaMakbuzBagi.makbuz_id)
+            .join(SatisFaturasi, SatisFaturasi.id == SatisFaturaMakbuzBagi.fatura_id)
+            .where(SatisFaturasi.cari_id == cid, KasaMakbuzu.cari_id == cid)
+        ).all()
+        geri: list[str] = []
+        for bag, makbuz, fatura in baglar:
+            if (makbuz.durum or "") in {"IPTAL", "İPTAL"}:
+                continue
+            kapanan = _kurus(bag.fatura_kapanan)
+            tutar = _kurus(makbuz.tutar)
+            if kapanan <= 0 or kapanan != tutar:
+                continue
+            ci = _kurus(
+                session.scalar(
+                    select(func.sum(CariIslem.alacak)).where(
+                        CariIslem.cari_id == cid,
+                        CariIslem.belge_no == makbuz.belge_no,
+                        CariIslem.islem_turu == "Tahsilat",
+                    )
+                )
+                or 0
+            )
+            if ci != tutar:
+                continue
+            kayitlar = list(
+                session.scalars(
+                    select(CariKapatma).where(
+                        CariKapatma.cari_id == cid,
+                        CariKapatma.kaynak_belge_no == makbuz.belge_no,
+                        CariKapatma.iptal.is_(False),
+                    )
+                ).all()
+            )
+            if not kayitlar:
+                continue
+            if any((k.hedef_belge_no or "") == (fatura.fatura_no or "") for k in kayitlar):
+                continue
+            if _kurus(sum((_d(k.tutar) for k in kayitlar), Decimal("0"))) != tutar:
+                continue
+            AcikKalemService.belge_geri_al(
+                session,
+                cid,
+                makbuz.belge_no,
+                neden=f"Bağlı fatura {fatura.fatura_no} tahsilatı başka belgelere ikinci kez yazılmıştı",
+            )
+            geri.append(makbuz.belge_no)
+        return geri
+
+    @staticmethod
+    def hedefi_asan_payi_kaynakta_birak(session, cari_id: int) -> list[dict]:
+        """Borçtan büyük tek kapatma satırının aşan kısmını o belgeden çözer.
+
+        Satır borç kadar kalır. Aynı belgedeki başka kaynak payları durur.
+        Aşan tutar kaynak hareketine döner; kaynak hareketi yoksa makbuz/cari
+        alacağının dağıtılmamış kısmı olarak kalır. Fatura tutarı ve açık kalan
+        değişmez. İkinci çağrı yeni kayıt yazmaz.
+        """
+        cid = int(cari_id)
+        session.flush()
+        if not AcikKalemService._tablo_var(session):
+            return []
+        adaylar = list(
+            session.execute(
+                select(CariKapatma, SatisHareketi)
+                .join(SatisHareketi, SatisHareketi.id == CariKapatma.hedef_hareket_id)
+                .where(
+                    CariKapatma.cari_id == cid,
+                    CariKapatma.iptal.is_(False),
+                    SatisHareketi.cari_id == cid,
+                    SatisHareketi.satis_tutari > 0,
+                    CariKapatma.tutar > SatisHareketi.satis_tutari,
+                )
+                .order_by(CariKapatma.id)
+            ).all()
+        )
+        kimlik = str(uuid.uuid4())
+        sonuc: list[dict] = []
+        for kayit, hedef in adaylar:
+            if _d(hedef.kalan_acik_tutar) > 0:
+                continue
+            borc = _kurus(hedef.satis_tutari)
+            fazla = _kurus(_d(kayit.tutar) - borc)
+            if fazla <= 0 or borc <= 0:
+                continue
+            once = _kurus(kayit.tutar)
+            if kayit.kaynak_hareket_id:
+                kaynak = session.get(SatisHareketi, int(kayit.kaynak_hareket_id))
+                if kaynak is not None and int(kaynak.cari_id) == cid:
+                    AcikKalemService._ekle(session, kaynak, -fazla)
+            AcikKalemService._kaydi_bol(
+                session,
+                kayit,
+                fazla,
+                f"{hedef.belge_no} borcu {borc} TL; kapatma satırının aşan {fazla} TL kısmı kaynakta bırakıldı",
+                kimlik,
+            )
+            sonuc.append(
+                {
+                    "kapatma_id": int(kayit.id),
+                    "hedef_belge_no": hedef.belge_no,
+                    "kaynak_belge_no": kayit.kaynak_belge_no,
+                    "once": once,
+                    "sonra": borc,
+                    "fazla": fazla,
+                }
+            )
+        session.flush()
+        return sonuc
+
+    @staticmethod
+    def _fazlayi_kaynaga_birak(session, kayit: CariKapatma, fazla: Decimal, neden: str, kimlik: str) -> None:
+        """Kapatma satırının ``fazla`` kadarını iptal eder; tutar kaynak hareketine döner."""
+        fazla = _kurus(fazla)
+        if fazla <= 0:
+            return
+        if kayit.kaynak_hareket_id:
+            kaynak = session.get(SatisHareketi, int(kayit.kaynak_hareket_id))
+            if kaynak is not None and int(kaynak.cari_id) == int(kayit.cari_id):
+                AcikKalemService._ekle(session, kaynak, -fazla)
+        AcikKalemService._kaydi_bol(session, kayit, fazla, neden, kimlik)
+
+    @staticmethod
+    def borcu_asan_dagitimi_kaynakta_birak(session, cari_id: int) -> list[dict]:
+        """Belge borcunu kayıt sırasıyla doldurur; taşan payı kaynağında bırakır.
+
+        Sıra kapatma tarihi, sonra kayıt numarasıdır. Daha sonraki paylar ve
+        sırayı aşan kısım dağıtılmamış kalır. Fatura tutarı, açık kalan ve
+        başka belgenin payı değişmez. İkinci çağrı yazmaz.
+        """
+        cid = int(cari_id)
+        session.flush()
+        if not AcikKalemService._tablo_var(session):
+            return []
+        hareketler = list(
+            session.scalars(
+                select(SatisHareketi).where(
+                    SatisHareketi.cari_id == cid,
+                    SatisHareketi.satis_tutari > 0,
+                )
+            ).all()
+        )
+        if not hareketler:
+            return []
+        kapatmalar = list(
+            session.scalars(
+                select(CariKapatma).where(
+                    CariKapatma.cari_id == cid,
+                    CariKapatma.iptal.is_(False),
+                    CariKapatma.hedef_hareket_id.in_([int(h.id) for h in hareketler]),
+                )
+            ).all()
+        )
+        grup: dict[int, list[CariKapatma]] = {}
+        for kayit in kapatmalar:
+            grup.setdefault(int(kayit.hedef_hareket_id), []).append(kayit)
+        kimlik = str(uuid.uuid4())
+        sonuc: list[dict] = []
+        for hedef in hareketler:
+            if _d(hedef.kalan_acik_tutar) > 0:
+                continue
+            borc = _kurus(hedef.satis_tutari)
+            if borc <= 0:
+                continue
+            sirali = sorted(
+                grup.get(int(hedef.id), []),
+                key=lambda k: (k.tarih, int(k.id)),
+            )
+            if _kurus(sum((_d(k.tutar) for k in sirali), Decimal("0"))) <= borc:
+                continue
+            dolan = Decimal("0")
+            for kayit in sirali:
+                yer = _kurus(borc - dolan)
+                tutar = _kurus(kayit.tutar)
+                if tutar <= yer:
+                    dolan = _kurus(dolan + tutar)
+                    continue
+                fazla = _kurus(tutar - max(yer, Decimal("0")))
+                once = tutar
+                AcikKalemService._fazlayi_kaynaga_birak(
+                    session,
+                    kayit,
+                    fazla,
+                    f"{hedef.belge_no} borcu {borc} TL; dağıtım sırasını aşan {fazla} TL kaynakta bırakıldı",
+                    kimlik,
+                )
+                sonuc.append(
+                    {
+                        "kapatma_id": int(kayit.id),
+                        "hedef_belge_no": hedef.belge_no,
+                        "kaynak_belge_no": kayit.kaynak_belge_no,
+                        "once": once,
+                        "sonra": _kurus(once - fazla),
+                        "fazla": fazla,
+                    }
+                )
+                dolan = borc
+        session.flush()
+        return sonuc
+
+    @staticmethod
+    def kaynak_fazlasini_avans_yaz(
+        session,
+        cari_id: int,
+        paylar: list[tuple[str, Any, date]],
+    ) -> list[dict]:
+        """Kullanılmamış tahsilatı, aynı ödemenin avansı olarak yazar.
+
+        Yalnız ``Tahsilat`` cari işlemi gerçek ödemedir. Tutar, o ödemenin
+        kimliği duran alacağından aktif kapatma ve mevcut avans düşülerek
+        sınırlanır. İade, kart çekimi ve başka alacak türleri avans olmaz.
+        Yeni tahsilat veya cari alacak satırı açılmaz. Aynı pay ikinci kez yazılmaz.
+        """
+        from database.models.cari import CariIslem
+
+        cid = int(cari_id)
+        session.flush()
+        sonuc: list[dict] = []
+        for belge_no, tutar, tarih in paylar:
+            belge = (belge_no or "").strip()
+            istenen = _kurus(tutar)
+            if not belge or istenen <= 0:
+                continue
+            odemeler = list(
+                session.scalars(
+                    select(CariIslem).where(
+                        CariIslem.cari_id == cid,
+                        CariIslem.belge_no == belge,
+                        CariIslem.islem_turu == "Tahsilat",
+                        CariIslem.alacak > 0,
+                    )
+                ).all()
+            )
+            if not odemeler:
+                continue
+            alacak = _kurus(sum((_d(o.alacak) for o in odemeler), Decimal("0")))
+            kapatma = Decimal("0")
+            if AcikKalemService._tablo_var(session):
+                kapatma = _kurus(
+                    session.scalar(
+                        select(func.coalesce(func.sum(CariKapatma.tutar), 0)).where(
+                            CariKapatma.cari_id == cid,
+                            CariKapatma.kaynak_belge_no == belge,
+                            CariKapatma.iptal.is_(False),
+                        )
+                    )
+                )
+            avans = _kurus(
+                sum(
+                    (
+                        -_kurus(h.kalan_acik_tutar)
+                        for h in session.scalars(
+                            select(SatisHareketi).where(
+                                SatisHareketi.cari_id == cid,
+                                SatisHareketi.belge_no == belge,
+                                SatisHareketi.satis_tutari == 0,
+                                SatisHareketi.kalan_acik_tutar < 0,
+                            )
+                        ).all()
+                    ),
+                    Decimal("0"),
+                )
+            )
+            yer = _kurus(alacak - kapatma - avans)
+            yazilacak = min(istenen, yer)
+            if yazilacak <= 0:
+                continue
+            AcikKalemService.avans_ekle(
+                session, cid, yazilacak, belge_no=belge, tarih=tarih or date.today()
+            )
+            sonuc.append(
+                {
+                    "belge_no": belge,
+                    "odeme_id": [int(o.id) for o in odemeler],
+                    "istenen": istenen,
+                    "yazilan": yazilacak,
+                    "alacak": alacak,
+                    "kullanilan": kapatma,
+                    "kapatma": kapatma,
+                }
+            )
+        session.flush()
+        return sonuc
+
+    @staticmethod
     def kalem_kaldir(session, hareket: SatisHareketi, *, neden: str = "Belge onayı kaldırıldı/iptal") -> Decimal:
         """Açık kalem silinmeden önce: ona yapılan tahsisleri iptal edip kaynaklara avans olarak iade eder."""
         if hareket is None or not AcikKalemService._tablo_var(session):
@@ -942,8 +1299,13 @@ class AcikKalemService:
 
         bn = hareket.belge_no or ""
         vade = session.scalar(select(SatisFaturasi.vade_tarihi).where(SatisFaturasi.fatura_no == bn))
-        if vade is None:
-            vade = session.scalar(select(AlisFaturasi.vade_tarihi).where(AlisFaturasi.fatura_no == bn))
+        if vade is None and hareket.cari_id is not None:
+            vade = session.scalar(
+                select(AlisFaturasi.vade_tarihi).where(
+                    AlisFaturasi.fatura_no == bn,
+                    AlisFaturasi.cari_id == hareket.cari_id,
+                )
+            )
         if isinstance(vade, date):
             return vade, "VADE"
         if isinstance(hareket.satis_tarihi, date):

@@ -3583,10 +3583,22 @@ class AlisFaturasiDialog(tk.Toplevel):
             self._mukerrer_kaydi_goster(mevcut[0], mevcut[1], no)
 
     def _mukerrer_kaydi_goster(self, fatura_id: int, kayit_no: str, ted_no: str):
+        fatura = AlisFaturasiService.getir(fatura_id)
+        ayrinti = ""
+        if fatura is not None:
+            cari = getattr(getattr(fatura, "cari", None), "unvan", "") or ""
+            ayrinti = (
+                f"Cari: {cari}\n"
+                f"Fatura numarası: {getattr(fatura, 'tedarikci_fatura_no', None) or ted_no}\n"
+                f"Tarih: {getattr(fatura, 'fatura_tarihi', '')}\n"
+                f"Tutar: {getattr(fatura, 'tl_genel_toplam', '')}\n"
+                f"Durum: {getattr(fatura, 'durum', '')}\n"
+                f"Kayıt no: {kayit_no}\n"
+            )
         if messagebox.askyesno(
             "Mükerrer tedarikçi faturası",
-            f"Bu tedarikçinin '{ted_no}' numaralı faturası zaten kayıtlı (kayıt no: {kayit_no}).\n"
-            "Mevcut kaydı açmak ister misiniz?",
+            "Bu tedarikçi için bu numaralı fatura zaten kayıtlı. Yeni kayıt oluşturulmadı.\n"
+            f"{ayrinti}Mevcut faturayı açmak ister misiniz?",
             parent=self,
         ):
             fatura = AlisFaturasiService.getir(fatura_id)

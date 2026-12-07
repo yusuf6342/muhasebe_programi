@@ -13,10 +13,12 @@ import json
 import os
 import re
 import tkinter as tk
+import tkinter.font as tkfont
 from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from tkinter import filedialog, messagebox, ttk
 
 from ana_panel_tema import (
@@ -501,15 +503,17 @@ class AyrintiPenceresi(tk.Toplevel):
                     f" · Toplam Kapanan {para_tr(top_kap)} TL"
                     f" · Toplam Açık Kalan {para_tr(top_acik)} TL"
                 )
+            belge_say = len({(k.get("belge_no") or "").strip() for k in self._kalemler if (k.get("belge_no") or "").strip()})
+            kapsam = f"{sayi_tr(len(self._kalemler))} satır · {sayi_tr(belge_say)} belge"
             if self._likit_liste:
                 bas = (
-                    f"{sayi_tr(len(self._kalemler))} kayıt · "
+                    f"{kapsam} · "
                     f"Likit varlığa dahil toplam {para_tr(_toplam(self._kalemler))} TL "
                     f"(Likit toplama dahil TL)"
                 )
             else:
                 bas = (
-                    f"{sayi_tr(len(self._kalemler))} kayıt · "
+                    f"{kapsam} · "
                     f"Toplam {para_tr(_toplam(self._kalemler))} TL{ek}"
                 )
             self._ozet_lbl.configure(text=bas)
@@ -816,7 +820,7 @@ class AyrintiPenceresi(tk.Toplevel):
                 panel._sonuc = sonuc
                 panel._sayac = go.degisim_sayaci()
                 try:
-                    panel._imza = go.satis_degisim_imzasi()
+                    panel._imza = go.giris_degisim_imzasi()
                 except Exception:
                     pass
                 panel.bayat_lbl.configure(text="")
@@ -1098,21 +1102,52 @@ class AyrintiKolonAyarDialog(tk.Toplevel):
 
 
 # ----------------------------------------------------------------------------- bölüm kutusu
+class _Grup(tk.Frame):
+    """İki iç paneli saran belirgin dış çerçeve."""
+
+    def __init__(self, parent, baslik: str, *, kenar: str, baslik_bg: str, baslik_fg: str, zemin: str):
+        super().__init__(parent, bg=zemin, highlightthickness=2, highlightbackground=kenar, highlightcolor=kenar)
+        ust = tk.Frame(self, bg=baslik_bg)
+        ust.pack(fill="x")
+        tk.Label(ust, text=baslik, bg=baslik_bg, fg=baslik_fg, font=("Segoe UI", 10, "bold"),
+                 anchor="w").pack(fill="x", padx=8, pady=4)
+        self.ic = tk.Frame(self, bg=zemin)
+        self.ic.pack(fill="both", expand=True, padx=8, pady=6)
+
+
 class _Kutu(tk.Frame):
-    def __init__(self, parent, baslik: str):
-        super().__init__(parent, bg=BEYAZ, highlightthickness=1, highlightbackground=CIZGI)
-        tk.Frame(self, bg=SARI, height=3).pack(fill="x")
+    def __init__(self, parent, baslik: str, *, serit: str = SARI, kenar: str = CIZGI, genislet=None):
+        super().__init__(parent, bg=BEYAZ, highlightthickness=1, highlightbackground=kenar)
+        serit_f = tk.Frame(self, bg=serit, height=3)
+        serit_f.pack(fill="x")
         self.ust = tk.Frame(self, bg=BEYAZ)
-        self.ust.pack(fill="x", padx=12, pady=(8, 4))
-        tk.Label(self.ust, text=baslik, bg=BEYAZ, fg=LACIVERT, font=FONT_BOLUM).pack(side="left")
+        self.ust.pack(fill="x", padx=8, pady=(6, 2))
+        self.baslik_lbl = tk.Label(self.ust, text=baslik, bg=BEYAZ, fg=LACIVERT, font=FONT_BOLUM)
+        self.baslik_lbl.pack(side="left")
         self.durum_lbl = tk.Label(self.ust, text="", bg=BEYAZ, fg=PASIF, font=FONT_KUCUK)
         self.durum_lbl.pack(side="left", padx=8)
         self.sag = tk.Frame(self.ust, bg=BEYAZ)
         self.sag.pack(side="right")
+        self.genislet_btn = None
+        if genislet is not None:
+            def _baslik_tik(e, kutu=self):
+                if e.widget is kutu.genislet_btn:
+                    return
+                genislet(kutu)
+
+            self.baslik_lbl.configure(cursor="hand2")
+            self.baslik_lbl.bind("<Button-1>", _baslik_tik)
+            self.ust.bind("<Button-1>", _baslik_tik)
+            serit_f.bind("<Button-1>", lambda _e: genislet(self))
+            self.genislet_btn = _buton(self.sag, "Büyüt", lambda: genislet(self))
+            self.genislet_btn.pack(side="right")
+            self.bind("<Button-1>", lambda e: genislet(self) if e.widget is self else None)
         self.govde = tk.Frame(self, bg=BEYAZ)
-        self.govde.pack(fill="x", padx=12, pady=(0, 4))
+        self.govde.pack(fill="x", padx=6, pady=(0, 2))
+        if genislet is not None:
+            self.govde.bind("<Button-1>", lambda e: genislet(self) if e.widget is self.govde else None)
         self.not_f = tk.Frame(self, bg=BEYAZ)
-        self.not_f.pack(fill="x", padx=12, pady=(0, 10))
+        self.not_f.pack(fill="x", padx=6, pady=(0, 6))
         self._sarma = 0
         self.bind("<Configure>", self._sar)
 
@@ -1148,29 +1183,82 @@ class _Kutu(tk.Frame):
                      wraplength=gen).pack(fill="x", anchor="w")
 
 
-def _tablo(parent, basliklar: list[str], satirlar: list[list], *, toplam_satirlari=(), ilk_gen=26):
-    """Etiket tablosu. Hücre: metin ya da {"m": metin, "cmd": fn, "renk": .., "kalin": ..}. Sayılar sağa yaslı."""
+def _hucre_metni(h) -> str:
+    return str(h.get("m", "") if isinstance(h, dict) else h)
+
+
+def _sigdir_font(metin: str, azami: int, *, kalin: bool, tavan: int = 10, taban: int = 8):
+    """Tutar sığsın diye yalnız bu yazının puntosunu küçültür. Metni kesmez."""
+    aile = FONT_UI_BOLD[0]
+    agir = "bold" if kalin else "normal"
+    sinir = max(24, int(azami))
+    secilen = taban
+    for boyut in range(tavan, taban - 1, -1):
+        olcu = tkfont.Font(family=aile, size=boyut, weight=agir)
+        if olcu.measure(metin) <= sinir:
+            secilen = boyut
+            break
+    return (aile, secilen, agir)
+
+
+def _sutun_paylari(basliklar: list[str], genislik: int) -> list[int]:
+    """Panel payına göre sütun. Adet dar, tutar kalanı paylaşır; panel büyütülmez."""
+    n = len(basliklar)
+    genislik = max(220, int(genislik))
+    adet = [i for i in range(1, n) if "adet" in basliklar[i].lower()]
+    tutar = [i for i in range(1, n) if i not in adet]
+    etiket = min(120, max(72, int(genislik * (0.40 if n <= 2 else 0.26))))
+    adet_w = 34
+    kalan = genislik - etiket - adet_w * len(adet)
+    tutar_w = max(72, kalan // max(1, len(tutar)))
+    toplam = etiket + adet_w * len(adet) + tutar_w * len(tutar)
+    if toplam > genislik:
+        etiket = max(80, etiket - (toplam - genislik))
+    pay = [etiket]
+    for i in range(1, n):
+        pay.append(adet_w if i in adet else tutar_w)
+    return pay
+
+
+def _tablo(parent, basliklar: list[str], satirlar: list[list], *, toplam_satirlari=(), ilk_gen=26, genislik=None):
+    """Etiket tablosu. Sayılar sağa yaslı; tutar puntosu sütun payına sığacak kadar küçülür."""
+    del ilk_gen
     t = tk.Frame(parent, bg=BEYAZ)
     t.pack(fill="x")
-    t.columnconfigure(0, weight=3, minsize=ilk_gen * 6)
+    pay = _sutun_paylari(basliklar, int(genislik or 880))
+    t.columnconfigure(0, weight=1, minsize=pay[0])
     for i in range(1, len(basliklar)):
-        t.columnconfigure(i, weight=2, uniform="sayi", minsize=86)
+        t.columnconfigure(i, weight=0, minsize=pay[i])
     for c, b in enumerate(basliklar):
-        tk.Label(t, text=b, bg=LACIVERT, fg=BEYAZ, font=FONT_KUCUK, anchor="w" if c == 0 else "e", padx=6, pady=4,
-                 justify="right" if c else "left").grid(row=0, column=c, sticky="nsew")
+        tk.Label(
+            t, text=b, bg=LACIVERT, fg=BEYAZ, font=FONT_KUCUK,
+            anchor="w" if c == 0 else "e", padx=3, pady=3,
+            justify="left" if c == 0 else "right",
+            wraplength=max(24, pay[c] - 6),
+        ).grid(row=0, column=c, sticky="nsew")
     for r, satir in enumerate(satirlar, start=1):
         toplam = (r - 1) in toplam_satirlari
         bg = SATIR_TOPLAM if toplam else (SATIR_ACIK if r % 2 == 0 else BEYAZ)
         for c, h in enumerate(satir):
             h = h if isinstance(h, dict) else {"m": h}
-            kalin = toplam or h.get("kalin")
+            kalin = bool(toplam or h.get("kalin"))
             renk = h.get("renk") or (METIN if c == 0 else LACIVERT)
-            lbl = tk.Label(t, text=h.get("m", ""), bg=bg, fg=renk, anchor="w" if c == 0 else "e", padx=6, pady=3,
-                           font=FONT_UI_BOLD if kalin else FONT_ALT, justify="left" if c == 0 else "right",
-                           wraplength=0 if c == 0 else 130)
+            metin = h.get("m", "")
+            if c == 0:
+                yazi = FONT_UI_BOLD if kalin else FONT_ALT
+                sar = max(24, pay[0] - 6)
+            else:
+                yazi = _sigdir_font(
+                    metin, pay[c] - 8, kalin=kalin, tavan=10 if kalin else 9, taban=8,
+                )
+                sar = 0
+            lbl = tk.Label(
+                t, text=metin, bg=bg, fg=renk, anchor="w" if c == 0 else "e", padx=3, pady=2,
+                font=yazi, justify="left" if c == 0 else "right", wraplength=sar,
+            )
             lbl.grid(row=r, column=c, sticky="nsew")
             if h.get("cmd"):
-                lbl.configure(cursor="hand2", font=(FONT_UI_BOLD if kalin else FONT_ALT) + ("underline",))
+                lbl.configure(cursor="hand2", font=yazi + ("underline",))
                 lbl.bind("<Button-1>", lambda _e, f=h["cmd"]: f())
     return t
 
@@ -1185,6 +1273,7 @@ class GirisPaneli(tk.Frame):
         self._sonuc: dict | None = None
         self._sayac = None
         self._tek_sutun: bool | None = None
+        self._buyuk = None
         self._takvim_gorunum = tk.StringVar(value="takvim")
         self._subeler: dict[str, int | None] = {"Tümü": None}
         self._ust_bar()
@@ -1262,6 +1351,9 @@ class GirisPaneli(tk.Frame):
         ysb.pack(side="bottom", fill="x")
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", self._boyut)
+        self._yatay = ysb
+        self.bind("<Escape>", self._esc_panel)
+        self.canvas.bind("<Escape>", self._esc_panel)
 
         def tekerlek(e):
             if self.canvas.winfo_ismapped():
@@ -1271,12 +1363,80 @@ class GirisPaneli(tk.Frame):
         self.canvas.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
         self.ic.bind("<Destroy>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
 
+    def _gorunen_gen(self) -> int:
+        """Tuvalin ekranda görünen genişliği. İçeriğin istediği genişlik burayı büyütemez."""
+        try:
+            gen = int(self.canvas.winfo_width())
+        except tk.TclError:
+            gen = 1
+        try:
+            ust = int(self.winfo_toplevel().winfo_width())
+        except tk.TclError:
+            ust = 0
+        if ust > 200 and gen > ust:
+            gen = ust
+        if gen < 80:
+            gen = int(getattr(self, "_icerik_gen", 0) or 0)
+        return gen if gen >= 80 else 1280
+
+    def _yatay_sigdir(self):
+        """Dört panel tuval genişliğinde kalsın; dördüncüyü bulmak için yatay kaydırma olmasın."""
+        if getattr(self, "_sigdir_icinde", False):
+            return
+        self._sigdir_icinde = True
+        try:
+            gen = int(self.canvas.winfo_width())
+            if gen < 80:
+                return
+            self.canvas.itemconfigure(self._pencere, width=gen)
+            self.update_idletasks()
+            y0, _y1 = self.canvas.yview()
+            yuk = max(int(self.ic.winfo_reqheight()), int(self.canvas.winfo_height()), 1)
+            self.canvas.configure(scrollregion=(0, 0, gen, yuk))
+            self.canvas.xview_moveto(0)
+            self.canvas.yview_moveto(y0)
+        except tk.TclError:
+            return
+        finally:
+            self._sigdir_icinde = False
+
     def _boyut(self, e):
-        self.canvas.itemconfigure(self._pencere, width=max(e.width, MIN_GENISLIK))
-        tek = e.width < DAR_ESIK
+        if getattr(self, "_sigdir_icinde", False):
+            return
+        olay = int(getattr(e, "width", 0) or 0)
+        try:
+            gorunen = int(self.canvas.winfo_width())
+        except tk.TclError:
+            gorunen = 0
+        if olay >= 80 and gorunen >= 80 and self.canvas.winfo_ismapped():
+            gen = min(olay, gorunen)
+        elif olay >= 80:
+            gen = olay
+        else:
+            gen = self._gorunen_gen()
+        self._icerik_gen = gen
+        try:
+            self._yatay_sigdir()
+        except tk.TclError:
+            return
+        if not getattr(self, "_ilk_konum", False) and gen > 400:
+            self.canvas.yview_moveto(0)
+            self._ilk_konum = True
+        tek = gen < DAR_ESIK
         if tek != self._tek_sutun:
             self._tek_sutun = tek
             self._yerlestir()
+        if (
+            self._sonuc
+            and not getattr(self, "_boyut_icinde", False)
+            and abs(gen - getattr(self, "_cizilen_gen", 0)) > 48
+        ):
+            self._cizilen_gen = gen
+            self._boyut_icinde = True
+            try:
+                self._ciz(self._sonuc)
+            finally:
+                self._boyut_icinde = False
 
     # --- gövde ---
     def _govde(self):
@@ -1284,13 +1444,40 @@ class GirisPaneli(tk.Frame):
         p.pack(fill="both", expand=True, padx=14, pady=10)
         self.kartlar_f = tk.Frame(p, bg=ACIK_BG)
         self.kartlar_f.pack(fill="x")
+        self.kartlar_f.rowconfigure(0, minsize=78)
+        self.kartlar_f.rowconfigure(1, minsize=78)
         self.kartlar = [self._kart(i, b) for i, b in enumerate(
             ("Bugün net satış", "Bu ay net satış", "Likit varlıklar", "Bu ay ödenecek toplam"))]
 
         self.orta_f = tk.Frame(p, bg=ACIK_BG)
         self.orta_f.pack(fill="x", pady=(10, 0))
-        self.k_satis = _Kutu(self.orta_f, "Satışlar")
-        self.k_tahsilat = _Kutu(self.orta_f, "Tahsilatlar ve cari işlemler")
+        turkuaz, turkuaz_zemin = "#1F7A8C", "#E7F4F6"
+        altin_zemin = "#FBF6E8"
+        self.sol_grup = _Grup(
+            self.orta_f, "SATIŞLAR VE TAHSİLATLAR",
+            kenar=turkuaz, baslik_bg=LACIVERT, baslik_fg=BEYAZ, zemin=turkuaz_zemin,
+        )
+        self.sag_grup = _Grup(
+            self.orta_f, "ALIŞLAR VE ÖDEMELER",
+            kenar=SARI, baslik_bg=KOYU_LACIVERT, baslik_fg=SARI, zemin=altin_zemin,
+        )
+        self.k_satis = _Kutu(self.sol_grup.ic, "Satışlar", serit=turkuaz, kenar=turkuaz, genislet=self._panel_tik)
+        self.k_tahsilat = _Kutu(
+            self.sol_grup.ic, "Tahsilatlar ve cari işlemler", serit=turkuaz, kenar=turkuaz, genislet=self._panel_tik,
+        )
+        self.k_alis = _Kutu(self.sag_grup.ic, "Alışlar", serit=SARI, kenar=SARI, genislet=self._panel_tik)
+        self.k_odeme = _Kutu(
+            self.sag_grup.ic, "Ödemeler ve cari işlemler", serit=SARI, kenar=SARI, genislet=self._panel_tik,
+        )
+        for grup, sol_p, sag_p in (
+            (self.sol_grup, self.k_satis, self.k_tahsilat),
+            (self.sag_grup, self.k_alis, self.k_odeme),
+        ):
+            sol_p.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+            sag_p.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+            grup.ic.columnconfigure(0, weight=1, uniform="ic")
+            grup.ic.columnconfigure(1, weight=1, uniform="ic")
+            grup.ic.rowconfigure(0, weight=1)
         self.k_borc = _Kutu(p, "Borçlar ve ödeme yükü")
         self.k_mutabakat = _Kutu(p, "Mutabakat bekleyen")
         self.k_tedarikci = _Kutu(p, "Tedarikçi bakiyeleri")
@@ -1356,19 +1543,64 @@ class GirisPaneli(tk.Frame):
         for c in range(4):
             bos = tek and c >= 2
             self.kartlar_f.columnconfigure(c, weight=0 if bos else 1, uniform="" if bos else "kart")
-        f, a, b = self.orta_f, self.k_satis, self.k_tahsilat
-        a.grid_forget()
-        b.grid_forget()
-        if tek:
-            a.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
-            b.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
-            f.columnconfigure(0, weight=1, uniform="")
-            f.columnconfigure(1, weight=0, uniform="")
+        self.orta_f.columnconfigure(0, weight=1, uniform="cerceve")
+        self.orta_f.columnconfigure(1, weight=1, uniform="cerceve")
+        self.orta_f.rowconfigure(0, weight=1)
+        self.orta_f.rowconfigure(1, weight=0)
+        self._panelleri_uygula()
+
+    def _panel_tik(self, kutu):
+        self._buyuk = None if self._buyuk is kutu else kutu
+        self._panelleri_uygula()
+        if self._sonuc and not getattr(self, "_boyut_icinde", False):
+            self._ciz(self._sonuc)
+        self._yatay_sigdir()
+
+    def _esc_panel(self, _e=None):
+        if self._buyuk is None:
+            return
+        w = self.focus_get()
+        if isinstance(w, (tk.Entry, ttk.Entry, ttk.Combobox, tk.Text)):
+            return
+        self._buyuk = None
+        self._panelleri_uygula()
+        if self._sonuc and not getattr(self, "_boyut_icinde", False):
+            self._ciz(self._sonuc)
+        self._yatay_sigdir()
+        return "break"
+
+    def _panelleri_uygula(self):
+        yer = (
+            (self.k_satis, self.sol_grup, 0),
+            (self.k_tahsilat, self.sol_grup, 1),
+            (self.k_alis, self.sag_grup, 0),
+            (self.k_odeme, self.sag_grup, 1),
+        )
+        buyuk = self._buyuk
+        for grup in (self.sol_grup, self.sag_grup):
+            tek = buyuk is not None and buyuk.master is grup.ic
+            grup.ic.columnconfigure(0, weight=1, uniform="" if tek else "ic")
+            grup.ic.columnconfigure(1, weight=0 if tek else 1, uniform="" if tek else "ic")
+        for k, _grup, col in yer:
+            if k.genislet_btn is not None:
+                k.genislet_btn.configure(text="Dörtlü görünüme dön" if buyuk is k else "Büyüt")
+            if buyuk is not None and buyuk is not k:
+                k.grid_remove()
+                continue
+            span = 1
+            padx = (0, 0) if buyuk is k else ((0, 4) if col == 0 else (4, 0))
+            k.grid(row=0, column=0 if buyuk is k else col, columnspan=span, sticky="nsew", padx=padx)
+        sol, sag = self.sol_grup, self.sag_grup
+        if buyuk in (self.k_satis, self.k_tahsilat):
+            sag.grid_remove()
+            sol.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=0, pady=(0, 10))
+        elif buyuk in (self.k_alis, self.k_odeme):
+            sol.grid_remove()
+            sag.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=0, pady=(0, 10))
         else:
-            a.grid(row=0, column=0, sticky="nsew", padx=(0, 5), pady=(0, 10))
-            b.grid(row=0, column=1, sticky="nsew", padx=(5, 0), pady=(0, 10))
-            f.columnconfigure(0, weight=1, uniform="iki")
-            f.columnconfigure(1, weight=1, uniform="iki")
+            # columnspan verilmezse büyütmedeki span=2 durur ve sol grup sıkışır.
+            sol.grid(row=0, column=0, columnspan=1, sticky="nsew", padx=(0, 6), pady=(0, 10))
+            sag.grid(row=0, column=1, columnspan=1, sticky="nsew", padx=(6, 0), pady=(0, 10))
 
     # --- hızlı işlemler (eski giriş kısayolları korunur) ---
     def _hizli_islemler(self):
@@ -1490,7 +1722,7 @@ class GirisPaneli(tk.Frame):
         self._sonuc = sonuc
         self._sayac = go.degisim_sayaci()
         try:
-            self._imza = go.satis_degisim_imzasi()
+            self._imza = go.giris_degisim_imzasi()
         except Exception:  # noqa: BLE001 — imza okunamazsa bir sonraki yoklama dener
             pass
         self.bayat_lbl.configure(text="")
@@ -1546,7 +1778,7 @@ class GirisPaneli(tk.Frame):
 
                     arka_planda(
                         self,
-                        go.satis_degisim_imzasi,
+                        go.giris_degisim_imzasi,
                         on_ok=self._imza_geldi,
                         on_err=lambda _e: setattr(self, "_imza_sorgusu", False),
                     )
@@ -1605,14 +1837,32 @@ class GirisPaneli(tk.Frame):
         return h
 
     # --- çizim ---
+    def _panel_tablo(self, parent, basliklar, satirlar, **kw):
+        gen = int(getattr(self, "_icerik_gen", 0) or 0)
+        if gen < 80:
+            gen = self._gorunen_gen()
+        parca = 1 if self._buyuk is not None else 4
+        return _tablo(parent, basliklar, satirlar, genislik=max(220, (gen - 200) // parca), **kw)
+
     def _ciz(self, s: dict):
         d = s["tarih"]
         self._kartlari_ciz(s)
         self._satis_ciz(s["satis"], d)
         self._tahsilat_ciz(s["tahsilat"], d)
+        self._alis_ciz(s.get("alis") or {"durum": go.HATA, "mesaj": "Alış özeti yok"}, d)
+        self._odeme_ciz(s.get("odeme") or {"durum": go.HATA, "mesaj": "Ödeme özeti yok"}, d)
+        self._not_hizala()
         self._borc_ciz()
         self._mutabakat_ciz(s.get("mutabakat") or {})
         self._tedarikci_ciz(s["tedarikci_acik"])
+        try:
+            self.update_idletasks()
+            gen = self.canvas.winfo_width()
+            if gen < 80:
+                gen = int(getattr(self, "_icerik_gen", 0) or 1)
+            self._boyut(SimpleNamespace(width=max(gen, 1)))
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _kullanilamaz(bolum: dict) -> str | None:
@@ -1624,7 +1874,11 @@ class GirisPaneli(tk.Frame):
 
     def _kart_yaz(self, i, deger, alt, rozet="", cmd=None, renk=LACIVERT):
         k = self.kartlar[i]
-        k["deger"].configure(text=deger, fg=renk)
+        kart_pay = max(140, ((getattr(self, "_icerik_gen", 0) or 1280) - 48) // 4)
+        k["deger"].configure(
+            text=deger, fg=renk,
+            font=_sigdir_font(deger, kart_pay - 28, kalin=True, tavan=15, taban=11),
+        )
         k["alt"].configure(text=alt)
         k["rozet"].configure(text=rozet)
         k["cmd"] = cmd
@@ -1777,7 +2031,7 @@ class GirisPaneli(tk.Frame):
                     satir.append(self._hucre(v, f"{ad} — {_tarih_tr(aralik[0])}–{_tarih_tr(aralik[1])}", liste,
                                              kalin=alan == "net"))
             satirlar.append(satir)
-        _tablo(k.govde, ["", f"Bugün ({_tarih_tr(d)})", f"Bu ay ({_tarih_tr(dn['ay'][0])}–{_tarih_tr(d)})"],
+        self._panel_tablo(k.govde, ["", f"Bugün ({_tarih_tr(d)})", f"Bu ay ({_tarih_tr(dn['ay'][0])}–{_tarih_tr(d)})"],
                satirlar, toplam_satirlari=(4,))
         notlar = list(sat["notlar"])
         if NET_SATIS_AYRINTI_ACIKLAMA not in " ".join(notlar):
@@ -1797,6 +2051,73 @@ class GirisPaneli(tk.Frame):
                     f"{etiket}: net ≠ KDV hariç + net KDV (fark {_tl(fark)}); belge mutabakatını kontrol edin."
                 )
         k.notlar(sat["uyarilar"], notlar)
+
+    def _alis_ciz(self, sat, d):
+        k = self.k_alis
+        if not self._hazirla(k, sat):
+            return
+        if sat.get("gun_devam"):
+            k.durum("Hazır · Gün devam ediyor", BASARI)
+        dn = go.donemler(d)
+        kal = sat.get("kalemler") or []
+
+        def sec(aralik, tur=None):
+            return [x for x in kal if go._icinde(x["tarih"], aralik) and (tur is None or x["tur"] == tur)]
+
+        b, a = sat["satirlar"]["bugun"], sat["satirlar"]["ay"]
+        satirlar = []
+        for ad, alan, tur in (
+            ("Alış belgesi adedi", "belge_adedi", None),
+            ("Alış tutarı", "satis_tutari", "alis"),
+            ("Alış iade adedi", "iade_adedi", None),
+            ("Alış iade tutarı", "iade_tutari", "iade"),
+            ("Net alış", "net", ""),
+            ("KDV hariç net alış", "kdv_haric_net", None),
+            ("Net alış KDV'si", "net_kdv", None),
+            ("Önceki dönem net alış", "onceki_net", "onceki"),
+            ("Fark", "fark", None),
+            ("Değişim %", "yuzde", None),
+        ):
+            satir = [ad]
+            for r, ak, ok in ((b, "bugun", "onceki_gun"), (a, "ay", "onceki_ay")):
+                v = r[alan]
+                if alan in ("belge_adedi", "iade_adedi"):
+                    satir.append(sayi_tr(v))
+                elif alan == "yuzde":
+                    satir.append(_yuzde(v, r["yuzde_mesaj"]))
+                elif tur is None:
+                    satir.append({"m": _tl(v), "renk": UYARI if alan == "fark" and v < 0 else None})
+                else:
+                    aralik = dn[ok] if tur == "onceki" else dn[ak]
+                    liste = sec(aralik, None if tur in ("", "onceki") else tur)
+                    if tur == "iade":
+                        liste = [{**x, "tutar": -x["tutar"]} for x in liste]
+                    satir.append(self._hucre(
+                        v, f"{ad} — {_tarih_tr(aralik[0])}–{_tarih_tr(aralik[1])}", liste, kalin=alan == "net",
+                    ))
+            satirlar.append(satir)
+        self._panel_tablo(
+            k.govde,
+            ["", f"Bugün ({_tarih_tr(d)})", f"Bu ay ({_tarih_tr(dn['ay'][0])}–{_tarih_tr(d)})"],
+            satirlar,
+            toplam_satirlari=(4,),
+        )
+        k.notlar(sat.get("uyarilar") or [], sat.get("notlar") or [])
+
+    def _not_hizala(self):
+        """Karşılıklı panellerin not alanı aynı yükseklikte; tablo satırları kaymaz."""
+        try:
+            self.update_idletasks()
+        except tk.TclError:
+            return
+        for a, b in ((self.k_satis, self.k_alis), (self.k_tahsilat, self.k_odeme)):
+            try:
+                h = max(a.not_f.winfo_reqheight(), b.not_f.winfo_reqheight(), 1)
+            except tk.TclError:
+                return
+            for n in (a.not_f, b.not_f):
+                n.pack_propagate(False)
+                n.configure(height=h)
 
     def _tahsilat_ciz(self, th, d):
         k = self.k_tahsilat
@@ -1837,9 +2158,74 @@ class GirisPaneli(tk.Frame):
                          _yuzde(ta["yuzde"], ta["yuzde_mesaj"])])
         satirlar.append(["Tahsilat / net satış oranı", "", _yuzde(tb["oran"], tb["oran_mesaj"]), "",
                          _yuzde(ta["oran"], ta["oran_mesaj"])])
-        _tablo(k.govde, ["Tür", "Bugün adet", "Bugün tutar", "Bu ay adet", "Bu ay tutar"], satirlar,
-               toplam_satirlari=(len(th["turler"]),))
+        self._panel_tablo(
+            k.govde,
+            ["Tür", "Bugün\nbelge", "Bugün\ntutar", "Bu ay\nbelge", "Bu ay\ntutar"],
+            satirlar,
+            toplam_satirlari=(len(th["turler"]),),
+        )
         k.notlar(th["uyarilar"], th["notlar"])
+
+    def _odeme_ciz(self, th, d):
+        k = self.k_odeme
+        if not self._hazirla(k, th):
+            return
+        dn = go.donemler(d)
+        listeler = {
+            go.ODEME_NAKIT: [x for x in th.get("gercek") or [] if x["yontem"] == go.ODEME_NAKIT],
+            go.ODEME_HAVALE: [x for x in th.get("gercek") or [] if x["yontem"] == go.ODEME_HAVALE],
+            go.ODEME_KART: [x for x in th.get("gercek") or [] if x["yontem"] == go.ODEME_KART],
+            go.VIRMAN: th.get("virmanlar") or [],
+            go.MUS_TED: th.get("mus_ted") or [],
+            go.BELIRSIZ: [x for x in (th.get("kalemler") or []) if x.get("yontem") == go.BELIRSIZ],
+        }
+
+        def hucreler(liste, ad, deger, aralik_kod):
+            aralik = dn[aralik_kod]
+            sec = [x for x in liste if go._icinde(x["tarih"], aralik)]
+            return [
+                sayi_tr(deger["adet"]),
+                self._hucre(deger["tutar"], f"{ad} — {_tarih_tr(aralik[0])}–{_tarih_tr(aralik[1])}", sec),
+            ]
+
+        satirlar = []
+        for r in th["turler"]:
+            satirlar.append(
+                [r["tur"]]
+                + hucreler(listeler[r["tur"]], r["tur"], r["bugun"], "bugun")
+                + hucreler(listeler[r["tur"]], r["tur"], r["ay"], "ay")
+            )
+        tb, ta = th["toplam"]["bugun"], th["toplam"]["ay"]
+        gercek_toplam = th.get("gercek_toplam") or list(th.get("gercek") or [])
+        satirlar.append(
+            ["Gerçek ödeme toplamı"]
+            + hucreler(gercek_toplam, "Gerçek ödeme", tb, "bugun")
+            + hucreler(gercek_toplam, "Gerçek ödeme", ta, "ay")
+        )
+        satirlar.append([
+            "Önceki dönem",
+            sayi_tr(tb["onceki_adet"]),
+            self._hucre(
+                tb["onceki_tutar"], "Gerçek ödeme — önceki ay aynı gün",
+                [x for x in gercek_toplam if go._icinde(x["tarih"], dn["onceki_gun"])],
+            ),
+            sayi_tr(ta["onceki_adet"]),
+            self._hucre(
+                ta["onceki_tutar"], "Gerçek ödeme — önceki ay aynı dönem",
+                [x for x in gercek_toplam if go._icinde(x["tarih"], dn["onceki_ay"])],
+            ),
+        ])
+        satirlar.append([
+            "Fark", "", {"m": _tl(tb["fark"]), "renk": UYARI if tb["fark"] < 0 else None},
+            "", {"m": _tl(ta["fark"]), "renk": UYARI if ta["fark"] < 0 else None},
+        ])
+        satirlar.append(["Değişim %", "", _yuzde(tb["yuzde"], tb["yuzde_mesaj"]), "",
+                         _yuzde(ta["yuzde"], ta["yuzde_mesaj"])])
+        satirlar.append(["Ödeme / net alış oranı", "", _yuzde(tb["oran"], tb["oran_mesaj"]), "",
+                         _yuzde(ta["oran"], ta["oran_mesaj"])])
+        self._panel_tablo(k.govde, ["Tür", "Bugün\nadet", "Bugün\ntutar", "Bu ay\nadet", "Bu ay\ntutar"], satirlar,
+               toplam_satirlari=(len(th["turler"]),))
+        k.notlar(th.get("uyarilar") or [], th.get("notlar") or [])
 
     def _sutun_basliklari(self, d):
         ar = go.ay_araliklari(d)
@@ -1877,7 +2263,7 @@ class GirisPaneli(tk.Frame):
             satirlar = [self._sutun_satiri(r["ad"], r, [x for x in b["kalemler"] if x.get("satir") == r["kod"]], d,
                                            durum=r["durum"]) for r in b["satirlar"]]
             satirlar.append(self._sutun_satiri("Aylık ödeme toplamı", b["toplam"], b["kalemler"], d, kalin=True))
-            _tablo(k.govde, self._sutun_basliklari(d), satirlar, toplam_satirlari=(len(satirlar) - 1,))
+            self._panel_tablo(k.govde, self._sutun_basliklari(d), satirlar, toplam_satirlari=(len(satirlar) - 1,))
             t = b["toplam"]
             plan = [x for x in b["kalemler"] if not x["gercek_borc"]]
             plan_uc = sum((b["planlanan_ek"][s] for s in go.AYLIK_SUTUNLAR if s != "bugun"), Decimal("0"))
@@ -1913,7 +2299,7 @@ class GirisPaneli(tk.Frame):
             satirlar.append(["Gerçek borç toplamı (tedarikçi açık borcu hariç)",
                              {"m": _tl(gb) if gb is not None else f"Bilinen tutarlar: {para_tr(b['bilinen_borc'])}",
                               "kalin": True}])
-            _tablo(k.govde, ["Kalem", f"{_tarih_tr(d)} itibarıyla"], satirlar, toplam_satirlari=(len(satirlar) - 1,),
+            self._panel_tablo(k.govde, ["Kalem", f"{_tarih_tr(d)} itibarıyla"], satirlar, toplam_satirlari=(len(satirlar) - 1,),
                    ilk_gen=40)
         notlar = list(b["notlar"])
         if ((self._sonuc or {}).get("mutabakat") or {}).get("kalemler"):

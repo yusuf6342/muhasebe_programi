@@ -128,31 +128,40 @@ class AlisFaturasiService:
             alis_irsaliye_schemasini_guncelle()
         except Exception:
             pass
+        try:
+            from database.alis_fatura_kimlik import indeks_dene
+            from database.database import engine
+
+            indeks_dene(engine)
+        except Exception:
+            pass
 
     @staticmethod
-    def mukerrer_tedarikci_faturasi(session, cari_id, tedarikci_fatura_no, haric_id=None):
-        """Aynı tedarikçinin aynı fatura numaralı iptal edilmemiş kaydı (firma ayrı veritabanındadır)."""
-        no = (tedarikci_fatura_no or "").strip()
-        if not no or not cari_id:
-            return None
-        sorgu = select(AlisFaturasi).where(
-            AlisFaturasi.cari_id == int(cari_id),
-            AlisFaturasi.durum != "İPTAL",
-            func.upper(AlisFaturasi.tedarikci_fatura_no) == no.upper(),
-        )
-        if haric_id:
-            sorgu = sorgu.where(AlisFaturasi.id != int(haric_id))
-        if hasattr(AlisFaturasi, "is_deleted"):
-            sorgu = sorgu.where(or_(AlisFaturasi.is_deleted.is_(False), AlisFaturasi.is_deleted.is_(None)))
-        return session.scalar(sorgu.limit(1))
+    def mukerrer_tedarikci_faturasi(
+        session, cari_id, tedarikci_fatura_no, haric_id=None, kaynak_kimlik=None
+    ):
+        """Aynı yasal tedarikçinin aynı belge numarası veya aynı kaynak kimliği."""
+        from database.alis_fatura_kimlik import bul
+
+        return bul(session, cari_id, tedarikci_fatura_no, haric_id, kaynak_kimlik)
 
     @staticmethod
-    def mukerrer_kontrol(cari_id, tedarikci_fatura_no, haric_id=None):
+    def mukerrer_kontrol(cari_id, tedarikci_fatura_no, haric_id=None, kaynak_kimlik=None):
         with get_session() as session:
             mevcut = AlisFaturasiService.mukerrer_tedarikci_faturasi(
-                session, cari_id, tedarikci_fatura_no, haric_id
+                session, cari_id, tedarikci_fatura_no, haric_id, kaynak_kimlik
             )
             return (int(mevcut.id), mevcut.fatura_no) if mevcut else None
+
+    @staticmethod
+    def _mukerrer_engelle(session, cari_id, tedarikci_fatura_no, haric_id=None, kaynak_kimlik=None):
+        from database.alis_fatura_kimlik import hata
+
+        mevcut = AlisFaturasiService.mukerrer_tedarikci_faturasi(
+            session, cari_id, tedarikci_fatura_no, haric_id, kaynak_kimlik
+        )
+        if mevcut is not None:
+            raise hata(mevcut)
 
     @staticmethod
     def aktif_tedarikcileri():
@@ -512,17 +521,10 @@ class AlisFaturasiService:
                 setattr(fatura, alan, veriler.get(alan) or (("ANA DEPO" if alan == "depo" else None)))
             fatura.cari_id = int(veriler["cari_id"])
             ted_no = (veriler.get("tedarikci_fatura_no") or "").strip() or None
-            mukerrer = AlisFaturasiService.mukerrer_tedarikci_faturasi(
-                session, fatura.cari_id, ted_no, fatura_id
+            kaynak = (veriler.get("kaynak_kimlik") or "").strip() or None
+            AlisFaturasiService._mukerrer_engelle(
+                session, fatura.cari_id, ted_no, fatura_id, kaynak
             )
-            if mukerrer is not None:
-                raise MukerrerTedarikciFaturaHatasi(
-                    f"Bu tedarikçinin '{ted_no}' numaralı faturası zaten kayıtlı "
-                    f"(kayıt no: {mukerrer.fatura_no}).",
-                    int(mukerrer.id),
-                    mukerrer.fatura_no,
-                )
-            fatura.tedarikci_fatura_no = ted_no
             from database.sube_service import SubeService
 
             fatura.sube_id = SubeService.transaction_subesi(session, veriler.get("sube_id"))
@@ -710,7 +712,32 @@ class AlisFaturasiService:
                 fatura.kaynak_sistem = ks or "CIN_MUHASEBE"
                 if kk:
                     fatura.kaynak_kimlik = kk[:80]
-            session.flush()
+            fatura.tedarikci_fatura_no = ted_no
+            try:
+                session.flush()
+            except IntegrityError as hata:
+                metin = str(getattr(hata, "orig", hata))
+                bizim = (
+                    "uq_alis_cari" in metin
+                    or "uq_alis_kaynak" in metin
+                    or "tedarikci_fatura_no" in metin
+                    or "kaynak_kimlik" in metin
+                )
+                if not bizim:
+                    raise ValueError("Fatura kaydedilemedi.") from hata
+                session.rollback()
+                from database.alis_fatura_kimlik import hata as mukerrer_hata
+
+                mevcut = AlisFaturasiService.mukerrer_tedarikci_faturasi(
+                    session,
+                    veriler.get("cari_id"),
+                    veriler.get("tedarikci_fatura_no"),
+                    fatura_id,
+                    veriler.get("kaynak_kimlik"),
+                )
+                if mevcut is None:
+                    raise ValueError("Fatura kaydedilemedi.") from hata
+                raise mukerrer_hata(mevcut) from hata
 
             if hareket_yaz:
                 AlisFaturasiService._cari_finans_yaz(session, fatura, tarih, toplam, pb, kur)
@@ -723,10 +750,7 @@ class AlisFaturasiService:
                 fatura_alis_fiyatlarini_uygula(session, fatura)
             else:
                 AlisFaturasiService._durumlari_guncelle(session, fatura)
-            try:
-                session.flush()
-            except IntegrityError as hata:
-                raise ValueError("Fatura kaydedilemedi.") from hata
+            session.flush()
             fid = int(fatura.id)
             fno_hook = fatura.fatura_no
             urun_kodlari_hook = [
@@ -1016,16 +1040,9 @@ class AlisFaturasiService:
         fatura.durum = "KAPALI" if odeme >= abs(satir_genel) else "AÇIK"
 
         ted_no = (veriler.get("tedarikci_fatura_no") or "").strip() or None
-        mukerrer = AlisFaturasiService.mukerrer_tedarikci_faturasi(
-            session, fatura.cari_id, ted_no, fatura.id
+        AlisFaturasiService._mukerrer_engelle(
+            session, fatura.cari_id, ted_no, fatura.id, (veriler.get("kaynak_kimlik") or "").strip() or None
         )
-        if mukerrer is not None:
-            raise MukerrerTedarikciFaturaHatasi(
-                f"Bu tedarikçinin '{ted_no}' numaralı faturası zaten kayıtlı "
-                f"(kayıt no: {mukerrer.fatura_no}).",
-                int(mukerrer.id),
-                mukerrer.fatura_no,
-            )
         fatura.tedarikci_fatura_no = ted_no
         fatura.aciklama = veriler.get("aciklama") if "aciklama" in veriler else fatura.aciklama
         if "dokuman_yolu" in veriler:
@@ -1110,16 +1127,9 @@ class AlisFaturasiService:
                 )
             # Yalnız açıklama / belge yolu / tedarikçi fatura no
             ted_no = (veriler.get("tedarikci_fatura_no") or "").strip() or None
-            mukerrer = AlisFaturasiService.mukerrer_tedarikci_faturasi(
-                session, fatura.cari_id, ted_no, fatura.id
+            AlisFaturasiService._mukerrer_engelle(
+                session, fatura.cari_id, ted_no, fatura.id, (veriler.get("kaynak_kimlik") or "").strip() or None
             )
-            if mukerrer is not None:
-                raise MukerrerTedarikciFaturaHatasi(
-                    f"Bu tedarikçinin '{ted_no}' numaralı faturası zaten kayıtlı "
-                    f"(kayıt no: {mukerrer.fatura_no}).",
-                    int(mukerrer.id),
-                    mukerrer.fatura_no,
-                )
             fatura.tedarikci_fatura_no = ted_no
             fatura.aciklama = veriler.get("aciklama") or None
             fatura.dokuman_yolu = veriler.get("dokuman_yolu") or None

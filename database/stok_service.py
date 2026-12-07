@@ -3172,7 +3172,9 @@ class StokService:
                 if iade:
                     return ("alis_iade", iade.id)
             elif hareket_turu == "FATURA GİRİŞ":
-                fatura = session.scalar(select(AlisFaturasi).where(AlisFaturasi.fatura_no == belge_no))
+                from database.alis_fatura_kimlik import alis_tekil
+
+                fatura = alis_tekil(session, belge_no)
                 if fatura:
                     return ("alis_fatura", fatura.id)
             elif hareket_turu == "İADE GİRİŞ":

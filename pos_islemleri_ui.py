@@ -21,6 +21,57 @@ from ui_takvim import takvim_butonu
 
 _log = logging.getLogger(__name__)
 
+
+def _ipucu_bagla(widget, metin):
+    """Kısa işaretin üzerine gelince tam metni gösterir. metin sabit ya da çağrılabilir olabilir."""
+    tip = {"win": None}
+
+    def _metin():
+        return metin() if callable(metin) else metin
+
+    def _goster(_e=None):
+        yazi = (_metin() or "").strip()
+        if not yazi or tip["win"] is not None:
+            return
+        try:
+            x = widget.winfo_rootx() + 8
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+        except tk.TclError:
+            return
+        win = tk.Toplevel(widget)
+        win.wm_overrideredirect(True)
+        win.wm_geometry(f"+{x}+{y}")
+        tk.Label(
+            win, text=yazi, bg="#fff8dc", fg="#1a1a1a", relief="solid", bd=1,
+            padx=6, pady=3, font=("Segoe UI", 9),
+        ).pack()
+        tip["win"] = win
+
+    def _gizle(_e=None):
+        win = tip["win"]
+        tip["win"] = None
+        if win is not None:
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+    widget.bind("<Enter>", _goster, add="+")
+    widget.bind("<Leave>", _gizle, add="+")
+
+
+def _yatay_teker_bagla(canvas, kok):
+    def _kaydir(e):
+        canvas.xview_scroll(int(-e.delta / 120), "units")
+        return "break"
+
+    def _bagla(w):
+        w.bind("<MouseWheel>", _kaydir, add="+")
+        for cocuk in w.winfo_children():
+            _bagla(cocuk)
+
+    _bagla(kok)
+
 D = Decimal
 YAZI_FONT = ("Segoe UI Semibold", 12)
 YAZI_FONT_K = ("Segoe UI Semibold", 11)
@@ -29,6 +80,7 @@ SATIR_H = 30
 
 KOLONLAR = (
     ("tarih", "İşlem Tarihi", 95, True),
+    ("islem_saati", "İşlem Saati", 88, True),
     ("belge", "Fiş No", 110, True),
     ("fatura", "Fatura", 100, True),
     ("cari_kod", "Müşteri Kod", 90, True),
@@ -61,6 +113,12 @@ def _para(deger) -> str:
     except Exception:
         return ""
     return f"{d:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _saat_goster(deger) -> str:
+    from database.islem_saati import saat_goster
+
+    return saat_goster(deger)
 
 
 def _tarih(deger) -> str:
@@ -96,6 +154,8 @@ def _kolon_ayarlari_yukle() -> dict:
         return varsayilan
     bilinen = {k for k, *_ in KOLONLAR}
     sira = [k for k in (kayit.get("sira") or []) if k in bilinen]
+    if "islem_saati" not in (kayit.get("sira") or []) and "tarih" in sira:
+        sira.insert(sira.index("tarih") + 1, "islem_saati")
     for k, *_ in KOLONLAR:
         if k not in sira:
             sira.append(k)
@@ -138,75 +198,82 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
         "legend_etiketler": {},
     }
 
-    ust = ttk.Frame(app.icerik)
-    ust.pack(fill="x")
-    ttk.Label(ust, text="POS İŞLEMLERİ", style="Baslik.TLabel").pack(side="left")
     def _geri():
         if geri_fn:
             geri_fn()
         else:
             finans_menusu_goster(app)
 
-    ttk.Button(ust, text="← Geri", command=_geri).pack(side="right")
+    app._ust_geri = ("← Geri — Önceki menüye dön", _geri)
+    yon = getattr(app, "_ekran_yoneticisi", None)
+    if yon is not None:
+        yon.serit_guncelle()
+    if hasattr(app, "geri_cubugu_guncelle"):
+        app.geri_cubugu_guncelle()
+
+    ust = ttk.Frame(app.icerik)
+    ust.pack(fill="x", pady=(0, 2))
+    ttk.Label(ust, text="POS İŞLEMLERİ", style="Baslik.TLabel").pack(side="left")
     ttk.Label(
-        app.icerik,
-        text="Müşterilerden POS ile alınan tahsilatlar · komisyon/valör karttan · bankaya geçiş gerçek yatışla izlenir.",
-    ).pack(anchor="w", pady=(6, 4))
+        ust,
+        text="Müşterilerden POS ile alınan tahsilatlar · komisyon ve valör karttan izlenir.",
+        foreground="#4B5563",
+    ).pack(side="left", padx=(8, 0))
 
-    legend = tk.Frame(app.icerik, bg="#F9FAFB", highlightthickness=1, highlightbackground="#E5E7EB")
-    legend.pack(fill="x", pady=(0, 6))
-    legend_ic = tk.Frame(legend, bg="#F9FAFB")
-    legend_ic.pack(fill="x", padx=8, pady=6)
+    legend = tk.Frame(app.icerik, bg="#F9FAFB", height=36)
+    legend.pack(fill="x", pady=(0, 2))
+    legend.pack_propagate(False)
+    legend_canvas = tk.Canvas(legend, bg="#F9FAFB", height=36, highlightthickness=0)
+    legend_canvas.pack(side="left", fill="both", expand=True)
+    legend_ic = tk.Frame(legend_canvas, bg="#F9FAFB")
+    legend_pencere = legend_canvas.create_window((0, 0), window=legend_ic, anchor="nw")
 
-    filtre = ttk.LabelFrame(app.icerik, text="Filtreler", padding=8)
-    filtre.pack(fill="x")
-    # Satır 1 — mevcut tarih aralıkları korunur
-    r1 = ttk.Frame(filtre)
-    r1.pack(fill="x")
-    ttk.Label(r1, text="İşlem:").pack(side="left")
-    islem_bas = ttk.Entry(r1, width=11)
+    def _legend_kaydir(_e=None):
+        kutu = legend_canvas.bbox("all") or (0, 0, 0, 0)
+        legend_canvas.configure(scrollregion=kutu)
+        legend_canvas.itemconfigure(legend_pencere, height=36)
+
+    legend_ic.bind("<Configure>", _legend_kaydir)
+
+    filtre = ttk.Frame(app.icerik)
+    filtre.pack(fill="x", pady=(0, 2))
+    filtre_canvas = tk.Canvas(filtre, height=34, highlightthickness=0, bg="#FFFFFF")
+    filtre_canvas.pack(fill="x")
+    filtre_ic = ttk.Frame(filtre_canvas)
+    filtre_pencere = filtre_canvas.create_window((0, 0), window=filtre_ic, anchor="nw")
+
+    def _filtre_kaydir(_e=None):
+        kutu = filtre_canvas.bbox("all") or (0, 0, 0, 0)
+        filtre_canvas.configure(scrollregion=kutu)
+        filtre_canvas.itemconfigure(filtre_pencere, height=34)
+
+    filtre_ic.bind("<Configure>", _filtre_kaydir)
+
+    ttk.Label(filtre_ic, text="Filtre").pack(side="left", padx=(0, 6))
+    ttk.Label(filtre_ic, text="İşlem Tarihi").pack(side="left")
+    islem_bas = ttk.Entry(filtre_ic, width=11)
     islem_bas.pack(side="left", padx=2)
-    takvim_butonu(r1, islem_bas, on_select=lambda _d: state.get("_cb_aralik", lambda: None)())
-    ttk.Label(r1, text="—").pack(side="left")
-    islem_bit = ttk.Entry(r1, width=11)
+    takvim_butonu(filtre_ic, islem_bas, on_select=lambda _d: state.get("_cb_aralik", lambda: None)())
+    ttk.Label(filtre_ic, text="–").pack(side="left")
+    islem_bit = ttk.Entry(filtre_ic, width=11)
     islem_bit.pack(side="left", padx=2)
-    takvim_butonu(r1, islem_bit, on_select=lambda _d: state.get("_cb_aralik", lambda: None)())
-    ttk.Label(r1, text="Beklenen:").pack(side="left", padx=(10, 0))
-    val_bas = ttk.Entry(r1, width=11)
-    val_bas.pack(side="left", padx=2)
-    takvim_butonu(r1, val_bas)
-    ttk.Label(r1, text="—").pack(side="left")
-    val_bit = ttk.Entry(r1, width=11)
-    val_bit.pack(side="left", padx=2)
-    takvim_butonu(r1, val_bit)
-    ttk.Label(r1, text="Gerçek:").pack(side="left", padx=(10, 0))
-    yat_bas = ttk.Entry(r1, width=11)
-    yat_bas.pack(side="left", padx=2)
-    takvim_butonu(r1, yat_bas)
-    ttk.Label(r1, text="—").pack(side="left")
-    yat_bit = ttk.Entry(r1, width=11)
-    yat_bit.pack(side="left", padx=2)
-    takvim_butonu(r1, yat_bit)
-
-    # Satır 1b — Hızlı Tarih (tek gün; varsayılan dün)
-    r1b = ttk.Frame(filtre)
-    r1b.pack(fill="x", pady=(6, 0))
-    ttk.Label(r1b, text="Hızlı Tarih:").pack(side="left")
-    hizli_tarih = ttk.Entry(r1b, width=11)
+    takvim_butonu(filtre_ic, islem_bit, on_select=lambda _d: state.get("_cb_aralik", lambda: None)())
+    ttk.Label(filtre_ic, text="Hızlı Tarih").pack(side="left", padx=(8, 0))
+    hizli_tarih = ttk.Entry(filtre_ic, width=11)
     hizli_tarih.pack(side="left", padx=2)
     hizli_tarih.insert(0, dun.strftime("%d.%m.%Y"))
-    takvim_butonu(r1b, hizli_tarih, on_select=lambda _d: state.get("_cb_hizli", lambda: None)())
-    ttk.Button(r1b, text="Temizle ✕", width=10, command=lambda: _hizli_tarih_kapat()).pack(
-        side="left", padx=4
+    takvim_butonu(filtre_ic, hizli_tarih, on_select=lambda _d: state.get("_cb_hizli", lambda: None)())
+    ttk.Button(filtre_ic, text="Temizle", width=8, command=lambda: _hizli_tarih_kapat()).pack(
+        side="left", padx=(2, 4)
     )
-    tarih_mod_lbl = ttk.Label(r1b, text="", foreground="#1D4ED8")
-    tarih_mod_lbl.pack(side="left", padx=(12, 0))
+    tarih_mod_lbl = ttk.Label(filtre_ic, text="● Hızlı", foreground="#1D4ED8")
+    tarih_mod_lbl.pack(side="left", padx=(2, 6))
+    tarih_mod_lbl.tooltip = "Hızlı Tarih etkin. İşlem tarihi aralığı sorguya uygulanmaz."
+    _ipucu_bagla(tarih_mod_lbl, lambda: getattr(tarih_mod_lbl, "tooltip", ""))
 
-    r2 = ttk.Frame(filtre)
-    r2.pack(fill="x", pady=(6, 0))
-    ttk.Label(r2, text="Durum:").pack(side="left")
+    ttk.Label(filtre_ic, text="Durum").pack(side="left")
     durum = ttk.Combobox(
-        r2,
+        filtre_ic,
         values=(
             "Tümü",
             "Bekliyor",
@@ -222,17 +289,17 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             "Banka teyidi var",
         ),
         state="readonly",
-        width=18,
+        width=16,
     )
     durum.set("Tümü")
     durum.pack(side="left", padx=4)
-    ttk.Label(r2, text="Ara:").pack(side="left", padx=(10, 0))
-    ara = ttk.Entry(r2, width=28)
+    ttk.Label(filtre_ic, text="Ara").pack(side="left", padx=(6, 0))
+    ara = ttk.Entry(filtre_ic, width=16)
     ara.pack(side="left", padx=4)
+    ttk.Button(filtre_ic, text="Uygula", command=lambda: yenile(uygula=True)).pack(side="left", padx=(6, 2))
+    ttk.Button(filtre_ic, text="Tüm Filtreleri Temizle", command=lambda: _filtre_temizle()).pack(side="left")
+    _yatay_teker_bagla(filtre_canvas, filtre_ic)
 
-    # POS Hesabı + Cari Hesap (aranabilir)
-    r3 = ttk.Frame(filtre)
-    r3.pack(fill="x", pady=(6, 0))
     pos_map: dict[str, int | None] = {"(Tümü)": None}
     pos_id_ad: dict[int, str] = {}
     # Pasif / birleşmiş eski POS (01 Enpara Mehmet Can → 002) menüde görünmez
@@ -246,66 +313,28 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             continue
         pos_map[ad] = int(h.id)
         pos_id_ad[int(h.id)] = ad
-    ttk.Label(r3, text="POS Hesabı:").pack(side="left")
-    pos_filtre = ttk.Combobox(r3, values=list(pos_map.keys()), width=36)
-    pos_filtre.set("(Tümü)")
-    pos_filtre.pack(side="left", padx=4)
 
-    def _pos_filtre_ara(_e=None):
-        q = (pos_filtre.get() or "").strip().casefold()
-        if not q or q == "(tümü)":
-            pos_filtre.configure(values=list(pos_map.keys()))
-            return
-        pos_filtre.configure(
-            values=[a for a in pos_map if q in a.casefold() or a == "(Tümü)"]
-        )
+    buton_serit = ttk.Frame(app.icerik)
+    buton_serit.pack(fill="x", pady=(0, 2))
+    buton_canvas = tk.Canvas(buton_serit, height=32, highlightthickness=0, bg="#FFFFFF")
+    buton_canvas.pack(fill="x")
+    butonlar = ttk.Frame(buton_canvas)
+    buton_pencere = buton_canvas.create_window((0, 0), window=butonlar, anchor="nw")
 
-    pos_filtre.bind("<KeyRelease>", _pos_filtre_ara)
+    def _buton_kaydir(_e=None):
+        kutu = buton_canvas.bbox("all") or (0, 0, 0, 0)
+        buton_canvas.configure(scrollregion=kutu)
+        buton_canvas.itemconfigure(buton_pencere, height=32)
 
-    cari_map: dict[str, int | None] = {"(Tümü)": None}
-    try:
-        from database.cari_service import CariService
-
-        for o in CariService.listele(hizli=True) or []:
-            c = o.get("cari") if isinstance(o, dict) else o
-            if c is None:
-                continue
-            kod = getattr(c, "cari_kodu", "") or ""
-            unvan = getattr(c, "unvan", "") or ""
-            etiket = f"{kod} — {unvan}".strip(" —")
-            if etiket:
-                cari_map[etiket] = int(c.id)
-    except Exception:
-        pass
-    ttk.Label(r3, text="Cari Hesap:").pack(side="left", padx=(10, 0))
-    cari_filtre = ttk.Combobox(r3, values=list(cari_map.keys()), width=36)
-    cari_filtre.set("(Tümü)")
-    cari_filtre.pack(side="left", padx=4)
-
-    def _cari_filtre_ara(_e=None):
-        q = (cari_filtre.get() or "").strip().casefold()
-        if not q or q == "(tümü)":
-            cari_filtre.configure(values=list(cari_map.keys()))
-            return
-        cari_filtre.configure(
-            values=[a for a in cari_map if q in a.casefold() or a == "(Tümü)"]
-        )
-
-    cari_filtre.bind("<KeyRelease>", _cari_filtre_ara)
-
-    ttk.Button(r3, text="Uygula", command=lambda: yenile(uygula=True)).pack(side="left", padx=6)
-    ttk.Button(r3, text="Temizle", command=lambda: _filtre_temizle()).pack(side="left")
-
-    butonlar = ttk.Frame(app.icerik)
-    butonlar.pack(fill="x", pady=6)
-    ttk.Button(butonlar, text="Yeni Fiş", command=lambda: _yeni()).pack(side="left")
+    butonlar.bind("<Configure>", _buton_kaydir)
+    ttk.Button(butonlar, text="Yeni Fiş", command=lambda: _yeni()).pack(side="left", padx=(0, 4))
     ttk.Button(butonlar, text="Fişi Aç / Düzenle", command=lambda: _duzenle()).pack(
         side="left", padx=4
     )
     ttk.Button(butonlar, text="Faturayı Aç", command=lambda: _faturayi_ac()).pack(
         side="left", padx=4
     )
-    ttk.Button(butonlar, text="Sil", command=lambda: _sil()).pack(side="left", padx=4)
+    ttk.Button(butonlar, text="Tamamen Sil", command=lambda: _sil()).pack(side="left", padx=4)
     ttk.Button(butonlar, text="Bankaya Aktar", command=lambda: _aktar()).pack(side="left", padx=4)
     ttk.Button(butonlar, text="Aktarım Hesabını Düzelt", command=lambda: _hedef_duzelt()).pack(
         side="left", padx=4
@@ -321,6 +350,7 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
         butonlar, text="Komisyon Giderleri Raporu", command=lambda: _komisyon_raporu()
     ).pack(side="left", padx=4)
     ttk.Button(butonlar, text="Yenile", command=lambda: yenile(uygula=True)).pack(side="left", padx=4)
+    _yatay_teker_bagla(buton_canvas, butonlar)
 
     cerceve = ttk.Frame(app.icerik)
     cerceve.pack(fill="both", expand=True)
@@ -338,9 +368,14 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
     )
     stil.configure("PosListe.Treeview.Heading", font=YAZI_FONT_K, foreground=FG_KOYU)
 
+    liste_govde = ttk.Frame(cerceve)
+    liste_govde.pack(fill="both", expand=True)
+    sol = ttk.Frame(liste_govde)
+    sol.pack(side="left", fill="both", expand=True)
+
     tablo_kolonlar = ("sec", *gorunur)
     tablo = ttk.Treeview(
-        cerceve,
+        sol,
         columns=tablo_kolonlar,
         show="tree headings",
         selectmode="extended",
@@ -355,11 +390,45 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
         cfg = ayar["kolonlar"].get(k) or {}
         tablo.heading(k, text=cfg.get("baslik") or k)
         hiza = "e" if k in ("brut", "oran", "komisyon", "kesinti", "net", "aktarilan", "kalan", "valor_gun") else "w"
-        tablo.column(k, width=int(cfg.get("genislik") or 90), anchor=hiza, stretch=True)
-    kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview)
-    tablo.configure(yscrollcommand=kaydir.set)
-    tablo.pack(side="left", fill="both", expand=True)
+        asgari = {
+            "tarih": 96, "islem_saati": 78, "belge": 100, "cari_kod": 84, "cari": 150,
+            "pos": 140, "banka": 90, "hedef": 120, "brut": 84, "komisyon": 88,
+            "net": 108, "aktarilan": 96, "kalan": 88, "durum": 110,
+        }.get(k, 72)
+        gen = max(int(cfg.get("genislik") or 90), asgari)
+        tablo.column(k, width=gen, minwidth=asgari, anchor=hiza, stretch=False)
+    from ui_sutun_filtre import SutunFiltreSatiri, pos_satirlari_suz
+    from database.liste_filtre import FiltreHatasi
+
+    _FILTRE_TUR = {
+        "tarih": "tarih", "islem_saati": "saat", "belge": "metin", "fatura": "metin",
+        "cari_kod": "metin", "cari": "metin", "pos": "metin", "banka": "metin",
+        "hedef": "metin", "brut": "sayi", "oran": "sayi", "komisyon": "sayi",
+        "kesinti": "sayi", "net": "sayi", "valor_gun": "sayi", "valor": "tarih",
+        "yatis": "tarih", "aktarilan": "sayi", "kalan": "sayi", "durum": "metin",
+        "aktarim": "metin", "yontem": "metin", "teyit": "metin", "cekim": "metin",
+        "aciklama": "metin",
+    }
+    sutun_filtre = SutunFiltreSatiri(
+        sol,
+        tablo,
+        [(k, ayar["kolonlar"][k]["baslik"], _FILTRE_TUR.get(k, "metin")) for k in gorunur],
+        on_uygula=lambda: yenile(uygula=True),
+    )
+    sutun_filtre.pack(fill="x", pady=(0, 1))
+    state["sutun_filtre"] = sutun_filtre
+    kaydir = ttk.Scrollbar(liste_govde, orient="vertical", command=tablo.yview)
+    xkaydir = ttk.Scrollbar(cerceve, orient="horizontal")
+
+    def _xset(ilk, son):
+        xkaydir.set(ilk, son)
+        sutun_filtre.kaydir(float(ilk))
+
+    tablo.configure(yscrollcommand=kaydir.set, xscrollcommand=_xset)
+    xkaydir.configure(command=tablo.xview)
+    tablo.pack(fill="both", expand=True)
     kaydir.pack(side="right", fill="y")
+    xkaydir.pack(fill="x")
     tablo.bind("<Double-1>", lambda _e: _duzenle())
 
     def _serit_img(serit_hex: str):
@@ -371,7 +440,7 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
         return img
 
     ozet = ttk.Label(app.icerik, text="", font=YAZI_FONT_K)
-    ozet.pack(anchor="w", pady=(6, 2))
+    ozet.pack(anchor="w", pady=(2, 0))
 
     def _tarih_oku(w):
         raw = (w.get() or "").strip()
@@ -392,20 +461,16 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
     def _tarih_mod_goster():
         mod = state.get("islem_tarih_modu")
         if mod == "hizli":
-            tarih_mod_lbl.configure(
-                text="● Etkin: Hızlı Tarih (İşlem aralığı sorguya uygulanmaz)",
-                foreground="#1D4ED8",
-            )
+            tarih_mod_lbl.configure(text="● Hızlı", foreground="#1D4ED8")
         elif mod == "aralik":
-            tarih_mod_lbl.configure(
-                text="● Etkin: İşlem tarihi aralığı (Hızlı Tarih sorguya uygulanmaz)",
-                foreground="#B45309",
-            )
+            tarih_mod_lbl.configure(text="● Aralık", foreground="#B45309")
         else:
-            tarih_mod_lbl.configure(
-                text="İşlem tarihi filtresi kapalı",
-                foreground="#6B7280",
-            )
+            tarih_mod_lbl.configure(text="● Kapalı", foreground="#6B7280")
+        ipucu = {
+            "hizli": "Hızlı Tarih etkin. İşlem tarihi aralığı sorguya uygulanmaz.",
+            "aralik": "İşlem tarihi aralığı etkin. Hızlı Tarih sorguya uygulanmaz.",
+        }.get(mod, "İşlem tarihi filtresi kapalı.")
+        tarih_mod_lbl.tooltip = ipucu
 
     def _pos_hesap_sec(hid: int | None, *, yenile_mi: bool = True):
         """POS hesabını kimlikle seç; tarih seçimini değiştirmez."""
@@ -414,48 +479,29 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             if int(hid) not in pos_id_ad:
                 hid = None  # pasif/silinmiş — Tümü
         state["pos_hesap_id"] = int(hid) if hid is not None else None
-        if hid is None:
-            pos_filtre.set("(Tümü)")
-        else:
-            pos_filtre.set(pos_id_ad[int(hid)])
-        pos_filtre.configure(values=list(pos_map.keys()))
         _legend_yenile()
         if yenile_mi:
             yenile()
 
     def _filtre_temizle():
-        for w in (islem_bas, islem_bit, val_bas, val_bit, yat_bas, yat_bit, ara):
+        for w in (islem_bas, islem_bit, ara):
             w.delete(0, "end")
         durum.set("Tümü")
-        cari_filtre.set("(Tümü)")
-        cari_filtre.configure(values=list(cari_map.keys()))
         # Hızlı Tarihi düne getir ve etkinleştir
         hizli_tarih.delete(0, "end")
         hizli_tarih.insert(0, _dun().strftime("%d.%m.%Y"))
         state["islem_tarih_modu"] = "hizli"
         _pos_hesap_sec(None, yenile_mi=False)
+        cubuk = state.get("sutun_filtre")
+        if cubuk is not None:
+            cubuk.temizle()
         yenile()
 
     def _secili_pos_id():
-        etiket = (pos_filtre.get() or "").strip()
-        if etiket in pos_map:
-            return pos_map[etiket]
-        if state.get("pos_hesap_id") is not None:
-            return int(state["pos_hesap_id"])
-        q = etiket.casefold()
-        for ad, hid in pos_map.items():
-            if hid is not None and q and q in ad.casefold():
-                return hid
-        return None
+        hid = state.get("pos_hesap_id")
+        return int(hid) if hid is not None else None
 
     def _secili_cari_id():
-        etiket = (cari_filtre.get() or "").strip()
-        if etiket in cari_map:
-            return cari_map[etiket]
-        q = etiket.casefold()
-        for ad, cid in cari_map.items():
-            if cid is not None and q and q in ad.casefold():
-                return cid
         return None
 
     def _durum_filtre_kod():
@@ -492,6 +538,7 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             durum_metin = f"{durum_metin} · {s['ek_isaret']}"
         harita = {
             "tarih": _tarih(s["tarih"]),
+            "islem_saati": _saat_goster(s.get("islem_saati")),
             "belge": s["belge_no"],
             "fatura": s.get("fatura_no") or "",
             "cari_kod": s.get("cari_kodu") or "",
@@ -637,17 +684,26 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
         pairs = list(pos_id_ad.items())
         for item in legend_satirlari(pairs):
             hid = int(item["pos_hesap_id"])
-            metin = f"{item['pos_hesap']} ({item['ad']})"
-            _chip(legend_ic, metin, item["zemin"], item["serit"], hid, secili == hid)
+            tam = item["pos_hesap"] or ""
+            kisa = tam.split("—")[0].replace(" POS HESABI", "").replace(" POS Hesabı", "").strip()
+            if len(kisa) > 26:
+                kisa = kisa[:24] + "…"
+            kutu = _chip(
+                legend_ic,
+                f"{kisa} ({item['ad']})",
+                item["zemin"],
+                item["serit"],
+                hid,
+                secili == hid,
+            )
+            for w in (kutu, *kutu.winfo_children()):
+                _ipucu_bagla(w, tam)
+        _yatay_teker_bagla(legend_canvas, legend_ic)
 
     def yenile(*, uygula: bool = False):
         try:
             tb = _tarih_oku(islem_bas)
             te = _tarih_oku(islem_bit)
-            vb = _tarih_oku(val_bas)
-            ve = _tarih_oku(val_bit)
-            yb = _tarih_oku(yat_bas)
-            ye = _tarih_oku(yat_bit)
             ht = _tarih_oku(hizli_tarih)
         except ValueError:
             messagebox.showerror("Filtre", "Tarihler GG.AA.YYYY olmalıdır.", parent=app)
@@ -678,17 +734,24 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
 
         _tarih_mod_goster()
         state["pos_hesap_id"] = _secili_pos_id()
+        filtreler = []
+        try:
+            if state.get("sutun_filtre") is not None:
+                filtreler = state["sutun_filtre"].oku()
+        except FiltreHatasi as hata:
+            messagebox.showwarning("Filtre", str(hata), parent=app)
+            return
 
         try:
             kayitlar = FinansService.pos_tahsilat_listele(
-                limit=2000,
+                limit=None if filtreler else 2000,
                 sadece_kk=False,
                 tarih_bas=tarih_bas,
                 tarih_bit=tarih_bit,
-                valor_bas=vb,
-                valor_bit=ve,
-                yatis_bas=yb,
-                yatis_bit=ye,
+                valor_bas=None,
+                valor_bit=None,
+                yatis_bas=None,
+                yatis_bit=None,
                 durum_filtre=_durum_filtre_kod(),
                 aktarim_yontemi=_yontem_filtre(),
                 banka_teyidi=_teyit_filtre(),
@@ -696,12 +759,17 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
                 pos_hesap_id=state.get("pos_hesap_id"),
                 cari_id=_secili_cari_id(),
             )
+            if filtreler:
+                kayitlar = pos_satirlari_suz(kayitlar, filtreler)
+        except FiltreHatasi as hata:
+            messagebox.showwarning("Filtre", str(hata), parent=app)
+            return
         except Exception as hata:
             _log.exception("POS listeleme hatası")
             messagebox.showerror("Filtre", f"Liste yenilenemedi:\n{hata}", parent=app)
             return
 
-        onceki = set(state["isaretler"])
+        onceki = set() if uygula else set(state["isaretler"])
         state["satirlar"].clear()
         for item in tablo.get_children():
             tablo.delete(item)
@@ -709,7 +777,7 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             r = pos_rengi(int(s["pos_hesap_id"]))
             tag = f"pos_{s['pos_hesap_id']}"
             tablo.tag_configure(tag, background=r["zemin"], foreground=FG_KOYU)
-        adet = 0
+        adet = etkin = iptal_adet = 0
         brut = kom = kes = net = akt = kal = D("0")
         yeni_isaretler: set[str] = set()
         for s in kayitlar:
@@ -729,23 +797,33 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
                 tags=(tag,),
             )
             adet += 1
-            brut += D(str(s["brut"]))
-            kom += D(str(s["komisyon"]))
-            kes += D(str(s.get("diger_kesinti") or 0))
-            net += D(str(s["net"]))
-            akt += D(str(s.get("aktarilan_net") or 0))
+            iptal_satir = (s.get("durum_kod") or "").upper() in ("IPTAL", "İPTAL") or s.get("durum") == "İptal"
+            if iptal_satir:
+                iptal_adet += 1
+            else:
+                etkin += 1
+                brut += D(str(s["brut"]))
+                kom += D(str(s["komisyon"]))
+                kes += D(str(s.get("diger_kesinti") or 0))
+                net += D(str(s["net"]))
+                akt += D(str(s.get("aktarilan_net") or 0))
             kal += D(str(s.get("kalan_net") or 0))
         state["isaretler"] = yeni_isaretler
         _baslik_isaret_guncelle()
         bos_not = "" if adet else "  ·  Bu filtrelerde hareket yok"
+        if iptal_adet:
+            adet_yazi = f"{adet} satır · {etkin} etkin işlem · {iptal_adet} iptal toplama dahil değil"
+        else:
+            adet_yazi = f"{adet} işlem"
         ozet.configure(
             text=(
-                f"{adet} işlem  ·  Brüt {_para(brut)}  ·  Komisyon {_para(kom)}  ·  "
+                f"{adet_yazi}  ·  Brüt {_para(brut)}  ·  Komisyon {_para(kom)}  ·  "
                 f"Kesinti {_para(kes)}  ·  Beklenen net {_para(net)}  ·  "
                 f"Aktarılan {_para(akt)}  ·  Kalan {_para(kal)}  (TRY){bos_not}"
             )
         )
         _legend_yenile(kayitlar)
+        tablo.after_idle(sutun_filtre.hizala)
         try:
             for k in gorunur:
                 ayar["kolonlar"][k]["genislik"] = int(tablo.column(k, "width"))
@@ -795,18 +873,12 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
         state["islem_tarih_modu"] = "aralik"
         yenile()
 
-    def _pos_cmb_degisti(_e=None):
-        etiket = (pos_filtre.get() or "").strip()
-        if etiket in pos_map:
-            _pos_hesap_sec(pos_map[etiket])
-
     hizli_tarih.bind("<FocusOut>", _hizli_degisti)
     hizli_tarih.bind("<Return>", _hizli_degisti)
     islem_bas.bind("<FocusOut>", _aralik_degisti)
     islem_bit.bind("<FocusOut>", _aralik_degisti)
     islem_bas.bind("<Return>", _aralik_degisti)
     islem_bit.bind("<Return>", _aralik_degisti)
-    pos_filtre.bind("<<ComboboxSelected>>", _pos_cmb_degisti)
     state["_cb_hizli"] = _hizli_degisti
     state["_cb_aralik"] = _aralik_degisti
 
@@ -1175,7 +1247,7 @@ def _pos_pdf_yaz(yol: str, kayitlar: list, ozet_metin: str, gorunur: list, ayar:
         if s.get("ek_isaret"):
             durum = f"{durum} · {s['ek_isaret']}"
         satirlar_txt.append(
-            f"{_tarih(s['tarih'])} | {s['belge_no']} | {s.get('cari')} | "
+            f"{_tarih(s['tarih'])} {_saat_goster(s.get('islem_saati'))} | {s['belge_no']} | {s.get('cari')} | "
             f"brüt {_para(s['brut'])} | net {_para(s['net'])} | kalan {_para(s.get('kalan_net'))} | {durum}"
         )
     try:

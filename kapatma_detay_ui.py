@@ -168,12 +168,25 @@ class KapatilanBorclarPaneli(ttk.LabelFrame):
                     s.get("yontem") or "",
                 ),
             )
-        parcalar = [
-            f"Evrak toplamı {_para(veri['toplam'])} = dağıtılan {_para(veri['dagitilan'])}"
-            f" + kullanılmamış avans {_para(veri['avans_kalan'])}"
-        ]
+        pb = veri.get("para_birimi") or "TRY"
+        birim = "TL" if pb == "TRY" else pb
+        if veri.get("tahsilat"):
+            kimlik = ", ".join(str(i) for i in (veri.get("odeme_idler") or [])) or "yok"
+            makbuz = veri.get("makbuz_id")
+            parcalar = [
+                f"Kaynak ödeme: {_para(veri.get('odeme_tutari'))} {birim}"
+                f"  ·  işlem {kimlik}  ·  makbuz {makbuz if makbuz else 'yok'}",
+                f"Kullanılan pay: {_para(veri.get('kullanilan_pay'))} {birim}",
+                f"Kalan avans: {_para(veri.get('kalan_avans'))} {birim}",
+            ]
+        else:
+            parcalar = [
+                "Tahsilat avansı yok.",
+                f"Evrak tutarı {_para(veri['toplam'])} {birim}"
+                f"  ·  dağıtılan {_para(veri['dagitilan'])} {birim}",
+            ]
         if veri["bilinmeyen"] > 0:
-            parcalar[0] += f" + {BILINMIYOR.lower()} {_para(veri['bilinmeyen'])}"
+            parcalar.append(f"{BILINMIYOR}: {_para(veri['bilinmeyen'])} {birim}")
         if veri["mesaj"]:
             parcalar.append(veri["mesaj"])
         elif not veri["satirlar"]:
@@ -182,7 +195,7 @@ class KapatilanBorclarPaneli(ttk.LabelFrame):
             parcalar.append(f"Geri alınmış {len(veri['iptaller'])} kapatma kaydı var (Kapatma Detayı).")
         if veri["uyari"]:
             parcalar.append("⚠ " + veri["uyari"])
-        self.ozet_lbl.configure(text="  |  ".join(parcalar))
+        self.ozet_lbl.configure(text="\n".join(parcalar))
 
     def secili_evraki_ac(self):
         secim = self.tablo.selection()

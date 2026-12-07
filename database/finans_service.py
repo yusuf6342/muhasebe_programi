@@ -106,6 +106,13 @@ def iban_dogrula(deger, *, zorunlu: bool = False) -> str | None:
         raise ValueError("IBAN kontrol basamağı geçersiz.")
     return s
 
+# Evo aktarımında kart ayağı, banka çıkışıyla aynı "KK EKSTRE ÖDEME" türünü kullanıyor.
+# Native kartta bu çıkış borcu azaltır. Eksi açılışlı RSÇ World hesabında aynı işaret
+# borcu büyütür (açılış 17.665 − iki banka girişi 7.000 + üç kart ayağı 10.500 = 21.165).
+# Diğer Evo kartların zinciri tek tek kanıtlanmadan toplu çevrilmez.
+EVO_KK_ODEME_BORCU_AZALTAN_HESAPLAR = frozenset({106})
+_EVO_KK_TERS_ISARET_TURLERI = frozenset({"KK EKSTRE ÖDEME", "KK EKSTRE ÖDEME İPTAL"})
+
 # Bakiyeyi artıran hareketler
 GIRIS_HAREKETLERI = (
     "FATURA TAHSİLATI",
@@ -449,6 +456,25 @@ class FinansService:
         return 1
 
     @staticmethod
+    def defter_isareti(hareket_turu: str, hesap_id) -> int:
+        """Hesap ekstresindeki işaret. Banka çıkışı değişmez.
+
+        Yalnız kanıtlanan Evo kart hesabında ekstre ödemesi borcu azaltır;
+        iptal ise borcu geri getirir. Tutarlar koda sabit yazılmaz.
+        """
+        isaret = FinansService.hareket_isareti(hareket_turu)
+        if hesap_id is None or isaret == 0:
+            return isaret
+        try:
+            hid = int(hesap_id)
+        except (TypeError, ValueError):
+            return isaret
+        tur = (hareket_turu or "").strip().upper()
+        if hid in EVO_KK_ODEME_BORCU_AZALTAN_HESAPLAR and tur in _EVO_KK_TERS_ISARET_TURLERI:
+            return -isaret
+        return isaret
+
+    @staticmethod
     def hesap_pb(hesap) -> str:
         pb = (getattr(hesap, "para_birimi", None) or "TRY").strip().upper()
         return pb if pb in ("TRY", "USD", "EUR") else "TRY"
@@ -457,8 +483,11 @@ class FinansService:
     def bakiye(hesap) -> Decimal:
         """Hesabın kendi para birimindeki bakiyesi (TRY/USD/EUR toplanmaz)."""
         toplam = Decimal(str(hesap.acilis_bakiyesi or 0))
+        hid = getattr(hesap, "id", None)
         for h in hesap.hareketler or []:
-            toplam += Decimal(str(h.tutar or 0)) * FinansService.hareket_isareti(h.hareket_turu)
+            toplam += Decimal(str(h.tutar or 0)) * FinansService.defter_isareti(
+                h.hareket_turu, hid
+            )
         return toplam
 
     @staticmethod
@@ -511,8 +540,9 @@ class FinansService:
             acilis_tl = FinansService._acilis_tl_hesapla(hesap)
             toplam = acilis_tl
             hesap_pb = FinansService.hesap_pb(hesap)
+            hid = getattr(hesap, "id", None)
             for h in hesap.hareketler or []:
-                isaret = FinansService.hareket_isareti(h.hareket_turu)
+                isaret = FinansService.defter_isareti(h.hareket_turu, hid)
                 tl = FinansService.hareket_tl_defter(h, hesap_pb=hesap_pb)
                 toplam += tl * isaret
             return toplam
@@ -1053,12 +1083,10 @@ class FinansService:
                     FinansHareketi.hareket_turu,
                 ).where(FinansHareketi.hesap_id.in_(ids))
             ).all()
-        isaret: dict[str, int] = {}
         for hid, tutar, tur in rows:
             hid_i = int(hid)
-            if tur not in isaret:
-                isaret[tur] = FinansService.hareket_isareti(tur)
-            bak[hid_i] = bak.get(hid_i, Decimal("0")) + Decimal(str(tutar or 0)) * isaret[tur]
+            isaret = FinansService.defter_isareti(tur, hid_i)
+            bak[hid_i] = bak.get(hid_i, Decimal("0")) + Decimal(str(tutar or 0)) * isaret
             turler.setdefault(hid_i, []).append((tur or "").strip().upper())
         return bak, turler
 
@@ -1109,11 +1137,9 @@ class FinansService:
                     FinansHareketi.kur,
                 ).where(FinansHareketi.hesap_id.in_(ids))
             ).all()
-        isaret: dict[str, int] = {}
         for hid, tutar, tur, tl_k, har_pb, kur in rows:
             hid_i = int(hid)
-            if tur not in isaret:
-                isaret[tur] = FinansService.hareket_isareti(tur)
+            isaret = FinansService.defter_isareti(tur, hid_i)
             pb = ((har_pb or pb_map.get(hid_i) or "TRY") or "TRY").strip().upper()
             if pb in {"TL", "YTL"}:
                 pb = "TRY"
@@ -1129,7 +1155,7 @@ class FinansService:
                 )
             else:
                 tl = Decimal("0")
-            bak[hid_i] = bak.get(hid_i, Decimal("0")) + tl * isaret[tur]
+            bak[hid_i] = bak.get(hid_i, Decimal("0")) + tl * isaret
         return bak
 
     @staticmethod
@@ -4618,6 +4644,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         pos_valor_id=None,
         beklenen_imza=None,
         pva_duzelt=False,
+        islem_saati=None,
     ) -> dict:
         """POS'a brüt giriş + komisyon; net beklenen valörde hedef hesaba planlanır.
 
@@ -4628,6 +4655,12 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         Güncellemede ``pos_valor_id`` belge numarasından önce gelir.
         """
         yazma_zorunlu("finans_duzenleme")
+        from database.islem_saati import OTOMATIK
+
+        # None: çağıran saat vermedi. Yeni kayıtta bugün için kayıt anı, geçmişte boş.
+        if islem_saati is None:
+            islem_saati = OTOMATIK
+        FinansService._pos_teyit_kolonlari_ensure()
         brut = _decimal(brut_tutar, "Tahsilat tutarı", Decimal("0.01"))
         tip = (kart_tipi or "KREDI_KARTI").strip().upper()
         if tip not in {k for k, _ in POS_KART_TIPLERI}:
@@ -4677,6 +4710,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     valor_tarihi=valor_tarihi,
                     hedef_hesap_id=hedef_hesap_id,
                     pos_hesap_id=pos_hesap_id,
+                    islem_saati=islem_saati,
                     beklenen_imza=beklenen_imza,
                     pva_duzelt=pva_duzelt,
                 )
@@ -4834,6 +4868,19 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     session, cari_id, tarih, brut, belgeno, pos.hesap_adi, acik
                 )
 
+            from database.islem_saati import kayit_saati_belirle
+
+            _saat_yaz, _saat = kayit_saati_belirle(
+                tarih=tarih, girilen=islem_saati, simdi=datetime.now(), guncelleme=False
+            )
+            if not _saat and belgeno:
+                _gecici = type("_PosSaat", (), {"id": -1, "belge_no": belgeno})()
+                _bagli = FinansService._pos_bagli_saat(session, [_gecici]).get(-1)
+                if _bagli:
+                    _saat, _saat_yaz = _bagli, True
+            FinansService._pos_silinen_ayni_kaydi_engelle(
+                session, belge_no=belgeno, pos_hesap_id=pos.id, tarih=tarih, brut=brut
+            )
             kayit = PosValorKaydi(
                 banka_karti_id=kart.id,
                 pos_hesap_id=pos.id,
@@ -4841,6 +4888,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 hedef_hesap_id=hedef.id,
                 belge_no=belgeno,
                 tahsilat_tarihi=tarih,
+                islem_saati=_saat if _saat_yaz else None,
                 valor_tarihi=v_tarih,
                 valor_saati=POS_VALOR_SAATI,
                 kart_tipi=tip,
@@ -5096,6 +5144,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         pos_hesap_id=None,
         beklenen_imza=None,
         pva_duzelt=False,
+        islem_saati=None,
     ) -> dict:
         """Aktarılmış/kısmi POS fişini yerinde günceller; PVA bağlantısını koparmaz."""
         yazma_zorunlu("finans_duzenleme")
@@ -5137,6 +5186,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             "hedef_hesap_id": str(getattr(eski, "hedef_hesap_id", None) or eski.kmh_hesap_id),
             "aciklama": eski.aciklama or "",
             "durum": eski.durum,
+            "islem_saati": getattr(eski, "islem_saati", None) or "",
         }
         kart = session.scalar(
             select(BankaKarti)
@@ -5309,6 +5359,15 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         eski.valor_gun = v_gun
         eski.cari_id = int(cari_id) if cari_id else None
         eski.aciklama = acik
+        from database.islem_saati import OTOMATIK, kayit_saati_belirle
+
+        if islem_saati is None:
+            islem_saati = OTOMATIK
+        saat_yaz, saat_deger = kayit_saati_belirle(
+            tarih=tarih, girilen=islem_saati, simdi=datetime.now(), guncelleme=True
+        )
+        if saat_yaz:
+            eski.islem_saati = saat_deger
         if akt <= Decimal("0.005"):
             eski.durum = "BEKLIYOR"
             eski.gercek_yatis_tutari = Decimal("0")
@@ -5359,6 +5418,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             "hedef_hesap_id": str(hedef.id),
             "aciklama": acik,
             "durum": eski.durum,
+            "islem_saati": getattr(eski, "islem_saati", None) or "",
         }
         FinansService._pos_degisiklik_kaydet(session, eski, eski_snap, yeni_snap)
         return {
@@ -5385,6 +5445,110 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         }
 
     @staticmethod
+    def _pos_bagli_saat(session, kayitlar) -> dict[int, str | None]:
+        """Boş POS saati için kaynak: bağlı fiş saati, yoksa bağlı fatura saati.
+
+        Kasa makbuzunun kendi saat alanı yoktur. Fişe bağlı faturanın saati,
+        belge numarasıyla bulunan faturadan önce gelir.
+        """
+        from database.islem_saati import saat_sec
+        import database.models.cari  # noqa: F401
+        import database.models.hizmet  # noqa: F401
+        import database.models.satis_irsaliyesi  # noqa: F401
+        import database.models.satis_siparisi  # noqa: F401
+        from database.models.finans import KasaMakbuzSatiri, SatisFaturaMakbuzBagi
+        from database.models.satis_faturasi import SatisFaturasi
+
+        sonuc = {int(k.id): None for k in kayitlar}
+        if not kayitlar:
+            return sonuc
+        try:
+            pv_ids = list(sonuc)
+            satirlar = list(
+                session.scalars(
+                    select(KasaMakbuzSatiri).where(KasaMakbuzSatiri.pos_valor_id.in_(pv_ids))
+                ).all()
+            )
+            makbuz_ids = {int(s.makbuz_id) for s in satirlar if s.makbuz_id}
+            baglar: dict[int, int] = {}
+            if makbuz_ids and FinansService._bag_tablosu_var(session):
+                for b in session.scalars(
+                    select(SatisFaturaMakbuzBagi).where(
+                        SatisFaturaMakbuzBagi.makbuz_id.in_(makbuz_ids)
+                    )
+                ).all():
+                    baglar[int(b.makbuz_id)] = int(b.fatura_id)
+            fatura_ids = set(baglar.values())
+            belgeler = {
+                (k.belge_no or "").strip()
+                for k in kayitlar
+                if (k.belge_no or "").strip()
+            }
+            saat_id: dict[int, str | None] = {}
+            saat_no: dict[str, str | None] = {}
+            if fatura_ids:
+                for f in session.scalars(
+                    select(SatisFaturasi).where(SatisFaturasi.id.in_(fatura_ids))
+                ).all():
+                    saat_id[int(f.id)] = getattr(f, "islem_saati", None)
+            if belgeler:
+                for f in session.scalars(
+                    select(SatisFaturasi).where(SatisFaturasi.fatura_no.in_(belgeler))
+                ).all():
+                    no = (f.fatura_no or "").strip()
+                    if no and no not in saat_no:
+                        saat_no[no] = getattr(f, "islem_saati", None)
+            fis_yolu: dict[int, str] = {}
+            for s in satirlar:
+                if not s.pos_valor_id or not s.makbuz_id:
+                    continue
+                pid = int(s.pos_valor_id)
+                if pid in fis_yolu:
+                    continue
+                fid = baglar.get(int(s.makbuz_id))
+                aday = saat_sec(saat_id.get(fid)) if fid else None
+                if aday:
+                    fis_yolu[pid] = aday
+            for k in kayitlar:
+                pid = int(k.id)
+                fatura = saat_sec(saat_no.get((k.belge_no or "").strip()))
+                sonuc[pid] = saat_sec(fis_yolu.get(pid), fatura)
+        except Exception:
+            return {int(k.id): None for k in kayitlar}
+        return sonuc
+
+    @staticmethod
+    def _pos_eksik_saatleri_yaz(session) -> int:
+        """Kendi saati boş kayıtlara fiş, yoksa fatura saatini yazar. Kaynağı yoksa boş kalır."""
+        from database.islem_saati import saat_sec
+
+        bos = list(
+            session.scalars(
+                select(PosValorKaydi).where(
+                    or_(
+                        PosValorKaydi.islem_saati.is_(None),
+                        PosValorKaydi.islem_saati == "",
+                    )
+                )
+            ).all()
+        )
+        if not bos:
+            return 0
+        bagli = FinansService._pos_bagli_saat(session, bos)
+        adet = 0
+        for k in bos:
+            if saat_sec(getattr(k, "islem_saati", None)):
+                continue
+            aday = bagli.get(int(k.id))
+            if not aday:
+                continue
+            k.islem_saati = aday
+            adet += 1
+        if adet:
+            session.flush()
+        return adet
+
+    @staticmethod
     def pos_tahsilat_listele(
         limit=500,
         sadece_kk=True,
@@ -5407,8 +5571,10 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         """POS işlem listesi — filtreler UI/rapor ortak."""
         from database.models.cari import Cari
 
+        FinansService._pos_teyit_kolonlari_ensure()
         bugun = bugun or date.today()
         with get_session() as session:
+            FinansService._pos_eksik_saatleri_yaz(session)
             q = select(PosValorKaydi).order_by(
                 PosValorKaydi.tahsilat_tarihi.desc(), PosValorKaydi.id.desc()
             )
@@ -5538,10 +5704,12 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                         continue
                     if df in ("BEKLIYOR", "KISMEN", "AKTARILDI", "IPTAL") and bil["durum_kod"] != df:
                         continue
+                saat = (getattr(k, "islem_saati", None) or "").strip() or None
                 satir = {
                     "id": int(k.id),
                     "belge_no": k.belge_no,
                     "tarih": k.tahsilat_tarihi,
+                    "islem_saati": saat,
                     "saat": getattr(k, "valor_saati", None) or "",
                     "cari": cari_map.get(k.cari_id, "—"),
                     "cari_kodu": cari_kod.get(k.cari_id, ""),
@@ -5632,6 +5800,8 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     )
             if not k:
                 raise ValueError("POS tahsilat fişi bulunamadı.")
+            FinansService._pos_eksik_saatleri_yaz(session)
+            session.refresh(k)
             cari = session.get(Cari, k.cari_id) if k.cari_id else None
             pos_hesap = session.get(FinansHesabi, k.pos_hesap_id)
             hedef = session.get(
@@ -5656,6 +5826,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 "id": int(k.id),
                 "belge_no": k.belge_no,
                 "tarih": k.tahsilat_tarihi,
+                "islem_saati": getattr(k, "islem_saati", None) or None,
                 "tutar": Decimal(str(k.brut_tutar)),
                 "banka_karti_id": k.banka_karti_id,
                 "banka_adi": (banka.banka_adi if banka else "") or "",
@@ -5881,8 +6052,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             pv = session.get(PosValorKaydi, int(pos_valor_id))
             if pv is None:
                 raise ValueError("POS tahsilat kaydı bulunamadı.")
-            if (pv.durum or "").strip().upper() in ("IPTAL", "İPTAL"):
-                raise ValueError("POS tahsilatı zaten iptal.")
+            zaten_iptal = (pv.durum or "").strip().upper() in ("IPTAL", "İPTAL")
             from database.models.cari import Cari, SatisHareketi
 
             cari = session.get(Cari, pv.cari_id) if pv.cari_id else None
@@ -5915,7 +6085,10 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 f"POS alacağı / komisyon: net {_fmt(pv.net_tutar)} · "
                 f"komisyon {_fmt(pv.komisyon_tutari)}"
             )
-            if pv.cari_id and pv.belge_no:
+            if zaten_iptal:
+                baglilar.append("Kayıt zaten iptal; mali etki ikinci kez tersine çevrilmez.")
+                baglilar.append("Satış faturası ve bağlı cari kaydı silinmez.")
+            elif pv.cari_id and pv.belge_no:
                 sh = session.scalar(
                     select(SatisHareketi).where(
                         SatisHareketi.belge_no == pv.belge_no,
@@ -5925,7 +6098,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 if sh is not None:
                     baglilar.append(
                         f"Bağlı satış faturası {pv.belge_no} kalır; "
-                        "tahsilat etkisi kaldırılır, kalan borç yeniden açılır"
+                        "tahsilat etkisi bir kez kaldırılır."
                     )
             return {
                 "id": int(pv.id),
@@ -5938,6 +6111,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 "pos_hesap": (pos_hesap.hesap_adi if pos_hesap else "") or "—",
                 "hedef_hesap": (hedef.hesap_adi if hedef else "") or "—",
                 "makbuz_bagli": makbuz_satir is not None,
+                "zaten_iptal": zaten_iptal,
                 "baglilar": baglilar,
             }
 
@@ -6911,6 +7085,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             "kapanis_zaman": "TIMESTAMP",
             "kapanis_kullanici": "VARCHAR(120)",
             "eslesen_banka_hareket_idler": "VARCHAR(250)",
+            "islem_saati": "VARCHAR(8)",
         }
         with engine.begin() as conn:
             for ad, tip in eklenecek.items():
@@ -7693,7 +7868,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                     and (kk is None or int(kk.id) != int(kredi_karti_id))
                 ):
                     continue
-                isaret = FinansService.hareket_isareti(har.hareket_turu)
+                isaret = FinansService.defter_isareti(har.hareket_turu, hid)
                 sonuc.append(
                     {
                         "id": har_id,
@@ -10938,6 +11113,10 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
             from database.muhasebe_entegrasyon import muhasebe_hook
 
             muhasebe_hook("kasa_makbuzu_fisi", int(makbuz.id), yeniden=mevcut is not None, session=session)
+            if tur == "TAHSILAT":
+                from database.acik_kalem_service import AcikKalemService
+
+                AcikKalemService.bagli_faturanin_cift_tahsisini_geri_al(session, cari_id)
             return makbuz.id
 
     # --- Satış faturasına bağlı tahsilat makbuzu ---
@@ -11320,6 +11499,22 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
         valor_tarihi = valor_tarihi_hesapla(
             tarih, int(kart.pos_valor_gun or 1), is_gunu=is_gunu
         )
+        from database.islem_saati import OTOMATIK, kayit_saati_belirle
+
+        _saat_yaz, _saat = kayit_saati_belirle(
+            tarih=tarih,
+            girilen=s.get("islem_saati", OTOMATIK),
+            simdi=datetime.now(),
+            guncelleme=False,
+        )
+        if not _saat and belge_no:
+            _gecici = type("_PosSaat", (), {"id": -1, "belge_no": belge_no})()
+            _bagli = FinansService._pos_bagli_saat(session, [_gecici]).get(-1)
+            if _bagli:
+                _saat, _saat_yaz = _bagli, True
+        FinansService._pos_silinen_ayni_kaydi_engelle(
+            session, belge_no=belge_no, pos_hesap_id=pos.id, tarih=tarih, brut=brut
+        )
         kayit = PosValorKaydi(
             banka_karti_id=kart.id,
             pos_hesap_id=pos.id,
@@ -11327,6 +11522,7 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
             hedef_hesap_id=hedef.id,
             belge_no=belge_no,
             tahsilat_tarihi=tarih,
+            islem_saati=_saat if _saat_yaz else None,
             valor_tarihi=valor_tarihi,
             valor_saati=POS_VALOR_SAATI,
             kart_tipi=tip,
@@ -11668,11 +11864,95 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
         }
 
     @staticmethod
+    def _pos_mali_etkiyi_kaldir(session, pv: PosValorKaydi, neden: str) -> None:
+        """Aktif POS tahsilatının cari/finans/aktarım payını kaldırır ve kaydı IPTAL eder.
+
+        Çağıran, kaydın iptal olmadığını ve makbuza bağlı olmadığını doğrulamış olmalıdır.
+        """
+        neden = (neden or "POS tahsilat iptal").strip() or "POS tahsilat iptal"
+        akt = Decimal(str(pv.gercek_yatis_tutari or 0))
+        if akt > Decimal("0.005") or (pv.aktarim_belge_no or "").strip():
+            # Aynı session'da aktarım geri alma — dış API yeni session açtığı için inline
+            tokenler = FinansService._pos_pva_tokenleri(pv)
+            if akt > 0 and tokenler:
+                hedef_id = int(getattr(pv, "hedef_hesap_id", None) or pv.kmh_hesap_id)
+                pos_id = int(pv.pos_hesap_id)
+                for pva in tokenler:
+                    pay = FinansService._pos_pva_kayit_payi(session, pv, pva)
+                    if pay <= 0:
+                        continue
+                    FinansService._pos_pva_pay_geri_al(
+                        session,
+                        pva_belge=pva,
+                        pos_hesap_id=pos_id,
+                        hedef_hesap_id=hedef_id,
+                        pay=pay,
+                    )
+                pv.gercek_yatis_tutari = Decimal("0")
+                pv.gercek_yatis_tarihi = None
+                pv.aktarim_belge_no = None
+                pv.aktarim_zamani = None
+                pv.durum = "BEKLIYOR"
+                pv.banka_teyidi = False
+                session.flush()
+            elif akt > Decimal("0.005"):
+                raise ValueError(
+                    "POS tahsilatı bankaya aktarılmış; aktarım geri alınamadı. "
+                    "Önce POS aktarımını geri alın."
+                )
+
+        belge_no = (pv.belge_no or "").strip()
+        from database.muhasebe_entegrasyon import muhasebe_hook
+        from database.models.cari import CariIslem, SatisHareketi
+
+        muhasebe_hook(
+            "pos_tahsilat_iptal",
+            int(pv.id),
+            f"{neden} ({belge_no})",
+            session=session,
+        )
+        try:
+            from database.pos_komisyon_gider_service import PosKomisyonGiderService
+
+            PosKomisyonGiderService.iptal(session, int(pv.id), neden=neden)
+        except Exception:
+            pass
+        # Fatura no ile yazılmış POS (RAY-…): aynı belgede SatisHareketi varken
+        # CariIslem silinirse defter satış satırını B+A ile geri basar ve toplamlar bozulur.
+        # Bu durumda cari satırını silmek yerine tutarı sıfırla (maske kalır, kapama yoksa reopen yok).
+        sh = None
+        if pv.cari_id and belge_no:
+            sh = session.scalar(
+                select(SatisHareketi).where(
+                    SatisHareketi.belge_no == belge_no,
+                    SatisHareketi.cari_id == int(pv.cari_id),
+                )
+            )
+        if sh is not None:
+            for islem in list(
+                session.scalars(select(CariIslem).where(CariIslem.belge_no == belge_no)).all()
+            ):
+                if pv.cari_id and int(islem.cari_id) != int(pv.cari_id):
+                    continue
+                islem.borc = Decimal("0")
+                islem.alacak = Decimal("0")
+                notu = f"İPTAL: {neden}"
+                eski = (islem.aciklama or "").strip()
+                islem.aciklama = f"{eski} | {notu}".strip(" |") if eski else notu
+            session.flush()
+        else:
+            FinansService._havale_cari_geri_al(session, belge_no)
+        FinansService._finans_hareketlerini_sil(session, belge_no)
+        # Bekleyen net/komisyon: aktif listeden düşür
+        pv.durum = "IPTAL"
+        session.flush()
+
+    @staticmethod
     def pos_valor_iptal(pv_id, *, neden: str = "") -> dict:
         """Makbuza bağlı olmayan POS tahsilatını iptal eder (cari + finans + bekleyen valör).
 
-        Aktarılmış kayıtta önce ``pos_aktarim_geri_al`` uygulanır; ardından bekleyen net/komisyon
-        etkileri kaldırılır ve kayıt IPTAL edilir. Tek veritabanı işlemi.
+        Aktarılmış kayıtta önce bu POS'un aktarım payı geri alınır; ardından bekleyen
+        net/komisyon etkileri kaldırılır ve kayıt IPTAL edilir. Tek veritabanı işlemi.
         """
         yazma_zorunlu("finans_duzenleme", "iptal")
         neden = (neden or "POS tahsilat iptal").strip() or "POS tahsilat iptal"
@@ -11690,89 +11970,170 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
                 raise ValueError(
                     "Bu POS kaydı tahsilat makbuzuna bağlı; makbuz kartındaki Sil ile iptal edin."
                 )
-            akt = Decimal(str(pv.gercek_yatis_tutari or 0))
-            if akt > Decimal("0.005") or (pv.aktarim_belge_no or "").strip():
-                # Aynı session'da aktarım geri alma — dış API yeni session açtığı için inline
-                tokenler = FinansService._pos_pva_tokenleri(pv)
-                if akt > 0 and tokenler:
-                    hedef_id = int(getattr(pv, "hedef_hesap_id", None) or pv.kmh_hesap_id)
-                    pos_id = int(pv.pos_hesap_id)
-                    for pva in tokenler:
-                        pay = FinansService._pos_pva_kayit_payi(session, pv, pva)
-                        if pay <= 0:
-                            continue
-                        FinansService._pos_pva_pay_geri_al(
-                            session,
-                            pva_belge=pva,
-                            pos_hesap_id=pos_id,
-                            hedef_hesap_id=hedef_id,
-                            pay=pay,
-                        )
-                    pv.gercek_yatis_tutari = Decimal("0")
-                    pv.gercek_yatis_tarihi = None
-                    pv.aktarim_belge_no = None
-                    pv.aktarim_zamani = None
-                    pv.durum = "BEKLIYOR"
-                    pv.banka_teyidi = False
-                    session.flush()
-                elif akt > Decimal("0.005"):
-                    raise ValueError(
-                        "POS tahsilatı bankaya aktarılmış; aktarım geri alınamadı. "
-                        "Önce POS aktarımını geri alın."
-                    )
-
-            belge_no = (pv.belge_no or "").strip()
-            from database.muhasebe_entegrasyon import muhasebe_hook
-            from database.models.cari import CariIslem, SatisHareketi
-
-            muhasebe_hook(
-                "pos_tahsilat_iptal",
-                int(pv.id),
-                f"{neden} ({belge_no})",
-                session=session,
-            )
-            try:
-                from database.pos_komisyon_gider_service import PosKomisyonGiderService
-
-                PosKomisyonGiderService.iptal(session, int(pv.id), neden=neden)
-            except Exception:
-                pass
-            # Fatura no ile yazılmış POS (RAY-…): aynı belgede SatisHareketi varken
-            # CariIslem silinirse defter satış satırını B+A ile geri basar ve toplamlar bozulur.
-            # Bu durumda cari satırını silmek yerine tutarı sıfırla (maske kalır, kapama yoksa reopen yok).
-            sh = None
-            if pv.cari_id and belge_no:
-                sh = session.scalar(
-                    select(SatisHareketi).where(
-                        SatisHareketi.belge_no == belge_no,
-                        SatisHareketi.cari_id == int(pv.cari_id),
-                    )
-                )
-            if sh is not None:
-                for islem in list(
-                    session.scalars(select(CariIslem).where(CariIslem.belge_no == belge_no)).all()
-                ):
-                    if pv.cari_id and int(islem.cari_id) != int(pv.cari_id):
-                        continue
-                    islem.borc = Decimal("0")
-                    islem.alacak = Decimal("0")
-                    notu = f"İPTAL: {neden}"
-                    eski = (islem.aciklama or "").strip()
-                    islem.aciklama = f"{eski} | {notu}".strip(" |") if eski else notu
-                session.flush()
-            else:
-                FinansService._havale_cari_geri_al(session, belge_no)
-            FinansService._finans_hareketlerini_sil(session, belge_no)
-            # Bekleyen net/komisyon: aktif listeden düşür
-            pv.durum = "IPTAL"
-            session.flush()
+            FinansService._pos_mali_etkiyi_kaldir(session, pv, neden)
             return {
                 "pv_id": int(pv.id),
-                "belge_no": belge_no,
+                "belge_no": pv.belge_no,
                 "brut": Decimal(str(pv.brut_tutar or 0)),
                 "komisyon": Decimal(str(pv.komisyon_tutari or 0)),
                 "net": Decimal(str(pv.net_tutar or 0)),
             }
+
+    @staticmethod
+    def _pos_silinen_ayni_kaydi_engelle(
+        session, *, belge_no: str, pos_hesap_id: int, tarih, brut
+    ) -> None:
+        """Aynı belge, POS hesabı, tarih ve brüt tutar kalıcı silindiyse yeniden yazılmaz."""
+        from database.models.evo_belge_engel import EvoBelgeEngel
+
+        no = (belge_no or "").strip()
+        if not no or pos_hesap_id is None or tarih is None:
+            return
+        imza = (
+            f"hesap={int(pos_hesap_id)};tarih={tarih.isoformat()};"
+            f"brut={Decimal(str(brut or 0)).quantize(Decimal('0.01'))};"
+        )
+        try:
+            with session.begin_nested():
+                rows = list(
+                    session.scalars(
+                        select(EvoBelgeEngel).where(
+                            EvoBelgeEngel.belge_turu == "POS",
+                            EvoBelgeEngel.belge_no == no[:50],
+                        )
+                    ).all()
+                )
+        except Exception:
+            return
+        if any(imza in (r.neden or "") for r in rows):
+            raise ValueError(
+                f"{no} için aynı POS hesabı, tarih ve brüt tutardaki tahsilat "
+                "kalıcı olarak silindi; yeniden oluşturulamaz."
+            )
+
+    @staticmethod
+    def pos_tamamen_sil(pv_id, *, neden: str = "") -> dict:
+        """POS tahsilat kaydını operasyonel tablodan kaldırır.
+
+        İptal edilmemiş kayıtta mali etki bir kez kaldırılır. Zaten iptal edilmiş
+        kayıtta aynı etki ikinci kez tersine çevrilmez. Satış faturası silinmez.
+        """
+        yazma_zorunlu("finans_duzenleme", "iptal")
+        neden = (neden or "POS tahsilatı tamamen silindi").strip()
+        with get_session() as session:
+            pv = session.get(PosValorKaydi, int(pv_id))
+            if pv is None:
+                raise ValueError("POS tahsilat kaydı bulunamadı.")
+            bagli_satir = session.scalar(
+                select(KasaMakbuzSatiri).where(KasaMakbuzSatiri.pos_valor_id == int(pv.id))
+            )
+            if bagli_satir is not None:
+                raise ValueError(
+                    "Bu POS kaydı tahsilat makbuzuna bağlı; makbuz kartındaki Sil ile iptal edin."
+                )
+            belge_no = (pv.belge_no or "").strip()
+            brut = Decimal(str(pv.brut_tutar or 0))
+            komisyon = Decimal(str(pv.komisyon_tutari or 0))
+            net = Decimal(str(pv.net_tutar or 0))
+            hesap_id = int(pv.pos_hesap_id)
+            tarih = pv.tahsilat_tarihi
+            kayit_id = int(pv.id)
+            zaten = (pv.durum or "").strip().upper() in ("IPTAL", "İPTAL")
+            finans_once = 0
+            if belge_no:
+                finans_once = len(
+                    list(
+                        session.scalars(
+                            select(FinansHareketi.id).where(FinansHareketi.belge_no == belge_no)
+                        ).all()
+                    )
+                )
+            if not zaten:
+                FinansService._pos_mali_etkiyi_kaldir(session, pv, neden)
+            from database.models.evo_belge_engel import EvoBelgeEngel
+            from database.evo_belge_engel_service import schema_hazirla
+            from database.pos_komisyon_gider_service import PosKomisyonGiderService
+
+            schema_hazirla()
+            PosKomisyonGiderService.iptal(session, kayit_id, neden=neden)
+            for fis in list(
+                session.scalars(
+                    select(GiderFisi).where(GiderFisi.kaynak_pos_valor_id == kayit_id)
+                ).all()
+            ):
+                session.delete(fis)
+            session.add(
+                PosValorDegisiklik(
+                    pos_valor_id=kayit_id,
+                    belge_no=belge_no[:50],
+                    alan="TAMAMEN_SIL",
+                    eski_deger=f"{brut}|{komisyon}|{net}",
+                    yeni_deger="silindi",
+                    zaman=datetime.now(),
+                )
+            )
+            imza = (
+                f"hesap={hesap_id};tarih={tarih.isoformat() if tarih else ''};"
+                f"brut={brut.quantize(Decimal('0.01'))};pv={kayit_id}"
+            )
+            kimlik = f"POS:{kayit_id}"[:80]
+            var_engel = session.scalar(
+                select(EvoBelgeEngel.id).where(
+                    EvoBelgeEngel.kaynak_sistem == "EVOBULUT",
+                    EvoBelgeEngel.kaynak_kimlik == kimlik,
+                )
+            )
+            if var_engel is None:
+                session.add(
+                    EvoBelgeEngel(
+                        kaynak_sistem="EVOBULUT",
+                        kaynak_kimlik=kimlik,
+                        belge_no=belge_no[:50] or None,
+                        belge_turu="POS",
+                        neden=imza[:500],
+                    )
+                )
+            session.delete(pv)
+            session.flush()
+            if zaten and belge_no:
+                finans_sonra = len(
+                    list(
+                        session.scalars(
+                            select(FinansHareketi.id).where(FinansHareketi.belge_no == belge_no)
+                        ).all()
+                    )
+                )
+                if finans_sonra != finans_once:
+                    raise RuntimeError("İptal edilmiş POS silinirken finans hareketi değişti.")
+            sonuc = {
+                "pv_id": kayit_id,
+                "belge_no": belge_no,
+                "brut": brut,
+                "komisyon": komisyon,
+                "net": net,
+                "zaten_iptal": zaten,
+                "pos_hesap_id": hesap_id,
+                "tarih": tarih,
+            }
+        try:
+            from database.user_audit import audit_document
+
+            audit_document(
+                "POS_TAMAMEN_SIL",
+                modul="pos",
+                kayit_id=str(sonuc["pv_id"]),
+                belge_no=sonuc["belge_no"],
+                eski={
+                    "brut": str(sonuc["brut"]),
+                    "komisyon": str(sonuc["komisyon"]),
+                    "net": str(sonuc["net"]),
+                    "pos_hesap_id": sonuc["pos_hesap_id"],
+                },
+                aciklama=neden,
+            )
+        except Exception:
+            pass
+        return sonuc
 
     @staticmethod
     def tahsilat_detay_iptal(

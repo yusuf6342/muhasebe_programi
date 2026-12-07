@@ -262,9 +262,15 @@ def _fatura_bul(session, cari_id: int | None, belge_no: str):
     sorgu = select(AlisFaturasi).where(AlisFaturasi.fatura_no == belge_no)
     if cari_id is not None:
         sorgu = sorgu.where(AlisFaturasi.cari_id == int(cari_id))
-    alis = session.scalar(sorgu)
-    if alis is not None:
-        return "ALIS", alis
+    alislar = list(session.scalars(sorgu).all())
+    if len(alislar) == 1:
+        return "ALIS", alislar[0]
+    if len(alislar) > 1:
+        _tani_yaz(
+            belge_no,
+            "birden fazla alış faturası, ilk kayıt seçilmedi: "
+            + ", ".join(str(a.id) for a in alislar),
+        )
     sorgu = select(HizmetFaturasi).where(HizmetFaturasi.fatura_no == belge_no)
     if cari_id is not None:
         sorgu = sorgu.where(HizmetFaturasi.cari_id == int(cari_id))
@@ -792,6 +798,20 @@ def kaynak_dagitim_detayi_oturum(session, belge_no: str, cari_id: int) -> dict[s
     mesaj = None
     if not any(r["kaynak"] in ("KAYIT", "BAGLI_MAKBUZ") for r in satirlar):
         mesaj = MESAJ_AVANS if avans_kalan > 0 else None
+    tahsilat_sorgu = select(CariIslem).where(
+        CariIslem.belge_no == belge_no,
+        CariIslem.islem_turu == "Tahsilat",
+        CariIslem.alacak > 0,
+    )
+    if cari_id is not None:
+        tahsilat_sorgu = tahsilat_sorgu.where(CariIslem.cari_id == int(cari_id))
+    tahsilat_odemeleri = list(session.scalars(tahsilat_sorgu).all())
+    tahsilat = bool(tahsilat_odemeleri) or bilgi.get("evrak_turu") == "Tahsilat Makbuzu"
+    odeme_tutari = bilgi["toplam"] if tahsilat else None
+    if tahsilat and odeme_tutari is None:
+        odeme_tutari = _kurus(sum((_d(i.alacak) for i in tahsilat_odemeleri), Decimal("0")))
+    kullanilan = dagitilan
+    kalan_avans = _kurus((odeme_tutari or Decimal("0")) - kullanilan) if tahsilat else None
     return {
         "belge_no": belge_no,
         "evrak_turu": bilgi["evrak_turu"],
@@ -809,6 +829,12 @@ def kaynak_dagitim_detayi_oturum(session, belge_no: str, cari_id: int) -> dict[s
         "hesap": bilgi["hesap"],
         "makbuz_id": bilgi["makbuz_id"],
         "ac_tur": bilgi["ac_tur"],
+        "para_birimi": bilgi.get("para_birimi") or "TRY",
+        "tahsilat": tahsilat,
+        "odeme_idler": [int(i.id) for i in tahsilat_odemeleri],
+        "odeme_tutari": odeme_tutari,
+        "kullanilan_pay": kullanilan if tahsilat else None,
+        "kalan_avans": kalan_avans,
     }
 
 

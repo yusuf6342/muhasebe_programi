@@ -336,7 +336,14 @@ class HizmetFaturasiService:
                     raise ValueError("Fatura bulunamadı.")
                 if fatura.durum == "İPTAL":
                     raise ValueError("İptal edilmiş fatura düzenlenemez.")
-                if finans_yaz:
+                eski_odeme = Decimal(str(fatura.odeme_tutari or 0)).quantize(Decimal("0.01"))
+                yeni_odeme = decimal(
+                    veriler.get("odeme_tutari", 0), "Ödeme", Decimal("0")
+                ).quantize(Decimal("0.01"))
+                # Tutar değişmediyse mevcut banka/cari ödemesini silip yeniden yazma.
+                # Aynı tutarın ikinci Kaydet'i ödemeyi başka faturaya taşımasın.
+                finans_yenile = bool(finans_yaz) and yeni_odeme != eski_odeme
+                if finans_yenile:
                     HizmetFaturasiService._finans_geri_al(session, fatura)
                 HizmetFaturasiService._hareketleri_sil(session, fatura.fatura_no)
                 if cari_etkisi:
@@ -357,6 +364,7 @@ class HizmetFaturasiService:
                     fatura_turu=tur,
                 )
                 session.add(fatura)
+                finans_yenile = bool(finans_yaz)
 
             fatura.fatura_turu = tur
             fatura.fatura_tarihi = tarih
@@ -529,21 +537,32 @@ class HizmetFaturasiService:
 
                 AcikKalemService.avanslari_uygula(session, fatura.cari_id)
 
-            if finans_yaz:
+            if finans_yenile:
                 HizmetFaturasiService._finans_yaz(session, fatura)
-                # FZO kapatmasından sonra durum/ödeme tutarını doğrula
-                if cari_etkisi and tur in ("GIDER", "GIDER_IADE") and odeme_q > 0:
-                    session.flush()
-                    hareket = session.scalar(
-                        select(SatisHareketi).where(SatisHareketi.belge_no == fatura.fatura_no)
+            # Gider: bu faturanın FZO ödemesi başka kalemde kaldıysa geri al.
+            # Başlık, bu faturanın güncel kalanından yazılır; bağ yoksa sıfır uydurulmaz.
+            if cari_etkisi and tur in ("GIDER", "GIDER_IADE"):
+                HizmetFaturasiService._fzo_bu_faturaya_cek(session, fatura)
+                session.flush()
+                hareket = session.scalar(
+                    select(SatisHareketi)
+                    .where(
+                        SatisHareketi.belge_no == fatura.fatura_no,
+                        SatisHareketi.cari_id == fatura.cari_id,
                     )
-                    if hareket is not None:
-                        kalan_abs = abs(Decimal(str(hareket.kalan_acik_tutar or 0)))
-                        kapanan_abs = (toplam_q - kalan_abs).quantize(Decimal("0.01"))
-                        if kapanan_abs < 0:
-                            kapanan_abs = Decimal("0")
-                        fatura.odeme_tutari = min(toplam_q, kapanan_abs)
-                        fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
+                    .order_by(SatisHareketi.id.desc())
+                )
+                if hareket is not None:
+                    kalan_abs = abs(Decimal(str(hareket.kalan_acik_tutar or 0)))
+                    kapanan_abs = (toplam_q - kalan_abs).quantize(Decimal("0.01"))
+                    if kapanan_abs < 0:
+                        kapanan_abs = Decimal("0")
+                    if finans_yenile and odeme_q > 0 and kapanan_abs <= 0:
+                        raise ValueError(
+                            "Ödeme bu faturaya bağlanamadı. Kayıt yapılmadı."
+                        )
+                    fatura.odeme_tutari = min(toplam_q, kapanan_abs)
+                    fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
             try:
                 session.flush()
             except IntegrityError as hata:
@@ -552,6 +571,203 @@ class HizmetFaturasiService:
             from database.muhasebe_entegrasyon import muhasebe_hook
 
             muhasebe_hook("hizmet_faturasi_fisi", fid, yeniden=True, session=session)
+        return HizmetFaturasiService.getir(fid)
+
+    @staticmethod
+    def _fzo_kaynaklari(session, fatura) -> list[str]:
+        """Bu faturaya ait FZO- belge numaraları. FZO-HAG0000120 ile karışmaz."""
+        from database.models.cari import CariIslem
+
+        no = (getattr(fatura, "fatura_no", None) or "").strip()
+        if not no or not getattr(fatura, "cari_id", None):
+            return []
+        kok = f"FZO-{no}"
+        aday = session.scalars(
+            select(CariIslem.belge_no).where(
+                CariIslem.cari_id == int(fatura.cari_id),
+                CariIslem.belge_no.like(kok + "%"),
+            )
+        )
+        kaynaklar: list[str] = []
+        for ham in aday:
+            belge = (ham or "").strip()
+            if belge == kok or (
+                belge.startswith(kok + "-") and belge[len(kok) + 1 :].isdigit()
+            ):
+                kaynaklar.append(belge)
+        return kaynaklar
+
+    @staticmethod
+    def _fzo_bu_faturaya_cek(session, fatura) -> None:
+        """FZO ödemesi başka faturada veya silinmiş kalemde kaldıysa bu faturaya alır.
+
+        Yeni para üretmez. İptal edilmiş tahsisleri diriltmez.
+        """
+        from database.acik_kalem_service import AcikKalemService
+        from database.models.cari import CariKapatma
+
+        kaynaklar = HizmetFaturasiService._fzo_kaynaklari(session, fatura)
+        if not kaynaklar:
+            return
+        sh = session.scalar(
+            select(SatisHareketi).where(
+                SatisHareketi.belge_no == fatura.fatura_no,
+                SatisHareketi.cari_id == int(fatura.cari_id),
+            )
+        )
+        if sh is None:
+            return
+        kayitlar = list(
+            session.scalars(
+                select(CariKapatma).where(
+                    CariKapatma.cari_id == int(fatura.cari_id),
+                    CariKapatma.kaynak_belge_no.in_(kaynaklar),
+                    CariKapatma.iptal.is_(False),
+                )
+            ).all()
+        )
+        beklenen = Decimal("0.00")
+        for kayit in kayitlar:
+            tutar = Decimal(str(kayit.tutar or 0)).quantize(Decimal("0.01"))
+            if tutar <= 0:
+                continue
+            beklenen += tutar
+            if int(kayit.hedef_hareket_id) == int(sh.id):
+                continue
+            eski = session.get(SatisHareketi, int(kayit.hedef_hareket_id))
+            # Başka faturada duran pay o faturaya geri açılır.
+            # Bu faturanın silinip yenilenen kendi kalemi ayrıca açılmaz.
+            if (
+                eski is not None
+                and int(eski.id) != int(sh.id)
+                and (eski.belge_no or "") != (fatura.fatura_no or "")
+            ):
+                AcikKalemService._acikligi_geri_yukle(session, eski, tutar)
+            kayit.hedef_hareket_id = int(sh.id)
+            kayit.hedef_belge_no = fatura.fatura_no
+            kayit.yontem = "BAGLI"
+        if beklenen <= 0:
+            return
+        session.flush()
+        acik = abs(Decimal(str(AcikKalemService._guncel_kalan(session, sh) or 0)))
+        toplam = abs(Decimal(str(sh.satis_tutari or 0)))
+        kapali = (toplam - acik).quantize(Decimal("0.01"))
+        eksik = (beklenen - kapali).quantize(Decimal("0.01"))
+        if eksik > 0:
+            dusulen = AcikKalemService._dus(session, sh, eksik, kesin=True)
+            if dusulen != eksik:
+                raise ValueError(
+                    f"{fatura.fatura_no} ödemesi bu faturaya bağlanamadı ({dusulen} / {eksik})."
+                )
+
+    @staticmethod
+    def fzo_bagini_duzelt(fatura_id: int):
+        """Kayıtlı FZO ödemesini bu faturaya alır ve başlığı kalanla eşitler.
+
+        Yeni banka veya cari hareketi yazmaz. İkinci çağrı bir şey değiştirmez.
+        """
+        yazma_zorunlu("finans_duzenleme", "yeni_kayit")
+        with get_session() as session:
+            fatura = session.get(HizmetFaturasi, int(fatura_id))
+            if fatura is None:
+                raise ValueError("Fatura bulunamadı.")
+            HizmetFaturasiService._fzo_bu_faturaya_cek(session, fatura)
+            session.flush()
+            sh = session.scalar(
+                select(SatisHareketi).where(
+                    SatisHareketi.belge_no == fatura.fatura_no,
+                    SatisHareketi.cari_id == fatura.cari_id,
+                )
+            )
+            if sh is None:
+                raise ValueError("Faturanın cari kalemi yok.")
+            toplam_q = Decimal(str(fatura.tl_genel_toplam or 0)).quantize(Decimal("0.01"))
+            kalan_abs = abs(Decimal(str(sh.kalan_acik_tutar or 0))).quantize(Decimal("0.01"))
+            kapanan = (toplam_q - kalan_abs).quantize(Decimal("0.01"))
+            if kapanan < 0:
+                kapanan = Decimal("0")
+            fatura.odeme_tutari = min(toplam_q, kapanan)
+            fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
+            fid = int(fatura.id)
+        return HizmetFaturasiService.getir(fid)
+
+    @staticmethod
+    def ek_odeme(fatura_id: int, odeme: dict):
+        """Kayıtlı hizmet alış faturasına ayrı bir ödeme ekler.
+
+        Önceki ödemeyi silmez ve aynı belge numarasıyla üzerine yazmaz.
+        """
+        yazma_zorunlu("finans_duzenleme", "yeni_kayit")
+        from database.models.cari import CariIslem
+
+        tutar = decimal(odeme.get("tutar"), "Tutar", Decimal("0.01")).quantize(Decimal("0.01"))
+        if tutar <= 0:
+            raise ValueError("Tutar 0'dan büyük olmalıdır.")
+        tarih = odeme.get("tarih") or date.today()
+        if isinstance(tarih, str):
+            tarih = datetime.strptime(tarih, "%d.%m.%Y").date()
+        sekil = (odeme.get("odeme_sekli") or "").strip()
+        hesap = (odeme.get("hesap") or "").strip()
+        if not sekil or not hesap:
+            raise ValueError("Ödeme şekli ve hesap seçin.")
+        with get_session() as session:
+            fatura = session.get(HizmetFaturasi, int(fatura_id))
+            if fatura is None:
+                raise ValueError("Fatura bulunamadı.")
+            if (fatura.durum or "") == "İPTAL":
+                raise ValueError("İptal edilmiş faturaya ödeme yazılmaz.")
+            if (fatura.fatura_turu or "") not in ("GIDER", "GIDER_IADE"):
+                raise ValueError("Ek ödeme yalnız hizmet alış faturasına yazılır.")
+            sh = session.scalar(
+                select(SatisHareketi).where(
+                    SatisHareketi.belge_no == fatura.fatura_no,
+                    SatisHareketi.cari_id == fatura.cari_id,
+                )
+            )
+            if sh is None:
+                raise ValueError("Faturanın cari kalemi yok; ödeme bağlanamadı.")
+            acik = abs(Decimal(str(sh.kalan_acik_tutar or 0))).quantize(Decimal("0.01"))
+            if tutar > acik:
+                raise ValueError(f"Tutar kalanı aşamaz (kalan {acik}).")
+            kok = f"FZO-{fatura.fatura_no}"
+            kullanilan = {
+                (b or "").strip()
+                for b in session.scalars(
+                    select(CariIslem.belge_no).where(CariIslem.belge_no.like(kok + "%"))
+                )
+            }
+            belge = kok
+            sira = 2
+            while belge in kullanilan:
+                belge = f"{kok}-{sira}"
+                sira += 1
+            plan = {"dagitim": {int(sh.id): tutar}, "fazla": "AVANS"}
+            FinansService.hareket_ekle(
+                session, belge, tarih, tutar, "FATURA ÖDEMESİ", hesap, sekil
+            )
+            FinansService._cari_odeme_satiri(
+                session,
+                int(fatura.cari_id),
+                tarih,
+                tutar,
+                belge,
+                hesap,
+                sekil,
+                plan=plan,
+            )
+            HizmetFaturasiService._fzo_bu_faturaya_cek(session, fatura)
+            session.flush()
+            sh = session.get(SatisHareketi, int(sh.id))
+            kalan_abs = abs(Decimal(str(sh.kalan_acik_tutar or 0))).quantize(Decimal("0.01"))
+            toplam_q = Decimal(str(fatura.tl_genel_toplam or 0)).quantize(Decimal("0.01"))
+            kapanan = (toplam_q - kalan_abs).quantize(Decimal("0.01"))
+            if kapanan < tutar:
+                raise ValueError("Ödeme bu faturaya bağlanamadı. Kayıt yapılmadı.")
+            fatura.odeme_tutari = min(toplam_q, max(kapanan, Decimal("0")))
+            fatura.odeme_sekli = sekil
+            fatura.odeme_hesabi = hesap
+            fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
+            fid = int(fatura.id)
         return HizmetFaturasiService.getir(fid)
 
     @staticmethod

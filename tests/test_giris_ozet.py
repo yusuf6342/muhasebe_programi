@@ -614,9 +614,10 @@ class GirisOzetTest(unittest.TestCase):
         oturum.set_user(user_id=2, kullanici_adi="satis", ad_soyad="Satış", role_kod="SATIS", role_ad="Satış",
                         permissions={"satis_goruntuleme"})
         oz = self.ozet()
-        for bolum in ("tahsilat", "borc", "likit", "mutabakat", "tedarikci_acik"):
+        for bolum in ("tahsilat", "odeme", "alis", "borc", "likit", "mutabakat", "tedarikci_acik"):
             self.assertEqual(oz[bolum]["durum"], go.YETKISIZ)
             self.assertNotIn("toplam", oz[bolum])
+            self.assertNotIn("kalemler", oz[bolum])
         self.assertIn(oz["satis"]["durum"], (go.HAZIR, go.BOS))
 
     def test_onbellek_ve_yazma_sonrasi_yenileme(self):
@@ -627,6 +628,123 @@ class GirisOzetTest(unittest.TestCase):
         son = go.ozet(GUN, bugun=GUN)
         self.assertFalse(son.get("onbellek"))
         self.assertEqual(son["likit"]["likit"], D("100.00"))
+
+    def test_alis_net_ve_hizmet_haric(self):
+        from database.alis_faturasi_service import AlisFaturasiService
+        from database.models.hizmet_faturasi import HizmetFaturasi
+
+        fatura = self.o.alis(1, 500, GUN)
+        AlisFaturasiService.onayla(fatura.id)
+        self.o.alis(1, 100, GUN)
+        with get_session() as s:
+            s.add(HizmetFaturasi(
+                fatura_no="HAG-TEST-1", fatura_turu="GIDER", fatura_tarihi=GUN, vade_gunu=0,
+                vade_tarihi=GUN, cari_id=self.o.ted_id, durum="AÇIK", tl_genel_toplam=D("999.00"),
+                tl_matrah=D("832.50"), tl_kdv=D("166.50"),
+            ))
+        oz = self.ozet()["alis"]
+        b = oz["satirlar"]["bugun"]
+        self.assertEqual(b["belge_adedi"], 1)
+        self.assertEqual(b["satis_tutari"], D("600.00"))
+        self.assertEqual(b["net"], D("600.00"))
+        self.assertEqual(b["iade_tutari"], D("0.00"))
+        from database.models.alis_iade_faturasi import AlisIadeFaturasi
+        from database.models.cari import CariIslem
+
+        with get_session() as s:
+            s.add(AlisIadeFaturasi(
+                iade_no="AIAD-T1", iade_tarihi=GUN, cari_id=self.o.ted_id, durum="AÇIK",
+                tl_genel_toplam=D("50.00"), tl_matrah=D("50.00"), tl_kdv=D("0.00"),
+            ))
+            s.add(CariIslem(
+                cari_id=self.o.ted_id, tarih=GUN, islem_turu="Alış İadesi", belge_no="AIAD-T1",
+                borc=D("50.00"), alacak=D("0"),
+            ))
+        b = self.ozet()["alis"]["satirlar"]["bugun"]
+        self.assertEqual((b["iade_adedi"], b["iade_tutari"], b["net"]), (1, D("50.00"), D("550.00")))
+        self.assertEqual(b["kdv_haric_net"], D("500.00"))
+        self.assertEqual(b["net_kdv"], D("100.00"))
+        self.assertNotIn("999", str(b["net"]))
+        notlar = " ".join(oz["notlar"])
+        self.assertIn("hizmet alış", notlar.casefold())
+
+    def test_ayni_belge_no_baska_cari_alis_toplamini_sisirmez(self):
+        from database.alis_faturasi_service import AlisFaturasiService
+        from database.models.cari import SatisHareketi
+
+        fatura = self.o.alis(1, 500, GUN)
+        AlisFaturasiService.onayla(fatura.id)
+        with get_session() as s:
+            no = s.get(type(fatura), fatura.id).fatura_no
+            s.add(SatisHareketi(
+                cari_id=self.o.mus_id, belge_no=no, satis_tarihi=GUN,
+                satis_tutari=D("-99373.73"), kalan_acik_tutar=D("-99373.73"),
+            ))
+        b = self.ozet()["alis"]["satirlar"]["bugun"]
+        self.assertEqual(b["net"], D("600.00"))
+        self.assertEqual(b["belge_adedi"], 1)
+
+    def test_kart_hesabi_odemesi_toplama_bir_kez_girer(self):
+        from database.models.finans import FinansHesabi
+
+        with get_session() as s:
+            s.add(FinansHesabi(
+                hesap_adi="Vakıfbank World Şahsi Kredi Kartı", hesap_turu="KREDİ KARTI",
+                alt_hesap_turu="KREDI_KARTI", banka_karti_id=self.bk,
+            ))
+        self.ci(
+            self.o.ted_id, "Ödeme", "KKO-2026-0043", borc=7370,
+            hesap_adi="Vakıfbank World Şahsi Kredi Kartı",
+        )
+        self.ci(self.o.ted_id, "Ödeme", "ODM-BELIRSIZ", borc=100, hesap_adi="BELIRSIZ KAYNAK XYZ")
+        od = self.ozet()["odeme"]
+        tur = {r["tur"]: r["bugun"] for r in od["turler"]}
+        self.assertEqual(tur[go.ODEME_KART], {"adet": 1, "tutar": D("7370.00")})
+        self.assertEqual(tur[go.BELIRSIZ], {"adet": 1, "tutar": D("100.00")})
+        self.assertEqual(od["toplam"]["bugun"]["tutar"], D("7470.00"))
+        self.assertEqual(od["toplam"]["bugun"]["adet"], 2)
+        uyari = " ".join(od["uyarilar"])
+        self.assertIn("bir kez", uyari)
+        self.assertNotIn("katılmadı", uyari)
+
+    def test_odeme_tek_belge_taksit_ekstre_ve_iade_disi(self):
+        from database.models.finans import CariVirmanMakbuzu
+
+        ted, mus = self.o.ted_id, self.o.mus_id
+        self.ci(ted, "Ödeme", "ODM-T", borc=1000, hesap_adi="ANA KASA")
+        self.fh(self.h_kasa, "ÖDEME MAKBUZU", 400, "ODM-T")
+        self.fh(self.h_mevduat, "GÖNDERİLEN HAVALE", 600, "ODM-T")
+        self.ci(mus, "Ödeme", "ODM-MUS", borc=500)
+        self.fh(self.h_kasa, "ÖDEME MAKBUZU", 500, "ODM-MUS")
+        self.fh(self.h_mevduat, "KK EKSTRE ÖDEME", 87670, "KKE-2026-0014")
+        self.ci(ted, "Ödeme", "KKO-1", borc=300, hesap_adi="KART")
+        self.fh(self.h_mevduat, "KK ÖDEME", 100, "KKO-1-T1")
+        self.fh(self.h_mevduat, "KK ÖDEME", 100, "KKO-1-T2")
+        self.fh(self.h_mevduat, "KK ÖDEME", 100, "KKO-1-T3")
+        self.ci(ted, "Gider", "GDF-1", alacak=300)
+        self.ci(ted, "Cari Virman", "CV-1", borc=200)
+        with get_session() as s:
+            s.add(CariVirmanMakbuzu(
+                belge_no="CVM-1", tahsilat_belge_no="CVT-1", odeme_belge_no="CVO-1",
+                tarih=GUN, tutar=D("4000"), musteri_id=mus, tedarikci_id=ted,
+            ))
+        od = self.ozet()["odeme"]
+        turler = {r["tur"]: r["bugun"] for r in od["turler"]}
+        self.assertEqual(turler[go.ODEME_NAKIT], {"adet": 1, "tutar": D("400.00")})
+        self.assertEqual(turler[go.ODEME_HAVALE], {"adet": 1, "tutar": D("600.00")})
+        self.assertEqual(turler[go.ODEME_KART], {"adet": 1, "tutar": D("300.00")})
+        self.assertEqual(turler[go.VIRMAN]["tutar"], D("200.00"))
+        self.assertEqual(turler[go.MUS_TED], {"adet": 1, "tutar": D("4000.00")})
+        # 1000 + 300 + müşteriden tedarikçiye 4000; virman, ekstre, taksit dilimi ve müşteri iadesi yok
+        self.assertEqual((od["toplam"]["bugun"]["adet"], od["toplam"]["bugun"]["tutar"]), (3, D("5300.00")))
+        self.assertGreater(od["toplam"]["bugun"]["tutar"], D("1000"))
+        self.assertIsNone(od["toplam"]["bugun"]["oran"])
+        self.assertIn("Net alış", od["toplam"]["bugun"]["oran_mesaj"])
+        belgeler = {x["belge_no"] for x in od["gercek_toplam"]}
+        self.assertNotIn("KKE-2026-0014", belgeler)
+        self.assertNotIn("ODM-MUS", belgeler)
+        self.assertNotIn("KKO-1-T1", belgeler)
+        self.assertNotIn("GDF-1", belgeler)
 
 
 if __name__ == "__main__":

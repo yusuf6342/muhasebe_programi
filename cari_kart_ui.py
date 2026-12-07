@@ -2768,6 +2768,9 @@ class CariDialog(tk.Toplevel):
         tk_buton(filtre, "Sil / İptal Et", self._hareket_sil_veya_acilis, rol="tehlike").pack(
             side="left", padx=(4, 0)
         )
+        tk_buton(filtre, "Kalıcı Sil", self._hareket_acilis_kalici_sil, rol="tehlike").pack(
+            side="left", padx=(4, 0)
+        )
         tk_buton(filtre, "TL / USD Karşılığı", self._usd_karsilik_raporu_ac, rol="ikincil").pack(
             side="left", padx=(8, 0)
         )
@@ -3016,6 +3019,7 @@ class CariDialog(tk.Toplevel):
         self._hareket_menu.add_command(label="Evrakı Aç", command=self._hareket_belge_ac)
         self._hareket_menu.add_command(label="Düzenle", command=self._hareket_duzenle_veya_acilis)
         self._hareket_menu.add_command(label="Sil / İptal Et", command=self._hareket_sil_veya_acilis)
+        self._hareket_menu.add_command(label="Kalıcı Sil", command=self._hareket_acilis_kalici_sil)
         self._hareket_menu.add_command(label="Fişi Düzenle", command=self._hareket_fisi_duzenle)
         self._hareket_menu.add_command(
             label="Fişi Kalıcı Sil", command=self._hareket_fisi_kalici_sil
@@ -4916,6 +4920,50 @@ class CariDialog(tk.Toplevel):
             self.yenile()
             return
         self._hareket_fisi_kalici_sil()
+
+    def _hareket_acilis_kalici_sil(self):
+        meta = self._secili_hareket_meta("Kalıcı Sil")
+        if meta is None:
+            return
+        if not self._acilis_satir_mi(meta):
+            messagebox.showinfo(
+                "Kalıcı Sil",
+                "Kalıcı silme yalnız açılış, devir veya açılış düzeltmesi içindir. "
+                "Diğer fişler Sil / İptal Et ile kapanır.",
+                parent=self,
+            )
+            return
+        if meta.get("hareket_kaynak") != "cari_islem" or not meta.get("hareket_id"):
+            messagebox.showerror(
+                "Kalıcı Sil",
+                "Satırın cari hareket kimliği yok. Belge numarasıyla silinmedi.",
+                parent=self,
+            )
+            return
+        if not messagebox.askyesno(
+            "Kalıcı Sil",
+            (
+                f"{meta.get('belge_no')}  {meta.get('tur')}\n"
+                "Bu açılış fişi ve yalnız ona ait kalemler kalıcı silinir. "
+                "Ters kayıt üretilmez.\n"
+                "Bu fişe yazılmış kapatma payı kaynak belgenin dağıtılmamış tutarına döner. "
+                "Kaynak tahsilat, devir ve diğer faturalar silinmez."
+            ),
+            parent=self,
+        ):
+            return
+        from database.cari_service import CariService
+
+        try:
+            sonuc = CariService.acilis_fisi_kalici_sil(
+                int(meta["hareket_id"]), neden="Kullanıcı kalıcı silme"
+            )
+        except Exception as exc:
+            messagebox.showerror("Silinemedi", str(exc), parent=self)
+            return
+        if not sonuc.get("silindi"):
+            messagebox.showinfo("Kalıcı Sil", "Kayıt zaten yok. Bakiye yeniden değişmedi.", parent=self)
+        self.yenile()
 
     def _hareket_belge_ac(self, event=None):
         if getattr(self, "_belge_aciliyor", False):

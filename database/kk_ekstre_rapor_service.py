@@ -195,15 +195,47 @@ def _donem_mahsuplari(donem: dict) -> list[dict]:
     return donem.get("mahsup_odemeleri", donem.get("odemeler")) or []
 
 
+def _odeme_as_of(o: dict, as_of: date) -> bool:
+    if o.get("iptal"):
+        return False
+    ot = o.get("tarih")
+    return not (isinstance(ot, date) and ot > as_of)
+
+
+def _banka_kapama_odenen(donemler: list[dict], belge: str, as_of: date) -> Decimal:
+    """Aynı kapama belgesinin dilimleri bir kez toplanır; PC mahsup payı ikinci borç değildir."""
+    from database.kredi_karti_ekstre_service import _kapama_belgesi_mi
+
+    top = SIFIR
+    gorulen: set[int] = set()
+    for d in donemler:
+        for o in d.get("odemeler") or []:
+            if not _odeme_as_of(o, as_of):
+                continue
+            anahtar = (o.get("finans_belge_no") or o.get("belge_no") or "").strip()
+            if not _kapama_belgesi_mi(anahtar, belge):
+                continue
+            oid = o.get("id")
+            if isinstance(oid, int):
+                if oid in gorulen:
+                    continue
+                gorulen.add(oid)
+            top += _d(o.get("tutar"))
+    return _d(top)
+
+
 def _onceki_devir(
     donemler: list[dict],
     *,
     kesim: date | None,
     as_of: date,
 ) -> tuple[Decimal, list[dict]]:
-    """Önceki kesilmiş dönemlerin ``as_of`` itibarıyla kalan borcu (devir).
+    """Önceki kesilmiş dönemlerin ``as_of`` itibarıyla kalan banka borcu (devir).
 
-    Ödemeler son ödeme günü/sonrası dahil mahsup edilir; gelecek kesim taksitleri girmez.
+    Banka referansı olan dönemde taşınan tutar, referans eksi o ekstreyi kapatan
+    belgenin ``as_of`` kadar olan kısmıdır. PC harcaması düşükse aradaki fark
+    sonraki kesime borç yazılmaz. Referansı olmayan dönemde eski kural durur:
+    dönem harcaması eksi bu döneme düşen mahsup.
     """
     if kesim is None:
         return SIFIR, []
@@ -215,26 +247,31 @@ def _onceki_devir(
             continue
         if k > as_of:
             continue
-        # Dönem harcaması sabit; ödemeler as_of'a kadar
         harcama = _d(d.get("tl_tutar") or d.get("toplam_borc") or 0)
-        odenen = SIFIR
-        for o in _donem_mahsuplari(d):
-            if o.get("iptal"):
-                continue
-            ot = o.get("tarih")
-            if isinstance(ot, date) and ot > as_of:
-                continue
-            odenen += _d(o.get("tutar"))
-        kalan = max(SIFIR, _d(harcama - odenen))
+        ref = d.get("banka_referans_borc")
+        if ref is not None:
+            belge = (d.get("banka_odeme_belgesi") or "").strip()
+            odenen = _banka_kapama_odenen(donemler, belge, as_of) if belge else SIFIR
+            kalan = max(SIFIR, _d(_d(ref) - odenen))
+            harcama_goster = _d(ref)
+        else:
+            odenen = SIFIR
+            for o in _donem_mahsuplari(d):
+                if not _odeme_as_of(o, as_of):
+                    continue
+                odenen += _d(o.get("tutar"))
+            kalan = max(SIFIR, _d(harcama - odenen))
+            harcama_goster = harcama
         if kalan <= 0:
             continue
         top += kalan
         detay.append({
             "kesim_tarihi": k,
             "son_odeme_tarihi": d.get("son_odeme_tarihi"),
-            "kesim_tutari": harcama,
+            "kesim_tutari": harcama_goster,
             "odenen": odenen,
             "kalan": kalan,
+            "banka_referans": ref is not None,
         })
     return _d(top), detay
 

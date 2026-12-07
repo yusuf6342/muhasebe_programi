@@ -315,6 +315,8 @@ class PosValorKaydi(Base):
     )
     belge_no: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     tahsilat_tarihi: Mapped[date] = mapped_column(Date, nullable=False)
+    # Gerçek tahsilat saati (HH:mm veya HH:mm:ss). NULL = bilinmiyor; 00:00 gece yarısıdır.
+    islem_saati: Mapped[str | None] = mapped_column(String(8), nullable=True)
     valor_tarihi: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     # Bilgi amaçlı; vade kontrolü yalnızca valör tarihine bakar (iş günü)
     valor_saati: Mapped[str] = mapped_column(String(8), nullable=False, default="")

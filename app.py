@@ -17515,6 +17515,13 @@ class MuhasebeApp(tk.Tk):
             yon.aktif.kokte = False
         for widget in self.icerik.winfo_children():
             widget.destroy()
+        self._ust_geri = None
+        yon = getattr(self, "_ekran_yoneticisi", None)
+        if yon is not None:
+            try:
+                yon.serit_guncelle()
+            except Exception:
+                pass
         self.geri_cubugu_guncelle()
 
     def nav_sayfa_isaretle(self, yeniden_ac):
@@ -17549,6 +17556,12 @@ class MuhasebeApp(tk.Tk):
     def geri_cubugu_guncelle(self):
         cubuk = getattr(self, "geri_cubugu", None)
         if cubuk is None:
+            return
+        if getattr(self, "_ust_geri", None):
+            try:
+                cubuk.pack_forget()
+            except tk.TclError:
+                pass
             return
         goster = (
             bool(getattr(self, "_nav_gecmis", None))
@@ -24460,13 +24473,13 @@ tr.detay td{{color:#333;background:#fafafa}}
                 self.cari_ozet_borclu_say.configure(text=str(ozet["borclu_sayisi"]))
             if hasattr(self, "cari_ozet_borc_toplam"):
                 self.cari_ozet_borc_toplam.configure(
-                    text=f"{para_goster(ozet['borclar_toplami'])} TL"
+                    text=para_goster(ozet["borclar_toplami"])
                 )
             if hasattr(self, "cari_ozet_alacakli_say"):
                 self.cari_ozet_alacakli_say.configure(text=str(ozet["alacakli_sayisi"]))
             if hasattr(self, "cari_ozet_alacak_toplam"):
                 self.cari_ozet_alacak_toplam.configure(
-                    text=f"{para_goster(ozet['alacaklar_toplami'])} TL"
+                    text=para_goster(ozet["alacaklar_toplami"])
                 )
         except tk.TclError:
             pass

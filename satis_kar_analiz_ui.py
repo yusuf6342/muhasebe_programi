@@ -202,6 +202,7 @@ def satis_kar_analizi_goster(app) -> None:
     tk_buton(s3, "Yenile", lambda: _getir(), rol="ara").pack(side="left", padx=2)
     tk_buton(s3, "Filtreleri Temizle", lambda: _temizle(), rol="geri").pack(side="left", padx=2)
     tk_buton(s3, "Excel", lambda: _excel(), rol="yeni").pack(side="left", padx=2)
+    tk_buton(s3, "Stok Hareketleri", lambda: _hareket_ac(_aktif_sekme()), rol="ara").pack(side="left", padx=2)
 
     tk.Label(app.icerik, textvariable=ozet_var, bg=ACIK_BG, fg=IKINCIL, anchor="w", font=font(9, root=app)).pack(
         fill="x", padx=12
@@ -222,7 +223,7 @@ def satis_kar_analizi_goster(app) -> None:
     for k, t in (
         ("net", "Ürün net satış"),
         ("maliyet", "Ürün maliyeti"),
-        ("kar", "Ürün brüt kâr"),
+        ("kar", "Ürün brüt kârı — doğrulanmış maliyet kapsamı"),
         ("marj", "Kâr marjı"),
         ("markup", "Maliyet üzerine kâr"),
         ("miktar", "Net miktar"),
@@ -248,6 +249,97 @@ def satis_kar_analizi_goster(app) -> None:
     nb = ttk.Notebook(app.icerik)
     nb.pack(fill="both", expand=True, padx=8, pady=8)
     tablolar: dict[str, ttk.Treeview] = {}
+    satir_haritasi: dict[str, dict] = {}
+    _HAREKET_SEKME = {"Ürünler", "Zararına", "Sıfır Maliyet", "Veri Kalitesi"}
+
+    def _aktif_sekme() -> str:
+        try:
+            return nb.tab(nb.select(), "text")
+        except tk.TclError:
+            return ""
+
+    def _satir_kaydi(ad: str, event=None):
+        tree = tablolar.get(ad)
+        if tree is None:
+            return None
+        if event is not None:
+            if tree.identify_region(event.x, event.y) != "cell":
+                return None
+            iid = tree.identify_row(event.y)
+        else:
+            secim = tree.selection()
+            iid = secim[0] if secim else ""
+        if not iid:
+            return None
+        return satir_haritasi.get(ad, {}).get(iid)
+
+    def _hareket_ac(ad: str | None = None, kayit=None):
+        if kayit is None:
+            ad = ad or _aktif_sekme()
+            if ad not in _HAREKET_SEKME:
+                return
+            kayit = _satir_kaydi(ad)
+        if not kayit:
+            return
+        stok_id = kayit.get("stok_id") if isinstance(kayit, dict) else getattr(kayit, "stok_id", None)
+        belge = kayit.get("belge_no") if isinstance(kayit, dict) else getattr(kayit, "belge_no", "")
+        if not stok_id:
+            messagebox.showwarning(
+                "Stok hareketleri",
+                "Bu satırın stok kartı kimliği yok. Benzer adlı başka ürün açılmadı.",
+                parent=app,
+            )
+            return
+        from database.stok_service import StokService
+        from stok_ui import StokHareketleriDialog
+
+        try:
+            stok = StokService.stok_getir(int(stok_id))
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Stok hareketleri", str(exc), parent=app)
+            return
+        if stok is None:
+            messagebox.showwarning(
+                "Stok hareketleri",
+                f"Stok kartı bulunamadı (kimlik {stok_id}).",
+                parent=app,
+            )
+            return
+        acik = getattr(app, "_kar_stok_hareket", None)
+        if acik is not None:
+            try:
+                if acik.winfo_exists() and int(getattr(acik.stok, "id", 0) or 0) == int(stok_id):
+                    acik._odak_belge = belge or ""
+                    acik._odak_sec()
+                    acik.deiconify()
+                    acik.lift()
+                    acik.focus_force()
+                    return
+                acik.destroy()
+            except tk.TclError:
+                pass
+        pencere = StokHareketleriDialog(app, stok, odak_belge_no=belge or None)
+        app._kar_stok_hareket = pencere
+        pencere.lift()
+        pencere.focus_force()
+
+    def _hareket_tik(ad: str, event):
+        kayit = _satir_kaydi(ad, event)
+        if kayit is None:
+            return
+        _hareket_ac(ad, kayit)
+        return "break"
+
+    def _hareket_menu(ad: str, event):
+        tree = tablolar[ad]
+        iid = tree.identify_row(event.y)
+        if not iid or tree.identify_region(event.x, event.y) != "cell":
+            return
+        tree.selection_set(iid)
+        kayit = satir_haritasi.get(ad, {}).get(iid)
+        menu = tk.Menu(tree, tearoff=0)
+        menu.add_command(label="Stok Hareketleri", command=lambda: _hareket_ac(ad, kayit))
+        menu.tk_popup(event.x_root, event.y_root)
 
     ozet_f = ttk.Frame(nb)
     nb.add(ozet_f, text="Özet")
@@ -269,6 +361,10 @@ def satis_kar_analizi_goster(app) -> None:
         tree.pack(side="left", fill="both", expand=True)
         sy.pack(side="right", fill="y")
         tablolar[ad] = tree
+        if ad in _HAREKET_SEKME:
+            tree.bind("<Double-1>", lambda e, ad=ad: _hareket_tik(ad, e))
+            tree.bind("<Return>", lambda _e, ad=ad: _hareket_ac(ad))
+            tree.bind("<Button-3>", lambda e, ad=ad: _hareket_menu(ad, e))
 
     _tablo_sayfa(
         "Ürünler",
@@ -476,10 +572,14 @@ def satis_kar_analizi_goster(app) -> None:
                 t.delete(i)
 
         clear("Ürünler")
-        for u in sonuc.urunler:
+        satir_haritasi["Ürünler"] = {}
+        for i, u in enumerate(sonuc.urunler):
+            iid = f"u{i}"
+            satir_haritasi["Ürünler"][iid] = u
             tablolar["Ürünler"].insert(
                 "",
                 "end",
+                iid=iid,
                 values=(
                     u["urun_kodu"],
                     u["urun_adi"],
@@ -525,10 +625,14 @@ def satis_kar_analizi_goster(app) -> None:
                 ),
             )
         clear("Zararına")
-        for s in sonuc.zararina:
+        satir_haritasi["Zararına"] = {}
+        for i, s in enumerate(sonuc.zararina):
+            iid = f"z{i}"
+            satir_haritasi["Zararına"][iid] = s
             tablolar["Zararına"].insert(
                 "",
                 "end",
+                iid=iid,
                 values=(
                     s.tarih.strftime("%d.%m.%Y"),
                     s.belge_no,
@@ -541,10 +645,14 @@ def satis_kar_analizi_goster(app) -> None:
                 ),
             )
         clear("Sıfır Maliyet")
-        for s in sonuc.sifir_maliyet:
+        satir_haritasi["Sıfır Maliyet"] = {}
+        for i, s in enumerate(sonuc.sifir_maliyet):
+            iid = f"s{i}"
+            satir_haritasi["Sıfır Maliyet"][iid] = s
             tablolar["Sıfır Maliyet"].insert(
                 "",
                 "end",
+                iid=iid,
                 values=(
                     s.tarih.strftime("%d.%m.%Y"),
                     s.belge_no,
@@ -556,10 +664,14 @@ def satis_kar_analizi_goster(app) -> None:
                 ),
             )
         clear("Veri Kalitesi")
-        for s in sonuc.veri_kalitesi:
+        satir_haritasi["Veri Kalitesi"] = {}
+        for i, s in enumerate(sonuc.veri_kalitesi):
+            iid = f"v{i}"
+            satir_haritasi["Veri Kalitesi"][iid] = s
             tablolar["Veri Kalitesi"].insert(
                 "",
                 "end",
+                iid=iid,
                 values=(
                     s.tarih.strftime("%d.%m.%Y"),
                     s.belge_no,

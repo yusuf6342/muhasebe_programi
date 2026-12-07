@@ -279,6 +279,8 @@ class CariAcilisEvrakDialog(tk.Toplevel):
         self._duzenle_btn.pack(side="left")
         self._iptal_btn = ttk.Button(alt, text="Sil / İptal Et", command=self._iptal)
         self._iptal_btn.pack(side="left", padx=6)
+        self._kalici_btn = ttk.Button(alt, text="Kalıcı Sil", command=self._kalici_sil)
+        self._kalici_btn.pack(side="left")
         self._vazgec_btn = ttk.Button(alt, text="Vazgeç", command=self.destroy)
         self._vazgec_btn.pack(side="right")
         self._kaydet_btn = ttk.Button(alt, text="Kaydet", command=self._kaydet)
@@ -373,5 +375,28 @@ class CariAcilisEvrakDialog(tk.Toplevel):
             CariDekontService.acilis_evragi_iptal(self.islem_id, neden=neden)
         except Exception as exc:
             messagebox.showerror("İptal edilemedi", str(exc), parent=self)
+            return
+        self.destroy()
+
+    def _kalici_sil(self):
+        k = self._kayit
+        if not messagebox.askyesno(
+            "Kalıcı Sil",
+            (
+                f"{k.get('belge_no')}  hareket {self.islem_id}\n"
+                f"Borç {tr_tutar(k.get('borc'))}  Alacak {tr_tutar(k.get('alacak'))}\n\n"
+                "Bu fiş ve yalnız ona ait kalemler kalıcı silinir. Ters kayıt üretilmez.\n"
+                "Bu fişe yazılmış kapatma payı kaynak belgenin dağıtılmamış tutarına döner. "
+                "Kaynak tahsilat, devir ve diğer faturalar silinmez."
+            ),
+            parent=self,
+        ):
+            return
+        from database.cari_service import CariService
+
+        try:
+            CariService.acilis_fisi_kalici_sil(self.islem_id, neden="Kullanıcı kalıcı silme")
+        except Exception as exc:
+            messagebox.showerror("Silinemedi", str(exc), parent=self)
             return
         self.destroy()

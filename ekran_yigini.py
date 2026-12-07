@@ -330,6 +330,8 @@ class EkranYoneticisi:
                     setattr(app, ad, deger)
                 except Exception:
                     pass
+        if yeni or "_ust_geri" not in ekran.durum:
+            app._ust_geri = None
         app.icerik = ekran.cerceve
         app._aktif_sayfa = ekran.anahtar
         app._nav_gecmis = list(ekran.nav_gecmis)
@@ -373,6 +375,25 @@ class EkranYoneticisi:
             if ekran is None:
                 continue
             self._sekme_ciz(serit, ekran, ekran is self.aktif)
+        geri = getattr(self.app, "_ust_geri", None)
+        if geri:
+            metin, komut = geri
+            tk.Button(
+                serit,
+                text=metin,
+                command=komut,
+                bg=LACIVERT,
+                fg=BEYAZ,
+                activebackground=LACIVERT,
+                activeforeground=BEYAZ,
+                relief="flat",
+                bd=0,
+                padx=10,
+                pady=2,
+                font=FONT_UI_BOLD,
+                cursor="hand2",
+                highlightthickness=0,
+            ).pack(side="right", padx=(8, 4), pady=(0, 2))
 
     def _sekme_ciz(self, serit: tk.Frame, ekran: Ekran, aktif: bool) -> None:
         bg = LACIVERT if aktif else BEYAZ

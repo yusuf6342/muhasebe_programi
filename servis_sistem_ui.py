@@ -270,6 +270,11 @@ def servis_sistem_goster(app) -> None:
             "Seviye 3 (birleştirme / kapalı dönem / fiziksel silme) engelli."
         ),
     ).pack(anchor="w", pady=(4, 10))
+    ttk.Button(
+        app.icerik,
+        text="Cari Kapatma ve Valör Bakımı",
+        command=lambda: __import__("cari_kapatma_bakim_ui").cari_kapatma_bakim_goster(app),
+    ).pack(anchor="w", pady=(0, 8))
 
     _ocr_panel_ekle(app)
 

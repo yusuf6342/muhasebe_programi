@@ -153,6 +153,52 @@ class KkLimitKullanilabilirTest(unittest.TestCase):
         self.assertEqual(oz["kullanilan"], D("10000.00"))
         self.assertEqual(oz["kullanilabilir"], D("90000.00"))
 
+    def test_limit_100000_kart_odemesi_limiti_acar_harcama_kullanir(self):
+        """Limit 100.000 sabit kalır. 40.000 harcama, 10.000 kart borcu ödemesi, yeniden 10.000 harcama."""
+        with get_session() as s:
+            s.get(KrediKartiTanimi, self.kart_id).kart_limiti = D("100000")
+        with bugun(BUGUN):
+            FinansService.kredi_karti_odeme(
+                self.banka_id,
+                self.kart_id,
+                self.ort.ted_id,
+                date(2026, 11, 1),
+                "40000",
+                cekim_turu="TEK_CEKIM",
+            )
+            oz = E.kart_borc_ozeti(self.kart_id)
+            self.assertEqual(oz["kullanilan"], D("40000.00"))
+            self.assertEqual(oz["kullanilabilir"], D("60000.00"))
+            self.assertEqual(oz["limit"], D("100000.00"))
+            ekstre = next(
+                h
+                for h in E.ekstreleri_hesapla(bugun=BUGUN, kredi_karti_id=self.kart_id)
+                if h.get("kalan", 0) > 0
+            )
+            E.odeme_yap(
+                ekstre_id=int(ekstre["ekstre_id"]),
+                tutar="10000",
+                tarih=BUGUN,
+                finans_hesap_id=self.mev_id,
+                istek_anahtari="lim-100-odeme",
+            )
+            oz = E.kart_borc_ozeti(self.kart_id)
+            self.assertEqual(oz["kullanilan"], D("30000.00"))
+            self.assertEqual(oz["kullanilabilir"], D("70000.00"))
+            self.assertEqual(oz["limit"], D("100000.00"))
+            FinansService.kredi_karti_odeme(
+                self.banka_id,
+                self.kart_id,
+                self.ort.ted_id,
+                date(2026, 11, 12),
+                "10000",
+                cekim_turu="TEK_CEKIM",
+            )
+        oz = E.kart_borc_ozeti(self.kart_id)
+        self.assertEqual(oz["kullanilan"], D("40000.00"))
+        self.assertEqual(oz["kullanilabilir"], D("60000.00"))
+        self.assertEqual(oz["limit"], D("100000.00"))
+
     def test_plan_yeniden_dagitim_limiti_degistirmez(self):
         with get_session() as s:
             s.get(KrediKartiTanimi, self.kart_id).kart_limiti = D("100000")

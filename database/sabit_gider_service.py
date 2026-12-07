@@ -353,7 +353,9 @@ def _evrak_bilgisi(session, belge_no: str) -> dict | None:
     if h is not None:
         return {"tur": "Hizmet (gider) faturası", "gecerli": (h.durum or "") != "İPTAL",
                 "tutar": _q2(h.tl_genel_toplam), "tarih": h.fatura_tarihi, "odeme": False}
-    a = session.scalar(select(AlisFaturasi).where(AlisFaturasi.fatura_no == bn))
+    from database.alis_fatura_kimlik import alis_tekil
+
+    a = alis_tekil(session, bn)
     if a is not None:
         return {"tur": "Alış faturası", "gecerli": (a.durum or "") != "İPTAL" and bool(a.onaylandi),
                 "tutar": _q2(a.tl_genel_toplam), "tarih": a.fatura_tarihi, "odeme": False}

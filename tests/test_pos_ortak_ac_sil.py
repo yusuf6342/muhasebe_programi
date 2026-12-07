@@ -26,9 +26,10 @@ from database.database import (
     get_session,
 )
 from database.finans_service import FinansService
-from database.models.cari import Cari
+from database.models.cari import Cari, CariIslem, SatisHareketi
 from database.models.donem import Donem
-from database.models.finans import BankaKarti, FinansHesabi, PosValorKaydi
+from database.models.finans import BankaKarti, FinansHareketi, FinansHesabi, PosValorKaydi
+from database.models.satis_faturasi import SatisFaturasi
 from database.models.firma import Firma
 from database.models.sube import Sube
 from database.session_manager import oturum
@@ -266,6 +267,158 @@ class PosOrtakAcSilTest(unittest.TestCase):
                 pos_hesap_id=self.pos_id,
                 beklenen_imza=bozuk,
             )
+
+
+    def test_bekleyen_pos_tamamen_silinir(self):
+        r = FinansService.pos_tahsilat(
+            self.banka_id,
+            date(2026, 11, 19),
+            "40",
+            cari_id=self.musteri_id,
+            komisyon_orani="2",
+            pos_hesap_id=self.pos_id,
+        )
+        diger = FinansService.pos_tahsilat(
+            self.banka_id,
+            date(2026, 11, 19),
+            "80",
+            cari_id=self.musteri_id,
+            komisyon_orani="0",
+            pos_hesap_id=self.pos_id,
+        )
+        FinansService.pos_tamamen_sil(r["kayit_id"], neden="test sil")
+        with get_session() as s:
+            self.assertIsNone(s.get(PosValorKaydi, r["kayit_id"]))
+            kalan = s.get(PosValorKaydi, diger["kayit_id"])
+            self.assertEqual(Decimal(str(kalan.brut_tutar)), Decimal("80.00"))
+            self.assertEqual(
+                s.scalar(
+                    select(FinansHareketi.id).where(FinansHareketi.belge_no == r["belge_no"])
+                ),
+                None,
+            )
+        with self.assertRaises(ValueError):
+            FinansService.pos_tamamen_sil(r["kayit_id"], neden="tekrar")
+
+    def test_iptal_pos_silinince_fatura_ve_etki_korunur(self):
+        r = FinansService.pos_tahsilat(
+            self.banka_id,
+            date(2026, 12, 5),
+            "40",
+            cari_id=self.musteri_id,
+            komisyon_orani="2",
+            pos_hesap_id=self.pos_id,
+        )
+        belge = r["belge_no"]
+        with get_session() as s:
+            s.add(
+                SatisFaturasi(
+                    fatura_no=belge,
+                    fatura_tarihi=date(2026, 12, 5),
+                    vade_gunu=0,
+                    vade_tarihi=date(2026, 12, 5),
+                    cari_id=self.musteri_id,
+                    durum="AÇIK",
+                    depo="Merkez",
+                    tahsilat_tutari=Decimal("40.00"),
+                    tahsilat_sekli="KREDİ KARTIYLA TAHSİLAT",
+                    onaylandi=True,
+                    tl_genel_toplam=Decimal("40.00"),
+                )
+            )
+            s.add(
+                SatisHareketi(
+                    cari_id=self.musteri_id,
+                    satis_tarihi=date(2026, 12, 5),
+                    belge_no=belge,
+                    satis_tutari=Decimal("40.00"),
+                    kalan_acik_tutar=Decimal("0.00"),
+                )
+            )
+            s.add(
+                CariIslem(
+                    cari_id=self.musteri_id,
+                    tarih=date(2026, 12, 5),
+                    islem_turu="Tahsilat",
+                    belge_no=belge,
+                    aciklama="POS",
+                    borc=Decimal("0"),
+                    alacak=Decimal("40.00"),
+                )
+            )
+        FinansService.pos_valor_iptal(r["kayit_id"], neden="once iptal")
+        with get_session() as s:
+            finans_once = list(
+                s.scalars(select(FinansHareketi.id).where(FinansHareketi.belge_no == belge)).all()
+            )
+            ci = s.scalar(select(CariIslem).where(CariIslem.belge_no == belge))
+            alacak = Decimal(str(ci.alacak))
+        sonuc = FinansService.pos_tamamen_sil(r["kayit_id"], neden="kalici")
+        self.assertTrue(sonuc["zaten_iptal"])
+        with get_session() as s:
+            self.assertIsNone(s.get(PosValorKaydi, r["kayit_id"]))
+            self.assertIsNotNone(s.scalar(select(SatisFaturasi).where(SatisFaturasi.fatura_no == belge)))
+            self.assertIsNotNone(s.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == belge)))
+            ci = s.scalar(select(CariIslem).where(CariIslem.belge_no == belge))
+            self.assertIsNotNone(ci)
+            self.assertEqual(Decimal(str(ci.alacak)), alacak)
+            finans_sonra = list(
+                s.scalars(select(FinansHareketi.id).where(FinansHareketi.belge_no == belge)).all()
+            )
+            self.assertEqual(finans_sonra, finans_once)
+        with self.assertRaises(ValueError):
+            FinansService.pos_tahsilat(
+                self.banka_id,
+                date(2026, 12, 5),
+                "40",
+                cari_id=self.musteri_id,
+                komisyon_orani="2",
+                belge_no=belge,
+                pos_hesap_id=self.pos_id,
+            )
+        with get_session() as s:
+            with self.assertRaises(ValueError):
+                FinansService._pos_silinen_ayni_kaydi_engelle(
+                    s,
+                    belge_no=belge,
+                    pos_hesap_id=self.pos_id,
+                    tarih=date(2026, 12, 5),
+                    brut=Decimal("40.00"),
+                )
+            FinansService._pos_silinen_ayni_kaydi_engelle(
+                s,
+                belge_no=belge,
+                pos_hesap_id=self.pos_id,
+                tarih=date(2026, 12, 5),
+                brut=Decimal("41.00"),
+            )
+
+    def test_silme_hatasinda_kayit_geri_alinir(self):
+        from sqlalchemy.orm import Session
+
+        r = FinansService.pos_tahsilat(
+            self.banka_id,
+            date(2026, 11, 20),
+            "15",
+            cari_id=self.musteri_id,
+            komisyon_orani="0",
+            pos_hesap_id=self.pos_id,
+        )
+        FinansService.pos_valor_iptal(r["kayit_id"], neden="iptal")
+        gercek = Session.delete
+
+        def _patlat(self, obj):
+            if isinstance(obj, PosValorKaydi):
+                raise RuntimeError("silme yarida kesildi")
+            return gercek(self, obj)
+
+        with patch.object(Session, "delete", _patlat):
+            with self.assertRaises(RuntimeError):
+                FinansService.pos_tamamen_sil(r["kayit_id"], neden="yarim")
+        with get_session() as s:
+            pv = s.get(PosValorKaydi, r["kayit_id"])
+            self.assertIsNotNone(pv)
+            self.assertEqual(pv.durum, "IPTAL")
 
 
 if __name__ == "__main__":

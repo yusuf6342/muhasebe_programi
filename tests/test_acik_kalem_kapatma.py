@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from database.acik_kalem_service import AcikKalemDegisti, AcikKalemService
 from database.cari_service import CariService
@@ -185,6 +185,229 @@ class IptalVeEszamanlilikTest(AcikKalemTemel):
                                            tarih=date.today())
             self.assertEqual(sonuc.kapanan, D("50.00"))
         self.assertEqual((_kalan(self.a), _kalan(self.b)), (D("0.00"), D("180.00")))
+
+    def test_bagli_faturanin_cift_tahsisi_ikinci_kez_yazilmaz(self):
+        from database.models.finans import FinansHesabi, KasaMakbuzu, SatisFaturaMakbuzBagi
+        from database.models.satis_faturasi import SatisFaturasi
+
+        with get_session() as s:
+            s.get(SatisHareketi, self.a).kalan_acik_tutar = D("0")
+            AcikKalemService.kapat(
+                s, self.cid, D("50"), belge_no="TMK-CIFT", kaynak_tur="TAHSILAT",
+                tarih=date(2026, 11, 11), dagitim=[(self.b, D("50"))], fifo=False,
+            )
+            hesap = s.scalar(select(FinansHesabi).where(FinansHesabi.hesap_adi == "TEST KASA"))
+            fatura = SatisFaturasi(
+                fatura_no="RAY-CIFT", fatura_tarihi=date(2026, 11, 11),
+                vade_tarihi=date(2026, 11, 11), cari_id=self.cid,
+                tahsilat_tutari=D("50"), tl_genel_toplam=D("50"), onaylandi=True, durum="AÇIK",
+            )
+            s.add(fatura)
+            s.flush()
+            makbuz = KasaMakbuzu(
+                belge_no="TMK-CIFT", tarih=date(2026, 11, 11), makbuz_turu="TAHSILAT",
+                tutar=D("50"), finans_hesap_id=hesap.id, cari_id=self.cid,
+            )
+            s.add(makbuz)
+            s.flush()
+            s.add(SatisFaturaMakbuzBagi(
+                makbuz_id=makbuz.id, fatura_id=fatura.id, fatura_no="RAY-CIFT", fatura_kapanan=D("50"),
+            ))
+            s.add(CariIslem(
+                cari_id=self.cid, tarih=date(2026, 11, 11), islem_turu="Tahsilat",
+                belge_no="TMK-CIFT", alacak=D("50"), borc=D("0"),
+            ))
+            ilk = AcikKalemService.bagli_faturanin_cift_tahsisini_geri_al(s, self.cid)
+            ikinci = AcikKalemService.bagli_faturanin_cift_tahsisini_geri_al(s, self.cid)
+        self.assertEqual(ilk, ["TMK-CIFT"])
+        self.assertEqual(ikinci, [])
+        self.assertEqual(_kalan(self.b), D("200.00"))
+        self.assertEqual(_kalan(self.a), D("0.00"))
+        kayit = _kayitlar("TMK-CIFT")
+        self.assertEqual(len(kayit), 1)
+        self.assertTrue(kayit[0].iptal)
+        with get_session() as s:
+            self.assertEqual(D(str(s.scalar(select(CariIslem.alacak).where(CariIslem.belge_no == "TMK-CIFT")))), D("50.00"))
+            self.assertEqual(
+                D(str(s.scalar(select(SatisFaturasi.tahsilat_tutari).where(SatisFaturasi.fatura_no == "RAY-CIFT")))),
+                D("50.00"),
+            )
+
+    def test_ayni_makbuz_butcesi_ikinci_kapatmayi_yazmaz(self):
+        from database.models.finans import FinansHesabi, KasaMakbuzu
+
+        with get_session() as s:
+            hesap = s.scalar(select(FinansHesabi).where(FinansHesabi.hesap_adi == "TEST KASA"))
+            s.add(KasaMakbuzu(
+                belge_no="TMK-BUTCE", tarih=date(2026, 11, 12), makbuz_turu="TAHSILAT",
+                tutar=D("50"), finans_hesap_id=hesap.id, cari_id=self.cid,
+            ))
+            s.add(CariIslem(
+                cari_id=self.cid, tarih=date(2026, 11, 12), islem_turu="Tahsilat",
+                belge_no="TMK-BUTCE", alacak=D("50"), borc=D("0"),
+            ))
+            s.flush()
+            ilk = AcikKalemService.kapat(
+                s, self.cid, D("50"), belge_no="TMK-BUTCE", kaynak_tur="TAHSILAT",
+                tarih=date(2026, 11, 12), dagitim=[(self.a, D("50"))], fifo=False,
+            )
+            ikinci = AcikKalemService.kapat(
+                s, self.cid, D("50"), belge_no="TMK-BUTCE", kaynak_tur="TAHSILAT",
+                tarih=date(2026, 11, 12), dagitim=[(self.b, D("50"))], fifo=False,
+            )
+        self.assertEqual(ilk.kapanan, D("50.00"))
+        self.assertEqual(ikinci.kapanan, D("0.00"))
+        self.assertEqual(_kalan(self.b), D("200.00"))
+        aktif = [k for k in _kayitlar("TMK-BUTCE") if not k.iptal]
+        self.assertEqual(len(aktif), 1)
+        self.assertEqual(aktif[0].hedef_belge_no, "SF-A")
+
+    def test_esit_tutarli_iki_makbuz_ayri_kalir(self):
+        from database.models.finans import FinansHesabi, KasaMakbuzu
+
+        with get_session() as s:
+            hesap = s.scalar(select(FinansHesabi).where(FinansHesabi.hesap_adi == "TEST KASA"))
+            for no, hedef in (("TMK-BAGIMSIZ-1", self.a), ("TMK-BAGIMSIZ-2", self.b)):
+                s.add(KasaMakbuzu(
+                    belge_no=no, tarih=date(2026, 11, 13), makbuz_turu="TAHSILAT",
+                    tutar=D("40"), finans_hesap_id=hesap.id, cari_id=self.cid,
+                ))
+                s.add(CariIslem(
+                    cari_id=self.cid, tarih=date(2026, 11, 13), islem_turu="Tahsilat",
+                    belge_no=no, alacak=D("40"), borc=D("0"),
+                ))
+            s.flush()
+            bir = AcikKalemService.kapat(
+                s, self.cid, D("40"), belge_no="TMK-BAGIMSIZ-1", kaynak_tur="TAHSILAT",
+                tarih=date(2026, 11, 13), dagitim=[(self.a, D("40"))], fifo=False,
+            )
+            iki = AcikKalemService.kapat(
+                s, self.cid, D("40"), belge_no="TMK-BAGIMSIZ-2", kaynak_tur="TAHSILAT",
+                tarih=date(2026, 11, 13), dagitim=[(self.b, D("40"))], fifo=False,
+            )
+        self.assertEqual((bir.kapanan, iki.kapanan), (D("40.00"), D("40.00")))
+        self.assertEqual(len([k for k in _kayitlar("TMK-BAGIMSIZ-1") if not k.iptal]), 1)
+        self.assertEqual(len([k for k in _kayitlar("TMK-BAGIMSIZ-2") if not k.iptal]), 1)
+
+    def test_borcu_asan_satir_kaynakta_kalir_diger_paya_dokunmaz(self):
+        with get_session() as s:
+            hedef = s.get(SatisHareketi, self.a)
+            hedef.kalan_acik_tutar = D("0")
+            kaynak = SatisHareketi(
+                cari_id=self.cid, satis_tarihi=date(2026, 3, 1), belge_no="TMK-ASIRI",
+                satis_tutari=D("0"), kalan_acik_tutar=D("0"),
+            )
+            s.add(kaynak)
+            s.flush()
+            s.add(CariKapatma(
+                islem_kimligi="asiri-1", cari_id=self.cid, kaynak_belge_no="TMK-ASIRI",
+                kaynak_tur="TAHSILAT", kaynak_hareket_id=kaynak.id,
+                hedef_hareket_id=self.a, hedef_belge_no="SF-A", tutar=D("120"),
+                para_birimi="TRY", tarih=date(2026, 3, 1), yontem="FIFO",
+            ))
+            s.add(CariKapatma(
+                islem_kimligi="diger-1", cari_id=self.cid, kaynak_belge_no="EVB-DIGER",
+                kaynak_tur="AVANS", hedef_hareket_id=self.a, hedef_belge_no="SF-A",
+                tutar=D("40"), para_birimi="TRY", tarih=date(2026, 3, 2), yontem="FIFO",
+            ))
+            s.flush()
+            ilk = AcikKalemService.hedefi_asan_payi_kaynakta_birak(s, self.cid)
+            ikinci = AcikKalemService.hedefi_asan_payi_kaynakta_birak(s, self.cid)
+            kalan = D(str(s.get(SatisHareketi, self.a).kalan_acik_tutar))
+            kredi = D(str(s.get(SatisHareketi, kaynak.id).kalan_acik_tutar))
+        self.assertEqual(len(ilk), 1)
+        self.assertEqual(ilk[0]["fazla"], D("20.00"))
+        self.assertEqual(ikinci, [])
+        self.assertEqual(kalan, D("0.00"))
+        self.assertEqual(kredi, D("-20.00"))
+        aktif = [k for k in _kayitlar("TMK-ASIRI") if not k.iptal]
+        self.assertEqual([D(str(k.tutar)) for k in aktif], [D("100.00")])
+        diger = [k for k in _kayitlar("EVB-DIGER") if not k.iptal]
+        self.assertEqual([D(str(k.tutar)) for k in diger], [D("40.00")])
+
+    def test_dagitim_sirasi_borcu_doldurur_tasani_kaynakta_birakir(self):
+        with get_session() as s:
+            hedef = s.get(SatisHareketi, self.a)
+            hedef.kalan_acik_tutar = D("0")
+            b_kalan_once = D(str(s.get(SatisHareketi, self.b).kalan_acik_tutar))
+            s.add(CariKapatma(
+                islem_kimligi="sira-1", cari_id=self.cid, kaynak_belge_no="TMK-SIRA-1",
+                kaynak_tur="TAHSILAT", hedef_hareket_id=self.a, hedef_belge_no="SF-A",
+                tutar=D("70"), para_birimi="TRY", tarih=date(2026, 3, 1), yontem="FIFO",
+            ))
+            s.add(CariKapatma(
+                islem_kimligi="sira-2", cari_id=self.cid, kaynak_belge_no="TMK-SIRA-2",
+                kaynak_tur="TAHSILAT", hedef_hareket_id=self.a, hedef_belge_no="SF-A",
+                tutar=D("50"), para_birimi="TRY", tarih=date(2026, 3, 2), yontem="FIFO",
+            ))
+            s.add(CariKapatma(
+                islem_kimligi="sira-b", cari_id=self.cid, kaynak_belge_no="TMK-SIRA-2",
+                kaynak_tur="TAHSILAT", hedef_hareket_id=self.b, hedef_belge_no="SF-B",
+                tutar=D("40"), para_birimi="TRY", tarih=date(2026, 3, 2), yontem="FIFO",
+            ))
+            s.flush()
+            ilk = AcikKalemService.borcu_asan_dagitimi_kaynakta_birak(s, self.cid)
+            ikinci = AcikKalemService.borcu_asan_dagitimi_kaynakta_birak(s, self.cid)
+            kalan = D(str(s.get(SatisHareketi, self.a).kalan_acik_tutar))
+        self.assertEqual(len(ilk), 1)
+        self.assertEqual(ilk[0]["kaynak_belge_no"], "TMK-SIRA-2")
+        self.assertEqual(ilk[0]["fazla"], D("20.00"))
+        self.assertEqual(ikinci, [])
+        self.assertEqual(kalan, D("0.00"))
+        self.assertEqual(_kalan(self.b), b_kalan_once)
+        self.assertEqual(
+            [D(str(k.tutar)) for k in _kayitlar("TMK-SIRA-1") if not k.iptal],
+            [D("70.00")],
+        )
+        self.assertEqual(
+            sorted(D(str(k.tutar)) for k in _kayitlar("TMK-SIRA-2") if not k.iptal),
+            [D("30.00"), D("40.00")],
+        )
+
+    def test_kaynak_fazlasi_avans_olur_ikinci_kez_yazilmaz(self):
+        with get_session() as s:
+            s.add(CariIslem(
+                cari_id=self.cid, tarih=date(2026, 4, 1), islem_turu="Tahsilat",
+                belge_no="TMK-AVANS", alacak=D("100"), borc=D("0"),
+            ))
+            s.add(CariKapatma(
+                islem_kimligi="av-1", cari_id=self.cid, kaynak_belge_no="TMK-AVANS",
+                kaynak_tur="TAHSILAT", hedef_hareket_id=self.a, hedef_belge_no="SF-A",
+                tutar=D("60"), para_birimi="TRY", tarih=date(2026, 4, 1), yontem="FIFO",
+            ))
+            s.flush()
+            ilk = AcikKalemService.kaynak_fazlasini_avans_yaz(
+                s, self.cid, [("TMK-AVANS", D("40"), date(2026, 4, 1))]
+            )
+            ikinci = AcikKalemService.kaynak_fazlasini_avans_yaz(
+                s, self.cid, [("TMK-AVANS", D("40"), date(2026, 4, 1))]
+            )
+        self.assertEqual(ilk[0]["yazilan"], D("40.00"))
+        self.assertEqual(ikinci, [])
+        self.assertEqual(_avans(self.cid), D("40.00"))
+        self.assertEqual(
+            [D(str(k.tutar)) for k in _kayitlar("TMK-AVANS") if not k.iptal],
+            [D("60.00")],
+        )
+
+    def test_iade_alacagi_avansa_donusmez(self):
+        with get_session() as s:
+            s.add(CariIslem(
+                cari_id=self.cid, tarih=date(2026, 4, 2), islem_turu="Satış İadesi",
+                belge_no="IAD-AVANS", alacak=D("80"), borc=D("0"),
+            ))
+            s.flush()
+            ilk = AcikKalemService.kaynak_fazlasini_avans_yaz(
+                s, self.cid, [("IAD-AVANS", D("80"), date(2026, 4, 2))]
+            )
+            tahsilat = s.scalar(
+                select(func.count()).select_from(CariIslem).where(
+                    CariIslem.cari_id == self.cid, CariIslem.islem_turu == "Tahsilat"
+                )
+            )
+        self.assertEqual(ilk, [])
+        self.assertEqual(_avans(self.cid), D("0"))
+        self.assertEqual(tahsilat, 0)
 
 
 class DevirDekontDovizTest(AcikKalemTemel):

@@ -41,6 +41,11 @@ class TreeviewExcelCizgi:
         self._onceki_yscroll = None
         self._onceki_xscroll = None
         self._yukleme_bekliyor = False
+        self.renk = CIZGI_RENK
+        self.kalinlik = 1
+        self.yatay_acik = True
+        self.dikey_acik = True
+        self.baslik_var = True
 
     def temizle(self) -> None:
         for w in self._cizgiler:
@@ -154,6 +159,8 @@ class TreeviewExcelCizgi:
             return 28
 
     def _baslik_yuksekligi(self, tablo_h: int, dcols: list[str]) -> int:
+        if not self.baslik_var:
+            return 0
         tree = self.tree
         children = list(tree.get_children())
         for item in children:
@@ -182,6 +189,16 @@ class TreeviewExcelCizgi:
         if son_baslik > 0:
             return son_baslik + 1
         return max(18, int(round(self._stil_rowheight() * 0.9)))
+
+    def _gorunen_kolonlar(self, dcols: list[str]) -> list[str]:
+        """Ağaç sütunu (#0) görünüyorsa çizgi hesabına kat. Başlıksız raporlarda ekleme."""
+        try:
+            goster = set(str(self.tree.cget("show")).split())
+        except tk.TclError:
+            goster = set()
+        if "tree" in goster and "#0" not in dcols:
+            return ["#0", *dcols]
+        return dcols
 
     def _kolon_kenarlari(
         self, dcols: list[str], children: list[str]
@@ -242,7 +259,7 @@ class TreeviewExcelCizgi:
         dcols = tree["displaycolumns"]
         if not dcols or dcols in ("#all", ("#all",)):
             dcols = tree["columns"]
-        dcols = list(dcols or ())
+        dcols = self._gorunen_kolonlar(list(dcols or ()))
         if not dcols:
             return
         try:
@@ -314,32 +331,38 @@ class TreeviewExcelCizgi:
                 fr = havuz[kullanilan]
             else:
                 # Doğrudan Treeview üzerinde: bbox ile aynı koordinat sistemi
-                fr = tk.Frame(tree, bg=CIZGI_RENK, highlightthickness=0, bd=0)
+                fr = tk.Frame(tree, bg=self.renk, highlightthickness=0, bd=0)
                 fr.bind("<Button-1>", _tiklama_aktar)
                 fr.bind("<Double-1>", lambda e: _tiklama_aktar(e, cift=True))
                 fr.bind("<Button-3>", _sag_tik)
+            try:
+                fr.configure(bg=self.renk)
+            except tk.TclError:
+                pass
             kullanilan += 1
             self._cizgiler.append(fr)
             return fr
 
+        kal = max(1, int(self.kalinlik or 1))
+
         def yatay_sinir(x: int, y_tree: int, w: int) -> None:
             """y_tree: Treeview içi Y (bbox ile aynı)."""
-            if w <= 1:
+            if not self.yatay_acik or w <= 1:
                 return
             if y_tree < 0 or y_tree >= tablo_h:
                 return
             # bordermode=ignore: tree iç kenar boşluğu tekrar eklenmez
             cizgi().place(
-                x=x, y=y_tree, width=max(1, w), height=1, bordermode="ignore"
+                x=x, y=y_tree, width=max(1, w), height=kal, bordermode="ignore"
             )
 
         def dikey_sinir(x_tree: int, y_tree: int, h: int) -> None:
-            if h <= 1:
+            if not self.dikey_acik or h <= 1:
                 return
             if x_tree < -2 or x_tree >= tablo_w + 2:
                 return
             cizgi().place(
-                x=x_tree, y=y_tree, width=1, height=max(1, h), bordermode="ignore"
+                x=x_tree, y=y_tree, width=kal, height=max(1, h), bordermode="ignore"
             )
 
         rh_stil = self._stil_rowheight()
@@ -439,18 +462,19 @@ class TreeviewExcelCizgi:
                             continue
                         x0 = max(0, x)
                         x1 = min(tablo_w, x + w)
-                        if x1 > x0:
-                            cv.create_line(x0, yy, x1, yy, fill=CIZGI_RENK, width=1)
+                        if self.yatay_acik and x1 > x0:
+                            cv.create_line(x0, yy, x1, yy, fill=self.renk, width=kal)
                     yy += rh
                 # Dikey sütun sınırları
-                for sira, (x, w) in enumerate(kolon_xw):
-                    if x + w < 0:
-                        continue
-                    x_right = x + w - 1
-                    if 0 <= x_right < tablo_w:
-                        cv.create_line(x_right, 0, x_right, kalan_h, fill=CIZGI_RENK, width=1)
-                    if sira == 0 and 0 <= x < tablo_w:
-                        cv.create_line(x, 0, x, kalan_h, fill=CIZGI_RENK, width=1)
+                if self.dikey_acik:
+                    for sira, (x, w) in enumerate(kolon_xw):
+                        if x + w < 0:
+                            continue
+                        x_right = x + w - 1
+                        if 0 <= x_right < tablo_w:
+                            cv.create_line(x_right, 0, x_right, kalan_h, fill=self.renk, width=kal)
+                        if sira == 0 and 0 <= x < tablo_w:
+                            cv.create_line(x, 0, x, kalan_h, fill=self.renk, width=kal)
                 cv.lift()
             except tk.TclError:
                 pass

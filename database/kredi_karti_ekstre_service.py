@@ -103,6 +103,16 @@ def limit_tanimli(limit) -> bool:
     return _d(limit) > 0
 
 
+def _giris_onbellegini_birak() -> None:
+    """Ekstre ödemesi yazıldıktan sonra açık giriş özeti eski toplamı tutmasın."""
+    try:
+        from database.giris_ozet_service import onbellegi_temizle
+
+        onbellegi_temizle()
+    except Exception:
+        return
+
+
 class KrediKartiEkstreService:
     """Merkezi ekstre dönem / toplam / ödeme servisi."""
 
@@ -1356,6 +1366,7 @@ class KrediKartiEkstreService:
                         "banka_referans_borc": (
                             None if g.get("banka_referans_borc") is None else _d(g.get("banka_referans_borc"))
                         ),
+                        "banka_odeme_belgesi": (g.get("banka_odeme_belgesi") or "").strip(),
                         "detay_satirlari": list(g["satirlar"]),
                         "kart_limiti": _d(getattr(kart, "kart_limiti", 0) or 0),
                         "kart_ozeti": {**ozet, "bu_ekstrede_kalan": max(kalan, SIFIR)},
@@ -1522,6 +1533,7 @@ class KrediKartiEkstreService:
         except Exception:
             pass
 
+    @staticmethod
     @staticmethod
     def odeme_yap(
         *,
@@ -1692,7 +1704,9 @@ class KrediKartiEkstreService:
             }
 
         if session is not None:
-            return yaz(session)
+            sonuc = yaz(session)
+            _giris_onbellegini_birak()
+            return sonuc
         try:
             with get_session() as s:
                 sonuc = yaz(s)
@@ -1707,6 +1721,7 @@ class KrediKartiEkstreService:
                 sonuc = {"belge_no": onceki.belge_no, "tutar": _d(onceki.tutar), "mevcut": True,
                          "odeme_id": onceki.id}
         sonuc["ekstre"] = KrediKartiEkstreService.ekstre_detay(int(ekstre_id))
+        _giris_onbellegini_birak()
         return sonuc
 
     @staticmethod
@@ -1761,7 +1776,9 @@ class KrediKartiEkstreService:
 
             muhasebe_hook("kk_ekstre_odeme_iptal", kayit.id, neden, session=session)
             session.flush()
-            return {"belge_no": kayit.belge_no, "tutar": _d(kayit.tutar), "iptal_tarihi": tarih}
+            sonuc = {"belge_no": kayit.belge_no, "tutar": _d(kayit.tutar), "iptal_tarihi": tarih}
+        _giris_onbellegini_birak()
+        return sonuc
 
     @staticmethod
     def odeme_kalici_sil(belge_no: str, neden: str | None = None) -> dict:
@@ -1856,10 +1873,12 @@ class KrediKartiEkstreService:
             if ekstre and kart:
                 KrediKartiEkstreService._taksit_durumlarini_esitle(session, ekstre, kart)
             session.flush()
-            return {
+            sonuc = {
                 "belge_no": bn,
                 "tutar": tutar,
                 "kalici": True,
                 "neden": neden[:300],
                 "ekstre_id": ekstre_id,
             }
+        _giris_onbellegini_birak()
+        return sonuc

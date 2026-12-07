@@ -1266,6 +1266,20 @@ class HizmetFaturaDialog(tk.Toplevel):
         self.wait_window(dlg)
         if not dlg.result:
             return
+        if fid and not self.gelir_mi:
+            try:
+                self.fatura = HizmetFaturasiService.ek_odeme(fid, dlg.result)
+            except Exception as hata:
+                messagebox.showerror(self.title(), str(hata), parent=self)
+                return
+            self._faturayi_doldur()
+            self._odeme_yenile()
+            messagebox.showinfo(
+                "Ödeme kaydedildi",
+                "Ödeme bu faturaya ayrı belge olarak yazıldı.",
+                parent=self,
+            )
+            return
         self.odemeler.append(dlg.result)
         if not self.kaydet(sessiz=True):
             self.odemeler.pop()

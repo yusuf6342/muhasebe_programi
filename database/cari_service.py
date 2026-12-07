@@ -1513,6 +1513,129 @@ class CariService:
             )
 
     @staticmethod
+    def acilis_fisi_kalici_sil(islem_id: int, *, neden: str | None = None) -> dict:
+        """Açılış veya açılış düzeltmesini ve yalnız ona ait kalemleri fiziksel siler.
+
+        Bu kaleme gelen tahsisler kaynak belgenin dağıtılmamış tutarına döner.
+        Kaynak tahsilat, devir ve başka faturaların kapatmaları silinmez.
+        Kayıt yoksa bakiye yeniden değişmez.
+        """
+        import re
+
+        yazma_zorunlu(
+            "cari_duzenleme",
+            "iptal",
+            mesaj="Açılış fişi silmek için cari düzenleme yetkisi gerekir.",
+        )
+        from database.acik_kalem_service import AcikKalemService
+        from database.cari_dekont_service import acilis_evragi_mi
+        from database.deleted_record_service import AuditDeleteService
+        from database.evo_belge_engel_service import evo_belge_engel_yaz, schema_hazirla
+        from database.models.evo_belge_engel import EvoBelgeEngel
+        from database.muhasebe_service import kapali_donem_zorunlu_degil
+
+        neden_t = (neden or "Açılış fişi kalıcı silindi").strip() or "Açılış fişi kalıcı silindi"
+        AuditDeleteService.schema_hazirla()
+        schema_hazirla()
+        with get_session() as session:
+            islem = session.get(CariIslem, int(islem_id))
+            if islem is None:
+                return {"silindi": False, "durum": "yok", "islem_id": int(islem_id)}
+            belge = (islem.belge_no or "").strip()
+            if not acilis_evragi_mi(islem.islem_turu, belge):
+                raise ValueError(
+                    "Kalıcı silme yalnız açılış, devir veya açılış düzeltmesi içindir. "
+                    f"Seçilen kayıt: {islem.islem_turu or '—'} {belge or '—'}"
+                )
+            kapali_donem_zorunlu_degil(session, islem.tarih, "Açılış fişi")
+            cari_id = int(islem.cari_id)
+            diger = session.scalar(
+                select(CariIslem.id).where(
+                    CariIslem.id != int(islem.id),
+                    CariIslem.cari_id == cari_id,
+                    CariIslem.belge_no == belge,
+                )
+            )
+            if diger is not None:
+                raise ValueError(
+                    f"{belge} aynı caride başka bir hareketle paylaşılıyor. Paylaşılan belge silinmedi."
+                )
+            satirlar = list(
+                session.scalars(
+                    select(SatisHareketi).where(
+                        SatisHareketi.cari_id == cari_id,
+                        SatisHareketi.belge_no == belge,
+                    )
+                ).all()
+            )
+            AcikKalemService.belge_geri_al(session, cari_id, belge, neden=neden_t)
+            for satir in satirlar:
+                if Decimal(str(satir.satis_tutari or 0)) > 0:
+                    AcikKalemService.kalem_kaldir(session, satir, neden=neden_t)
+                session.delete(satir)
+            ia = re.search(r"\[IA:([0-9a-fA-F-]{8,64})\]", islem.aciklama or "")
+            if ia:
+                anahtar = ia.group(1)[:80]
+                var = session.scalar(
+                    select(EvoBelgeEngel.id).where(
+                        EvoBelgeEngel.kaynak_sistem == "CIN",
+                        EvoBelgeEngel.kaynak_kimlik == anahtar,
+                    )
+                )
+                if var is None:
+                    session.add(
+                        EvoBelgeEngel(
+                            kaynak_sistem="CIN",
+                            kaynak_kimlik=anahtar,
+                            belge_no=belge[:50],
+                            belge_turu=(islem.islem_turu or "")[:40],
+                            neden=neden_t[:500],
+                        )
+                    )
+            if belge.upper().startswith(("EVB-ACL-", "EVB-AK-", "EVB-DEVIR")):
+                evo_belge_engel_yaz(
+                    session,
+                    belge_no=belge,
+                    belge_turu=islem.islem_turu,
+                    neden=neden_t[:500],
+                )
+            tutar = Decimal(str(islem.borc or 0)) + Decimal(str(islem.alacak or 0))
+            AuditDeleteService.log_cancel_snapshot(
+                "cari_acilis_fisi",
+                belge,
+                reason=neden_t,
+                note="Açılış fişi kalıcı silindi",
+                snapshot={
+                    "entity": {
+                        "islem_id": int(islem.id),
+                        "belge_no": belge,
+                        "cari_id": cari_id,
+                        "islem_turu": islem.islem_turu,
+                        "tarih": str(islem.tarih),
+                        "borc": str(islem.borc or 0),
+                        "alacak": str(islem.alacak or 0),
+                        "aciklama": islem.aciklama,
+                    }
+                },
+                record_code=belge,
+                amount=tutar,
+                module="cari",
+                session=session,
+            )
+            sonuc = {
+                "silindi": True,
+                "durum": "silindi",
+                "islem_id": int(islem.id),
+                "belge_no": belge,
+                "cari_id": cari_id,
+                "borc": Decimal(str(islem.borc or 0)),
+                "alacak": Decimal(str(islem.alacak or 0)),
+            }
+            session.delete(islem)
+            session.flush()
+            return sonuc
+
+    @staticmethod
     def acilis_evragi_iptal(islem_id: int, *, neden: str) -> dict:
         """Bağımsız açılış fişini siler; kaynaklı devri tek ters kayıtla kapatır."""
         from database.cari_dekont_service import acilis_evragi_mi, kaynakli_devir_mi

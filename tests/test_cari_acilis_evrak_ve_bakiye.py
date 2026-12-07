@@ -262,3 +262,141 @@ class AcilisVeBakiyeTest(unittest.TestCase):
             s.flush()
             bakiye2 = cari_bakiyeleri(_Baglam(s, GUN, GUN, None))[0].get(cari.id, Decimal("0"))
             self.assertEqual(bakiye2, Decimal("20000.00"))
+
+    def test_kalici_sil_paylasilan_kaynagin_diger_payini_korur(self):
+        from database.cari_bakiye_service import net_bakiye
+
+        anahtar = "244478e0-d854-40d1-adc1-f2b6ca2b7a66"
+        with get_session() as s:
+            evb = CariIslem(
+                cari_id=self.musteri,
+                tarih=date(2026, 8, 31),
+                islem_turu="Açılış",
+                belge_no="EVB-AK-1705-DEVIREN",
+                aciklama="Bağımsız açılış",
+                borc=0,
+                alacak=Decimal("100.00"),
+            )
+            cab = CariIslem(
+                cari_id=self.musteri,
+                tarih=date(2026, 9, 1),
+                islem_turu="Açılış Düzeltmesi",
+                belge_no="CAB-TEST-0007",
+                aciklama=f"Açılış / dönem devir [IA:{anahtar}]",
+                borc=Decimal("40.00"),
+                alacak=0,
+            )
+            fatura = SatisHareketi(
+                cari_id=self.musteri,
+                satis_tarihi=GUN,
+                belge_no="FAT-PAYLAS",
+                satis_tutari=Decimal("100.00"),
+                kalan_acik_tutar=Decimal("40.00"),
+            )
+            s.add_all([evb, cab, fatura])
+            s.flush()
+            cab_sh = SatisHareketi(
+                cari_id=self.musteri,
+                satis_tarihi=date(2026, 9, 1),
+                belge_no="CAB-TEST-0007",
+                satis_tutari=Decimal("40.00"),
+                kalan_acik_tutar=Decimal("0.00"),
+            )
+            s.add(cab_sh)
+            s.flush()
+            s.add(
+                CariKapatma(
+                    islem_kimligi="pay-fatura",
+                    cari_id=self.musteri,
+                    kaynak_belge_no="EVB-AK-1705-DEVIREN",
+                    kaynak_tur="AVANS",
+                    hedef_hareket_id=int(fatura.id),
+                    hedef_belge_no="FAT-PAYLAS",
+                    tutar=Decimal("60.00"),
+                    tarih=GUN,
+                    yontem="FIFO",
+                    iptal=False,
+                )
+            )
+            s.add(
+                CariKapatma(
+                    islem_kimligi="pay-cab",
+                    cari_id=self.musteri,
+                    kaynak_belge_no="EVB-AK-1705-DEVIREN",
+                    kaynak_tur="AVANS",
+                    hedef_hareket_id=int(cab_sh.id),
+                    hedef_belge_no="CAB-TEST-0007",
+                    tutar=Decimal("40.00"),
+                    tarih=GUN,
+                    yontem="FIFO",
+                    iptal=False,
+                )
+            )
+            cab_id = int(cab.id)
+        once_kayit = net_bakiye(self.musteri)
+        once = once_kayit["bakiye"]
+        sonuc = CariService.acilis_fisi_kalici_sil(cab_id, neden="Test kalıcı silme")
+        self.assertTrue(sonuc["silindi"])
+        self.assertEqual(sonuc["borc"], Decimal("40.00"))
+        tekrar = CariService.acilis_fisi_kalici_sil(cab_id, neden="Test kalıcı silme")
+        self.assertFalse(tekrar["silindi"])
+        with get_session() as s:
+            self.assertIsNone(s.get(CariIslem, cab_id))
+            self.assertIsNotNone(
+                s.scalar(
+                    select(CariIslem.id).where(CariIslem.belge_no == "EVB-AK-1705-DEVIREN")
+                )
+            )
+            fatura_pay = s.scalar(
+                select(CariKapatma.iptal).where(CariKapatma.hedef_belge_no == "FAT-PAYLAS")
+            )
+            cab_pay = s.scalar(
+                select(CariKapatma.iptal).where(CariKapatma.hedef_belge_no == "CAB-TEST-0007")
+            )
+            self.assertFalse(fatura_pay)
+            self.assertTrue(cab_pay)
+            sonra_kayit = net_bakiye(self.musteri, session=s)
+        self.assertEqual(sonra_kayit["toplam_borc"], once_kayit["toplam_borc"] - Decimal("40.00"))
+        self.assertEqual(sonra_kayit["toplam_alacak"], once_kayit["toplam_alacak"])
+        self.assertEqual(sonra_kayit["bakiye"], once - Decimal("40.00"))
+        ikinci = net_bakiye(self.musteri)
+        self.assertEqual(ikinci["bakiye"], sonra_kayit["bakiye"])
+        with self.assertRaises(ValueError):
+            CariDekontService.acilis_hedef_uygula(
+                self.musteri,
+                hedef_tutar=Decimal("50.00"),
+                yon="B",
+                tarih=GUN,
+                istek_anahtari=anahtar,
+            )
+        with get_session() as s:
+            kalan = s.scalar(
+                select(func.count(CariIslem.id)).where(CariIslem.belge_no == "CAB-TEST-0007")
+            )
+        self.assertEqual(int(kalan or 0), 0)
+
+    def test_kalici_sil_hata_olursa_geri_alinir(self):
+        from unittest.mock import patch
+
+        CariService.acilis_fisi_ekle(
+            self.musteri,
+            date(2026, 9, 1),
+            borc=Decimal("15.00"),
+            alacak=0,
+            belge_no="CAB-HATA",
+            aciklama="Açılış Düzeltmesi",
+        )
+        with get_session() as s:
+            islem_id = int(
+                s.scalar(select(CariIslem.id).where(CariIslem.belge_no == "CAB-HATA"))
+            )
+        with patch(
+            "database.deleted_record_service.AuditDeleteService.log_cancel_snapshot",
+            side_effect=RuntimeError("günlük yazılamadı"),
+        ):
+            with self.assertRaises(RuntimeError):
+                CariService.acilis_fisi_kalici_sil(islem_id, neden="Test hata")
+        with get_session() as s:
+            kayit = s.get(CariIslem, islem_id)
+            self.assertIsNotNone(kayit)
+            self.assertEqual(Decimal(str(kayit.borc)), Decimal("15.00"))

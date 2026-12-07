@@ -334,8 +334,21 @@ class KkEkstreDetayDialog(tk.Toplevel):
                            f"(limit {_para(oz.get('limit'))})")
         else:
             limit_metin = f"Kullanılan limit: {_para(oz.get('kullanilan'))}  ·  Limit tanımsız"
+        kesilmis = Decimal(str(oz.get("kesilmis_kalan") or 0))
+        gelecek = Decimal(str(oz.get("kesilmemis") or 0))
+        gecikmis = Decimal(str(oz.get("gecikmis") or 0))
+        uygulanmamis = Decimal(str(oz.get("kullanilmayan_odeme_toplam") or 0))
+        hesap_bakiyesi = oz.get("hesap_borc")
+        if hesap_bakiyesi is None:
+            hesap_bakiyesi = oz.get("kullanilan")
         self.lbl_kart.configure(text=(
-            f"Toplam kart borcu: {_para(oz.get('toplam_borc'))}  ·  Bu ekstrede kalan: {_para(d.get('kalan'))}  ·  "
+            f"Net defter borcu: {_para(hesap_bakiyesi)}  ·  "
+            f"Kesilmiş ekstre kalanı: {_para(kesilmis)}  ·  "
+            f"Gecikmiş: {_para(gecikmis)}  ·  "
+            f"Gelecek taksit: {_para(gelecek)}  ·  "
+            f"Uygulanmamış ödeme: {_para(uygulanmamis)}  ·  "
+            f"Ekstre + taksit: {_para(kesilmis + gelecek)}  ·  "
+            f"Bu ekstrede kalan: {_para(d.get('kalan'))}  ·  "
             + limit_metin))
         uyarilar = []
         if not d.get("son_odeme_tarihi"):
@@ -581,7 +594,7 @@ class KkEkstreOdemeDialog(tk.Toplevel):
         ttk.Label(self, text=f"Bu ekstrede kalan: {_para(self._kalan)}", font=("Segoe UI", 10, "bold")).pack(
             anchor="w", padx=12
         )
-        ttk.Label(self, text=f"Toplam kart borcu: {_para(self._toplam_borc)}", font=("Segoe UI", 10, "bold")).pack(
+        ttk.Label(self, text=f"Net defter borcu: {_para(self._toplam_borc)}", font=("Segoe UI", 10, "bold")).pack(
             anchor="w", padx=12
         )
         if self._asgari_biliniyor:
