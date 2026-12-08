@@ -77,14 +77,17 @@ def _kart_limit_metni(kk) -> str:
     gelecek = Decimal(str(oz.get("kesilmemis") or 0))
     gecikmis = Decimal(str(oz.get("gecikmis") or 0))
     uygulanmamis = Decimal(str(oz.get("kullanilmayan_odeme_toplam") or 0))
+    genel = kesilmis + gelecek
+    net = oz.get("hesap_borc")
     metin = (
         f"Kart Limiti: {_para(oz['limit']) if oz.get('limit_tanimli') else 'Tanımlanmamış'} · "
-        f"Net defter borcu: {_para(oz['kullanilan'])} · "
+        f"Net defter bakiyesi: {_para(net) if net is not None else '—'} · "
+        f"Genel kart borcu: {_para(genel)} · "
         f"Kesilmiş ekstre kalanı: {_para(kesilmis)} · "
-        f"Gecikmiş: {_para(gecikmis)} · "
+        f"Gecikmiş borç: {_para(gecikmis)} · "
         f"Gelecek taksit: {_para(gelecek)} · "
-        f"Uygulanmamış ödeme: {_para(uygulanmamis)} · "
-        f"Ekstre + taksit: {_para(kesilmis + gelecek)}"
+        f"Kullanılmamış ödeme: {_para(uygulanmamis)} · "
+        f"Kullanılan limit: {_para(oz['kullanilan'])}"
     )
     if not oz["limit_tanimli"]:
         metin += " · Limit tanımlanmamış"
@@ -8205,13 +8208,14 @@ class KrediKartiTanimDialog(tk.Toplevel):
                 lim = kul = kal = "Tanımlanmadı"
             self.ozet_lbl.configure(
                 text=(
-                    f"Limit: {lim}   ·   Kullanılan limit: {kul}   ·   "
-                    f"Hesaplanan kullanılabilir: {kal}\n"
-                    f"Net defter borcu: {_para(oz.get('kullanilan'))}   ·   "
+                    f"Kart limiti: {lim}   ·   Kullanılan limit: {kul}   ·   "
+                    f"Kullanılabilir limit: {kal}\n"
+                    f"Net defter bakiyesi: {_para(oz.get('hesap_borc'))}   ·   "
+                    f"Genel kart borcu: {_para(Decimal(str(oz.get('kesilmis_kalan') or 0)) + Decimal(str(oz.get('kesilmemis') or 0)))}   ·   "
                     f"Kesilmiş ekstre kalanı: {_para(oz.get('kesilmis_kalan'))}   ·   "
-                    f"Gecikmiş: {_para(oz.get('gecikmis'))}   ·   "
+                    f"Gecikmiş borç: {_para(oz.get('gecikmis'))}   ·   "
                     f"Gelecek taksit: {_para(oz.get('kesilmemis'))}   ·   "
-                    f"Ekstre + taksit: {_para(Decimal(str(oz.get('kesilmis_kalan') or 0)) + Decimal(str(oz.get('kesilmemis') or 0)))}"
+                    f"Kullanılmamış ödeme: {_para(oz.get('kullanilmayan_odeme_toplam'))}"
                 )
             )
             asg = oz.get("asgari_tutar")
@@ -12872,7 +12876,9 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
     kaydirma.pack(side="right", fill="y")
 
     hareket_cerceve = ttk.LabelFrame(app.icerik, text="Hesap hareketleri", padding=6)
-    hareket_cerceve.pack(fill="both", expand=True, pady=(4, 0))
+    # Kasa: işlem çubukları önce alta ayrılır; liste kalan yüksekliği alır.
+    if hesap_turu != "KASA":
+        hareket_cerceve.pack(fill="both", expand=True, pady=(4, 0))
     if hesap_turu == "KASA":
         hareket_kolonlar = ("tarih", "tur", "belge", "cari", "giris", "cikis", "kur", "tl", "aciklama")
         hareket_kolon_tanim = (
@@ -12919,7 +12925,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         h_kaydir.destroy()
         govde = ttk.Frame(hareket_cerceve)
         hareket_tablo = ttk.Treeview(
-            govde, columns=hareket_kolonlar, show="", height=12,
+            govde, columns=hareket_kolonlar, show="", height=8,
         )
         _hareket_kolonlari_ayarla(hareket_tablo, hareket_kolon_tanim)
         h_kaydir = ttk.Scrollbar(govde, orient="vertical", command=hareket_tablo.yview)
@@ -13069,8 +13075,6 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
     _hareket_tablo_stil(hareket_tablo)
 
     hareket_butonlar = ttk.Frame(app.icerik)
-    if hesap_turu == "KASA":
-        hareket_butonlar.pack(fill="x", pady=(2, 0))
     belge_sure_lbl = ttk.Label(hareket_butonlar, text="", foreground="#555") if kasa_ozet else None
 
     def _bakiye_satir_tag(bak):
@@ -13555,24 +13559,39 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             belge_sure_lbl.pack(side="right", padx=4)
 
     alt = ttk.Frame(app.icerik)
-    alt.pack(fill="x", pady=8)
-    ttk.Button(alt, text="Yeni Hesap", command=yeni).pack(side="left")
-    ttk.Button(alt, text="Düzenle", command=duzenle).pack(side="left", padx=8)
-    ttk.Button(alt, text="Pasif Yap", command=pasif).pack(side="left")
     if hesap_turu == "KASA":
-        ttk.Button(alt, text="Tahsilat Makbuzu", command=tahsilat_makbuzu).pack(
+        # Uzun işlem adları tek satıra sığmaz; iki satır her zaman ayrılır.
+        kasa_ust = ttk.Frame(alt)
+        kasa_alt = ttk.Frame(alt)
+        kasa_ust.pack(fill="x")
+        kasa_alt.pack(fill="x", pady=(4, 0))
+        ttk.Button(kasa_ust, text="Yeni Hesap", command=yeni).pack(side="left")
+        ttk.Button(kasa_ust, text="Düzenle", command=duzenle).pack(side="left", padx=8)
+        ttk.Button(kasa_ust, text="Pasif Yap", command=pasif).pack(side="left")
+        ttk.Button(kasa_ust, text="Tahsilat Makbuzu", command=tahsilat_makbuzu).pack(
             side="left", padx=8
         )
-        ttk.Button(alt, text="Ödeme Makbuzu", command=odeme_makbuzu).pack(side="left")
-        ttk.Button(alt, text="Gider Fişi", command=gider_fisi).pack(side="left", padx=8)
-        ttk.Button(alt, text="Kasadan Bankaya Yatır", command=kasadan_bankaya).pack(
+        ttk.Button(kasa_ust, text="Ödeme Makbuzu", command=odeme_makbuzu).pack(side="left")
+        ttk.Button(kasa_ust, text="Gider Fişi", command=gider_fisi).pack(side="left", padx=8)
+        ttk.Button(kasa_ust, text="Yenile", command=listeyi_yenile).pack(side="right")
+        ttk.Button(kasa_alt, text="Kasadan Bankaya Yatır", command=kasadan_bankaya).pack(
+            side="left"
+        )
+        ttk.Button(kasa_alt, text="Bankadan Kasaya", command=bankadan_kasaya).pack(
             side="left", padx=8
         )
-        ttk.Button(alt, text="Bankadan Kasaya", command=bankadan_kasaya).pack(side="left")
-        ttk.Button(alt, text="Kasalar Arası Virman", command=kasalar_arasi_virman).pack(
-            side="left", padx=8
+        ttk.Button(kasa_alt, text="Kasalar Arası Virman", command=kasalar_arasi_virman).pack(
+            side="left"
         )
-    ttk.Button(alt, text="Yenile", command=listeyi_yenile).pack(side="right")
+        alt.pack(side="bottom", fill="x", pady=(6, 2))
+        hareket_butonlar.pack(side="bottom", fill="x", pady=(2, 0))
+        hareket_cerceve.pack(fill="both", expand=True, pady=(4, 0))
+    else:
+        alt.pack(fill="x", pady=8)
+        ttk.Button(alt, text="Yeni Hesap", command=yeni).pack(side="left")
+        ttk.Button(alt, text="Düzenle", command=duzenle).pack(side="left", padx=8)
+        ttk.Button(alt, text="Pasif Yap", command=pasif).pack(side="left")
+        ttk.Button(alt, text="Yenile", command=listeyi_yenile).pack(side="right")
 
     listeyi_yenile()
 
@@ -13924,10 +13943,10 @@ def firma_kredi_kartlari_sayfasi_goster(app):
     ttk.Button(ust, text="← Finans Menüsü", command=lambda: finans_menusu_goster(app)).pack(side="right")
     ttk.Label(
         app.icerik,
-        text="Tüm bankalardaki firma kredi kartları. Net defter borcu devir ve hareketlerin sonucudur. "
-             "Kesilmiş ekstre kalanı, gecikmiş borç ve gelecek taksit ayrı kapsamlardır. "
-             "Ekstre + taksit bu ikisinin toplamıdır; net defter borcu değildir. "
-             "Uygulanmamış ödeme defterde zaten vardır, net borçtan ikinci kez düşülmez. "
+        text="Tüm bankalardaki firma kredi kartları. Net defter bakiyesi devir ve hareketlerin sonucudur. "
+             "Genel kart borcu, kesilmiş ekstre kalanı ile gelecek taksitin toplamıdır. "
+             "Kullanılan limit bu genel borç net defterden büyükse onu esas alır; "
+             "kullanılmamış ödeme limiti kendiliğinden serbest bırakmaz. "
              "Çift tık kart çalışma ekranını açar.",
     ).pack(anchor="w", pady=(10, 4))
 
@@ -13951,12 +13970,12 @@ def firma_kredi_kartlari_sayfasi_goster(app):
         ("son4", "Son 4", 50),
         ("pb", "PB", 40),
         ("limit", "Kart Limiti", 95),
-        ("kullanilan", "Net defter", 100),
+        ("kullanilan", "Kullanılan limit", 110),
         ("ekstre", "Ekstre kalan", 90),
         ("gelecek", "Gelecek taksit", 95),
         ("gecikmis", "Gecikmiş", 80),
         ("uygulanmamis", "Uygulanmamış ödeme", 120),
-        ("ekstre_taksit", "Ekstre + taksit", 110),
+        ("ekstre_taksit", "Genel kart borcu", 120),
         ("kalan", "Kullanılabilir Limit", 120),
         ("son_kesim", "Son kesim", 90),
         ("sonraki_kesim", "Sonraki kesim", 105),
@@ -14020,7 +14039,7 @@ def firma_kredi_kartlari_sayfasi_goster(app):
 
         ozet_parca = []
         if pb_borc:
-            ozet_parca.append(f"net defter {_pb_satir(pb_borc)}")
+            ozet_parca.append(f"kullanılan limit {_pb_satir(pb_borc)}")
         if any(pb_ekstre.values()):
             ozet_parca.append(f"ekstre {_pb_satir(pb_ekstre)}")
         if any(pb_gelecek.values()):
@@ -14030,7 +14049,7 @@ def firma_kredi_kartlari_sayfasi_goster(app):
         if any(pb_uygulanmamis.values()):
             ozet_parca.append(f"uygulanmamış {_pb_satir(pb_uygulanmamis)}")
         if any(pb_ekstre_taksit.values()):
-            ozet_parca.append(f"ekstre+taksit {_pb_satir(pb_ekstre_taksit)}")
+            ozet_parca.append(f"genel kart borcu {_pb_satir(pb_ekstre_taksit)}")
         metin = f"{aktif_n} aktif kart"
         if kctrl["aktif_adet"]():
             metin = f"Gösterilen: {len(gorunen)} / {len(ham_kartlar)} kart (filtreli) · {aktif_n} aktif"
@@ -14046,9 +14065,9 @@ def firma_kredi_kartlari_sayfasi_goster(app):
         tablo,
         {
             "banka": "Banka", "ad": "Kart adı", "son4": "Son 4", "pb": "PB",
-            "limit": "Kart Limiti", "kullanilan": "Net defter",
+            "limit": "Kart Limiti", "kullanilan": "Kullanılan limit",
             "ekstre": "Ekstre kalan", "gelecek": "Gelecek taksit", "gecikmis": "Gecikmiş",
-            "uygulanmamis": "Uygulanmamış ödeme", "ekstre_taksit": "Ekstre + taksit",
+            "uygulanmamis": "Kullanılmamış ödeme", "ekstre_taksit": "Genel kart borcu",
             "kalan": "Kullanılabilir Limit", "son_kesim": "Son kesim",
             "sonraki_kesim": "Sonraki kesim", "son_odeme": "Son ödeme", "durum": "Durum",
         },

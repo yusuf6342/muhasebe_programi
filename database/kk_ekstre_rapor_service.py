@@ -349,7 +349,6 @@ def rapor_verisi(
     from database.database import get_session
     from database.models.finans import KrediKartiTanimi
 
-    KrediKartiEkstreService.schema_hazirla()
     rapor_tarihi = rapor_tarihi or date.today()
     mod = (mod or "ekstre").strip().lower()
     if mod == "tarih_araligi":
@@ -357,6 +356,8 @@ def rapor_verisi(
             raise ValueError("İki tarih arası rapor için başlangıç ve bitiş zorunludur.")
         if baslangic > bitis:
             raise ValueError("Başlangıç tarihi bitişten sonra olamaz.")
+
+    KrediKartiEkstreService.schema_hazirla()
 
     with get_session() as session:
         kart = session.scalar(

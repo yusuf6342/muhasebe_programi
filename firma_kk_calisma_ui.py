@@ -355,16 +355,16 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
                 f"{_para(oz['limit'], pb) if oz.get('limit_tanimli') else 'Tanımlanmamış'}\n"
                 f"Kullanılan Limit:          {_para(oz.get('kullanilan'), pb)}\n"
                 f"{limit_metin}\n"
-                f"Net defter borcu:          {_para(oz.get('hesap_borc') if oz.get('hesap_borc') is not None else oz.get('kullanilan'), pb)}\n"
+                f"Net defter bakiyesi:       {_para(oz.get('hesap_borc') if oz.get('hesap_borc') is not None else oz.get('kullanilan'), pb)}\n"
+                f"Genel kart borcu:          {_para(Decimal(str(oz.get('kesilmis_kalan') or 0)) + Decimal(str(oz.get('kesilmemis') or 0)), pb)}\n"
                 f"Kesilmiş ekstre kalanı:    {_para(oz.get('kesilmis_kalan'), pb)}\n"
-                f"Gecikmiş:                  {_para(oz.get('gecikmis'), pb)}\n"
+                f"Gecikmiş borç:             {_para(oz.get('gecikmis'), pb)}\n"
                 f"Gelecek taksit:            {_para(oz.get('kesilmemis'), pb)}\n"
-                f"Uygulanmamış ödeme:        {_para(oz.get('kullanilmayan_odeme_toplam'), pb)}\n"
-                f"Ekstre + taksit:           {_para(Decimal(str(oz.get('kesilmis_kalan') or 0)) + Decimal(str(oz.get('kesilmemis') or 0)), pb)}\n"
+                f"Kullanılmamış ödeme:       {_para(oz.get('kullanilmayan_odeme_toplam'), pb)}\n"
                 f"Kalan asgari ödeme:        {asgari_metin}\n"
                 f"Banka son ödeme tarihi:    {tarihler.get('son_odeme_metin') or '—'}"
                 f"{asim_metin}{fazla_metin}\n"
-                f"(Banka KK toplamı ile kart limiti ayrıdır; gelecek taksit çift sayılmaz.)"
+                f"(Net defter ile genel kart borcu ayrıdır. Kullanılan limit, ikisinden büyük olanıdır.)"
                 + (f"\n{uyari}" if uyari else "")
             )
         )

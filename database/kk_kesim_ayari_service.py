@@ -238,34 +238,40 @@ def rapor_kesim_katmani(
         detay["kesim_katmani"] = None
         return detay
     kesimler = [d["kesim_tarihi"] for d in tum_donemler if isinstance(d.get("kesim_tarihi"), date)]
-    with get_session() as session:
-        _sema()
-        ayarlar = ayarlari_oku(session, int(kart_id))
-        try:
-            bilgi = katman_hazirla(
-                mantiksal=mantiksal,
-                donem_kesimleri=kesimler,
-                ayarlar=ayarlar,
-                banka_kesim=onizleme_kesim,
-                onceki_referans=onizleme_onceki,
-                banka_son_odeme=onizleme_son_odeme,
-            )
-        except KesimAyariHatasi as exc:
-            bilgi = {
-                "mantiksal_kesim": mantiksal,
-                "planlanan_kesim": mantiksal,
-                "kullanilan_kesim": onizleme_kesim or mantiksal,
-                "kesim_kaynak": "onizleme",
-                "onceki_kesim": onizleme_onceki,
-                "onceki_kaynak": "kullanici" if onizleme_onceki else "yok",
-                "belirsiz": onizleme_onceki is None,
-                "eksik_donem": False,
-                "donem_baslangic": donem_baslangici(onizleme_onceki),
-                "donem_bitis": onizleme_kesim or mantiksal,
-                "banka_son_odeme": onizleme_son_odeme,
-                "mesaj": str(exc),
-                "version": 0,
-            }
+    try:
+        from database.database import get_session as _oturum
+
+        with _oturum() as session:
+            ayarlar = ayarlari_oku(session, int(kart_id))
+    except Exception:
+        detay = dict(detay)
+        detay["kesim_katmani"] = None
+        return detay
+    try:
+        bilgi = katman_hazirla(
+            mantiksal=mantiksal,
+            donem_kesimleri=kesimler,
+            ayarlar=ayarlar,
+            banka_kesim=onizleme_kesim,
+            onceki_referans=onizleme_onceki,
+            banka_son_odeme=onizleme_son_odeme,
+        )
+    except KesimAyariHatasi as exc:
+        bilgi = {
+            "mantiksal_kesim": mantiksal,
+            "planlanan_kesim": mantiksal,
+            "kullanilan_kesim": onizleme_kesim or mantiksal,
+            "kesim_kaynak": "onizleme",
+            "onceki_kesim": onizleme_onceki,
+            "onceki_kaynak": "kullanici" if onizleme_onceki else "yok",
+            "belirsiz": onizleme_onceki is None,
+            "eksik_donem": False,
+            "donem_baslangic": donem_baslangici(onizleme_onceki),
+            "donem_bitis": onizleme_kesim or mantiksal,
+            "banka_son_odeme": onizleme_son_odeme,
+            "mesaj": str(exc),
+            "version": 0,
+        }
     kayitli = detay.get("tl_tutar")
     detay = dict(detay)
     detay["planlanan_kesim"] = mantiksal

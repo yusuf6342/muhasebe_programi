@@ -1515,13 +1515,25 @@ class KrediKartiEkstreService:
         dagit(alacak, None)
         for o in gecerli:
             dagit(_d(o.tutar), o.id)
+        # Hareket belgesi borcun deftere yazıldığı anlamına gelir; taksit ödenmiş değildir.
+        # Kısmi ödeme ve henüz kapanmamış gelecek taksit BEKLIYOR kalır. KARTA_ISLENDI
+        # yalnız ayrıca yansıtılmış ve bu ödemeyle kapanmamış satırda korunmaz: ekstre
+        # ödemesi kapanış durumunu yeniden kurar.
         for t in taksitler:
             if kalan[t.id] <= Decimal("0.001"):
                 t.durum = "ODENDI"
-            elif getattr(t, "kk_hareket_belge_no", None) or (t.durum or "").upper() == "KARTA_ISLENDI":
-                t.durum = "KARTA_ISLENDI"
             else:
                 t.durum = "BEKLIYOR"
+        donem_ids = {int(t.id) for t in taksitler}
+        for t in session.scalars(q).all():
+            if int(t.id) in donem_ids:
+                continue
+            if (t.durum or "").upper() != "KARTA_ISLENDI":
+                continue
+            odenen = _d(getattr(t, "odenen_tutar", None) or 0)
+            if odenen + Decimal("0.001") >= _d(t.tutar) and _d(t.tutar) > 0:
+                continue
+            t.durum = "BEKLIYOR"
         session.flush()
         # Nakit avans: kalan anapara yalnız gerçek ODENDI ile düşer; faiz yeniden giderleşmez
         try:

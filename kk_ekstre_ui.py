@@ -342,12 +342,12 @@ class KkEkstreDetayDialog(tk.Toplevel):
         if hesap_bakiyesi is None:
             hesap_bakiyesi = oz.get("kullanilan")
         self.lbl_kart.configure(text=(
-            f"Net defter borcu: {_para(hesap_bakiyesi)}  ·  "
+            f"Net defter bakiyesi: {_para(hesap_bakiyesi)}  ·  "
+            f"Genel kart borcu: {_para(kesilmis + gelecek)}  ·  "
             f"Kesilmiş ekstre kalanı: {_para(kesilmis)}  ·  "
-            f"Gecikmiş: {_para(gecikmis)}  ·  "
+            f"Gecikmiş borç: {_para(gecikmis)}  ·  "
             f"Gelecek taksit: {_para(gelecek)}  ·  "
-            f"Uygulanmamış ödeme: {_para(uygulanmamis)}  ·  "
-            f"Ekstre + taksit: {_para(kesilmis + gelecek)}  ·  "
+            f"Kullanılmamış ödeme: {_para(uygulanmamis)}  ·  "
             f"Bu ekstrede kalan: {_para(d.get('kalan'))}  ·  "
             + limit_metin))
         uyarilar = []

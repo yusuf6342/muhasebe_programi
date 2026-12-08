@@ -139,10 +139,25 @@ def _kart_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
 
             son_odeme = son_odeme_katmani(s, int(kid), kesim, g["son_odeme_tarihi"])
             kesin = kesim <= bugun
-            if son_odeme is None:
+            # Kartta son ödeme kuralı yoksa tahmini gün aya yazılmaz.
+            kural_yok = (
+                not g.get("son_odeme_manuel")
+                and getattr(kart, "son_odeme_gunu", None) is None
+                and getattr(kart, "kesimden_sonra_odeme_gun", None) in (None, "")
+            )
+            if son_odeme is None or kural_yok:
                 eksikler.append({"tur": TUR_KART, "ad": ad, "tutar": kalan, "neden":
                                  f"Son ödeme günü yok; {kesim:%d.%m.%Y} kesimi aya yazılmadı. "
                                  "Kesim tarihi vade yerine kullanılmadı."})
+                # Son ödeme bilinmiyorsa kesim günü vade sayılmaz ve gecikmiş işaretlenmez.
+                aciklama = f"{ad} ekstre · kesim {kesim:%d.%m.%Y}" + (" — Tahmini" if not kesin else "")
+                kalemler.append(_kalem(
+                    KAYNAK_KART, f"{KAYNAK_KART}:{kid}:{kesim.isoformat()}", kesim, TUR_KART, ad, aciklama, kalan,
+                    tahmini=not kesin, vade=None, gecikmis=False,
+                    kart_id=kid, kesim=kesim, son_odeme=None, ekstre_id=g["ekstre_id"],
+                    donem_baslangic=g["donem_baslangic"], toplam=_q2(g["toplam"]),
+                    odenen=_q2(g["odenen"]),
+                ))
                 continue
             detay = [{"belge_no": d["belge_no"], "islem_tarihi": d["islem_tarihi"],
                       "aciklama": ("Kart iadesi" if d["islem_turu"] == "IADE" else d["tek_cekim_taksit"])

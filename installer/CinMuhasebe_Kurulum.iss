@@ -77,6 +77,8 @@ var
   VeriSayfasi: TInputOptionWizardPage;
   PaketSayfasi: TInputFileWizardPage;
   GuncellemeSayfasi: TInputOptionWizardPage;
+  RolSayfasi: TInputOptionWizardPage;
+  SunucuSayfasi: TInputQueryWizardPage;
   VeriVardi: Boolean;
   VeriYuklemeBasarisiz: Boolean;
   GuncellemeModu: Boolean;
@@ -585,8 +587,29 @@ begin
     GuncellemeSayfasi.SelectedValueIndex := 0;
   end;
 
+  RolSayfasi := CreateInputOptionPage(GuncellemeSayfasi.ID, 'Bu bilgisayarın rolü',
+    'Ana makine veya terminal',
+    'Yerinde güncellemede bu adım atlanır; mevcut baglanti_ayari.json ve firma veritabanı korunur.' + #13#10 +
+    'Ana makine: bu kurulum PostgreSQL kurmaz, ikinci bir sunucu başlatmaz ve firma veritabanını sıfırlamaz.' + #13#10 +
+    'Terminal: ana makinenin adresine bağlanır. Adres yoksa veya bağlantı kurulamazsa kurulum durur; boş yerel veritabanına geçilmez.' + #13#10 +
+    'Parola bu kurulumda sorulmaz, dosyaya veya günlüğe yazılmaz.',
+    True, False);
+  RolSayfasi.Add('Ana makine — mevcut PostgreSQL ve firma verisi kalır');
+  RolSayfasi.Add('Terminal — ana makineye bağlan');
+  RolSayfasi.SelectedValueIndex := 0;
+  if CompareText(ExpandConstant('{param:ROL|}'), 'terminal') = 0 then
+    RolSayfasi.SelectedValueIndex := 1;
+
+  SunucuSayfasi := CreateInputQueryPage(RolSayfasi.ID, 'Ana makine adresi',
+    'Terminalin bağlanacağı sunucu',
+    'Ana makinenin adı veya IP adresi zorunludur. 127.0.0.1 ve localhost terminal için kabul edilmez. Kurulum, bu adrese ağdan ulaşılıp ulaşılmadığını denetler. Parola istenmez.');
+  SunucuSayfasi.Add('Ana makine adı veya IP:', False);
+  SunucuSayfasi.Add('Kapı (port):', False);
+  SunucuSayfasi.Values[0] := ExpandConstant('{param:SUNUCU|}');
+  SunucuSayfasi.Values[1] := ExpandConstant('{param:PORT|5432}');
+
   Paket := ExpandConstant('{param:VERIPAKETI|}');
-  VeriSayfasi := CreateInputOptionPage(GuncellemeSayfasi.ID, 'Firma verisi',
+  VeriSayfasi := CreateInputOptionPage(SunucuSayfasi.ID, 'Firma verisi',
     'Program ilk açılışta hangi veriyle başlasın?',
     'Bu bilgisayarda Cin Muhasebe verisi bulunamadı. Birini seçin:', True, False);
   VeriSayfasi.Add('Boş firma ile başla (firma adı ve bilgileri programda girilir)');
@@ -606,15 +629,95 @@ begin
   Result := GuncellemeModu and (GuncellemeSayfasi.SelectedValueIndex = 0);
 end;
 
+function TerminalSecildi(): Boolean;
+begin
+  Result := (not GuncelleSecildi()) and (RolSayfasi.SelectedValueIndex = 1);
+end;
+
+function SunucuAdiGecerli(const S: String): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := (Length(S) >= 1) and (Length(S) <= 253);
+  if not Result then
+    exit;
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+            ((C >= '0') and (C <= '9')) or (C = '.') or (C = '-') or (C = '_')) then
+    begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
+function TerminalSunucusuYerel(const S: String): Boolean;
+begin
+  Result := (CompareText(S, 'localhost') = 0) or (CompareText(S, '127.0.0.1') = 0) or
+    (CompareText(S, '::1') = 0) or (CompareText(S, '0.0.0.0') = 0);
+end;
+
+function TcpPortAcik(const Host: String; Port: Integer): Boolean;
+var
+  Cmd: String;
+  Kod: Integer;
+begin
+  Result := False;
+  Cmd := '-NoProfile -NonInteractive -Command "try { $c = New-Object System.Net.Sockets.TcpClient; $iar = $c.BeginConnect(''' +
+    Host + ''',' + IntToStr(Port) + ',$null,$null); if (-not $iar.AsyncWaitHandle.WaitOne(5000,$false)) { exit 2 }; $c.EndConnect($iar); $c.Close(); exit 0 } catch { exit 1 }"';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Cmd, '', SW_HIDE,
+      ewWaitUntilTerminated, Kod) then
+    Kod := -1;
+  Log('Terminal baglanti denetimi kod=' + IntToStr(Kod));
+  Result := Kod = 0;
+end;
+
+function TerminalBaglantisiTamam(var Mesaj: String): Boolean;
+var
+  Host: String;
+  Port: Integer;
+begin
+  Mesaj := '';
+  Result := True;
+  if not TerminalSecildi() then
+    exit;
+  Host := Trim(SunucuSayfasi.Values[0]);
+  Port := StrToIntDef(Trim(SunucuSayfasi.Values[1]), 0);
+  if not SunucuAdiGecerli(Host) or TerminalSunucusuYerel(Host) then
+  begin
+    Mesaj := 'Terminal için ana makinenin adı veya IP adresi gerekli. localhost ve 127.0.0.1 kabul edilmez; boş yerel veritabanına geçilmez.';
+    Result := False;
+    exit;
+  end;
+  if (Port < 1) or (Port > 65535) then
+  begin
+    Mesaj := 'Kapı numarası 1 ile 65535 arasında olmalıdır.';
+    Result := False;
+    exit;
+  end;
+  if not TcpPortAcik(Host, Port) then
+  begin
+    Mesaj := 'Ana makineye bağlanılamadı (' + Host + ':' + IntToStr(Port) + '). Kurulum durdu; boş veya yerel veritabanı oluşturulmadı.';
+    Result := False;
+  end;
+end;
+
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
   if PageID = GuncellemeSayfasi.ID then
     Result := False
+  else if PageID = RolSayfasi.ID then
+    Result := GuncelleSecildi()
+  else if PageID = SunucuSayfasi.ID then
+    Result := GuncelleSecildi() or (RolSayfasi.SelectedValueIndex <> 1)
   else if PageID = VeriSayfasi.ID then
-    Result := GuncelleSecildi() or VeriVar(VeriKlasoru(''))
+    Result := GuncelleSecildi() or TerminalSecildi() or VeriVar(VeriKlasoru(''))
   else if PageID = PaketSayfasi.ID then
-    Result := GuncelleSecildi() or VeriVar(VeriKlasoru('')) or (VeriSayfasi.SelectedValueIndex <> 1)
+    Result := GuncelleSecildi() or TerminalSecildi() or VeriVar(VeriKlasoru('')) or (VeriSayfasi.SelectedValueIndex <> 1)
   else if PageID = wpSelectDir then
   begin
     { Guncellemede klasor sabit — kullanici "yeni klasore kur" demedikce atla }
@@ -628,6 +731,8 @@ begin
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Mesaj: String;
 begin
   Result := True;
   if CurPageID = GuncellemeSayfasi.ID then
@@ -644,6 +749,14 @@ begin
   begin
     MsgBox('Veri paketi bulunamadı. Lütfen .zip dosyasını seçin.', mbError, MB_OK);
     Result := False;
+  end;
+  if (CurPageID = SunucuSayfasi.ID) or (CurPageID = RolSayfasi.ID) then
+  begin
+    if (CurPageID = SunucuSayfasi.ID) and not TerminalBaglantisiTamam(Mesaj) then
+    begin
+      MsgBox(Mesaj, mbError, MB_OK);
+      Result := False;
+    end;
   end;
 end;
 
@@ -685,9 +798,16 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Veri, Yol, AppDir: String;
+  Veri, Yol, AppDir, Mesaj: String;
 begin
   Result := '';
+  if not TerminalBaglantisiTamam(Mesaj) then
+  begin
+    Result := Mesaj;
+    exit;
+  end;
+  if not GuncelleSecildi() and (RolSayfasi.SelectedValueIndex = 0) then
+    Log('Ana makine: PostgreSQL kurulumu yok, firma veritabani sifirlanmaz');
   { /DIR verildiyse ona uy; yoksa guncellemede tespit edilen mevcut klasor }
   AppDir := WizardDirValue;
   if GuncelleSecildi() and not SetupDirParamVerildi() then
@@ -776,6 +896,53 @@ begin
   end;
 end;
 
+procedure RolBaglantisiYaz();
+var
+  Yol, Host, Rol: String;
+  Port: Integer;
+  Satirlar: TArrayOfString;
+begin
+  if GuncelleSecildi() then
+    exit;
+  Yol := ExpandConstant('{app}\baglanti_ayari.json');
+  if FileExists(Yol) then
+  begin
+    Log('Mevcut baglanti_ayari.json korunuyor');
+    exit;
+  end;
+  if TerminalSecildi() then
+  begin
+    Host := Trim(SunucuSayfasi.Values[0]);
+    Port := StrToIntDef(Trim(SunucuSayfasi.Values[1]), 5432);
+    Rol := 'terminal';
+  end
+  else
+  begin
+    Host := '127.0.0.1';
+    Port := 5432;
+    Rol := 'ana';
+  end;
+  SetArrayLength(Satirlar, 14);
+  Satirlar[0] := '{';
+  Satirlar[1] := '  "kipi": "yerel_ag_postgres",';
+  Satirlar[2] := '  "schema_surum": 1,';
+  Satirlar[3] := '  "postgres": {';
+  Satirlar[4] := '    "host": "' + Host + '",';
+  Satirlar[5] := '    "port": ' + IntToStr(Port) + ',';
+  Satirlar[6] := '    "sistem_db": "cin_sistem",';
+  Satirlar[7] := '    "kullanici": "cin_app",';
+  Satirlar[8] := '    "sslmode": "prefer",';
+  Satirlar[9] := '    "ortam": "GERCEK",';
+  Satirlar[10] := '    "firma_db": null,';
+  Satirlar[11] := '    "terminal_kimligi": null';
+  Satirlar[12] := '  }';
+  Satirlar[13] := '}';
+  if SaveStringsToUTF8File(Yol, Satirlar, False) then
+    Log('Yeni baglanti dosyasi yazildi rol=' + Rol)
+  else
+    Log('baglanti dosyasi yazilamadi rol=' + Rol);
+end;
+
 procedure KurulumSonrasiDogrula();
 var
   ExeYol, Durum: String;
@@ -795,12 +962,19 @@ begin
     exit;
   end;
   BaglantiyiGeriYaz(ExpandConstant('{app}'));
-  SetArrayLength(Satirlar, 5);
+  RolBaglantisiYaz();
+  SetArrayLength(Satirlar, 6);
   Satirlar[0] := 'surum={#AppVersion}';
   Satirlar[1] := 'exe=' + ExeYol;
   Satirlar[2] := 'guncelleme=' + IntToStr(Ord(GuncelleSecildi()));
   Satirlar[3] := 'kaynak=' + MevcutKurulumKaynak;
-  Satirlar[4] := 'zaman=' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':');
+  if GuncelleSecildi() then
+    Satirlar[4] := 'rol=korundu'
+  else if TerminalSecildi() then
+    Satirlar[4] := 'rol=terminal'
+  else
+    Satirlar[4] := 'rol=ana';
+  Satirlar[5] := 'zaman=' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':');
   SaveStringsToUTF8File(ExpandConstant('{app}\KURULUM_SONUC.txt'), Satirlar, False);
   Durum := 'Kurulum OK surum={#AppVersion} app=' + ExpandConstant('{app}');
   Log(Durum);

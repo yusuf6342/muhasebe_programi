@@ -182,6 +182,17 @@ def limit_kullanimi(
         plan_borc = _d(veri.get("toplam_borc"))
         # Fazla plan ödemesi (negatif toplam_borc) → kullanım 0, fazla ayrı
         plan_kullanim = max(SIFIR, plan_borc)
+        # Ödenmemiş kesilmiş ekstre + henüz kesilmemiş taksit. İşareti sıfır
+        # taksit ayrıntısı deftere borç yazmaz; limitte yine bloke kalır.
+        acik_donem = SIFIR
+        for g in (veri.get("donemler") or {}).values():
+            kalan = _d(g.get("kalan"))
+            if kalan > 0:
+                acik_donem += kalan
+        belirsiz = _d(veri.get("belirsiz") or 0)
+        if belirsiz > 0:
+            acik_donem += belirsiz
+        acik_donem = _d(acik_donem)
         plan_fazla = max(SIFIR, -plan_borc)
 
         limit = _d(getattr(kart, "kart_limiti", None))
@@ -255,7 +266,17 @@ def limit_kullanimi(
                     kaynak = "plan_asof"
                 else:
                     kullanilan = _d(hesap_borc + plan_only)
-                    if plan_only > 0:
+                    # Net defter, karta işlemiş ödemelerden sonra küçük kalabilir.
+                    # Kullanılmamış ödeme etiketi gelecek taksit bloğunu kaldırmaz.
+                    if acik_donem > kullanilan:
+                        kullanilan = acik_donem
+                        kaynak = "acik_ekstre_taksit"
+                        uyari = (
+                            "Kullanılan limit, net defter borcundan büyük olan "
+                            "kesilmiş ekstre kalanı ile gelecek taksit toplamıdır. "
+                            "Uygulanmamış ödeme bu tutardan tekrar düşülmez."
+                        )
+                    elif plan_only > 0:
                         kaynak = "hesap+plan_only"
                     elif gecici_bagli:
                         kaynak = "tek_kart_tek_hesap"
