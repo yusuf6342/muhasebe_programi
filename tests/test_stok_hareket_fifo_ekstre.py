@@ -276,13 +276,14 @@ class StokHareketFifoEkstreTest(unittest.TestCase):
             bitis=date(2026, 3, 31),
             depo_adi="ANA DEPO",
         )
-        self.assertEqual(r["satirlar"][0]["hareket_turu"], "DEVRİ")
+        self.assertEqual(r["satirlar"][0]["hareket_turu"], "DEVRİ KATMAN")
         self.assertEqual(r["satirlar"][0]["kalan"], Decimal("50"))
         self.assertEqual(r["satirlar"][0]["kalan_deger"], Decimal("500"))
         self.assertEqual(r["satirlar"][0]["giren"], Decimal("50"))
         self.assertEqual(r["satirlar"][0]["giris_tutari"], Decimal("500"))
-        self.assertEqual(r["satirlar"][0]["fiyat_kaynak"], "devir ortalama maliyeti")
-        self.assertNotIn(Decimal("50"), [r["ozet"]["giren_miktar"]])
+        self.assertEqual(r["satirlar"][0]["fiyat_kaynak"], "FIFO açılış katmanı")
+        self.assertEqual(r["ozet"]["giren_miktar"], Decimal("20"))
+        self.assertFalse(any(s.get("hareket_turu") == "DEVRİ" for s in r["satirlar"]))
 
         giris = next(s for s in r["satirlar"] if s["belge_no"] == "G-20")
         self.assertEqual(giris["giren"], Decimal("20"))
@@ -346,6 +347,61 @@ class StokHareketFifoEkstreTest(unittest.TestCase):
         son = r["satirlar"][-1]
         self.assertEqual(son["kalan"], r["ozet"]["kalan_miktar"])
         self.assertEqual(son["kalan_deger"], r["ozet"]["fifo_kalan_degeri"])
+
+    def test_08b_iade_maliyeti_ticari_bedel_degil_kaynak_veya_fifo(self):
+        """İade girişi ticari bedeli maliyet yazmaz; iade anı FIFO kullanılır."""
+        from database.satis_iade_maliyet_onarim_service import iade_maliyetlerini_onar
+
+        # DEV-50 (50@10) ile G-20 arasında: iade anı FIFO = 10
+        with get_session() as s:
+            s.add(
+                StokHareketi(
+                    tarih=date(2026, 1, 15),
+                    hareket_turu="İADE GİRİŞ",
+                    belge_no="IADE-YANLIS",
+                    stok_id=self.stok_id,
+                    depo_id=self.depo_id,
+                    miktar=Decimal("2"),
+                    birim_maliyet=Decimal("275"),
+                    olusturma_tarihi=datetime(2026, 1, 15, 12, 0, 0),
+                )
+            )
+            s.flush()
+            lot = StokLotu(
+                stok_id=self.stok_id,
+                depo_id=self.depo_id,
+                lot_no="IADE-YANLIS",
+                giris_tarihi=date(2026, 1, 15),
+                kalan_miktar=Decimal("2"),
+                birim_maliyet=Decimal("275"),
+                tedarikci="SATIŞ İADESİ",
+            )
+            s.add(lot)
+            s.flush()
+            har = s.scalar(
+                select(StokHareketi).where(StokHareketi.belge_no == "IADE-YANLIS")
+            )
+            har.lot_id = lot.id
+        with get_session() as s:
+            once_n = s.scalar(select(func.count()).select_from(StokHareketi))
+            ozet = iade_maliyetlerini_onar(s)
+            har = s.scalar(
+                select(StokHareketi).where(StokHareketi.belge_no == "IADE-YANLIS")
+            )
+            lot = s.scalar(select(StokLotu).where(StokLotu.lot_no == "IADE-YANLIS"))
+            sonra_n = s.scalar(select(func.count()).select_from(StokHareketi))
+        self.assertEqual(once_n, sonra_n)
+        self.assertEqual(Decimal(str(har.birim_maliyet)), Decimal("10.0000"))
+        self.assertEqual(Decimal(str(lot.birim_maliyet)), Decimal("10.0000"))
+        bizim = [x for x in ozet["satirlar"] if x["belge_no"] == "IADE-YANLIS"]
+        self.assertEqual(bizim[0]["durum"], "duzeltildi")
+        self.assertEqual(bizim[0]["yontem"], "iade_ani_fifo")
+        with get_session() as s:
+            ozet2 = iade_maliyetlerini_onar(s)
+        self.assertEqual(
+            next(x for x in ozet2["satirlar"] if x["belge_no"] == "IADE-YANLIS")["durum"],
+            "dogru",
+        )
 
     def test_08_fifo_alis_fiyati_agirlikli_ve_ikinci_kez_ayni(self):
         from database.stok_fifo_alis_fiyat_service import (

@@ -4414,13 +4414,17 @@ class StokKartiDialog(tk.Toplevel):
         satirlar = self._hareket_sonuc.get("satirlar") or []
         # Özet satırları (filtre kapsamı) — sayfa diliminden değil tüm sonuçtan
         o = self._hareket_sonuc.get("ozet") or {}
+        gercek_kayit = sum(1 for s in satirlar if s.get("satir_turu") != "devir_katman")
+        katman_say = sum(1 for s in satirlar if s.get("satir_turu") == "devir_katman")
         self.hareket_ozet_lbl.configure(
             text=(
-                f"Kayıt: {sum(1 for s in satirlar if s.get('satir_turu') != 'devir_katman')}  ·  "
-                f"Toplam Giriş: {miktar_goster_tr(o.get('giren_miktar'))}  ·  "
-                f"Toplam Çıkış: {miktar_goster_tr(o.get('cikan_miktar'))}  ·  "
-                f"Son Kalan: {miktar_goster_tr(o.get('kalan_miktar'))}  ·  "
-                f"Son FIFO: {para_goster(o.get('fifo_kalan_degeri') or o.get('kalan_stok_degeri'))}"
+                f"Kayıt: {gercek_kayit}  ·  "
+                f"Devir: {miktar_goster_tr(o.get('devir_miktar'))}  ·  "
+                f"Dönem Giriş: {miktar_goster_tr(o.get('giren_miktar'))}  ·  "
+                f"Dönem Çıkış: {miktar_goster_tr(o.get('cikan_miktar'))}  ·  "
+                f"Kalan: {miktar_goster_tr(o.get('kalan_miktar'))}  ·  "
+                f"FIFO: {para_goster(o.get('fifo_kalan_degeri') or o.get('kalan_stok_degeri'))}"
+                + (f"  ·  Devir katmanı: {katman_say}" if katman_say else "")
             )
         )
         if not satirlar:

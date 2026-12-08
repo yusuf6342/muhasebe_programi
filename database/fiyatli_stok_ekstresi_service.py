@@ -531,114 +531,70 @@ class FiyatliStokEkstreService:
             )
 
             satirlar: list[dict] = []
-            if devir_satiri:
-                # Hesaplanan açılış: yeni hareket yazılmaz, dönem giriş toplamına eklenmez.
-                katmanlar = fifo.acik_katmanlar() if devir_miktar > 0 else []
-                devir_net = None
-                devir_giris_t = None
-                devir_giren = Decimal("0")
-                devir_kaynak = ""
-                if maliyet_ok and devir_miktar > 0 and katmanlar:
-                    devir_giren = devir_miktar
-                    devir_giris_t = devir_deger
-                    devir_net = devir_deger / devir_miktar
-                    devir_kaynak = "devir ortalama maliyeti"
-                satirlar.append(
-                    {
-                        "satir_turu": "devri",
-                        "hareket_id": None,
-                        "tarih": baslangic,
-                        "saat": "",
-                        "hareket_turu": "DEVRİ",
-                        "etiket": "Devir",
-                        "belge_turu": "Devir",
-                        "belge_no": "",
-                        "belge_modul": None,
-                        "belge_id": None,
-                        "cari_id": None,
-                        "cari_kodu": "",
-                        "cari_adi": "",
-                        "depo": depo_adi
-                        if depo_adi and depo_adi not in ("(Tümü)", "Tüm Depolar")
-                        else "Tüm Depolar",
-                        "lot_no": "",
-                        "birim": ana_birim,
-                        "aciklama": f"Açılış bakiyesi ({baslangic.strftime('%d.%m.%Y')} öncesi)",
-                        "giren": miktar_goster(devir_giren) if devir_giren else Decimal("0"),
-                        "cikan": Decimal("0"),
-                        "kalan": miktar_goster(devir_miktar),
-                        "giris_birim_fiyat": devir_net,
-                        "net_giris_birim_fiyat": devir_net,
-                        "cikis_satis_fiyat": None,
-                        "net_cikis_birim_fiyat": None,
-                        "cikis_maliyet_fiyat": (devir_birim if maliyet_ok else None),
-                        "giris_tutari": devir_giris_t,
-                        "cikis_tutari": None,
-                        "cikis_maliyeti": None,
-                        "kalan_deger": (devir_deger if maliyet_ok else None),
-                        "fifo_hesaplanamadi": bool(devir_miktar < 0 and fifo.negatif_acik > 0),
-                        "fiyat_kaynak": devir_kaynak,
-                        "fiyat_yok": False,
-                        "para_birimi": "TRY",
-                        "kur": Decimal("1"),
-                        "doviz_birim_fiyat": None,
-                        "yon": "devri",
-                        "uyari": mut_devir
-                        or (
-                            "⚠ Negatif stok bakiyesi"
-                            if devir_miktar < 0
-                            else ""
-                        ),
-                    }
-                )
-                if maliyet_ok and len(katmanlar) > 1:
-                    for kat in katmanlar:
-                        ilk = kat["ilk_miktar"]
-                        birim_m = kat["birim_maliyet"]
-                        satirlar.append(
-                            {
-                                "satir_turu": "devir_katman",
-                                "hareket_id": None,
-                                "tarih": baslangic,
-                                "saat": "",
-                                "hareket_turu": "DEVRİ KATMAN",
-                                "etiket": "Devir katmanı",
-                                "belge_turu": "Devir katmanı",
-                                "belge_no": "",
-                                "belge_modul": None,
-                                "belge_id": None,
-                                "cari_id": None,
-                                "cari_kodu": "",
-                                "cari_adi": "",
-                                "depo": "",
-                                "lot_no": "",
-                                "birim": ana_birim,
-                                "aciklama": (
-                                    f"İlk giriş {ilk} · açılışta kalan {kat['kalan']} · "
-                                    "dönem giriş toplamına eklenmez"
-                                ),
-                                "giren": miktar_goster(ilk),
-                                "cikan": Decimal("0"),
-                                "kalan": miktar_goster(kat["kalan"]),
-                                "giris_birim_fiyat": birim_m,
-                                "net_giris_birim_fiyat": birim_m,
-                                "cikis_satis_fiyat": None,
-                                "net_cikis_birim_fiyat": None,
-                                "cikis_maliyet_fiyat": None,
-                                "giris_tutari": ilk * birim_m,
-                                "cikis_tutari": None,
-                                "cikis_maliyeti": None,
-                                "kalan_deger": kat["kalan"] * birim_m,
-                                "fifo_hesaplanamadi": False,
-                                "fiyat_kaynak": "FIFO açılış katmanı",
-                                "fiyat_yok": False,
-                                "para_birimi": "TRY",
-                                "kur": Decimal("1"),
-                                "doviz_birim_fiyat": None,
-                                "yon": "devri",
-                                "uyari": "",
-                            }
-                        )
+            # Hesaplanan açılış özeti listede yok; yalnız gerçek FIFO katmanları gösterilir.
+            # Katmanlar dönem giriş toplamına eklenmez, yeni hareket yazılmaz.
+            if devir_satiri and devir_miktar > 0:
+                katmanlar = fifo.acik_katmanlar()
+                yuruyen_m = Decimal("0")
+                yuruyen_d = Decimal("0")
+                for kat in katmanlar:
+                    ilk = kat["ilk_miktar"]
+                    kalan_k = kat["kalan"]
+                    birim_m = kat["birim_maliyet"] if maliyet_ok else None
+                    yuruyen_m += kalan_k
+                    if maliyet_ok and birim_m is not None:
+                        yuruyen_d += kalan_k * birim_m
+                    satirlar.append(
+                        {
+                            "satir_turu": "devir_katman",
+                            "hareket_id": None,
+                            "tarih": baslangic,
+                            "saat": "",
+                            "hareket_turu": "DEVRİ KATMAN",
+                            "etiket": "Devir katmanı",
+                            "belge_turu": "Devir katmanı",
+                            "belge_no": "",
+                            "belge_modul": None,
+                            "belge_id": None,
+                            "cari_id": None,
+                            "cari_kodu": "",
+                            "cari_adi": "",
+                            "depo": depo_adi
+                            if depo_adi and depo_adi not in ("(Tümü)", "Tüm Depolar")
+                            else "Tüm Depolar",
+                            "lot_no": "",
+                            "birim": ana_birim,
+                            "aciklama": (
+                                f"Açılış katmanı · ilk giriş {miktar_goster(ilk)} · "
+                                "dönem giriş toplamına eklenmez"
+                            ),
+                            "giren": miktar_goster(ilk),
+                            "cikan": Decimal("0"),
+                            "kalan": miktar_goster(yuruyen_m),
+                            "giris_birim_fiyat": birim_m,
+                            "net_giris_birim_fiyat": birim_m,
+                            "cikis_satis_fiyat": None,
+                            "net_cikis_birim_fiyat": None,
+                            "cikis_maliyet_fiyat": None,
+                            "giris_tutari": (ilk * birim_m) if birim_m is not None else None,
+                            "cikis_tutari": None,
+                            "cikis_maliyeti": None,
+                            "kalan_deger": (yuruyen_d if maliyet_ok else None),
+                            "fifo_hesaplanamadi": False,
+                            "fiyat_kaynak": "FIFO açılış katmanı",
+                            "fiyat_yok": bool(maliyet_ok and birim_m is None),
+                            "para_birimi": "TRY",
+                            "kur": Decimal("1"),
+                            "doviz_birim_fiyat": None,
+                            "yon": "devri",
+                            "uyari": mut_devir or "",
+                        }
+                    )
+                if not katmanlar and devir_miktar != 0:
+                    # Negatif/katmansız açılış: özet satırı yok; uyarı dönem satırlarında kalır.
+                    uyarilar.append(
+                        f"Açılış bakiyesi {miktar_goster(devir_miktar)} için açık FIFO katmanı yok."
+                    )
 
             kalan_d = devir_deger
             toplam_giren = Decimal("0")
