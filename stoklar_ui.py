@@ -48,6 +48,7 @@ RAPOR_GRUPLARI: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         ("STOK LİSTESİ", "Arama, filtre, bakiye; seçilen stok kendi kartında açılır", "liste"),
         ("STOK HAREKET DEFTERİ", "Tarih aralığında giriş / çıkış hareketleri", "hareket"),
         ("STOK ENVANTERİ", "Seçilen tarihteki miktar ve maliyet (değerleme)", "envanter"),
+        ("STOK VE DEMİRBAŞ RAPORU", "Demirbaş varsayılan; ticari stok ve tümü ayrı. Kayıt yazmaz", "demirbas"),
     )),
     ("Durum ve Hareket", (
         ("STOK DURUMU / KULLANILABİLİR", "Mevcut, bekleyen alış / satış siparişi, depo ve firma toplamı", "durum"),
@@ -292,6 +293,9 @@ def _rapor_komutlar(app) -> dict[str, Callable]:
         "liste": app.stok_kartlari_goster,
         "hareket": lambda: rapor_hareket(app),
         "envanter": lambda: sr.degerleme_goster(app),
+        "demirbas": lambda: __import__(
+            "stok_demirbas_rapor_ui", fromlist=["stok_demirbas_raporu_goster"]
+        ).stok_demirbas_raporu_goster(app),
         "durum": lambda: sr.stok_durumu_goster(app),
         "fiyatli_ekstre": lambda: fiyatli_stok_ekstresi_goster(app),
         "transfer": lambda: sr.transfer_takibi_goster(app),

@@ -1132,6 +1132,8 @@ class CariDialog(tk.Toplevel):
             self._cari_pencere_boyutlandirma_ac()
             if self.cari:
                 self.after(50, self.yenile)
+            self._hareket_imza = None
+            self.after(4000, self._hareket_izle)
             self.degerler["unvan"].focus_set()
             # Mevcut kayıt açıldıysa kod/ünvan dolu olmalı; aksi halde yarım UI
             if self.cari is not None:
@@ -1527,6 +1529,7 @@ class CariDialog(tk.Toplevel):
         self.result = None
         self._fatura_detay_cache = {}
         self._hareketler_cache = []
+        self._hareket_imza = None
         self.muhasebe = {
             alan: (getattr(cari, alan, None) or "") if cari else "" for alan in self.MUHASEBE_ALANLARI
         }
@@ -4351,6 +4354,14 @@ class CariDialog(tk.Toplevel):
     def _hareketleri_goster(self):
         if not self.hareket_tablosu:
             return
+        secili_id = None
+        secim = self.hareket_tablosu.selection()
+        if secim:
+            secili_id = (self._hareket_iid_meta.get(secim[0]) or {}).get("hareket_id")
+        try:
+            kaydirma = self.hareket_tablosu.yview()[0]
+        except tk.TclError:
+            kaydirma = None
         for item in self.hareket_tablosu.get_children():
             self.hareket_tablosu.delete(item)
         self._hareket_iid_meta = {}
@@ -4393,6 +4404,17 @@ class CariDialog(tk.Toplevel):
             self.hareket_alt_toplam.configure(text="")
         self._hareket_uygulanan_meta = dict(meta or {})
         self._hareket_son_gorunen = list(gorunen)
+        if secili_id is not None:
+            for iid, bilgi in self._hareket_iid_meta.items():
+                if bilgi.get("hareket_id") == secili_id:
+                    self.hareket_tablosu.selection_set(iid)
+                    self.hareket_tablosu.focus(iid)
+                    break
+        if kaydirma is not None:
+            try:
+                self.hareket_tablosu.yview_moveto(kaydirma)
+            except tk.TclError:
+                pass
         if getattr(self, "_hareket_donem_gorunur", False):
             self._hareket_donem_ozeti_yaz(gorunen, meta)
 
@@ -5227,7 +5249,12 @@ class CariDialog(tk.Toplevel):
         from belge_onizleme_ui import hareket_belgeyi_ac
 
         return hareket_belgeyi_ac(
-            self, tur, belge_no, kaynak=kaynak, kayit_id=kayit_id
+            self,
+            tur,
+            belge_no,
+            kaynak=kaynak,
+            kayit_id=kayit_id,
+            cari_id=int(self.cari.id) if self.cari is not None and getattr(self.cari, "id", None) else None,
         )
 
     def _hareket_fisi_kimlik_coz(self, meta: dict) -> tuple[str, str] | None:
@@ -5598,6 +5625,55 @@ class CariDialog(tk.Toplevel):
         from ui_bg import arka_planda
 
         arka_planda(self, _is, on_ok=_ok, on_err=_err)
+
+    def _hareket_izle(self):
+        """Açık kartın hareket imzası değişince listeyi yeniler. Form alanlarına dokunmaz."""
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.after(4000, self._hareket_izle)
+        cari = self.cari
+        if cari is None or not getattr(cari, "id", None):
+            return
+        if self._yukleniyor or getattr(self, "_belge_aciliyor", False):
+            return
+        cari_id = int(cari.id)
+        token = self._yenile_token
+
+        def _is():
+            return CariService.hareket_imzasi(cari_id)
+
+        def _ok(imza):
+            if not self._guncel_istek_mi(token, cari_id):
+                return
+            onceki = getattr(self, "_hareket_imza", None)
+            self._hareket_imza = imza
+            if onceki is None or onceki == imza or self._yukleniyor:
+                return
+            self.yenile()
+            self._cari_listesini_haber_ver()
+
+        def _err(_hata):
+            return
+
+        from ui_bg import arka_planda
+
+        arka_planda(self, _is, on_ok=_ok, on_err=_err)
+
+    def _cari_listesini_haber_ver(self):
+        pencere = self.master
+        while pencere is not None and not hasattr(pencere, "cari_listesini_yenile"):
+            pencere = getattr(pencere, "master", None)
+        if pencere is None or not hasattr(pencere, "cari_tablosu"):
+            return
+        try:
+            if not pencere.cari_tablosu.winfo_exists():
+                return
+            pencere.cari_listesini_yenile()
+        except tk.TclError:
+            return
 
     # ─── Hızlı işlem açıcıları ────────────────────────────────────
     def musteri_analiz_ac(self):

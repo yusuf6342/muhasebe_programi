@@ -88,6 +88,20 @@ TEDARIKCI_ACIK_ALACAK = "Tedarikçi açık alacağı"
 TEDARIKCI_ACIK_BORC = "Tedarikçi açık borcu"
 CEK_ALINAN = "Alınan çek / senet"
 BELIRSIZ = "Yöntemi belirlenemeyen"
+# Satış ayrıntısındaki Yöntem sütunu. Tahsilat özeti adları (Alınan havale vb.) burada kullanılmaz.
+SATIS_ACIK = "Açık Hesap"
+SATIS_NAKIT = "Nakit"
+SATIS_KART = "Kredi Kartı / POS"
+SATIS_HAVALE = "Havale/EFT"
+SATIS_DOGRULANAMADI = "Yöntem doğrulanamadı"
+SATIS_AVANS = "Avans kullanımı"
+SATIS_VIRMAN = "Cari virman"
+SATIS_IADE_PAY = "İade"
+SATIS_MAHSUP = "Mahsup"
+_SATIS_YONTEM_SIRA = (
+    SATIS_NAKIT, SATIS_KART, SATIS_HAVALE, SATIS_AVANS, SATIS_VIRMAN, SATIS_IADE_PAY, SATIS_MAHSUP,
+    "Devir", SATIS_DOGRULANAMADI, SATIS_ACIK,
+)
 
 TAHSILAT_FH = ("TAHSİLAT MAKBUZU", "CARİ TAHSİLAT", "ALINAN HAVALE", "POS TAHSİLAT", "FATURA TAHSİLATI")
 IADE_ODEME_FH = ("ÖDEME MAKBUZU", "CARİ ÖDEME", "GÖNDERİLEN HAVALE", "SATIŞ İADE ÖDEMESİ")
@@ -500,6 +514,243 @@ def _hesap_adindan_yontem(b: _Baglam, ad: str | None) -> str | None:
     return None
 
 
+def _satis_etiket_hesap(h) -> str | None:
+    return {NAKIT: SATIS_NAKIT, HAVALE: SATIS_HAVALE, KART: SATIS_KART}.get(_hesap_yontemi(h) or "")
+
+
+def _satis_etiket_metin(metin: str | None) -> str | None:
+    u = (metin or "").upper().replace("İ", "I").replace("ı", "I")
+    if "KART" in u or "POS" in u:
+        return SATIS_KART
+    if "HAVALE" in u or "EFT" in u or "MEVDUAT" in u:
+        return SATIS_HAVALE
+    if "NAKIT" in u or "KASA" in u:
+        return SATIS_NAKIT
+    return None
+
+
+def satis_yontem_metni(kapanan, acik, kaynaklar: list[dict]) -> str:
+    """Kapanan tutarla aynı kapsamdaki geçerli payların yöntemini birleştirir.
+
+    ``kaynaklar``: ``{"etiket", "tutar", "aile"}``. aile ``tahsilat`` veya ``kapatma``.
+    Kapanan sıfırsa açık hesaptır. Kaynaklar kapananı tutmuyorsa yöntem uydurulmaz.
+    """
+    kapanan_d = _q2(kapanan)
+    acik_d = _q2(acik)
+    if kapanan_d <= TOLERANS:
+        return SATIS_ACIK
+    tahsil = [k for k in kaynaklar if k.get("aile") == "tahsilat" and _d(k.get("tutar")) > TOLERANS]
+    kap = [k for k in kaynaklar if k.get("aile") == "kapatma" and _d(k.get("tutar")) > TOLERANS]
+    ts = _q2(sum((_d(k["tutar"]) for k in tahsil), SIFIR))
+    ks = _q2(sum((_d(k["tutar"]) for k in kap), SIFIR))
+
+    def etiketler(liste) -> list[str]:
+        gorulen = []
+        for k in liste:
+            ad = (k.get("etiket") or "").strip()
+            if ad and ad not in gorulen:
+                gorulen.append(ad)
+        sira = {ad: i for i, ad in enumerate(_SATIS_YONTEM_SIRA)}
+        gorulen.sort(key=lambda ad: (sira.get(ad, 50), ad))
+        return gorulen
+
+    if abs(ts - kapanan_d) <= TOLERANS and ks <= TOLERANS:
+        sec = etiketler(tahsil)
+    elif abs(ks - kapanan_d) <= TOLERANS and ts <= TOLERANS:
+        sec = etiketler(kap)
+    elif ts > TOLERANS and ks > TOLERANS and abs(ts + ks - kapanan_d) <= TOLERANS:
+        sec = etiketler(tahsil + kap)
+    else:
+        sec = [SATIS_DOGRULANAMADI]
+    if not sec:
+        sec = [SATIS_DOGRULANAMADI]
+    if acik_d > TOLERANS and SATIS_ACIK not in sec:
+        sec.append(SATIS_ACIK)
+    return " + ".join(sec)
+
+
+def _satis_odeme_kaynaklari(session, faturalar) -> dict[tuple[int, str], list[dict]]:
+    """Fatura kimliği ve kaynak hareketiyle tahsilat / kapatma payı. Yazmaz.
+
+    Peşin cari adı ödeme kanıtı sayılmaz. İptal pay ve komisyon satırı alınmaz.
+    Aynı makbuzun kapatma kaydı ikinci kez eklenmez.
+    """
+    from database.models.cari import CariKapatma, SatisHareketi
+    from database.models.finans import (
+        FinansHareketi,
+        FinansHesabi,
+        KasaMakbuzu,
+        PosValorKaydi,
+        SatisFaturaMakbuzBagi,
+    )
+    from database.models.satis_faturasi import SatisFaturasiTahsilati
+
+    belge = {}
+    for f in faturalar:
+        no = (f.fatura_no or "").strip()
+        if f.cari_id is None or not no:
+            continue
+        belge[(int(f.cari_id), no)] = f
+    if not belge:
+        return {}
+    nolar = list({no for _cid, no in belge})
+    fid = {int(f.id): (int(f.cari_id), (f.fatura_no or "").strip()) for f in belge.values()}
+
+    sh_hedef: dict[int, tuple[int, str]] = {}
+    for hid, cid, bn in session.execute(
+        select(SatisHareketi.id, SatisHareketi.cari_id, SatisHareketi.belge_no).where(
+            SatisHareketi.belge_no.in_(nolar)
+        )
+    ).all():
+        anahtar = (int(cid), (bn or "").strip())
+        if anahtar in belge:
+            sh_hedef[int(hid)] = anahtar
+
+    finans: dict[str, list] = defaultdict(list)
+    if nolar:
+        for h, hesap in session.execute(
+            select(FinansHareketi, FinansHesabi)
+            .join(FinansHesabi, FinansHesabi.id == FinansHareketi.hesap_id)
+            .where(
+                FinansHareketi.belge_no.in_(nolar + [""]),
+                FinansHareketi.hareket_turu.in_(("FATURA TAHSİLATI", "POS TAHSİLAT")),
+            )
+        ).all():
+            finans[(h.belge_no or "").strip()].append((h, hesap))
+
+    valor = set()
+    for bn, cid, brut, durum in session.execute(
+        select(
+            PosValorKaydi.belge_no,
+            PosValorKaydi.cari_id,
+            PosValorKaydi.brut_tutar,
+            PosValorKaydi.durum,
+        ).where(PosValorKaydi.belge_no.in_(nolar or [""]))
+    ).all():
+        if (durum or "").upper() == "IPTAL":
+            continue
+        valor.add(((bn or "").strip(), int(cid) if cid is not None else None, _q2(brut)))
+
+    sonuc: dict[tuple[int, str], list[dict]] = defaultdict(list)
+    kullanilan_belge: dict[tuple[int, str], set[str]] = defaultdict(set)
+
+    for th in session.scalars(
+        select(SatisFaturasiTahsilati).where(SatisFaturasiTahsilati.fatura_id.in_(list(fid) or [0]))
+    ).all():
+        anahtar = fid.get(int(th.fatura_id))
+        if anahtar is None:
+            continue
+        tutar = _q2(th.tutar)
+        if tutar <= TOLERANS:
+            continue
+        no = anahtar[1]
+        aday = None
+        for h, hesap in finans.get(no, []):
+            if abs(_q2(h.tutar) - tutar) > TOLERANS:
+                continue
+            etiket = _satis_etiket_hesap(hesap) or _satis_etiket_metin(th.odeme_sekli)
+            if not etiket:
+                continue
+            if (h.hareket_turu or "") == "POS TAHSİLAT":
+                if (no, anahtar[0], tutar) not in valor and (no, None, tutar) not in valor:
+                    continue
+            aday = (int(h.id), etiket)
+            break
+        if aday is None:
+            continue
+        sonuc[anahtar].append(
+            {"etiket": aday[1], "tutar": tutar, "aile": "tahsilat", "kimlik": ("finans", aday[0])}
+        )
+        kullanilan_belge[anahtar].add(no)
+
+    if sh_hedef:
+        kapatmalar = list(
+            session.scalars(
+                select(CariKapatma).where(
+                    CariKapatma.hedef_hareket_id.in_(list(sh_hedef)),
+                    CariKapatma.iptal.is_(False),
+                )
+            ).all()
+        )
+    else:
+        kapatmalar = []
+    kaynak_nolar = list({(k.kaynak_belge_no or "").strip() for k in kapatmalar if k.kaynak_belge_no})
+    kaynak_finans: dict[str, list] = defaultdict(list)
+    if kaynak_nolar:
+        for h, hesap in session.execute(
+            select(FinansHareketi, FinansHesabi)
+            .join(FinansHesabi, FinansHesabi.id == FinansHareketi.hesap_id)
+            .where(
+                FinansHareketi.belge_no.in_(kaynak_nolar),
+                FinansHareketi.hareket_turu.in_(
+                    ("TAHSİLAT MAKBUZU", "CARİ TAHSİLAT", "ALINAN HAVALE", "POS TAHSİLAT", "FATURA TAHSİLATI")
+                ),
+            )
+        ).all():
+            etiket = _satis_etiket_hesap(hesap)
+            if etiket:
+                kaynak_finans[(h.belge_no or "").strip()].append(etiket)
+    for k in kapatmalar:
+        anahtar = sh_hedef.get(int(k.hedef_hareket_id))
+        if anahtar is None:
+            continue
+        kaynak_no = (k.kaynak_belge_no or "").strip()
+        if kaynak_no and kaynak_no == anahtar[1]:
+            continue
+        if kaynak_no and kaynak_no in kullanilan_belge[anahtar]:
+            continue
+        tutar = _q2(k.tutar)
+        if tutar <= TOLERANS:
+            continue
+        tur = (k.kaynak_tur or "").upper()
+        kaynak_etiketler = list(dict.fromkeys(kaynak_finans.get(kaynak_no, [])))
+        kaynak_ym = kaynak_etiketler[0] if len(kaynak_etiketler) == 1 else None
+        if tur == "AVANS":
+            etiket = f"Avans ({kaynak_ym})" if kaynak_ym else SATIS_AVANS
+        elif tur == "VIRMAN":
+            etiket = SATIS_VIRMAN
+        elif tur == "IADE":
+            etiket = SATIS_IADE_PAY
+        elif tur == "DEVIR":
+            etiket = "Devir"
+        elif tur in ("FATURA_MAHSUP", "GELIR_KAPAMA", "GIDER", "KK_CEKIMI"):
+            etiket = SATIS_MAHSUP
+        elif tur in ("TAHSILAT", "ODEME"):
+            etiket = kaynak_ym or ""
+        else:
+            etiket = ""
+        sonuc[anahtar].append(
+            {"etiket": etiket, "tutar": tutar, "aile": "kapatma", "kimlik": ("kapatma", int(k.id))}
+        )
+        if kaynak_no:
+            kullanilan_belge[anahtar].add(kaynak_no)
+
+    for bag, makbuz, hesap in session.execute(
+        select(SatisFaturaMakbuzBagi, KasaMakbuzu, FinansHesabi)
+        .join(KasaMakbuzu, KasaMakbuzu.id == SatisFaturaMakbuzBagi.makbuz_id)
+        .join(FinansHesabi, FinansHesabi.id == KasaMakbuzu.finans_hesap_id)
+        .where(SatisFaturaMakbuzBagi.fatura_id.in_(list(fid) or [0]))
+    ).all():
+        if (makbuz.durum or "").upper() == "IPTAL":
+            continue
+        anahtar = fid.get(int(bag.fatura_id))
+        if anahtar is None:
+            continue
+        kaynak_no = (makbuz.belge_no or "").strip()
+        if kaynak_no and kaynak_no in kullanilan_belge[anahtar]:
+            continue
+        tutar = _q2(bag.fatura_kapanan)
+        if tutar <= TOLERANS:
+            continue
+        etiket = _satis_etiket_hesap(hesap)
+        if not etiket:
+            continue
+        sonuc[anahtar].append(
+            {"etiket": etiket, "tutar": tutar, "aile": "tahsilat", "kimlik": ("makbuz", int(makbuz.id))}
+        )
+    return sonuc
+
+
 # ----------------------------------------------------------------------------- satış
 def satis_bolumu(b: _Baglam) -> dict:
     from database.belge_kdv import EKSIK as KDV_EKSIK
@@ -521,6 +772,7 @@ def satis_bolumu(b: _Baglam) -> dict:
         select(SatisFaturasi)
         .where(SatisFaturasi.fatura_tarihi >= bas, SatisFaturasi.fatura_tarihi <= bit)
     ).all()
+    odeme_kaynaklari = _satis_odeme_kaynaklari(b.s, faturalar)
     # Cari tutar + açık kalan — aynı belge_no için birden fazla SH olabilir; SON satır
     # üzerine yazmak (örn. 3560 ardından 0) net satışı sıfırlayıp KDV hariç başlığı
     # bırakıyordu. Topla.
@@ -631,6 +883,9 @@ def satis_bolumu(b: _Baglam) -> dict:
             acik_kalan = tutar
         kapanan = _q2(max(SIFIR, tutar - acik_kalan))
         acik_kalan = _q2(acik_kalan)
+        yontem = satis_yontem_metni(
+            kapanan, acik_kalan, odeme_kaynaklari.get((cid, fatura_no), []) if cid else []
+        )
         kalemler.append(_kalem(
             "Satış faturası",
             tutar,
@@ -645,6 +900,7 @@ def satis_bolumu(b: _Baglam) -> dict:
             kdv_haric=kdv_haric,
             gercek_borc=False,
             islem_saati=f.islem_saati,
+            yontem=yontem,
             kapanan_tutar=kapanan,
             acik_kalan_tutar=acik_kalan,
         ))

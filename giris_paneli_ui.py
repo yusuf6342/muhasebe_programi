@@ -65,7 +65,7 @@ AYRINTI_KOLONLARI = (
     ("kapanan_tutar", "Kapanan Tutar", 100, "e", True),
     ("acik_kalan_tutar", "Açık Kalan Tutar", 110, "e", True),
     ("vade", "Vade", 78, "w", True),
-    ("yontem", "Yöntem", 88, "w", True),
+    ("yontem", "Yöntem", 220, "w", True),
     ("aciklama", "Açıklama", 140, "w", True),
     ("hesap_bakiye", "Hesap bakiyesi", 110, "e", False),
     ("likit_katki", "Likit toplama dahil TL", 150, "e", False),
@@ -193,6 +193,8 @@ def ayrinti_ayarlari_yukle(tablo_anahtari: str) -> dict:
         g = bool(cfg.get("gorunur", gorunur))
         if anahtar in AYRINTI_ZORUNLU:
             g = True
+        if anahtar == "yontem" and w < 160:
+            w = 220
         kolonlar[anahtar] = {
             "baslik": baslik,
             "genislik": max(40, min(w, 600)),
@@ -280,6 +282,7 @@ class AyrintiPenceresi(tk.Toplevel):
         self._ayar = ayrinti_ayarlari_yukle(self._tablo_anahtari)
         if self._likit_liste:
             self._likit_ayirt_kolonlari_ac()
+        self._tum_kalemler = list(kalemler)
         self._kalemler = list(kalemler)
         self._panel = panel
         self._iid_kalem: dict[str, dict] = {}
@@ -287,6 +290,8 @@ class AyrintiPenceresi(tk.Toplevel):
         self._belge_tik_after = None
         self._ozet_lbl = None
         self._tutar_yon = None  # None | "desc" | "asc"
+        self._yontem_yon = None
+        self._arama_metni = ""
         self._kolon_menu = None
 
         self._geometri_ayarla()
@@ -305,6 +310,12 @@ class AyrintiPenceresi(tk.Toplevel):
 
         alt = tk.Frame(self, bg=ACIK_BG)
         alt.pack(side="bottom", fill="x", padx=12, pady=(0, 10))
+        ara = tk.Frame(self, bg=ACIK_BG)
+        ara.pack(fill="x", padx=12, pady=(6, 0))
+        tk.Label(ara, text="Ara / yöntem", bg=ACIK_BG, fg=LACIVERT, font=FONT_KUCUK).pack(side="left")
+        self._arama = tk.Entry(ara, width=28)
+        self._arama.pack(side="left", padx=6)
+        self._arama.bind("<KeyRelease>", lambda _e: self._arama_uygula())
         self._ozet_lbl = tk.Label(alt, text="", bg=ACIK_BG, fg=LACIVERT, font=FONT_UI_BOLD)
         self._ozet_lbl.pack(side="left")
         _buton(alt, "Kapat", self.destroy).pack(side="right", padx=(6, 0))
@@ -414,10 +425,15 @@ class AyrintiPenceresi(tk.Toplevel):
                 w = int(cfg.get("genislik", genislik))
             except (TypeError, ValueError):
                 w = genislik
-            stretch = kod in ("cari", "aciklama")
-            min_w = 90 if kod == "tutar" else (64 if kod in ("tarih", "islem_saati") else 56)
+            stretch = kod in ("cari", "aciklama", "yontem")
+            min_w = 90 if kod == "tutar" else (160 if kod == "yontem" else (64 if kod in ("tarih", "islem_saati") else 56))
             metin = self._tutar_baslik_metni() if kod == "tutar" else self._kolon_basligi(kod, baslik)
-            komut = self._tutar_sirala if kod == "tutar" else ""
+            if kod == "tutar":
+                komut = self._tutar_sirala
+            elif kod == "yontem":
+                komut = self._yontem_sirala
+            else:
+                komut = ""
             self.tablo.heading(kod, text=metin, anchor=hiza, command=komut)
             self.tablo.column(kod, width=max(40, min(w, 600)), minwidth=min_w, anchor=hiza, stretch=stretch)
         self.tablo["displaycolumns"] = self._gorunen_sira()
@@ -461,19 +477,82 @@ class AyrintiPenceresi(tk.Toplevel):
         sira = self._csv_sira()
         return [tuple(self._satir_sozluk(k).get(c, "") for c in sira) for k in self._kalemler]
 
+    def _arama_uygula(self) -> None:
+        try:
+            self._arama_metni = self._arama.get()
+        except tk.TclError:
+            return
+        self._sirala_ve_doldur()
+
+    def _filtreli_kalemler(self) -> list[dict]:
+        kaynak = list(getattr(self, "_tum_kalemler", self._kalemler))
+        q = (getattr(self, "_arama_metni", "") or "").strip().casefold()
+        if not q:
+            return kaynak
+        out = []
+        for k in kaynak:
+            soz = self._satir_sozluk(k)
+            metin = " ".join(str(soz.get(kod) or "") for kod, *_ in AYRINTI_KOLONLARI).casefold()
+            if q in metin:
+                out.append(k)
+        return out
+
+    def _secim_anahtari(self, k: dict):
+        return (k.get("belge_turu"), k.get("belge_id"), k.get("belge_no"))
+
     def _sirala_ve_doldur(self) -> None:
-        if self._tutar_yon == "desc":
+        secili = None
+        kaydir = (0.0, 1.0)
+        try:
+            sec = self.tablo.selection()
+            if sec:
+                eski = self._iid_kalem.get(sec[0])
+                if eski:
+                    secili = self._secim_anahtari(eski)
+            kaydir = self.tablo.yview()
+        except tk.TclError:
+            pass
+        self._kalemler = self._filtreli_kalemler()
+        if self._yontem_yon:
+            self._kalemler.sort(
+                key=lambda k: (k.get("yontem") or "").casefold(),
+                reverse=self._yontem_yon == "desc",
+            )
+        elif self._tutar_yon == "desc":
             self._kalemler.sort(key=lambda k: Decimal(str(k.get("tutar") or 0)), reverse=True)
         elif self._tutar_yon == "asc":
             self._kalemler.sort(key=lambda k: Decimal(str(k.get("tutar") or 0)))
         self._satirlari_doldur()
+        if secili is not None:
+            for iid, k in self._iid_kalem.items():
+                if self._secim_anahtari(k) == secili:
+                    try:
+                        self.tablo.selection_set(iid)
+                        self.tablo.see(iid)
+                    except tk.TclError:
+                        pass
+                    break
+        else:
+            try:
+                self.tablo.yview_moveto(kaydir[0])
+            except tk.TclError:
+                pass
         try:
+            ok = " ▲" if self._yontem_yon == "asc" else (" ▼" if self._yontem_yon == "desc" else "")
+            self.tablo.heading("yontem", text=f"Yöntem{ok}", command=self._yontem_sirala)
             self.tablo.heading("tutar", text=self._tutar_baslik_metni(), command=self._tutar_sirala)
         except tk.TclError:
             pass
+        self._ozet_guncelle()
 
     def _tutar_sirala(self) -> None:
+        self._yontem_yon = None
         self._tutar_yon = "asc" if self._tutar_yon == "desc" else "desc"
+        self._sirala_ve_doldur()
+
+    def _yontem_sirala(self) -> None:
+        self._tutar_yon = None
+        self._yontem_yon = "desc" if self._yontem_yon == "asc" else "asc"
         self._sirala_ve_doldur()
 
     def _satirlari_doldur(self) -> None:
@@ -544,9 +623,8 @@ class AyrintiPenceresi(tk.Toplevel):
 
             logging.getLogger("giris_paneli").error("Ayrıntı yükleme hatası (%s): %s", self._baslik, hata)
             return
-        self._kalemler = list(kalemler or [])
+        self._tum_kalemler = list(kalemler or [])
         self._sirala_ve_doldur()
-        self._ozet_guncelle()
 
     def csv_kaydet(self) -> None:
         ad = "".join(c if c.isalnum() else "_" for c in self._baslik)[:60]

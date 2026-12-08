@@ -3636,6 +3636,35 @@ class CariService:
         }
 
     @staticmethod
+    def hareket_imzasi(cari_id: int) -> tuple:
+        """Açık kartın salt okuma değişim imzası. Yeni mali kayıt yazmaz."""
+        with get_session() as session:
+            sh_adet, sh_son, sh_tutar = session.execute(
+                select(
+                    func.count(SatisHareketi.id),
+                    func.coalesce(func.max(SatisHareketi.id), 0),
+                    func.coalesce(func.sum(SatisHareketi.satis_tutari), 0),
+                ).where(SatisHareketi.cari_id == int(cari_id))
+            ).one()
+            ci_adet, ci_son, ci_borc, ci_alacak = session.execute(
+                select(
+                    func.count(CariIslem.id),
+                    func.coalesce(func.max(CariIslem.id), 0),
+                    func.coalesce(func.sum(CariIslem.borc), 0),
+                    func.coalesce(func.sum(CariIslem.alacak), 0),
+                ).where(CariIslem.cari_id == int(cari_id))
+            ).one()
+        return (
+            int(sh_adet or 0),
+            int(sh_son or 0),
+            str(sh_tutar),
+            int(ci_adet or 0),
+            int(ci_son or 0),
+            str(ci_borc),
+            str(ci_alacak),
+        )
+
+    @staticmethod
     def kart_ozet_metrikleri(
         cari_id: int, *, rapor_tarihi: date | None = None
     ) -> dict[str, Any] | None:

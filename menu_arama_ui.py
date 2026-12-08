@@ -115,6 +115,14 @@ EK_MENU_KAYITLARI: tuple[tuple[str, str, str, tuple[str, ...], str, tuple[str, .
         ("stok_goruntuleme", "goruntuleme"),
     ),
     (
+        "stok.demirbas_raporu",
+        "Stok ve Demirbaş Raporu",
+        "Raporlar › Stok Raporları › Stok ve Demirbaş Raporu",
+        ("demirbaş", "demirbas", "sabit kıymet", "stok ve demirbaş"),
+        "fn:stok_demirbas_rapor_ui.stok_demirbas_raporu_goster",
+        ("stok_goruntuleme", "goruntuleme"),
+    ),
+    (
         "stok.fiyat_bilgi_guncelleme",
         "Stok Fiyat ve Bilgi Güncelleme",
         "Stoklar › Fiyat ve Bilgi Güncelleme",

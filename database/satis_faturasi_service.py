@@ -799,17 +799,23 @@ class SatisFaturasiService:
                 sp_ad = (veriler.get("sales_person_full_name") or "").strip() or None
         tahsilat_verileri = list(tahsilat_verileri or [])
         beklenen_versiyon = veriler.get("row_version")
-        istenen_no = (veriler.get("fatura_no") or "").strip()
+        from database.alis_fatura_kimlik import (
+            sistem_cakisan,
+            sistem_cakisma_metni,
+            sistem_indeks_dene,
+            sistem_no_temizle,
+        )
+        from database.database import engine as _firma_engine
+
+        sistem_indeks_dene(_firma_engine, "satis_faturalari")
+        istenen_no = sistem_no_temizle(veriler.get("fatura_no"))
         with get_session() as session:
             if istenen_no:
-                cakisan = session.scalar(
-                    select(SatisFaturasi.id).where(
-                        SatisFaturasi.fatura_no == istenen_no,
-                        SatisFaturasi.id != int(fatura_id or 0),
-                    )
+                cakisan = sistem_cakisan(
+                    session, SatisFaturasi, istenen_no, haric_id=fatura_id
                 )
-                if cakisan:
-                    raise ValueError(f"{istenen_no} numaralı bir satış faturası zaten var.")
+                if cakisan is not None:
+                    raise ValueError(sistem_cakisma_metni(session, cakisan, istenen_no))
             yeni = False
             eski_fatura_no = None
             if fatura_id:
@@ -1088,6 +1094,12 @@ class SatisFaturasiService:
                 FonService.ek_bedel_kaydet(session, fatura, ek_bedel)
                 session.flush()
             except IntegrityError as hata:
+                metin = str(getattr(hata, "orig", hata)).lower()
+                if "fatura_no" in metin or "uq_satis_sistem" in metin:
+                    raise ValueError(
+                        f"{fatura.fatura_no} sistem numarası başka bir satış faturasında kayıtlı. "
+                        "Kayıt durduruldu; cari hareketi ve stok yazılmadı."
+                    ) from hata
                 raise ValueError("Fatura kaydedilemedi.") from hata
             fid = int(fatura.id)
             fno = fatura.fatura_no

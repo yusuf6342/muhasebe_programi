@@ -1991,6 +1991,7 @@ def hareket_belgeyi_ac(
     *,
     kaynak: str | None = None,
     kayit_id: int | None = None,
+    cari_id: int | None = None,
 ) -> bool:
     """Cari/kasa hareket satırından belge aç — finans + fatura/iade.
 
@@ -2137,9 +2138,24 @@ def hareket_belgeyi_ac(
         from database.alis_faturasi_service import AlisFaturasiService
         from database.models.alis_faturasi import AlisFaturasi
 
-        fatura_id = _id_bul(AlisFaturasi, "fatura_no", belge_no)
-        if not fatura_id:
-            return False
+        from database.database import get_session
+
+        with get_session() as session:
+            adaylar = list(
+                session.scalars(
+                    select(AlisFaturasi).where(AlisFaturasi.fatura_no == belge_no)
+                ).all()
+            )
+        if cari_id is not None:
+            adaylar = [f for f in adaylar if int(f.cari_id) == int(cari_id)]
+        if len(adaylar) != 1:
+            messagebox.showerror(
+                "Alış faturası",
+                f"{belge_no} için bu cariye ait tek fatura bulunamadı. Başka carinin belgesi açılmadı.",
+                parent=parent,
+            )
+            return True
+        fatura_id = int(adaylar[0].id)
         fatura = AlisFaturasiService.getir(fatura_id)
         if not fatura:
             raise ValueError("Alış faturası bulunamadı.")

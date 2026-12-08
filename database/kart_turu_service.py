@@ -251,13 +251,25 @@ class KartTuruService:
 
     @staticmethod
     def baslangic_tanimlarini_yaz() -> dict[str, int]:
-        """Cari sabit ana türleri yazar. Stok tür/grup örnekleri EKLENMEZ
-        (talimat 26.11.2026: kullanıcı manuel oluşturur; mevcut stok kayıtları korunur).
+        """Cari sabit ana türleri yazar. Stok tür örnekleri eklenmez; yalnız eksik Demirbaş
+        tanımı eklenir. Mevcut ticari kartların türü değişmez.
         """
         eklenen = {"stok_ana": 0, "stok_alt": 0, "cari_ana": 0, "cari_alt": 0, "sektor": 0}
         with get_session() as session:
-            # Stok ana/alt seed bilinçli olarak devre dışı — boş kurulumda stok tür listesi boş kalır.
-            _ = (_STOK_ANA_SEED, _STOK_ALT_SEED)
+            # Diğer stok türleri kullanıcı tanımlıdır. Demirbaş tanımı yoksa yalnız o eklenir;
+            # mevcut ticari kartların türü değiştirilmez.
+            if not KartTuruService._ana_bul(session, KAPSAM_STOK, kod="DEMIRBAS", ad="Demirbaş"):
+                session.add(
+                    KartAnaTuru(
+                        kapsam=KAPSAM_STOK,
+                        kod="DEMIRBAS",
+                        ad="Demirbaş",
+                        sira=80,
+                        sistem=True,
+                        aktif=True,
+                    )
+                )
+                eklenen["stok_ana"] += 1
 
             for kod, ad, rol, sira in _CARI_ANA_SEED:
                 mevcut = KartTuruService._ana_bul(session, KAPSAM_CARI, kod=kod, ad=ad)

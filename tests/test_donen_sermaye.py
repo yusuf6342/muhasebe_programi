@@ -483,6 +483,7 @@ class DonenSermayeVeritabaniTest(unittest.TestCase):
         r = self._hesapla()
         self.assertEqual(_kalemler(r, ds.PASIF)["Nakit Avans Ana Para — Test KK Avans"], D("-150000.00"))
         self.assertTrue(any("karta henüz yansımayan" in n for n in r["notlar"]))
+        self.assertTrue(any("seçili rapor tarihine" in n for n in r["notlar"]))
         self.assertTrue(any("Karta yansıma ≠ ödeme" in n or "ödeme değil" in n for n in r["notlar"]))
         ayr = next(
             x["ayrinti"] for x in r["pasif"]

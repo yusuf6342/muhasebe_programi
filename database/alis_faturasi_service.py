@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -129,10 +129,11 @@ class AlisFaturasiService:
         except Exception:
             pass
         try:
-            from database.alis_fatura_kimlik import indeks_dene
+            from database.alis_fatura_kimlik import indeks_dene, sistem_indeks_dene
             from database.database import engine
 
             indeks_dene(engine)
+            sistem_indeks_dene(engine, "alis_faturalari")
         except Exception:
             pass
 
@@ -506,9 +507,15 @@ class AlisFaturasiService:
                 fatura.satirlar.clear()
                 fatura.row_version = mevcut_v + 1
             else:
+                from database.alis_fatura_kimlik import sistem_cakisan, sistem_cakisma_metni, sistem_no_temizle
+
+                istenen_no = sistem_no_temizle(veriler.get("fatura_no"))
+                if istenen_no:
+                    cakisan = sistem_cakisan(session, AlisFaturasi, istenen_no)
+                    if cakisan is not None:
+                        raise ValueError(sistem_cakisma_metni(session, cakisan, istenen_no))
                 fatura = AlisFaturasi(
-                    fatura_no=(veriler.get("fatura_no") or "").strip()
-                    or AlisFaturasiService.fatura_no_ayir(session),
+                    fatura_no=istenen_no or AlisFaturasiService.fatura_no_ayir(session),
                     row_version=1,
                 )
                 session.add(fatura)
@@ -717,6 +724,11 @@ class AlisFaturasiService:
                 session.flush()
             except IntegrityError as hata:
                 metin = str(getattr(hata, "orig", hata))
+                if "fatura_no" in metin.lower() or "uq_alis_sistem" in metin.lower():
+                    raise ValueError(
+                        f"{fatura.fatura_no} sistem numarası başka bir alış faturasında kayıtlı. "
+                        "Kayıt durduruldu; cari hareketi, stok ve ödeme yazılmadı."
+                    ) from hata
                 bizim = (
                     "uq_alis_cari" in metin
                     or "uq_alis_kaynak" in metin
@@ -788,17 +800,68 @@ class AlisFaturasiService:
                 continue
 
     @staticmethod
+    def _cari_acik_kalem(session, fatura) -> SatisHareketi:
+        """Bu faturanın kendi carisindeki açık kalemi.
+
+        Aynı belge numarası başka bir caride duruyorsa o satırın carisi ve tutarı değişmez.
+        """
+        adaylar = list(
+            session.scalars(
+                select(SatisHareketi).where(SatisHareketi.belge_no == fatura.fatura_no)
+            ).all()
+        )
+        kendi = [h for h in adaylar if int(h.cari_id) == int(fatura.cari_id)]
+        if kendi:
+            return kendi[0]
+        hareket = SatisHareketi(cari_id=fatura.cari_id, belge_no=fatura.fatura_no)
+        session.add(hareket)
+        return hareket
+
+    @staticmethod
+    def eksik_cari_satirini_tamamla(fatura_id: int) -> str:
+        """Onaylı alışta bu cariye ait defter satırı yoksa bir kez yazar.
+
+        Stok, ödeme ve başka carinin aynı numaralı satırı değişmez.
+        İkinci çağrı yeni satır üretmez.
+        """
+        with get_session() as session:
+            fatura = session.get(AlisFaturasi, int(fatura_id))
+            if fatura is None:
+                raise ValueError("Fatura bulunamadı.")
+            if fatura.durum == "İPTAL" or not getattr(fatura, "onaylandi", False):
+                return "atlandi"
+            var = session.scalar(
+                select(SatisHareketi.id).where(
+                    SatisHareketi.belge_no == fatura.fatura_no,
+                    SatisHareketi.cari_id == fatura.cari_id,
+                )
+            )
+            if var is not None:
+                return "zaten"
+            toplam = abs(Decimal(str(fatura.tl_genel_toplam or 0)))
+            hareket = AlisFaturasiService._cari_acik_kalem(session, fatura)
+            hareket.satis_tarihi = fatura.fatura_tarihi
+            hareket.satis_tutari = -toplam
+            hareket.kalan_acik_tutar = -toplam
+            hareket.para_birimi = (fatura.para_birimi or "TRY").upper()
+            hareket.kur = fatura.kur if hareket.para_birimi != "TRY" else Decimal("1")
+            hareket.borc_esasi = "TL_SABIT"
+            hareket.doviz_tutari = (
+                Decimal(str(getattr(fatura, "doviz_ara_toplam", 0) or 0))
+                if hareket.para_birimi != "TRY"
+                else Decimal("0")
+            )
+            session.flush()
+            return "yazildi"
+
+    @staticmethod
     def _cari_finans_yaz(session, fatura, tarih, toplam, pb, kur) -> None:
         """Tedarikçi açık kalemi: SatisHareketi tutarları negatif (alacak yönü).
 
         cari_bakiye_service._satis_hareketi_borc_alacak: t<0 → (0, -t) alacak.
         acik_kalem_service zaten kalan_acik_tutar < 0 alış yönünü destekler.
         """
-        hareket = session.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == fatura.fatura_no))
-        if not hareket:
-            hareket = SatisHareketi(cari_id=fatura.cari_id, belge_no=fatura.fatura_no)
-            session.add(hareket)
-        hareket.cari_id = fatura.cari_id
+        hareket = AlisFaturasiService._cari_acik_kalem(session, fatura)
         hareket.satis_tarihi = tarih
         # Pozitif genel toplam → negatif satır (tedarikçiye borç = alacak)
         odeme_q = abs(Decimal(str(fatura.odeme_tutari or 0)))
@@ -1048,12 +1111,8 @@ class AlisFaturasiService:
         if "dokuman_yolu" in veriler:
             fatura.dokuman_yolu = veriler.get("dokuman_yolu") or None
 
-        # Cari açık kalem — ödeme hareketi üretmeden
-        hareket = session.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == fatura.fatura_no))
-        if hareket is None:
-            hareket = SatisHareketi(cari_id=fatura.cari_id, belge_no=fatura.fatura_no)
-            session.add(hareket)
-        hareket.cari_id = fatura.cari_id
+        # Cari açık kalem — ödeme hareketi üretmeden. Başka carinin aynı numarası ezilmez.
+        hareket = AlisFaturasiService._cari_acik_kalem(session, fatura)
         hareket.satis_tarihi = fatura.fatura_tarihi
         hareket.satis_tutari = -abs(satir_genel)
         kalan = abs(satir_genel) - odeme
@@ -1424,23 +1483,21 @@ class AlisFaturasiService:
 
     @staticmethod
     def fatura_no_ayir(session) -> str:
-        """Aynı transaction içinde artan alış fatura no (PG: advisory lock)."""
+        """Aynı transaction içinde artan alış fatura no (PG: advisory lock).
+
+        İptal belgelerinin numarası da sayılır; silinen numara yeniden açılmaz.
+        """
         from sqlalchemy import text
+
+        from database.belge_no_sql import max_sayisal_kuyruk
 
         onek = "ARAY"
         bind = session.get_bind()
         if bind is not None and bind.dialect.name == "postgresql":
             session.execute(text("SELECT pg_advisory_xact_lock(hashtext('cin_alis_fatura_no'))"))
-        son = session.scalar(
-            select(func.max(AlisFaturasi.fatura_no)).where(
-                AlisFaturasi.fatura_no.like(f"{onek}%")
-            )
+        max_sira = max_sayisal_kuyruk(
+            session, tablo="alis_faturalari", kolon="fatura_no", onek=onek
         )
-        max_sira = 0
-        if son:
-            kuyruk = str(son)[len(onek) :]
-            if kuyruk.isdigit():
-                max_sira = int(kuyruk)
         return f"{onek}{max_sira + 1:06d}"
 
     @staticmethod

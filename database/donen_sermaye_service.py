@@ -574,8 +574,11 @@ def _nakit_avans(b) -> tuple[dict, list[str], list[str]]:
         )
     if kartlar:
         notlar.append(
-            "Nakit avans: karta henüz yansımayan taksit ana parası pasifte ayrı satır; "
-            "KARTA_ISLENDI taksitler kart borcunda (çift sayılmaz). "
+            "Nakit avans: ayrım seçili rapor tarihine göredir. Bu tarihte karta henüz "
+            "yansımayan taksit ana parası pasifte ayrı satırdadır. Yansıma tarihi rapor "
+            "gününden sonra olan ana para, durumu işlenmiş olsa da kart borcuna girmez. "
+            "Yansıma tarihi rapor gününde veya öncesinde olan işlenmiş taksit kart "
+            "borcundadır (aynı anapara iki kez sayılmaz). "
             "Karta yansıma ≠ ödeme; taksit planı tek başına ödenmiş sayılmaz. "
             "Faiz/masraf/ücret bu satıra girmez."
         )

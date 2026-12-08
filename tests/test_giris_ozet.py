@@ -44,6 +44,33 @@ class TarihVeOranTest(unittest.TestCase):
         self.assertIsNone(go.tahsilat_orani(D("6000"), D("-10"))[0])
         self.assertEqual(go.tahsilat_orani(D("9000"), D("6000"))[0], D("150.00"))
 
+    def test_satis_yontem_metni_acik_kismi_coklu_ve_celiski(self):
+        m = go.satis_yontem_metni
+        self.assertEqual(m(D("0"), D("1800"), []), go.SATIS_ACIK)
+        self.assertEqual(m(D("1200"), D("0"), []), go.SATIS_DOGRULANAMADI)
+        self.assertEqual(
+            m(D("750"), D("450"), [{"etiket": go.SATIS_NAKIT, "tutar": D("750"), "aile": "tahsilat"}]),
+            "Nakit + Açık Hesap",
+        )
+        self.assertEqual(
+            m(D("800"), D("0"), [
+                {"etiket": go.SATIS_NAKIT, "tutar": D("400"), "aile": "tahsilat"},
+                {"etiket": go.SATIS_KART, "tutar": D("400"), "aile": "tahsilat"},
+            ]),
+            "Nakit + Kredi Kartı / POS",
+        )
+        self.assertEqual(
+            m(D("800"), D("0"), [{"etiket": "Avans (Nakit)", "tutar": D("800"), "aile": "kapatma"}]),
+            "Avans (Nakit)",
+        )
+        self.assertEqual(
+            m(D("800"), D("0"), [
+                {"etiket": go.SATIS_KART, "tutar": D("800"), "aile": "tahsilat"},
+                {"etiket": go.SATIS_AVANS, "tutar": D("1600"), "aile": "kapatma"},
+            ]),
+            go.SATIS_DOGRULANAMADI,
+        )
+
     def test_aylik_vade_sutunlari(self):
         kalemler = [go._kalem("x", "10000", vade=date(2026, 11, 5)), go._kalem("x", "500", vade=None),
                     go._kalem("x", "300", vade=date(2026, 10, 1)),
@@ -228,6 +255,8 @@ class GirisOzetTest(unittest.TestCase):
         self.assertEqual(acik["tutar"], D("1200.00"))
         self.assertEqual(acik["acik_kalan_tutar"], D("1200.00"))
         self.assertEqual(acik["kapanan_tutar"], D("0.00"))
+        self.assertEqual(acik["yontem"], go.SATIS_ACIK)
+        self.assertEqual(by_no[f_kapali.fatura_no]["yontem"], go.SATIS_DOGRULANAMADI)
 
         kismi = by_no[f_kismi.fatura_no]
         self.assertEqual(kismi["kapanan_tutar"], D("750.00"))
@@ -251,6 +280,55 @@ class GirisOzetTest(unittest.TestCase):
             oz = fatura_odeme_ozeti(int(belge_id))
             self.assertEqual(D(str(oz["kalan"])), kalem["acik_kalan_tutar"], msg=kalem["belge_no"])
             self.assertEqual(D(str(oz["kapanan"])), kalem["kapanan_tutar"], msg=kalem["belge_no"])
+
+    def test_satis_yontemi_fatura_tahsilati_ve_avans(self):
+        """Nakit, faturanın kendi finans hareketinden; avans nakit diye yazılmaz. Özet kayıt yazmaz."""
+        from sqlalchemy import func, select
+
+        from database.models.cari import CariKapatma, SatisHareketi
+        from database.models.finans import FinansHareketi
+        from database.models.satis_faturasi import SatisFaturasiTahsilati
+
+        self.o.alis(100, 10, date(2026, 9, 1))
+        nakit = self.fatura(GUN, [_satir(1, 1000)])
+        avans = self.fatura(GUN, [_satir(1, 1000)])
+        with get_session() as s:
+            def hareket(f):
+                return s.scalar(select(SatisHareketi).where(
+                    SatisHareketi.belge_no == f.fatura_no, SatisHareketi.cari_id == self.o.mus_id,
+                ))
+
+            hareket(nakit).kalan_acik_tutar = D("0")
+            s.add(SatisFaturasiTahsilati(
+                fatura_id=nakit.id, tahsilat_tarihi=GUN, tutar=D("1200.00"),
+                odeme_sekli="NAKİT / KASA", hesap="ANA KASA",
+            ))
+            s.add(FinansHareketi(
+                hesap_id=self.h_kasa, tarih=GUN, hareket_turu="FATURA TAHSİLATI",
+                belge_no=nakit.fatura_no, tutar=D("1200.00"), aciklama="NAKİT / KASA",
+            ))
+            h_avans = hareket(avans)
+            h_avans.kalan_acik_tutar = D("0")
+            s.add(FinansHareketi(
+                hesap_id=self.h_kasa, tarih=GUN, hareket_turu="TAHSİLAT MAKBUZU",
+                belge_no="TMK-AVANS", tutar=D("1200.00"),
+            ))
+            s.add(CariKapatma(
+                islem_kimligi="t", cari_id=self.o.mus_id, kaynak_belge_no="TMK-AVANS",
+                kaynak_tur="AVANS", hedef_hareket_id=h_avans.id, hedef_belge_no=avans.fatura_no,
+                tutar=D("1200.00"), tarih=GUN,
+            ))
+        with get_session() as s:
+            once = s.scalar(select(func.count(FinansHareketi.id)))
+            kart_once = s.scalar(select(func.count(SatisHareketi.id)))
+        by_no = {k["belge_no"]: k for k in self.ozet()["satis"]["kalemler"] if k.get("tur") == "satis"}
+        self.assertEqual(by_no[nakit.fatura_no]["yontem"], go.SATIS_NAKIT)
+        self.assertEqual(by_no[nakit.fatura_no]["kapanan_tutar"], D("1200.00"))
+        self.assertEqual(by_no[avans.fatura_no]["yontem"], "Avans (Nakit)")
+        self.assertNotEqual(by_no[avans.fatura_no]["yontem"], go.SATIS_NAKIT)
+        with get_session() as s:
+            self.assertEqual(s.scalar(select(func.count(FinansHareketi.id))), once)
+            self.assertEqual(s.scalar(select(func.count(SatisHareketi.id))), kart_once)
 
     # --- tahsilat ---
     def test_tahsilat_tekil_belge_yontem_iade_pos_ve_dogrudan_odeme(self):

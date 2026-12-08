@@ -1155,6 +1155,10 @@ def _stokjq_satir_map(row: dict, *, kos: str) -> dict:
         "a_adi": row.get("G.a_adi") or row.get("a_adi"),
         "a_alt_adi": row.get("G.a_alt_adi"),
         "a_tur": row.get("G.a_tur"),
+        # stokjq kart türü stktur.a_adi'dedir; G.a_tur malzeme/demirbaş ayrımı değildir.
+        "a_kart_tur": row.get("stktur.a_adi") or row.get("G.a_kart_tur") or row.get("a_kart_tur"),
+        "a_rapor_grup_id": row.get("G.a_rapor_grup_id") or row.get("a_rapor_grup_id"),
+        "a_rapor_grup_adi": row.get("SG.a_adi") or row.get("a_rapor_grup_adi"),
         "a_brm_id": row.get("G.a_brm_id"),
         "ana_birim_adi": row.get("TBL_STOK_BRM.a_adi") or row.get("ana_birim_adi"),
         "a_giren": row.get("G.a_giren") or row.get("a_giren"),

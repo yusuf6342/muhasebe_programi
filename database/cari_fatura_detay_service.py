@@ -128,7 +128,7 @@ class CariFaturaDetayService:
             if tip and k.get("belge_no"):
                 gruplar[tip].add(str(k["belge_no"]).strip())
 
-        harita: dict[tuple[str, str], dict[str, Any]] = {}
+        harita: dict[tuple[str, str, int], dict[str, Any]] = {}
         with get_session() as session:
             if gruplar["satis_faturasi"]:
                 from database.models.satis_faturasi import SatisFaturasi
@@ -138,7 +138,7 @@ class CariFaturaDetayService:
                         SatisFaturasi.fatura_no.in_(list(gruplar["satis_faturasi"]))
                     )
                 ):
-                    harita[("satis_faturasi", f.fatura_no)] = {
+                    harita[("satis_faturasi", f.fatura_no, int(f.cari_id))] = {
                         "fatura_id": int(f.id),
                         "belge_tipi": "satis_faturasi",
                         "durum": f.durum,
@@ -152,7 +152,7 @@ class CariFaturaDetayService:
                         AlisFaturasi.fatura_no.in_(list(gruplar["alis_faturasi"]))
                     )
                 ):
-                    harita[("alis_faturasi", f.fatura_no)] = {
+                    harita[("alis_faturasi", f.fatura_no, int(f.cari_id))] = {
                         "fatura_id": int(f.id),
                         "belge_tipi": "alis_faturasi",
                         "durum": f.durum,
@@ -166,7 +166,7 @@ class CariFaturaDetayService:
                         SatisIadeFaturasi.iade_no.in_(list(gruplar["satis_iade"]))
                     )
                 ):
-                    harita[("satis_iade", f.iade_no)] = {
+                    harita[("satis_iade", f.iade_no, int(f.cari_id))] = {
                         "fatura_id": int(f.id),
                         "belge_tipi": "satis_iade",
                         "durum": f.durum,
@@ -180,7 +180,7 @@ class CariFaturaDetayService:
                         AlisIadeFaturasi.iade_no.in_(list(gruplar["alis_iade"]))
                     )
                 ):
-                    harita[("alis_iade", f.iade_no)] = {
+                    harita[("alis_iade", f.iade_no, int(f.cari_id))] = {
                         "fatura_id": int(f.id),
                         "belge_tipi": "alis_iade",
                         "durum": f.durum,
@@ -190,7 +190,16 @@ class CariFaturaDetayService:
         for k in kayitlar:
             tip = belge_tipi_coz(k.get("tur"), k.get("belge_no"))
             no = str(k.get("belge_no") or "").strip()
-            meta = harita.get((tip, no)) if tip else None
+            cari_anahtar = k.get("cari_id")
+            meta = None
+            if tip and cari_anahtar not in (None, ""):
+                meta = harita.get((tip, no, int(cari_anahtar)))
+            if meta is None and tip:
+                aday = [v for anahtar, v in harita.items() if anahtar[0] == tip and anahtar[1] == no]
+                if len(aday) == 1 and (
+                    cari_anahtar in (None, "") or aday[0].get("cari_id_belge") == int(cari_anahtar)
+                ):
+                    meta = aday[0]
             if meta:
                 # Firma ayrımı: cari karttaki cari_id ile belge cari_id uyuşmalı
                 if k.get("cari_id") and meta.get("cari_id_belge") != int(k["cari_id"]):

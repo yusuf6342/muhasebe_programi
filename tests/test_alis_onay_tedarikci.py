@@ -153,6 +153,42 @@ class AlisOnayServisTest(_Temel):
         self.assertEqual((stok4, len(cari4)), (stok1, 1))
         self.assertEqual(cari4[0].satis_tutari, Decimal("-18.00"))
 
+    def test_ayni_numara_baska_carinin_hareketini_almaz(self):
+        from database.alis_faturasi_service import AlisFaturasiService
+
+        f = AlisFaturasiService.kaydet(
+            self._veriler(fatura_no="ARAY-CIFT-1"), [self._satir()]
+        )
+        with self.assertRaisesRegex(ValueError, "başka bir faturada"):
+            AlisFaturasiService.kaydet(
+                self._veriler(cari_kodu="T002", fatura_no="  aray-cift-1\u200b"),
+                [self._satir()],
+            )
+        _stok, cari = self._sayimlar("ARAY-CIFT-1")
+        self.assertEqual(len(cari), 1)
+        self.assertEqual(cari[0].cari_id, self.ids["T001"])
+        self.assertEqual(cari[0].satis_tutari, Decimal("-60.00"))
+        # Canlıda numara çakışınca satır diğer cariye taşınmıştı. Onarım yeni satır açar.
+        with get_session() as s:
+            hareket = s.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == "ARAY-CIFT-1"))
+            hareket.cari_id = self.ids["T002"]
+            hareket.satis_tutari = Decimal("-999.00")
+            s.flush()
+        self.assertEqual(AlisFaturasiService.eksik_cari_satirini_tamamla(f.id), "atlandi")
+        f = AlisFaturasiService.onayla(f.id, row_version=f.row_version)
+        self.assertEqual(AlisFaturasiService.eksik_cari_satirini_tamamla(f.id), "yazildi")
+        self.assertEqual(AlisFaturasiService.eksik_cari_satirini_tamamla(f.id), "zaten")
+        with get_session() as s:
+            satirlar = list(
+                s.scalars(select(SatisHareketi).where(SatisHareketi.belge_no == "ARAY-CIFT-1")).all()
+            )
+        kendi = [h for h in satirlar if h.cari_id == self.ids["T001"]]
+        oteki = [h for h in satirlar if h.cari_id == self.ids["T002"]]
+        self.assertEqual(len(kendi), 1)
+        self.assertEqual(kendi[0].satis_tutari, Decimal("-60.00"))
+        self.assertEqual(len(oteki), 1)
+        self.assertEqual(oteki[0].satis_tutari, Decimal("-999.00"))
+
     def test_onay_kontrolleri(self):
         from database.alis_faturasi_service import onay_hatalari
 

@@ -2,8 +2,8 @@
 
 Üç ayrı kavram:
 - id: veritabanı kimliği
-- fatura_no: programın iç evrak numarası (tedarikçiler arasında tek başına benzersiz değildir)
-- tedarikci_fatura_no: tedarikçinin kendi belge numarası
+- fatura_no: programın iç kayıt numarası (alış serisinde tek; farklı cari aynı numarayı alamaz)
+- tedarikci_fatura_no: tedarikçinin kendi belge numarası (farklı tedarikçilerde tekrar edebilir)
 
 Aynı yasal tedarikçinin aynı belgesi ikinci kez yazılmaz. Farklı tedarikçilerin
 aynı numaralı faturaları ayrı kayıttır.
@@ -21,6 +21,50 @@ log = logging.getLogger(__name__)
 INDEKS_CARI = "uq_alis_cari_tedarikci_no"
 INDEKS_KAYNAK = "uq_alis_kaynak_kimlik"
 _GORUNMEZ = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00a0]")
+
+
+def sistem_no_temizle(deger) -> str:
+    """İç kayıt numarası: baş/son boşluk ve görünmez karakter düşer.
+
+    Harf büyüklüğü karşılaştırmada yok sayılır. Baştaki sıfır, tire ve seri korunur.
+    """
+    s = _GORUNMEZ.sub("", str(deger or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+    return s.strip()
+
+
+def sistem_no_anahtar(deger) -> str:
+    return sistem_no_temizle(deger).casefold()
+
+
+def sistem_cakisan(session, model, fatura_no, haric_id=None):
+    """Aynı iç numarayı taşıyan başka fatura. İptal dahil; numara yeniden açılmaz."""
+    from sqlalchemy import func
+
+    anahtar = sistem_no_anahtar(fatura_no)
+    if not anahtar:
+        return None
+    kilit(session, "sistem-no", model.__tablename__, anahtar)
+    sorgu = select(model).where(func.lower(func.trim(model.fatura_no)) == anahtar)
+    if haric_id:
+        sorgu = sorgu.where(model.id != int(haric_id))
+    return session.scalar(sorgu.limit(1))
+
+
+def sistem_cakisma_metni(session, fatura, girilen_no: str) -> str:
+    from database.models.cari import Cari
+
+    cari = session.get(Cari, int(fatura.cari_id)) if getattr(fatura, "cari_id", None) else None
+    kod = (getattr(cari, "cari_kodu", None) or "").strip()
+    unvan = (getattr(cari, "unvan", None) or "").strip()
+    tarih = getattr(fatura, "fatura_tarihi", None)
+    tarih_metin = tarih.strftime("%d.%m.%Y") if hasattr(tarih, "strftime") else str(tarih or "")
+    return (
+        f"{girilen_no} sistem numarası başka bir faturada kayıtlı.\n"
+        f"Mevcut belge: {fatura.fatura_no} — {tarih_metin} — {kod} {unvan}\n"
+        "Kayıt durduruldu. Cari hareketi, stok ve ödeme yazılmadı. "
+        "Mevcut belgeyi listeden açabilirsiniz."
+    )
 
 
 def norm_tedarikci_no(deger) -> str:
@@ -153,6 +197,55 @@ def alis_tekil(session, fatura_no: str, cari_id: int | None = None):
             [int(k.id) for k in kayitlar],
         )
     return None
+
+
+def sistem_indeks_dene(engine, tablo: str) -> bool:
+    """İç fatura numarasına benzersiz indeks. Çakışma varsa kurmaz ve kayıt silmez."""
+    from sqlalchemy import inspect
+
+    adlar = {
+        "alis_faturalari": "uq_alis_sistem_fatura_no",
+        "satis_faturalari": "uq_satis_sistem_fatura_no",
+    }
+    indeks = adlar.get(tablo)
+    if engine is None or not indeks or not tablo.replace("_", "").isalnum():
+        return False
+    try:
+        var = {i.get("name") for i in inspect(engine).get_indexes(tablo)}
+    except Exception:
+        return False
+    if indeks in var:
+        return True
+    diyalekt = engine.dialect.name
+    if diyalekt == "sqlite":
+        say_sql = (
+            f'SELECT COUNT(*) FROM (SELECT lower(trim(fatura_no)) n FROM "{tablo}" '
+            "GROUP BY lower(trim(fatura_no)) HAVING COUNT(*) > 1)"
+        )
+        olustur = (
+            f'CREATE UNIQUE INDEX IF NOT EXISTS {indeks} ON "{tablo}" (fatura_no)'
+        )
+    else:
+        say_sql = (
+            f'SELECT COUNT(*) FROM (SELECT lower(btrim(fatura_no)) n FROM "{tablo}" '
+            "GROUP BY lower(btrim(fatura_no)) HAVING COUNT(*) > 1) t"
+        )
+        olustur = (
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {indeks} "
+            f'ON "{tablo}" (lower(btrim(fatura_no)))'
+        )
+    with engine.connect() as conn:
+        try:
+            cakisma = int(conn.execute(text(say_sql)).scalar() or 0)
+        except Exception:
+            log.exception("sistem no cakisma sayilamadi: %s", tablo)
+            return False
+        if cakisma:
+            log.warning("sistem no indeksi kurulmadi %s cakisma=%s", tablo, cakisma)
+            return False
+        conn.execute(text(olustur))
+        conn.commit()
+    return True
 
 
 def indeks_dene(engine) -> dict:
