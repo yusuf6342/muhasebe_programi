@@ -3233,7 +3233,7 @@ class StokKartiDialog(tk.Toplevel):
             self.fiyat_alanlari[fiyat_adi] = giris
         ttk.Label(
             alis_cerceve,
-            text="Alış = son alış faturası iskonto sonrası KDV dahil net birim",
+            text="Alış = açık FIFO katmanlarının ağırlıklı birim maliyeti",
             style="StokKartPanelMuted.TLabel",
         ).grid(row=10, column=0, columnspan=2, padx=4, pady=(2, 0), sticky="w")
 
@@ -4416,7 +4416,7 @@ class StokKartiDialog(tk.Toplevel):
         o = self._hareket_sonuc.get("ozet") or {}
         self.hareket_ozet_lbl.configure(
             text=(
-                f"Kayıt: {len(satirlar)}  ·  "
+                f"Kayıt: {sum(1 for s in satirlar if s.get('satir_turu') != 'devir_katman')}  ·  "
                 f"Toplam Giriş: {miktar_goster_tr(o.get('giren_miktar'))}  ·  "
                 f"Toplam Çıkış: {miktar_goster_tr(o.get('cikan_miktar'))}  ·  "
                 f"Son Kalan: {miktar_goster_tr(o.get('kalan_miktar'))}  ·  "
@@ -6166,36 +6166,14 @@ class StokKartiDialog(tk.Toplevel):
         self.after(1, self._tur_grup_depo_listelerini_doldur)
 
         if self.stok and "ALIŞ FİYATI" in getattr(self, "fiyat_alanlari", {}):
-            stok_id = int(self.stok.id)
-            kod = (self.stok.stok_kodu or "").strip()
-            alis_token = int(getattr(self, "_alis_fiyat_token", 0) or 0) + 1
-            self._alis_fiyat_token = alis_token
-
-            def _alis_is():
-                return StokService.son_alis_faturasi_net(stok_kodu=kod, stok_id=stok_id)
-
-            def _alis_ok(son_net):
-                if alis_token != getattr(self, "_alis_fiyat_token", 0) or getattr(self, "_kapaniyor", False):
-                    return
-                if son_net is not None:
-                    if not hasattr(self, "_fiyat_kaynak"):
-                        self._fiyat_kaynak = {}
-                    self._fiyat_kaynak["ALIŞ FİYATI"] = son_net
-                    self._fiyat_yaz("ALIŞ FİYATI", self._fiyat_metni_tr(son_net))
-                else:
-                    w = self.fiyat_alanlari.get("ALIŞ FİYATI")
-                    if w and (w.get() or "").strip() in ("…", "..."):
-                        self._fiyat_yaz("ALIŞ FİYATI", "")
-                self._fabrika_fiyati_guncelle()
-
-            def _alis_err(_exc):
-                if alis_token != getattr(self, "_alis_fiyat_token", 0):
-                    return
-                w = self.fiyat_alanlari.get("ALIŞ FİYATI")
-                if w and (w.get() or "").strip() in ("…", "..."):
-                    self._fiyat_yaz("ALIŞ FİYATI", "")
-
-            arka_planda(self, _alis_is, on_ok=_alis_ok, on_err=_alis_err)
+            # Kayıtlı alış fiyatı durur. Kartı açmak son faturayla alanı ezmez.
+            w = self.fiyat_alanlari.get("ALIŞ FİYATI")
+            if w and (w.get() or "").strip() in ("…", "..."):
+                kayitli = (getattr(self, "_fiyat_kaynak", {}) or {}).get("ALIŞ FİYATI")
+                self._fiyat_yaz(
+                    "ALIŞ FİYATI",
+                    self._fiyat_metni_tr(kayitli) if kayitli is not None else "",
+                )
         self._ozeti_yenile_arka()
         self._depo_tablosu_yenile_arka()
 
@@ -6956,12 +6934,6 @@ class StokKartiDialog(tk.Toplevel):
         if hasattr(self, "aciklama_alani"):
             self.aciklama = self.aciklama_alani.get("1.0", "end").strip()
         self._fabrika_fiyati_guncelle()
-        # Alış fiyatını son faturadan tazele (manuel müdahale yok)
-        kod = self.alanlar["stok_kodu"].get().strip()
-        stok_id = self.stok.id if self.stok else None
-        son_net = StokService.son_alis_faturasi_net(stok_kodu=kod, stok_id=stok_id)
-        if son_net is not None:
-            self._fiyat_yaz("ALIŞ FİYATI", f"{son_net:f}".rstrip("0").rstrip("."))
         if getattr(self, "_tur_grup_yukleniyor", False) and not getattr(
             self, "_stok_ana_tur_map", None
         ):
@@ -7125,6 +7097,23 @@ class StokKartiDialog(tk.Toplevel):
                 onceki_map[f.fiyat_adi] = f.tutar
         # Asenkron son alış / kaynak hassasiyeti
         onceki_map.update(getattr(self, "_fiyat_kaynak", {}) or {})
+        # Alış fiyatı kartta hesaplanır. Açık karttaki eski görüntü kaydı ezmesin.
+        if self.stok is not None and "ALIŞ FİYATI" in self.fiyat_alanlari:
+            from sqlalchemy import select
+
+            from database.database import get_session
+            from database.models.stok import StokFiyati
+
+            with get_session() as session:
+                alis_kayit = session.scalar(
+                    select(StokFiyati).where(
+                        StokFiyati.stok_id == int(self.stok.id),
+                        StokFiyati.fiyat_adi == "ALIŞ FİYATI",
+                    )
+                )
+            if alis_kayit is not None:
+                onceki_map["ALIŞ FİYATI"] = alis_kayit.tutar
+                self._fiyat_yaz("ALIŞ FİYATI", self._fiyat_metni_tr(alis_kayit.tutar))
         fiyatlar = []
         for ad, giris in self.fiyat_alanlari.items():
             metin = giris.get().strip()

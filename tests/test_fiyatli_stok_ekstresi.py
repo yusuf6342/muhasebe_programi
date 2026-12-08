@@ -329,6 +329,11 @@ class FiyatliStokEkstreTest(unittest.TestCase):
         # İlk satır DEVRİ
         self.assertEqual(r["satirlar"][0]["hareket_turu"], "DEVRİ")
         self.assertEqual(r["satirlar"][0]["kalan"], Decimal("100"))
+        self.assertEqual(r["satirlar"][0]["giren"], Decimal("100"))
+        self.assertEqual(r["satirlar"][0]["net_giris_birim_fiyat"], Decimal("10"))
+        self.assertEqual(r["satirlar"][0]["giris_tutari"], Decimal("1000"))
+        self.assertEqual(r["satirlar"][0]["fiyat_kaynak"], "devir ortalama maliyeti")
+        self.assertEqual(o["giren_miktar"], Decimal("22"))
 
     def test_02_devir_deger_ve_kalan_deger(self):
         r = FiyatliStokEkstreService.ekstre(

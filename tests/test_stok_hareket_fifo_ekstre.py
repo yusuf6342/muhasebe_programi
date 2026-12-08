@@ -19,13 +19,13 @@ sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from database.database import Base, _aktif_engine_bagla, company_db, get_session
 from database.fiyatli_stok_ekstresi_service import FifoKatmanMotoru, FiyatliStokEkstreService
 from database.models.donem import Donem
 from database.models.firma import Firma
-from database.models.stok import Depo, StokHareketi, StokKarti
+from database.models.stok import Depo, StokFiyati, StokHareketi, StokKarti, StokLotu
 from database.session_manager import oturum
 
 
@@ -54,6 +54,10 @@ class FifoKatmanMotoruTest(unittest.TestCase):
         self.assertEqual(cost, Decimal("50") * 10 + Decimal("10") * 12)
         self.assertEqual(m.lot_miktar(), Decimal("10"))
         self.assertEqual(m.fifo_deger(), Decimal("120"))
+        kat = m.acik_katmanlar()
+        self.assertEqual(len(kat), 1)
+        self.assertEqual(kat[0]["ilk_miktar"], Decimal("20"))
+        self.assertEqual(kat[0]["kalan"], Decimal("10"))
 
     def test_03_negatif_stok_uydurma_yok(self):
         m = FifoKatmanMotoru()
@@ -85,6 +89,7 @@ class StokHareketFifoEkstreTest(unittest.TestCase):
         import database.models.finans  # noqa: F401
         import database.models.firma  # noqa: F401
         import database.models.hizli_satis  # noqa: F401
+        import database.models.kart_turu  # noqa: F401
         import database.models.satis_faturasi  # noqa: F401
         import database.models.satis_iade_faturasi  # noqa: F401
         import database.models.satis_irsaliyesi  # noqa: F401
@@ -274,12 +279,18 @@ class StokHareketFifoEkstreTest(unittest.TestCase):
         self.assertEqual(r["satirlar"][0]["hareket_turu"], "DEVRİ")
         self.assertEqual(r["satirlar"][0]["kalan"], Decimal("50"))
         self.assertEqual(r["satirlar"][0]["kalan_deger"], Decimal("500"))
+        self.assertEqual(r["satirlar"][0]["giren"], Decimal("50"))
+        self.assertEqual(r["satirlar"][0]["giris_tutari"], Decimal("500"))
+        self.assertEqual(r["satirlar"][0]["fiyat_kaynak"], "devir ortalama maliyeti")
+        self.assertNotIn(Decimal("50"), [r["ozet"]["giren_miktar"]])
 
         giris = next(s for s in r["satirlar"] if s["belge_no"] == "G-20")
         self.assertEqual(giris["giren"], Decimal("20"))
         self.assertEqual(giris["cikan"], Decimal("0"))
         self.assertEqual(giris["kalan"], Decimal("70"))
         self.assertEqual(giris["kalan_deger"], Decimal("740"))
+        self.assertEqual(giris["net_giris_birim_fiyat"], Decimal("12"))
+        self.assertEqual(giris["giris_tutari"], Decimal("240"))
 
         cikis = next(s for s in r["satirlar"] if s["belge_no"] == "C-60")
         self.assertEqual(cikis["cikan"], Decimal("60"))
@@ -335,6 +346,58 @@ class StokHareketFifoEkstreTest(unittest.TestCase):
         son = r["satirlar"][-1]
         self.assertEqual(son["kalan"], r["ozet"]["kalan_miktar"])
         self.assertEqual(son["kalan_deger"], r["ozet"]["fifo_kalan_degeri"])
+
+    def test_08_fifo_alis_fiyati_agirlikli_ve_ikinci_kez_ayni(self):
+        from database.stok_fifo_alis_fiyat_service import (
+            agirlikli_birim,
+            fifo_alis_fiyatlarini_uygula,
+        )
+
+        eksik = agirlikli_birim(
+            [
+                {"miktar": Decimal("2"), "birim_maliyet": Decimal("275"), "maliyet_biliniyor": True},
+                {"miktar": Decimal("1"), "birim_maliyet": Decimal("0"), "maliyet_biliniyor": False},
+            ]
+        )
+        self.assertEqual(eksik["durum"], "eksik_kaynak")
+        self.assertIsNone(eksik["fiyat"])
+        with get_session() as s:
+            s.add(
+                StokLotu(
+                    stok_id=self.stok_id,
+                    depo_id=self.depo_id,
+                    lot_no="L1",
+                    giris_tarihi=date(2026, 1, 1),
+                    kalan_miktar=Decimal("1"),
+                    birim_maliyet=Decimal("100"),
+                )
+            )
+            s.add(
+                StokLotu(
+                    stok_id=self.stok_id,
+                    depo_id=self.depo_id,
+                    lot_no="L2",
+                    giris_tarihi=date(2026, 2, 1),
+                    kalan_miktar=Decimal("1"),
+                    birim_maliyet=Decimal("450"),
+                )
+            )
+        with get_session() as s:
+            rapor = fifo_alis_fiyatlarini_uygula(s)
+        bizim = next(x for x in rapor if x["stok_id"] == self.stok_id)
+        self.assertEqual(bizim["durum"], "guncellendi")
+        self.assertEqual(bizim["yeni"], Decimal("275.0000"))
+        with get_session() as s:
+            rapor2 = fifo_alis_fiyatlarini_uygula(s)
+            fiyat = s.scalar(
+                select(StokFiyati).where(
+                    StokFiyati.stok_id == self.stok_id, StokFiyati.fiyat_adi == "ALIŞ FİYATI"
+                )
+            )
+        self.assertEqual(Decimal(str(fiyat.tutar)), Decimal("275.0000"))
+        self.assertEqual(next(x for x in rapor2 if x["stok_id"] == self.stok_id)["durum"], "ayni")
+        with get_session() as s:
+            self.assertEqual(s.scalar(select(func.count()).select_from(StokHareketi)), 7)
 
 
 if __name__ == "__main__":

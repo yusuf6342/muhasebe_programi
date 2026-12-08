@@ -31,21 +31,21 @@ class FifoKatmanMotoru:
     """Hareket sırasına göre FIFO lot katmanlarını simüle eder (DB lotlarını değiştirmez)."""
 
     def __init__(self) -> None:
-        self._lots: list[list[Decimal]] = []  # [kalan_miktar, birim_maliyet]
+        self._lots: list[list[Decimal]] = []  # [kalan, birim_maliyet, ilk_giris]
         self.negatif_acik: Decimal = Decimal("0")
         self.son_uyumsuzluk: str = ""
 
     def kopyala(self) -> "FifoKatmanMotoru":
         diger = FifoKatmanMotoru()
-        diger._lots = [[m, c] for m, c in self._lots]
+        diger._lots = [list(lot) for lot in self._lots]
         diger.negatif_acik = self.negatif_acik
         return diger
 
     def lot_miktar(self) -> Decimal:
-        return sum((m for m, _ in self._lots), Decimal("0"))
+        return sum((_d(lot[0]) for lot in self._lots), Decimal("0"))
 
     def fifo_deger(self) -> Decimal:
-        return sum((m * c for m, c in self._lots), Decimal("0"))
+        return sum((_d(lot[0]) * _d(lot[1]) for lot in self._lots), Decimal("0"))
 
     def giris(self, miktar: Decimal, maliyet: Decimal) -> None:
         m = _d(miktar)
@@ -58,14 +58,14 @@ class FifoKatmanMotoru:
             m -= kapat
             # Negatif stok kapatılan kısım için maliyet uydurulmaz.
         if m > 0:
-            self._lots.append([m, c])
+            self._lots.append([m, c, m])
 
     def cikis(self, miktar: Decimal) -> tuple[Decimal, Decimal]:
         """(tüketilen_fifo_maliyet, karşılanamayan_miktar)."""
         kalan = _d(miktar)
         maliyet = Decimal("0")
         while kalan > 0 and self._lots:
-            lot_m, lot_c = self._lots[0]
+            lot_m, lot_c = self._lots[0][0], self._lots[0][1]
             al = min(kalan, lot_m)
             maliyet += al * lot_c
             lot_m -= al
@@ -99,6 +99,18 @@ class FifoKatmanMotoru:
             return msg
         self.son_uyumsuzluk = ""
         return ""
+
+    def acik_katmanlar(self) -> list[dict]:
+        """Açık katmanlar: ilk giriş miktarı ile şu anki kalan ayrı durur."""
+        return [
+            {
+                "ilk_miktar": _d(lot[2] if len(lot) > 2 else lot[0]),
+                "kalan": _d(lot[0]),
+                "birim_maliyet": _d(lot[1]),
+            }
+            for lot in self._lots
+            if _d(lot[0]) > 0
+        ]
 
 _CARI_YOK_TUR = {
     "GİRİŞ",
@@ -520,6 +532,17 @@ class FiyatliStokEkstreService:
 
             satirlar: list[dict] = []
             if devir_satiri:
+                # Hesaplanan açılış: yeni hareket yazılmaz, dönem giriş toplamına eklenmez.
+                katmanlar = fifo.acik_katmanlar() if devir_miktar > 0 else []
+                devir_net = None
+                devir_giris_t = None
+                devir_giren = Decimal("0")
+                devir_kaynak = ""
+                if maliyet_ok and devir_miktar > 0 and katmanlar:
+                    devir_giren = devir_miktar
+                    devir_giris_t = devir_deger
+                    devir_net = devir_deger / devir_miktar
+                    devir_kaynak = "devir ortalama maliyeti"
                 satirlar.append(
                     {
                         "satir_turu": "devri",
@@ -541,20 +564,20 @@ class FiyatliStokEkstreService:
                         "lot_no": "",
                         "birim": ana_birim,
                         "aciklama": f"Açılış bakiyesi ({baslangic.strftime('%d.%m.%Y')} öncesi)",
-                        "giren": Decimal("0"),
+                        "giren": miktar_goster(devir_giren) if devir_giren else Decimal("0"),
                         "cikan": Decimal("0"),
                         "kalan": miktar_goster(devir_miktar),
-                        "giris_birim_fiyat": None,
-                        "net_giris_birim_fiyat": None,
+                        "giris_birim_fiyat": devir_net,
+                        "net_giris_birim_fiyat": devir_net,
                         "cikis_satis_fiyat": None,
                         "net_cikis_birim_fiyat": None,
                         "cikis_maliyet_fiyat": (devir_birim if maliyet_ok else None),
-                        "giris_tutari": None,
+                        "giris_tutari": devir_giris_t,
                         "cikis_tutari": None,
                         "cikis_maliyeti": None,
                         "kalan_deger": (devir_deger if maliyet_ok else None),
                         "fifo_hesaplanamadi": bool(devir_miktar < 0 and fifo.negatif_acik > 0),
-                        "fiyat_kaynak": "",
+                        "fiyat_kaynak": devir_kaynak,
                         "fiyat_yok": False,
                         "para_birimi": "TRY",
                         "kur": Decimal("1"),
@@ -568,6 +591,54 @@ class FiyatliStokEkstreService:
                         ),
                     }
                 )
+                if maliyet_ok and len(katmanlar) > 1:
+                    for kat in katmanlar:
+                        ilk = kat["ilk_miktar"]
+                        birim_m = kat["birim_maliyet"]
+                        satirlar.append(
+                            {
+                                "satir_turu": "devir_katman",
+                                "hareket_id": None,
+                                "tarih": baslangic,
+                                "saat": "",
+                                "hareket_turu": "DEVRİ KATMAN",
+                                "etiket": "Devir katmanı",
+                                "belge_turu": "Devir katmanı",
+                                "belge_no": "",
+                                "belge_modul": None,
+                                "belge_id": None,
+                                "cari_id": None,
+                                "cari_kodu": "",
+                                "cari_adi": "",
+                                "depo": "",
+                                "lot_no": "",
+                                "birim": ana_birim,
+                                "aciklama": (
+                                    f"İlk giriş {ilk} · açılışta kalan {kat['kalan']} · "
+                                    "dönem giriş toplamına eklenmez"
+                                ),
+                                "giren": miktar_goster(ilk),
+                                "cikan": Decimal("0"),
+                                "kalan": miktar_goster(kat["kalan"]),
+                                "giris_birim_fiyat": birim_m,
+                                "net_giris_birim_fiyat": birim_m,
+                                "cikis_satis_fiyat": None,
+                                "net_cikis_birim_fiyat": None,
+                                "cikis_maliyet_fiyat": None,
+                                "giris_tutari": ilk * birim_m,
+                                "cikis_tutari": None,
+                                "cikis_maliyeti": None,
+                                "kalan_deger": kat["kalan"] * birim_m,
+                                "fifo_hesaplanamadi": False,
+                                "fiyat_kaynak": "FIFO açılış katmanı",
+                                "fiyat_yok": False,
+                                "para_birimi": "TRY",
+                                "kur": Decimal("1"),
+                                "doviz_birim_fiyat": None,
+                                "yon": "devri",
+                                "uyari": "",
+                            }
+                        )
 
             kalan_d = devir_deger
             toplam_giren = Decimal("0")
@@ -655,33 +726,25 @@ class FiyatliStokEkstreService:
                 if yon == "giris":
                     kalan_m += giren
                     fifo.giris(giren, maliyet)
-                    if ticari is not None:
+                    # Net giriş = bu katmanın kayıtlı maliyeti. Satış bedeli kullanılmaz.
+                    # Birim fiyat iki haneye yuvarlanmadan tutar = miktar × maliyet.
+                    if maliyet > 0:
+                        giris_bf = maliyet
+                        fiyat_kaynak = f"FIFO giriş maliyeti · {bn or tur}"
+                    elif ticari is not None:
                         giris_bf = ticari
                         fiyat_kaynak = f"Belge satırı net (KDV hariç) · {bn}"
-                    elif tur == "TRANSFER GİRİŞ" and maliyet != 0:
-                        giris_bf = maliyet
-                        fiyat_kaynak = f"Taşınan maliyet · {bn or tur}"
-                    elif tur in ("SAYIM GİRİŞ", "GİRİŞ", "PAKET GİRİŞ") and maliyet != 0:
-                        giris_bf = maliyet
-                        fiyat_kaynak = f"Kayıtlı maliyet · {bn or tur}"
-                    elif bn and satir_orm is None:
+                    else:
                         fiyat_yok = True
-                        uyarilar.append(
-                            f"{bn}: Net giriş fiyatı için kaynak belge satırı bulunamadı."
-                        )
-                    elif tur in (
-                        "TRANSFER GİRİŞ",
-                        "SAYIM GİRİŞ",
-                        "GİRİŞ",
-                        "PAKET GİRİŞ",
-                        "İADE GİRİŞ",
-                        "FATURA GİRİŞ",
-                        "İRSALİYE İADE GİRİŞ",
-                    ):
-                        fiyat_yok = True
+                        if bn:
+                            uyarilar.append(
+                                f"{bn}: Net giriş fiyatı için kaynak maliyet veya belge satırı yok."
+                            )
                     if maliyet_ok:
-                        giris_t = giren * maliyet
+                        # Dönem giriş toplamı FIFO katman maliyetidir (belge fiyatı katmanı değiştirmez).
                         toplam_giris_tutar += giren * maliyet
+                        if giris_bf is not None:
+                            giris_t = giren * giris_bf
                 elif yon == "cikis":
                     kalan_m -= cikan
                     fifo_cost, uncovered = fifo.cikis(cikan)
