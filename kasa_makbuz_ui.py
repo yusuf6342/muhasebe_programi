@@ -462,7 +462,9 @@ class _CariAramaKutusu:
         if self.acik_mi() and self.eslesen:
             indeks = self._secili_indeks()
             if indeks is None:
-                return "break"
+                if len(self.eslesen) != 1:
+                    return "break"
+                indeks = 0
             self.sec(indeks)
             try:
                 self.entry.tk_focusNext().focus_set()
@@ -544,6 +546,7 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.makbuz_id: int | None = None
         self.makbuz = None
         self.mod = "yeni"
+        self.bakiye_ozeti = None
         self.satirlar: list[dict] = []
         self._kayitli_satirlar: list[dict] = []
         self._hesap_bakiye_onbellek: dict[int, Decimal] = {}
@@ -596,25 +599,30 @@ class KasaMakbuzDialog(tk.Toplevel):
         # Cari kart bind_all(F1) varken odak bu makbuzdaysa makbuzu kaydet (unbind_all yok)
         self.bind_all("<F1>", self._kisayol_kaydet_global, add="+")
 
-        if virman_id:
-            kayit = CariVirmanMakbuzService.getir(int(virman_id))
-            if kayit is None:
+        try:
+            if virman_id:
+                kayit = CariVirmanMakbuzService.getir(int(virman_id))
+                if kayit is None:
+                    raise ValueError("Cari virman makbuzu bulunamadı.")
+                self._makbuzu_yukle(kayit)
+            elif makbuz_id:
+                makbuz = FinansService.kasa_makbuz_getir(int(makbuz_id))
+                if makbuz is None:
+                    raise ValueError("Makbuz bulunamadı.")
+                self._makbuzu_yukle(makbuz)
+            else:
+                self._yeni_makbuz_hazirla()
+                if islem_turu == "VIRMAN":
+                    self.islem_turu_var.set(ISLEM_VIRMAN)
+                    self._islem_turu_degisti()
+                if bilgi:
+                    self._mesaj(f"{bilgi} {self.mesaj_lbl.cget('text')}".strip(), LACIVERT)
+        except Exception:
+            try:
                 self.destroy()
-                raise ValueError("Cari virman makbuzu bulunamadı.")
-            self._makbuzu_yukle(kayit)
-        elif makbuz_id:
-            makbuz = FinansService.kasa_makbuz_getir(int(makbuz_id))
-            if makbuz is None:
-                self.destroy()
-                raise ValueError("Makbuz bulunamadı.")
-            self._makbuzu_yukle(makbuz)
-        else:
-            self._yeni_makbuz_hazirla()
-            if islem_turu == "VIRMAN":
-                self.islem_turu_var.set(ISLEM_VIRMAN)
-                self._islem_turu_degisti()
-            if bilgi:
-                self._mesaj(f"{bilgi} {self.mesaj_lbl.cget('text')}".strip(), LACIVERT)
+            except tk.TclError:
+                pass
+            raise
         self._yukleniyor = False
         self.after(60, self._ilk_odak)
 
@@ -1517,7 +1525,11 @@ class KasaMakbuzDialog(tk.Toplevel):
         if self.mod == "yeni":
             self.title(f"Yeni {pencere}")
         else:
-            ek = no or (self.makbuz.belge_no if self.makbuz is not None else "")
+            belge = (self.makbuz.belge_no or "").strip() if self.makbuz is not None else ""
+            if no and belge and no != belge:
+                ek = f"{no} · {belge}"
+            else:
+                ek = no or belge
             self.title(f"{pencere} — {ek}" + (" (İptal)" if iptal else "") + self._muhasebe_eki())
 
         acik = self._duzenlenebilir()
@@ -1606,7 +1618,11 @@ class KasaMakbuzDialog(tk.Toplevel):
         elif self.mod == "duzenle":
             self.no_ipucu_lbl.configure(text="Elle değiştirildi" if self._makbuz_no_manuel else "Kayıtlı numara")
         else:
-            self.no_ipucu_lbl.configure(text="")
+            belge = (self.makbuz.belge_no or "").strip() if self.makbuz is not None else ""
+            no_kayit = (self.makbuz_no_var.get() or "").strip()
+            self.no_ipucu_lbl.configure(
+                text=f"Belge no {belge}" if belge and belge != no_kayit else ""
+            )
         self._fatura_bilgisini_yaz()
 
     def fatura_bilgi_metni(self) -> str:
@@ -1776,6 +1792,13 @@ class KasaMakbuzDialog(tk.Toplevel):
             self._cari_ekle_yoksa(int(makbuz.cari_id))
             self._cari_arama.kayitlar = self._cari_kayitlari
             self._cari_arama.secimi_ayarla(int(makbuz.cari_id))
+            if self._cari_arama.secili_id != int(makbuz.cari_id):
+                self.bakiye_ozeti = None
+                self.bakiye_lbl.configure(
+                    text="Kayıtlı cari bağlantısı bulunamadı", fg=UYARI
+                )
+            else:
+                self._bakiye_guncelle(int(makbuz.cari_id))
             if makbuz.sube_id:
                 etiket = next((k for k, v in self._sube_map.items() if v == int(makbuz.sube_id)), None)
                 if etiket:
@@ -1787,7 +1810,6 @@ class KasaMakbuzDialog(tk.Toplevel):
             self._kilit_nedeni = (
                 FinansService.makbuz_kilit_nedeni(makbuz.id) if makbuz.durum != "IPTAL" else None
             )
-            self._bakiye_guncelle(int(makbuz.cari_id))
             self._mod_uygula()
             self._kirli = False
             self._kapatilan_panelini_goster(makbuz.belge_no, int(makbuz.cari_id))

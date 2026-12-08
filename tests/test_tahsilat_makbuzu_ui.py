@@ -92,7 +92,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         self.assertEqual(d.mod, "yeni")
         self.assertEqual(d.makbuz_no_var.get(), "MKB-00001")
         self.assertEqual(d.cari_var.get(), "")
-        self.assertEqual(d.bakiye_metni(), "—")
+        self.assertEqual(d.bakiye_metni(), "Henüz seçilmedi")
         self.assertEqual(d.satirlar, [])
         self.assertIn("YENİ", d.durum_rozet.cget("text"))
         self.assertTrue(d.kapat())
@@ -121,7 +121,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
         self.assertEqual(d.bakiye_metni(), "YILDIZ AKSESUAR 5.000,00 (A)")
         d.cari_var.set("YILDIZ AKS")  # seçili metin elle bozuldu
         self.assertIsNone(d.secili_cari_id())
-        self.assertEqual(d.bakiye_metni(), "—")
+        self.assertEqual(d.bakiye_metni(), "Henüz seçilmedi")
         with patch.object(kasa_makbuz_ui.messagebox, "askyesnocancel", return_value=False):
             d.kapat()
 
@@ -142,7 +142,7 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
 
         d2 = self._dialog()
         self.assertEqual(d2.cari_var.get(), "")
-        self.assertEqual(d2.bakiye_metni(), "—")
+        self.assertEqual(d2.bakiye_metni(), "Henüz seçilmedi")
         self.assertEqual(d2.satirlar, [])
         self.assertEqual(d2.makbuz_no_var.get(), "MKB-00002")
         d2.kapat()
@@ -380,6 +380,65 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
             )
         with patch.object(kasa_makbuz_ui.messagebox, "askyesnocancel", return_value=False):
             d.kapat()
+
+
+    def test_kayitli_odeme_satirli_acilista_cari_ve_bakiye_yuklenir_tutar_dususu_tek_etki(self):
+        """Satırlı kayıt açılınca bakiye özeti hazır olur; 3.000 → 2.500 yalnız 500 etkiler."""
+        d = self._dialog("ODEME")
+        self._cari_sec(d, "yıldız")
+        self._satir(d, "3000")
+        self.assertTrue(d.kaydet(), self.mesajlar)
+        makbuz_id = int(d.result.id)
+        belge = d.result.belge_no
+        makbuz_no = d.result.makbuz_no
+        cari_id = int(d.secili_cari_id())
+        sayi = self._makbuz_sayisi()
+        d.kapat()
+
+        g = self._dialog("ODEME", makbuz_id=makbuz_id)
+        self.assertEqual(g.mod, "goruntule")
+        self.assertEqual(g.makbuz_id, makbuz_id)
+        self.assertEqual(g.makbuz.belge_no, belge)
+        self.assertEqual(g.makbuz_no_var.get(), makbuz_no or "")
+        self.assertEqual(g.secili_cari_id(), cari_id)
+        self.assertIsNotNone(g.bakiye_ozeti)
+        self.assertNotIn("Henüz seçilmedi", g.bakiye_metni())
+        self.assertNotIn("bulunamadı", g.bakiye_metni())
+        self.assertIn("YILDIZ AKSESUAR", g.bakiye_metni())
+        self.assertTrue(g.btn_duzenle.winfo_ismapped())
+        self.assertEqual(len(g.satirlar), 1)
+        self.assertEqual(g.satirlar[0]["tutar"], Decimal("3000"))
+        self.assertEqual(self._makbuz_sayisi(), sayi)
+        once = FinansService.cari_bakiye_ozeti(cari_id)["bakiye"]
+        kasa_id = int(g.satirlar[0]["finans_hesap_id"])
+        kasa = FinansService.hesap_getir(kasa_id)
+        kasa_once = FinansService.hesap_bakiyeleri_toplu([kasa])[0][kasa_id]
+
+        g.kapat()
+        self.assertEqual(FinansService.cari_bakiye_ozeti(cari_id)["bakiye"], once)
+
+        g = self._dialog("ODEME", makbuz_id=makbuz_id)
+        g.duzenlemeye_gec()
+        self.assertEqual(g.mod, "duzenle")
+        self.assertEqual(g.makbuz_no_var.get(), makbuz_no or "")
+        g.tablo.selection_set("0")
+        g.satir_duzenle()
+        g.tutar_var.set("2500")
+        self.assertTrue(g.satir_ekle(), self.mesajlar)
+        self.assertTrue(g.kaydet(), self.mesajlar)
+        self.assertEqual(g.result.id, makbuz_id)
+        self.assertEqual(g.result.belge_no, belge)
+        self.assertEqual(Decimal(str(g.result.tutar)), Decimal("2500"))
+        self.assertEqual(self._makbuz_sayisi(), sayi)
+        sonra = FinansService.cari_bakiye_ozeti(cari_id)["bakiye"]
+        self.assertEqual(once - sonra, Decimal("500.00"))
+        kasa = FinansService.hesap_getir(kasa_id)
+        kasa_sonra = FinansService.hesap_bakiyeleri_toplu([kasa])[0][kasa_id]
+        self.assertEqual(kasa_sonra - kasa_once, Decimal("500.00"))
+        with get_session() as s:
+            adet = s.scalar(select(func.count(FinansHareketi.id)).where(FinansHareketi.belge_no == belge))
+        self.assertEqual(adet, 1)
+        g.kapat()
 
 
 if __name__ == "__main__":
