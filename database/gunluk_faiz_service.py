@@ -1211,7 +1211,13 @@ class GunlukFaizService:
                         continue
                 if vade >= bugun:
                     continue
-                kalan = _d(t.get("kalan_anapara") or t.get("anapara") or 0)
+                # Ortak satır: kalan_anapara (ödenen düşülmüş); yoksa plan − odenen_anapara
+                kalan = _d(t.get("kalan_anapara"))
+                if kalan <= 0:
+                    kalan = max(
+                        SIFIR,
+                        _d(t.get("anapara") or 0) - _d(t.get("odenen_anapara") or 0),
+                    )
                 if kalan <= 0:
                     continue
                 tid = int(t.get("taksit_id") or t.get("id") or 0)

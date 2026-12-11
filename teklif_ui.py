@@ -211,8 +211,16 @@ def teklif_listesi_goster(app, *, suresi_dolan: bool = False) -> None:
         "siparis": "Sipariş No",
         "marj": "Marj %",
     }
-    tablo = ttk.Treeview(cerceve, columns=kolonlar, show="headings", selectmode="browse")
-    treeview_stil(tablo)
+    from belge_liste_secim import (
+        BelgeListeSecim,
+        belge_liste_stil,
+        kolonlara_sec_ekle,
+        sayac_etiket_yaz,
+    )
+
+    tree_kolonlar, _tree_bas = kolonlara_sec_ekle(kolonlar, [basliklar[k] for k in kolonlar])
+    tablo = ttk.Treeview(cerceve, columns=tree_kolonlar, show="headings", selectmode="browse")
+    belge_liste_stil(tablo, root=app)
     for k in kolonlar:
         tablo.heading(k, text=basliklar[k])
         tablo.column(k, width=100 if k != "musteri" else 180, anchor="w")
@@ -222,11 +230,20 @@ def teklif_listesi_goster(app, *, suresi_dolan: bool = False) -> None:
     dikey.grid(row=0, column=1, sticky="ns")
     cerceve.rowconfigure(0, weight=1)
     cerceve.columnconfigure(0, weight=1)
+    secilen_lbl = ttk.Label(govde, text="Seçilen: 0", foreground="#555555")
+    liste_secim = BelgeListeSecim(
+        tablo,
+        belge_turu="teklif",
+        host=app,
+        sayac_cb=lambda n: sayac_etiket_yaz(secilen_lbl, n),
+    )
+    liste_secim.bagla()
 
     def yenile():
+        onceki_isaret = set(liste_secim.isaretli)
         for i in tablo.get_children():
             tablo.delete(i)
-        for kayit in QuoteService.listele(suresi_dolan=suresi_dolan):
+        for sira, kayit in enumerate(QuoteService.listele(suresi_dolan=suresi_dolan)):
             t = kayit["teklif"]
             vals = [
                 t.durum,
@@ -243,7 +260,13 @@ def teklif_listesi_goster(app, *, suresi_dolan: bool = False) -> None:
             ]
             if maliyet_izinli():
                 vals.append(_para(t.gercek_marj))
-            tablo.insert("", "end", iid=str(t.id), values=tuple(vals))
+            iid = str(t.id)
+            tablo.insert(
+                "", "end", iid=iid,
+                values=liste_secim.values_ile(iid, tuple(vals)),
+                tags=("cift" if sira % 2 else "tek",),
+            )
+        liste_secim.yenile_sonrasi_koru(onceki_isaret)
 
     def ac(_e=None):
         sec = tablo.selection()
@@ -254,12 +277,25 @@ def teklif_listesi_goster(app, *, suresi_dolan: bool = False) -> None:
         app.wait_window(dlg)
         yenile()
 
-    tablo.bind("<Double-1>", ac)
+    def cift_tik(e):
+        """Çift tık: satırın iid'si (teklif kimliği) ile açar; Seç kutusu açmaz."""
+        if liste_secim.acma_yok_mu(e):
+            return "break"
+        satir = tablo.identify_row(e.y)
+        if not satir:
+            return "break"
+        tablo.selection_set(satir)
+        tablo.focus(satir)
+        ac()
+        return "break"
+
+    tablo.bind("<Double-1>", cift_tik)
     alt = ttk.Frame(govde)
     alt.pack(fill="x", pady=10)
     tk_buton(alt, "Yeni Teklif", lambda: teklif_yeni(app), rol="yeni").pack(side="left")
     tk_buton(alt, "Aç / Düzenle", ac, rol="duzenle").pack(side="left", padx=8)
     tk_buton(alt, "Yenile", yenile, rol="ikincil").pack(side="left")
+    secilen_lbl.pack(in_=alt, side="left", padx=(14, 4))
     yenile()
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: teklif_listesi_goster(app, suresi_dolan=suresi_dolan))

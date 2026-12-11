@@ -302,12 +302,22 @@ def fatura_belge_aktarim_goster(app, *, yon: str = "ALIS", geri_fn=None) -> None
         side="left", padx=6
     )
 
+    from belge_liste_secim import (
+        BelgeListeSecim,
+        belge_liste_stil,
+        kolonlara_sec_ekle,
+        sayac_etiket_yaz,
+    )
+
+    kolonlar = ("id", "durum", "no", "tarih", "cari", "toplam", "kaynak", "ettn")
+    tree_kolonlar, _tree_bas = kolonlara_sec_ekle(kolonlar)
     tree = ttk.Treeview(
         app.icerik,
-        columns=("id", "durum", "no", "tarih", "cari", "toplam", "kaynak", "ettn"),
+        columns=tree_kolonlar,
         show="headings",
         height=16,
     )
+    belge_liste_stil(tree, root=app)
     for c, t, w in (
         ("id", "#", 50),
         ("durum", "Durum", 120),
@@ -321,24 +331,38 @@ def fatura_belge_aktarim_goster(app, *, yon: str = "ALIS", geri_fn=None) -> None
         tree.heading(c, text=t)
         tree.column(c, width=w, anchor="w")
     tree.pack(fill="both", expand=True, pady=(10, 0))
+    secilen_lbl = ttk.Label(app.icerik, text="Seçilen: 0", foreground="#555555")
+    liste_secim = BelgeListeSecim(
+        tree,
+        belge_turu="fatura_taslak_" + ("satis" if satis_ekrani else "alis"),
+        host=app,
+        sayac_cb=lambda n: sayac_etiket_yaz(secilen_lbl, n),
+    )
+    liste_secim.bagla()
 
-    for d in InvoiceDraftService.listele(yon=yon):
+    for sira, d in enumerate(InvoiceDraftService.listele(yon=yon)):
         cari = d.satici_unvan if d.yon == "ALIS" else d.alici_unvan
+        iid = str(d.id)
         tree.insert(
             "",
             "end",
-            iid=str(d.id),
-            values=(
-                d.id,
-                d.durum,
-                d.belge_no or "",
-                d.belge_tarihi or "",
-                cari or "",
-                _para(d.genel_toplam),
-                d.kaynak_turu or "",
-                (d.ettn or "")[:36],
+            iid=iid,
+            tags=("cift" if sira % 2 else "tek",),
+            values=liste_secim.values_ile(
+                iid,
+                (
+                    d.id,
+                    d.durum,
+                    d.belge_no or "",
+                    d.belge_tarihi or "",
+                    cari or "",
+                    _para(d.genel_toplam),
+                    d.kaynak_turu or "",
+                    (d.ettn or "")[:36],
+                ),
             ),
         )
+    liste_secim.yenile_sonrasi_koru(set())
 
     def ac(_e=None):
         sec = tree.selection()
@@ -350,8 +374,23 @@ def fatura_belge_aktarim_goster(app, *, yon: str = "ALIS", geri_fn=None) -> None
             geri_fn=lambda: fatura_belge_aktarim_goster(app, yon=yon, geri_fn=geri_fn),
         )
 
-    tree.bind("<Double-1>", ac)
-    ttk.Button(app.icerik, text="Seçili Taslağı Aç", command=ac).pack(anchor="w", pady=(8, 0))
+    def cift_tik(e):
+        """Çift tık: satırın iid'si (taslak kimliği) ile açar; Seç kutusu açmaz."""
+        if liste_secim.acma_yok_mu(e):
+            return "break"
+        satir = tree.identify_row(e.y)
+        if not satir:
+            return "break"
+        tree.selection_set(satir)
+        tree.focus(satir)
+        ac()
+        return "break"
+
+    tree.bind("<Double-1>", cift_tik)
+    alt_bar = ttk.Frame(app.icerik)
+    alt_bar.pack(fill="x", pady=(8, 0))
+    ttk.Button(alt_bar, text="Seçili Taslağı Aç", command=ac).pack(side="left")
+    secilen_lbl.pack(in_=alt_bar, side="left", padx=(14, 4))
 
 
 def gelen_efaturalar_goster(app, geri_fn=None) -> None:

@@ -353,6 +353,7 @@ class KrediDetayPenceresi(tk.Toplevel):
             ("Ödeme planı", self._plan),
             ("Excel’den aktar", self._excel),
             ("Taksiti öde", self._ode),
+            ("Ödemeyi Geri Al", self._odeme_geri_al),
             ("Kısmi ödeme", self._kismi),
             ("Ara ödeme", self._ara),
             ("Erken kapama", self._erken),
@@ -465,6 +466,16 @@ class KrediDetayPenceresi(tk.Toplevel):
             return
         KrediTaksitOdemePenceresi(self, tid, yenile_cb=self._yukle, banka_hesap_id=self._odeme_hesabi())
 
+    def _odeme_geri_al(self):
+        tid = self._secili_taksit()
+        if not tid:
+            messagebox.showinfo("Seçim", "Geri alınacak taksiti seçin.")
+            return
+        dlg = KrediOdemeGeriAlDialog(self, tid, yenile_cb=self._yukle)
+        self.wait_window(dlg)
+        if getattr(dlg, "result", None) and self.yenile_cb:
+            self.yenile_cb()
+
     def _kismi(self):
         tid = self._secili_taksit()
         if not tid:
@@ -540,7 +551,10 @@ class KrediDetayPenceresi(tk.Toplevel):
             )
 
     def _iptal(self):
-        if not (yetki_var("banka_kredi_odeme_iptal") or yetki_var("finans_duzenleme")):
+        if not (
+            yetki_var("banka_kredi_odeme_iptal")
+            or (yetki_var("finans_duzenleme") and yetki_var("iptal"))
+        ):
             messagebox.showwarning("Yetki", "Ödeme iptal yetkiniz yok.")
             return
         neden = simpledialog.askstring("İptal", "İptal gerekçesi (zorunlu):")
@@ -553,11 +567,239 @@ class KrediDetayPenceresi(tk.Toplevel):
             messagebox.showinfo("İptal", "İptal edilecek aktif ödeme yok.")
             return
         try:
-            BankaKrediService.odeme_iptal(aktif[0]["id"], neden.strip())
+            BankaKrediService.odeme_iptal(odeme_id=aktif[0]["id"], neden=neden.strip())
             messagebox.showinfo("Tamam", "Son ödeme iptal edildi.")
             self._yukle()
+            if self.yenile_cb:
+                self.yenile_cb()
         except Exception as hata:
             messagebox.showerror("Hata", str(hata))
+
+
+class KrediOdemeGeriAlDialog(tk.Toplevel):
+    """Seçili taksit için tahsis kaldırma / hatalı ödeme iptali / hatalı ÖDENDİ düzeltme."""
+
+    def __init__(self, parent, taksit_id, yenile_cb=None):
+        super().__init__(parent)
+        self.taksit_id = int(taksit_id)
+        self.yenile_cb = yenile_cb
+        self.result = None
+        self._kilidi = False
+        self.title("Ödemeyi Geri Al")
+        self.geometry("720x560")
+        self.minsize(640, 480)
+        self.transient(parent)
+        self.grab_set()
+        from ui_pencere import pencere_os_krom_ac
+
+        pencere_os_krom_ac(self)
+        try:
+            self.onizleme = BankaKrediService.odeme_geri_al_onizleme(self.taksit_id)
+        except Exception as hata:
+            messagebox.showerror("Ödemeyi Geri Al", str(hata), parent=self)
+            self.destroy()
+            return
+        self._kur()
+
+    def _kur(self):
+        o = self.onizleme
+        ust = ttk.Frame(self, padding=12)
+        ust.pack(fill="x")
+        ttk.Label(
+            ust,
+            text=(
+                f"{o.get('belge_no') or ''} — {o.get('kredi_adi') or ''}\n"
+                f"Taksit {o.get('taksit_no')} | Vade: "
+                f"{o.get('vade_tarihi').strftime('%d.%m.%Y') if o.get('vade_tarihi') else '-'}"
+                f" | Durum: {o.get('durum') or '-'}\n"
+                f"Plan: {_para(o.get('plan_toplam'))} | Ödenen: {_para(o.get('odenen_tutar'))}"
+                f" | Kalan: {_para(o.get('kalan'))}"
+            ),
+            justify="left",
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self,
+            text=(
+                "Bu işlem programdaki hatalı kayıt veya bağlantıyı düzeltir; "
+                "gerçek bankada para transferi yapılmış/geri gönderilmiş anlamına gelmez."
+            ),
+            wraplength=680,
+            foreground="#475569",
+        ).pack(anchor="w", padx=12, pady=(0, 8))
+
+        self.mod = tk.StringVar(value="")
+        odemeler = o.get("odemeler") or []
+        if odemeler:
+            liste_f = ttk.LabelFrame(self, text="Bu takside bağlı aktif ödemeler", padding=8)
+            liste_f.pack(fill="both", expand=True, padx=12, pady=4)
+            self.odeme_tv = ttk.Treeview(
+                liste_f,
+                columns=("belge", "tarih", "tur", "tutar", "hesap"),
+                show="headings",
+                height=6,
+                selectmode="browse",
+            )
+            for k, b, w in (
+                ("belge", "Belge", 130),
+                ("tarih", "Tarih", 90),
+                ("tur", "Tür", 100),
+                ("tutar", "Tutar", 100),
+                ("hesap", "Hesap", 180),
+            ):
+                self.odeme_tv.heading(k, text=b)
+                self.odeme_tv.column(k, width=w)
+            self.odeme_tv.pack(fill="both", expand=True)
+            for od in odemeler:
+                tarih = od.get("odeme_tarihi")
+                self.odeme_tv.insert(
+                    "",
+                    "end",
+                    iid=str(od["id"]),
+                    values=(
+                        od.get("odeme_belge_no") or "",
+                        tarih.strftime("%d.%m.%Y") if hasattr(tarih, "strftime") else (tarih or ""),
+                        od.get("odeme_turu") or "",
+                        _para(od.get("toplam")),
+                        od.get("banka_hesap_adi") or "",
+                    ),
+                )
+            if len(odemeler) == 1:
+                self.odeme_tv.selection_set(str(odemeler[0]["id"]))
+
+            secenek = ttk.LabelFrame(self, text="Geri alma türü", padding=8)
+            secenek.pack(fill="x", padx=12, pady=4)
+            ttk.Radiobutton(
+                secenek,
+                text="Bu takside ödeme bağlantısını kaldır (banka/kasa bakiyesi değişmez)",
+                variable=self.mod,
+                value="TAHSIS_KALDIR",
+            ).pack(anchor="w")
+            ttk.Radiobutton(
+                secenek,
+                text="Hatalı ödeme işlemini iptal et (ödemenin oluşturduğu banka/kredi etkileri geri alınır)",
+                variable=self.mod,
+                value="ODEME_IPTAL",
+            ).pack(anchor="w")
+            self.mod.set("TAHSIS_KALDIR")
+        elif o.get("hatali_odendi_bayragi"):
+            ttk.Label(
+                self,
+                text=(
+                    "Aktif ödeme/tahsis yok; taksit yanlış ÖDENDİ/kapama damgası taşıyor. "
+                    "Yapay banka hareketi oluşturulmadan durum düzeltilecek."
+                ),
+                wraplength=680,
+                foreground="#a15c00",
+            ).pack(anchor="w", padx=12, pady=8)
+            self.mod.set("HATALI_BAYRAK")
+            self.odeme_tv = None
+        else:
+            ttk.Label(
+                self,
+                text="Bu taksitte geri alınacak aktif ödeme veya hatalı ÖDENDİ damgası yok.",
+                wraplength=680,
+            ).pack(anchor="w", padx=12, pady=16)
+            self.odeme_tv = None
+            ttk.Button(self, text="Kapat", command=self.destroy).pack(pady=8)
+            return
+
+        neden_f = ttk.Frame(self, padding=12)
+        neden_f.pack(fill="x")
+        ttk.Label(neden_f, text="Gerekçe:").pack(side="left")
+        self.neden_ent = ttk.Entry(neden_f)
+        self.neden_ent.pack(side="left", fill="x", expand=True, padx=6)
+        self.neden_ent.insert(0, "Hatalı ödeme / taksit kapaması düzeltmesi")
+
+        butonlar = ttk.Frame(self, padding=12)
+        butonlar.pack(fill="x", side="bottom")
+        ttk.Button(butonlar, text="Vazgeç", command=self.destroy).pack(side="right")
+        self.uygula_btn = ttk.Button(butonlar, text="Uygula", command=self._uygula)
+        self.uygula_btn.pack(side="right", padx=8)
+
+    def _secili_odeme_id(self):
+        if not getattr(self, "odeme_tv", None):
+            return None
+        sec = self.odeme_tv.selection()
+        return int(sec[0]) if sec else None
+
+    def _uygula(self):
+        if self._kilidi:
+            return
+        mod = (self.mod.get() or "").strip()
+        neden = (self.neden_ent.get() or "").strip()
+        if not neden:
+            messagebox.showwarning("Gerekçe", "Gerekçe zorunludur.", parent=self)
+            return
+        odeme_id = self._secili_odeme_id()
+        o = self.onizleme
+        if mod in ("TAHSIS_KALDIR", "ODEME_IPTAL") and not odeme_id:
+            messagebox.showinfo("Seçim", "Geri alınacak ödemeyi seçin.", parent=self)
+            return
+
+        odeme_ozet = ""
+        for od in o.get("odemeler") or []:
+            if int(od["id"]) == int(odeme_id or 0):
+                odeme_ozet = (
+                    f"Belge: {od.get('odeme_belge_no')}\n"
+                    f"Tarih: {od.get('odeme_tarihi')}\n"
+                    f"Tutar: {_para(od.get('toplam'))}\n"
+                    f"Hesap: {od.get('banka_hesap_adi') or '-'}\n"
+                )
+                break
+
+        if mod == "TAHSIS_KALDIR":
+            baslik = "Bağlantıyı kaldır"
+            ozet = (
+                f"{o.get('belge_no')} / taksit {o.get('taksit_no')}\n"
+                f"{odeme_ozet}"
+                "Tür: Bu takside ödeme bağlantısını kaldır\n"
+                "Banka/kasa bakiyesi değişmez; ödeme belgesi korunur.\n"
+                "Taksit yeniden açık borç olarak hesaplanır."
+            )
+        elif mod == "ODEME_IPTAL":
+            baslik = "Hatalı ödemeyi iptal et"
+            ozet = (
+                f"{o.get('belge_no')} / taksit {o.get('taksit_no')}\n"
+                f"{odeme_ozet}"
+                "Tür: Hatalı ödeme işlemini iptal et\n"
+                "Ödemenin oluşturduğu banka çıkışı, anapara ve bağlı gider etkileri geri alınır.\n"
+                "Taksit yeniden açık borç olarak hesaplanır."
+            )
+        else:
+            baslik = "Hatalı ÖDENDİ düzelt"
+            ozet = (
+                f"{o.get('belge_no')} / taksit {o.get('taksit_no')}\n"
+                "Tür: Ödeme olmadan yanlış ÖDENDİ damgasını düzelt\n"
+                "Yeni banka hareketi oluşturulmaz."
+            )
+
+        if not messagebox.askyesno(baslik, ozet + "\n\nDevam edilsin mi?", parent=self):
+            return
+
+        self._kilidi = True
+        self.uygula_btn.configure(state="disabled")
+        try:
+            if mod == "TAHSIS_KALDIR":
+                self.result = BankaKrediService.odeme_taksit_bagini_kaldir(
+                    odeme_id=odeme_id, neden=neden
+                )
+            elif mod == "ODEME_IPTAL":
+                self.result = BankaKrediService.odeme_iptal(
+                    odeme_id=odeme_id, neden=neden
+                )
+            else:
+                self.result = BankaKrediService.taksit_hatali_odendi_duzelt(
+                    taksit_id=self.taksit_id, neden=neden
+                )
+            messagebox.showinfo("Tamam", "Geri alma uygulandı.", parent=self)
+            if self.yenile_cb:
+                self.yenile_cb()
+            self.destroy()
+        except Exception as hata:
+            self._kilidi = False
+            self.uygula_btn.configure(state="normal")
+            messagebox.showerror("Hata", str(hata), parent=self)
 
 
 class KrediTaksitOdemePenceresi(tk.Toplevel):
@@ -1366,7 +1608,7 @@ def bekleyen_taksitler_sayfasi_goster(app):
         ("kredi", "Kredi", 220),
         ("no", "Taksit", 60),
         ("vade", "Vade", 100),
-        ("toplam", "Toplam", 100),
+        ("toplam", "Kalan", 100),
         ("durum", "Durum", 110),
     ):
         tv.heading(k, text=b)
@@ -1381,7 +1623,7 @@ def bekleyen_taksitler_sayfasi_goster(app):
                 t.get("kredi_adi"),
                 t.get("taksit_no"),
                 t.get("vade_tarihi"),
-                _para(t.get("toplam")),
+                _para(t.get("kalan") if t.get("kalan") is not None else t.get("toplam")),
                 t.get("durum") or "BEKLIYOR",
             ),
         )
@@ -1396,7 +1638,23 @@ def bekleyen_taksitler_sayfasi_goster(app):
             yenile_cb=lambda: bekleyen_taksitler_sayfasi_goster(app),
         )
 
-    ttk.Button(app.icerik, text="Taksiti Öde", command=ode).pack(anchor="w", pady=4)
+    btn_satir = ttk.Frame(app.icerik)
+    btn_satir.pack(anchor="w", pady=4)
+
+    def geri_al():
+        s = tv.selection()
+        if not s:
+            messagebox.showinfo("Ödemeyi Geri Al", "Taksit seçin.")
+            return
+        dlg = KrediOdemeGeriAlDialog(
+            app.icerik.winfo_toplevel(),
+            int(s[0]),
+            yenile_cb=lambda: bekleyen_taksitler_sayfasi_goster(app),
+        )
+        app.icerik.winfo_toplevel().wait_window(dlg)
+
+    ttk.Button(btn_satir, text="Taksiti Öde", command=ode).pack(side="left", padx=(0, 6))
+    ttk.Button(btn_satir, text="Ödemeyi Geri Al", command=geri_al).pack(side="left")
     tv.bind("<Double-1>", lambda _e: ode())
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: bekleyen_taksitler_sayfasi_goster(app))
@@ -1617,7 +1875,7 @@ def kredi_raporlari_sayfasi_goster(app):
                 ("ana", "Anapara", 90),
                 ("faiz", "Faiz", 80),
                 ("masraf", "Masraf", 80),
-                ("toplam", "Taksit Tutarı", 100),
+                ("toplam", "Kalan Tutar", 100),
                 ("durum", "Durum", 100),
             ),
             BankaKrediService.rapor_vadesi_gecen(),
@@ -1625,7 +1883,7 @@ def kredi_raporlari_sayfasi_goster(app):
                 s.get("kredi_adi") or "",
                 s.get("taksit_no") or "",
                 _tarih_yazi(s.get("vade_tarihi")),
-                _para(s.get("anapara")),
+                _para(s.get("kalan_anapara") if s.get("kalan_anapara") is not None else s.get("anapara")),
                 _para(s.get("faiz")),
                 _para(
                     Decimal(str(s.get("bsmv") or 0))
@@ -1637,7 +1895,7 @@ def kredi_raporlari_sayfasi_goster(app):
                     + Decimal(str(s.get("masraf") or 0))
                     + Decimal(str(s.get("gecikme_faizi") or 0))
                 ),
-                _para(s.get("toplam")),
+                _para(s.get("kalan") if s.get("kalan") is not None else s.get("toplam")),
                 s.get("durum") or "",
             ),
             iid_al=lambda s: f"{s.get('kredi_id')}:{s.get('taksit_id')}",

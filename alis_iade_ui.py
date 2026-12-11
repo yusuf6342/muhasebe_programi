@@ -1501,9 +1501,9 @@ class AlisIadeListesiCerceve(tk.Frame):
             state="readonly", width=16), 1, 6)
         self.f["kaynak_durumu"] = alan("Kaynak", ttk.Combobox(filtre, values=(
             "", KAYNAKLI, DEVIR, KAYNAKSIZ, BASKA_TEDARIKCI, "BELİRSİZ"), state="readonly", width=16), 1, 8)
-        tk_buton(filtre, "Listele", self.yenile, rol="kaydet").grid(row=0, column=10, rowspan=2, padx=6)
+        tk_buton(filtre, "Listele", self._listele, rol="kaydet").grid(row=0, column=10, rowspan=2, padx=6)
         for w in (self.f["arama"], self.f["urun"], self.f["tarih_bas"], self.f["tarih_bit"]):
-            w.bind("<Return>", lambda _e: self.yenile())
+            w.bind("<Return>", lambda _e: self._listele())
 
         alt = tk.Frame(self, bg=ACIK_BG)
         alt.pack(side="bottom", fill="x", pady=(6, 0))
@@ -1516,6 +1516,15 @@ class AlisIadeListesiCerceve(tk.Frame):
             tk_buton(alt, metin, komut, rol=rol).pack(side="left", padx=(0, 6))
         self.toplam_lbl = tk.Label(alt, text="", bg=ACIK_BG, fg=LACIVERT, font=font(10, "bold"))
         self.toplam_lbl.pack(side="right")
+        from belge_liste_secim import (
+            SEC_KOLON,
+            BelgeListeSecim,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
+        self.secilen_lbl = tk.Label(alt, text="Seçilen: 0", bg=ACIK_BG, fg=IKINCIL)
+        self.secilen_lbl.pack(side="left", padx=(10, 4))
 
         cerceve = tk.Frame(self, bg=ACIK_BG)
         cerceve.pack(fill="both", expand=True)
@@ -1523,8 +1532,10 @@ class AlisIadeListesiCerceve(tk.Frame):
         cerceve.columnconfigure(0, weight=1)
         kolonlar = [k for k, *_ in self.KOLONLAR]
         basliklar = {k: b for k, b, *_ in self.KOLONLAR}
+        tree_kolonlar, tree_baslik_t = kolonlara_sec_ekle(kolonlar, [basliklar[k] for k in kolonlar])
+        tree_basliklar = dict(zip(tree_kolonlar, tree_baslik_t or ()))
         self._sutun_filtre_dict = {}
-        self.tablo = ttk.Treeview(cerceve, columns=kolonlar, show=(), selectmode="browse")
+        self.tablo = ttk.Treeview(cerceve, columns=tree_kolonlar, show=(), selectmode="browse")
         for k, b, w in self.KOLONLAR:
             self.tablo.column(
                 k,
@@ -1539,7 +1550,7 @@ class AlisIadeListesiCerceve(tk.Frame):
         self._sutun_filtre = TreeviewSutunAltiFiltre(
             cerceve,
             self.tablo,
-            kolonlar,
+            tree_kolonlar,
             kolon_tipleri={
                 "tarih": TIP_TARIH,
                 "no": TIP_METIN,
@@ -1553,7 +1564,7 @@ class AlisIadeListesiCerceve(tk.Frame):
                 "durum": TIP_METIN,
                 "muhasebe": TIP_METIN,
             },
-            basliklar=basliklar,
+            basliklar=tree_basliklar,
             get_filtre=lambda: self._sutun_filtre_dict,
             set_filtre=self._alis_iade_set_filtre,
             yenile_cb=lambda: self._sutun_filtre_uygula(),
@@ -1569,30 +1580,70 @@ class AlisIadeListesiCerceve(tk.Frame):
         self._sutun_filtre.bagla_xscroll(xs)
         self.tablo.tag_configure("iptal", foreground=KIRMIZI)
         self.tablo.tag_configure("taslak", foreground=IKINCIL)
-        self.tablo.bind("<Double-1>", lambda _e: self.ac())
+        self._secim = BelgeListeSecim(
+            self.tablo,
+            belge_turu="alis_iade",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(self.secilen_lbl, n),
+        )
+        self._secim.bagla()
+        self._secim.sutun_alti_sec_hucresi(self._sutun_filtre)
+        self.tablo.bind("<Double-1>", self._cift_tik)
         self._liste_ham = []
         self.yenile()
 
+    def _listele(self):
+        """Üst filtre/tarih değişti: Seç işaretlerini temizle, sonra yenile."""
+        sm = getattr(self, "_secim", None)
+        if sm is not None:
+            sm.filtre_degisti_temizle()
+        self.yenile()
+
+    def _cift_tik(self, e):
+        """Çift tık: satırın iid'si (belge kimliği) ile açar; Seç kutusu açmaz."""
+        if self._secim.acma_yok_mu(e):
+            return "break"
+        satir = self.tablo.identify_row(e.y)
+        if not satir:
+            return "break"
+        self.tablo.selection_set(satir)
+        self.tablo.focus(satir)
+        self._ac(int(satir))
+        return "break"
+
     def _alis_iade_set_filtre(self, f: dict):
+        from belge_liste_secim import SEC_KOLON
+
+        once = dict(self._sutun_filtre_dict)
         self._sutun_filtre_dict.clear()
-        self._sutun_filtre_dict.update(f or {})
+        self._sutun_filtre_dict.update({k: v for k, v in (f or {}).items() if k != SEC_KOLON})
+        sm = getattr(self, "_secim", None)
+        if sm is not None and once != self._sutun_filtre_dict:
+            sm.filtre_degisti_temizle()
 
     def _sutun_filtre_uygula(self):
         from liste_filtre_ui import satir_kolon_filtre_uygun
 
         kolonlar = [k for k, *_ in self.KOLONLAR]
         filtre = self._sutun_filtre_dict or {}
+        secim = getattr(self, "_secim", None)
+        onceki_isaret = set(getattr(secim, "isaretli", set()) or ())
         self.tablo.delete(*self.tablo.get_children())
+        sira = 0
         for satir in getattr(self, "_liste_ham", []):
             if filtre and not satir_kolon_filtre_uygun(satir["values"], kolonlar, filtre):
                 continue
+            iid = str(satir["id"])
             self.tablo.insert(
                 "",
                 "end",
-                iid=str(satir["id"]),
-                tags=satir.get("tags") or (),
-                values=satir["values"],
+                iid=iid,
+                tags=(satir.get("tags") or ()) + (("cift" if sira % 2 else "tek"),),
+                values=secim.values_ile(iid, satir["values"]) if secim else satir["values"],
             )
+            sira += 1
+        if secim is not None:
+            secim.yenile_sonrasi_koru(onceki_isaret)
         try:
             self._sutun_filtre.basliklari_guncelle()
         except Exception:

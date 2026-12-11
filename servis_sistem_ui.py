@@ -717,21 +717,27 @@ def servis_sistem_goster(app) -> None:
             def _ok(sonuc):
                 mesaj = (sonuc or {}).get("mesaj") or ""
                 durum_var.set(mesaj.split("\n")[0][:120])
-                if tur == HEDEF_GOOGLE_DRIVE and not (sonuc or {}).get(
-                    "bulut_yukleme_tamam"
-                ):
-                    messagebox.showwarning("Yedek — Google Drive", mesaj, parent=dlg)
+                # Aktarım başarısızsa asla başarı gösterme (yerel yedek korunmuş olsa bile)
+                if not (sonuc or {}).get("ok") or not (sonuc or {}).get("aktarim_ok"):
+                    messagebox.showerror(
+                        "Yedek",
+                        mesaj or "Yedek alınamadı veya hedefe aktarım başarısız.",
+                        parent=dlg,
+                    )
                     for w in btn_fr.winfo_children():
                         w.configure(state="normal")
                     return
-                if (sonuc or {}).get("ok"):
-                    messagebox.showinfo("Yedek", mesaj, parent=dlg)
+                if tur == HEDEF_GOOGLE_DRIVE and not (sonuc or {}).get(
+                    "bulut_yukleme_tamam"
+                ):
+                    # Yerel Drive kopyası OK; bulut senkronu ayrı uyarı
+                    messagebox.showwarning("Yedek — Google Drive", mesaj, parent=dlg)
                     secim["ok"] = True
                     dlg.destroy()
                     return
-                messagebox.showerror("Yedek", mesaj or "Yedek alınamadı.", parent=dlg)
-                for w in btn_fr.winfo_children():
-                    w.configure(state="normal")
+                messagebox.showinfo("Yedek", mesaj, parent=dlg)
+                secim["ok"] = True
+                dlg.destroy()
 
             def _err(exc):
                 messagebox.showerror("Yedek", str(exc), parent=dlg)

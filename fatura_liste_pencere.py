@@ -162,11 +162,11 @@ class FaturaListePencere(tk.Toplevel):
         ttk.Label(ust, text="Fatura Tarihi:").pack(side="left")
         self.tarih_bas = ttk.Entry(ust, width=10)
         self.tarih_bas.pack(side="left", padx=2)
-        takvim_entry_bagla(self.tarih_bas, on_select=self.yenile)
+        takvim_entry_bagla(self.tarih_bas, on_select=self._tarih_degisti)
         ttk.Label(ust, text="–").pack(side="left")
         self.tarih_bit = ttk.Entry(ust, width=10)
         self.tarih_bit.pack(side="left", padx=2)
-        takvim_entry_bagla(self.tarih_bit, on_select=self.yenile)
+        takvim_entry_bagla(self.tarih_bit, on_select=self._tarih_degisti)
         bugun = date.today()
         self.tarih_bas.insert(0, (bugun - timedelta(days=30)).strftime("%d.%m.%Y"))
         self.tarih_bit.insert(0, bugun.strftime("%d.%m.%Y"))
@@ -189,7 +189,7 @@ class FaturaListePencere(tk.Toplevel):
         )
         self.odeme_filtre.set("Tümü")
         self.odeme_filtre.pack(side="left")
-        self.odeme_filtre.bind("<<ComboboxSelected>>", lambda _e: self._filtre_uygula())
+        self.odeme_filtre.bind("<<ComboboxSelected>>", lambda _e: self._filtre_degisti())
 
         ttk.Label(ust, text="Tutar:").pack(side="left", padx=(10, 2))
         self.tutar_min = ttk.Entry(ust, width=8)
@@ -211,7 +211,7 @@ class FaturaListePencere(tk.Toplevel):
         self.personel_ara.bind("<KeyRelease>", self._gecikmeli_filtre)
         self.tutar_min.bind("<KeyRelease>", self._gecikmeli_filtre)
         self.tutar_max.bind("<KeyRelease>", self._gecikmeli_filtre)
-        self.durum.bind("<<ComboboxSelected>>", lambda _e: self._filtre_uygula())
+        self.durum.bind("<<ComboboxSelected>>", lambda _e: self._filtre_degisti())
 
         orta = ttk.Frame(self, padding=(8, 0))
         orta.pack(fill="both", expand=True)
@@ -256,7 +256,17 @@ class FaturaListePencere(tk.Toplevel):
             self.kolonlar = ("no", "ted_no") + self.kolonlar[1:]
             basliklar = ("Kayıt No", "Tedarikçi Fatura No") + basliklar[1:]
         self._basliklar = dict(zip(self.kolonlar, basliklar))
-        self.tablo = ttk.Treeview(orta, columns=self.kolonlar, show="headings", selectmode="browse")
+        from belge_liste_secim import (
+            BelgeListeSecim,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
+        # Veri kolonları (self.kolonlar) Seç içermez; ağaç kolonları başa Seç ekler
+        self.tree_kolonlar, _tree_bas = kolonlara_sec_ekle(self.kolonlar, basliklar)
+        self.tablo = ttk.Treeview(
+            orta, columns=self.tree_kolonlar, show="headings", selectmode="browse"
+        )
         para_kolonlari = {"matrah", "kdv", "toplam", "kapanan", "acik"}
         from liste_filtre_ui import baslik_filtre_metni
 
@@ -275,8 +285,16 @@ class FaturaListePencere(tk.Toplevel):
         self.tablo.configure(yscrollcommand=dikey.set)
         self.tablo.pack(side="left", fill="both", expand=True)
         dikey.pack(side="right", fill="y")
+        self.secilen_lbl = ttk.Label(self, text="Seçilen: 0", foreground="#555555")
+        self._secim = BelgeListeSecim(
+            self.tablo,
+            belge_turu="fatura_liste_" + ("satis" if satis else "alis"),
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "secilen_lbl", None), n),
+        )
+        self._secim.bagla()
         self.tablo.bind("<Button-1>", self._tablo_sol_tik, add="+")
-        self.tablo.bind("<Double-1>", lambda _e: self.seciliyi_ac())
+        self.tablo.bind("<Double-1>", self._tablo_cift_tik)
         self.tablo.bind("<Return>", lambda _e: self.seciliyi_ac())
         self.tablo.bind("<KP_Enter>", lambda _e: self.seciliyi_ac())
         self.tablo.bind("<Button-3>", self._baslik_sag_tik)
@@ -285,6 +303,7 @@ class FaturaListePencere(tk.Toplevel):
         alt.pack(fill="x")
         self.ozet = ttk.Label(alt, text="")
         self.ozet.pack(side="left")
+        self.secilen_lbl.pack(in_=alt, side="left", padx=(12, 0))
         ttk.Button(alt, text="◀", width=3, command=self._onceki).pack(side="left", padx=(12, 2))
         ttk.Button(alt, text="▶", width=3, command=self._sonraki).pack(side="left")
         ttk.Button(alt, text="Seçili Faturayı Aç", command=self.seciliyi_ac).pack(side="right", padx=4)
@@ -395,6 +414,38 @@ class FaturaListePencere(tk.Toplevel):
             on_timeout=_timeout,
         )
 
+    def _filtre_imza(self) -> tuple:
+        """Filtre durumunun özeti: değişmediyse Seç işaretleri korunur."""
+        return (
+            self.tarih_bas.get().strip(),
+            self.tarih_bit.get().strip(),
+            self.no_ara.get().strip(),
+            self.cari_ara.get().strip(),
+            self.personel_ara.get().strip(),
+            self.tutar_min.get().strip(),
+            self.tutar_max.get().strip(),
+            self.durum.get().strip(),
+            self.odeme_filtre.get().strip(),
+            tuple(sorted((k, tuple(sorted(v))) for k, v in self._kolon_filtre.items())),
+        )
+
+    def _isaretleri_filtreye_gore_temizle(self) -> None:
+        """Filtre/tarih gerçekten değiştiyse Seç işaretlerini temizle."""
+        imza = self._filtre_imza()
+        if imza != getattr(self, "_son_filtre_imza", None):
+            self._son_filtre_imza = imza
+            secim = getattr(self, "_secim", None)
+            if secim is not None:
+                secim.filtre_degisti_temizle()
+
+    def _filtre_degisti(self):
+        self._isaretleri_filtreye_gore_temizle()
+        self._filtre_uygula()
+
+    def _tarih_degisti(self):
+        self._isaretleri_filtreye_gore_temizle()
+        self.yenile()
+
     def _filtre_temizle(self):
         self.no_ara.delete(0, "end")
         self.cari_ara.delete(0, "end")
@@ -409,6 +460,7 @@ class FaturaListePencere(tk.Toplevel):
         self.tarih_bas.insert(0, (bugun - timedelta(days=30)).strftime("%d.%m.%Y"))
         self.tarih_bit.delete(0, "end")
         self.tarih_bit.insert(0, bugun.strftime("%d.%m.%Y"))
+        self._isaretleri_filtreye_gore_temizle()
         self.yenile()
 
     def _satir_degerleri(self, r: dict) -> tuple:
@@ -445,9 +497,11 @@ class FaturaListePencere(tk.Toplevel):
         kolon_id = self.tablo.identify_column(event.x)
         try:
             idx = int(kolon_id.replace("#", "")) - 1
-            kolon = self.kolonlar[idx]
+            kolon = self.tree_kolonlar[idx]
         except (ValueError, IndexError):
             return
+        if kolon == "sec":
+            return "break"
         self._kolon_filtre_ac(kolon)
         return "break"
 
@@ -506,12 +560,12 @@ class FaturaListePencere(tk.Toplevel):
         else:
             self._kolon_filtre[kolon] = set(secilen)
         self._sayfa = 0
-        self._filtre_uygula()
+        self._filtre_degisti()
 
     def _kolon_filtre_temizle(self, kolon):
         self._kolon_filtre.pop(kolon, None)
         self._sayfa = 0
-        self._filtre_uygula()
+        self._filtre_degisti()
 
     def _basliklari_guncelle(self):
         from liste_filtre_ui import baslik_filtre_metni
@@ -534,7 +588,7 @@ class FaturaListePencere(tk.Toplevel):
                 self.after_cancel(self._ara_after)
             except Exception:
                 pass
-        self._ara_after = self.after(350, self._filtre_uygula)
+        self._ara_after = self.after(350, self._filtre_degisti)
 
     def _tutar_oku(self, entry) -> Decimal | None:
         ham = (entry.get() or "").strip().replace(".", "").replace(",", ".")
@@ -652,13 +706,27 @@ class FaturaListePencere(tk.Toplevel):
             self._siralama = (gercek, True)
         self._filtre_uygula()
 
-    def _tabloyu_doldur(self):
+    def _tabloyu_doldur(self, *, sayfa_degisti: bool = False):
+        secim = getattr(self, "_secim", None)
+        onceki_isaret = set(getattr(secim, "isaretli", set()) or ())
         for i in self.tablo.get_children():
             self.tablo.delete(i)
         bas = self._sayfa * SAYFA_BOYUTU
         dilim = self._filtreli[bas : bas + SAYFA_BOYUTU]
-        for r in dilim:
-            self.tablo.insert("", "end", iid=str(r["id"]), values=self._satir_degerleri(r))
+        for sira, r in enumerate(dilim):
+            iid = str(r["id"])
+            vals = self._satir_degerleri(r)
+            self.tablo.insert(
+                "", "end", iid=iid,
+                values=secim.values_ile(iid, vals) if secim else vals,
+                tags=("cift" if sira % 2 else "tek",),
+            )
+        if secim is not None:
+            secim.yenile_sonrasi_koru(onceki_isaret)
+            if sayfa_degisti:
+                # Sayfa değişiminde diğer sayfadaki işaretler silinmesin
+                secim.isaretli |= onceki_isaret
+                secim.sayac_guncelle()
         self._basliklari_guncelle()
         toplam = len(self._filtreli)
         sayfa_say = max(1, (toplam + SAYFA_BOYUTU - 1) // SAYFA_BOYUTU)
@@ -682,13 +750,13 @@ class FaturaListePencere(tk.Toplevel):
     def _onceki(self):
         if self._sayfa > 0:
             self._sayfa -= 1
-            self._tabloyu_doldur()
+            self._tabloyu_doldur(sayfa_degisti=True)
 
     def _sonraki(self):
         max_s = max(0, (len(self._filtreli) - 1) // SAYFA_BOYUTU)
         if self._sayfa < max_s:
             self._sayfa += 1
-            self._tabloyu_doldur()
+            self._tabloyu_doldur(sayfa_degisti=True)
 
     def _secili_id(self, *, sessiz: bool = False) -> int | None:
         sec = self.tablo.selection()
@@ -702,7 +770,10 @@ class FaturaListePencere(tk.Toplevel):
             return None
 
     def _tablo_sol_tik(self, event):
-        """Evrak No / Kayıt No hücresine tek tık → id ile aç."""
+        """Evrak No / Kayıt No hücresine tek tık → id ile aç. Seç kutusu belge açmaz."""
+        secim = getattr(self, "_secim", None)
+        if secim is not None and secim.acma_yok_mu(event):
+            return "break"
         try:
             if self.tablo.identify_region(event.x, event.y) != "cell":
                 return
@@ -710,7 +781,9 @@ class FaturaListePencere(tk.Toplevel):
             satir_id = self.tablo.identify_row(event.y)
         except tk.TclError:
             return
-        if not satir_id or kolon_id != "#1":
+        # Seç sütunu #1 ise Evrak No / Kayıt No #2
+        hedef = "#2" if self.tree_kolonlar and self.tree_kolonlar[0] == "sec" else "#1"
+        if not satir_id or kolon_id != hedef:
             return
         try:
             self.tablo.selection_set(satir_id)
@@ -718,6 +791,22 @@ class FaturaListePencere(tk.Toplevel):
         except tk.TclError:
             pass
         self.after_idle(self.seciliyi_ac)
+
+    def _tablo_cift_tik(self, event):
+        """Çift tık: satırın iid'si (fatura kimliği) ile açar; Seç kutusu açmaz."""
+        secim = getattr(self, "_secim", None)
+        if secim is not None and secim.acma_yok_mu(event):
+            return "break"
+        satir_id = self.tablo.identify_row(event.y)
+        if not satir_id:
+            return "break"
+        try:
+            self.tablo.selection_set(satir_id)
+            self.tablo.focus(satir_id)
+        except tk.TclError:
+            pass
+        self.seciliyi_ac()
+        return "break"
 
     def seciliyi_ac(self):
         fatura_id = self._secili_id()

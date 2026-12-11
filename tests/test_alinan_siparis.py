@@ -595,6 +595,7 @@ class AlinanSiparisListeTest(_SiparisEkranTemel):
         for ad in (
             "satis_siparisleri_goster", "satis_siparisi_yeni_ac", "_siparis_tik_satiri", "_siparis_tik_basildi",
             "_siparis_tik_birakildi", "_siparis_sirala", "siparis_cikti", "_siparis_filtreleri",
+            "_siparis_filtre_uygula",
             "siparis_listesini_yenile", "_secili_siparis_id", "siparis_ac", "yeni_siparis",
             "siparis_irsaliyeye_cevir", "siparis_faturaya_cevir", "siparis_iptal",
         ):
@@ -643,9 +644,11 @@ class AlinanSiparisListeTest(_SiparisEkranTemel):
             self.root.siparis_ac(int(ilk))
         self.assertEqual(acilan, [self.b.id])
         degerler = t.item(str(self.b.id), "values")
-        self.assertEqual(degerler[1], "SS-L2")
-        self.assertEqual(degerler[7], "AÇIK")
-        self.assertEqual(degerler[8], "BEKLİYOR  ⚠ GECİKTİ", "termin (20.03.2026) bugünden önce")
+        # degerler[0] = Seç kutusu (☐/☑); veri kolonları 1'den başlar
+        self.assertEqual(degerler[0], "☐")
+        self.assertEqual(degerler[2], "SS-L2")
+        self.assertEqual(degerler[8], "AÇIK")
+        self.assertEqual(degerler[9], "BEKLİYOR  ⚠ GECİKTİ", "termin (20.03.2026) bugünden önce")
         self.assertIn("gecikti", t.item(str(self.b.id), "tags"))
         self.assertNotIn("gecikti", t.item(str(self.a.id), "tags"), "TASLAK gecikmiş sayılmaz")
 

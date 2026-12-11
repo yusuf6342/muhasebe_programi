@@ -491,12 +491,96 @@ class BankaKrediService:
             return {alan: max(SIFIR, plan.get(alan, SIFIR) - odenmis[alan]) for alan in BILESEN_ALANLARI}
 
     @staticmethod
-    def _taksit_kalan(taksit) -> Decimal:
+    def _taksit_odenen_asof(session, taksit, tarih: date) -> Decimal:
+        """T günü sonuna kadar aktif ödemelerin toplamı (ödeme satırı yoksa alan damgası)."""
+        durum = (getattr(taksit, "durum", None) or "").strip().upper()
+        plan = BankaKrediService.taksit_bilesenleri(taksit)
+        plan_top = plan["toplam"]
+        tid = int(getattr(taksit, "id", 0) or 0)
+        odenen = SIFIR
+        if tid > 0 and session is not None:
+            from sqlalchemy import func
+
+            odenen = BankaKrediService._d(
+                session.scalar(
+                    select(func.coalesce(func.sum(BankaKrediOdeme.toplam), 0)).where(
+                        BankaKrediOdeme.taksit_id == tid,
+                        BankaKrediOdeme.durum == "AKTIF",
+                        BankaKrediOdeme.odeme_tarihi <= tarih,
+                    )
+                )
+                or 0,
+                "Ödenen tutar",
+            )
+        if odenen <= 0:
+            odeme_t = getattr(taksit, "odeme_tarihi", None)
+            alan = BankaKrediService._d(getattr(taksit, "odenen_tutar", None) or 0, "Ödenen tutar")
+            if odeme_t is not None and odeme_t <= tarih and alan > 0:
+                odenen = alan
+            elif durum in KAPALI_TAKSIT_DURUMLARI and odeme_t is not None and odeme_t <= tarih:
+                odenen = plan_top
+        return odenen if odenen > 0 else SIFIR
+
+    @staticmethod
+    def _taksit_anapara_odenen_asof(session, taksit, tarih: date) -> Decimal:
+        """T itibarıyla ödenen anapara (ödeme satırı yoksa alan / kapalı damgası)."""
+        durum = (getattr(taksit, "durum", None) or "").strip().upper()
+        plan_ana = BankaKrediService._d(getattr(taksit, "anapara", None) or 0, "Anapara")
+        tid = int(getattr(taksit, "id", 0) or 0)
+        odenen = SIFIR
+        if tid > 0 and session is not None:
+            from sqlalchemy import func
+
+            odenen = BankaKrediService._d(
+                session.scalar(
+                    select(func.coalesce(func.sum(BankaKrediOdeme.anapara), 0)).where(
+                        BankaKrediOdeme.taksit_id == tid,
+                        BankaKrediOdeme.durum == "AKTIF",
+                        BankaKrediOdeme.odeme_tarihi <= tarih,
+                    )
+                )
+                or 0,
+                "Ödenen anapara",
+            )
+        if odenen <= 0:
+            odeme_t = getattr(taksit, "odeme_tarihi", None)
+            alan = BankaKrediService._d(getattr(taksit, "odenen_anapara", None) or 0, "Ödenen anapara")
+            if odeme_t is not None and odeme_t <= tarih and alan > 0:
+                odenen = alan
+            elif durum in KAPALI_TAKSIT_DURUMLARI and odeme_t is not None and odeme_t <= tarih:
+                odenen = plan_ana
+        return odenen if odenen > 0 else SIFIR
+
+    @staticmethod
+    def _taksit_kalan(taksit, session=None, tarih: date | None = None) -> Decimal:
+        """Ortak kalan: session varsa T itibarıyla ödeme defteri; yoksa alan damgası."""
+        if session is not None:
+            return BankaKrediService.taksit_kalan_asof(
+                session, taksit, tarih or date.today()
+            )
         if (taksit.durum or "") in KAPALI_TAKSIT_DURUMLARI:
             return SIFIR
         plan = BankaKrediService.taksit_bilesenleri(taksit)
         odenen = BankaKrediService._d(taksit.odenen_tutar or 0, "Ödenen tutar")
         kalan = plan["toplam"] - odenen
+        return kalan if kalan > 0 else SIFIR
+
+    @staticmethod
+    def taksit_kalan_asof(session, taksit, tarih: date) -> Decimal:
+        """T günü sonuna kadar geçerli ödemelerle kalan taksit tutarı.
+
+        ``tarih`` sonrası ödemeler borcu kapatmaz. IPTAL / YAPILANDIRILDI her zaman 0.
+        Erken kapama / ODENDI yalnızca ödeme tarihi ≤ T ise kapalı sayılır.
+        """
+        durum = (getattr(taksit, "durum", None) or "").strip().upper()
+        if durum in ("IPTAL", "YAPILANDIRILDI"):
+            return SIFIR
+        plan = BankaKrediService.taksit_bilesenleri(taksit)
+        plan_top = plan["toplam"]
+        if plan_top <= 0:
+            return SIFIR
+        odenen = BankaKrediService._taksit_odenen_asof(session, taksit, tarih)
+        kalan = plan_top - odenen
         return kalan if kalan > 0 else SIFIR
 
     @staticmethod
@@ -571,7 +655,7 @@ class BankaKrediService:
             for k in krediler:
                 toplam_borc += BankaKrediService._kalan_anapara(session, k)
                 for t in k.taksitler or []:
-                    kalan = BankaKrediService._taksit_kalan(t)
+                    kalan = BankaKrediService._taksit_kalan(t, session, bugun)
                     if kalan <= 0:
                         continue
                     if t.vade_tarihi < bugun:
@@ -605,21 +689,27 @@ class BankaKrediService:
         }
 
     @staticmethod
-    def _kalan_anapara(session, kredi) -> Decimal:
+    def _kalan_anapara(session, kredi, tarih: date | None = None) -> Decimal:
+        """Kalan anapara; ``tarih`` verilirse yalnız T ve öncesi ödemeler düşülür."""
         ana = BankaKrediService._d(kredi.ana_para or 0, "Ana para")
         odenen = SIFIR
+        asof = tarih
         for t in kredi.taksitler or []:
-            tutar = BankaKrediService._d(t.odenen_anapara or 0, "Ödenen anapara")
-            if tutar == 0 and (t.durum or "") in ("ODENDI", "ERKEN_KAPATILDI"):
-                tutar = BankaKrediService._d(t.anapara or 0, "Anapara")
+            if asof is not None:
+                tutar = BankaKrediService._taksit_anapara_odenen_asof(session, t, asof)
+            else:
+                tutar = BankaKrediService._d(t.odenen_anapara or 0, "Ödenen anapara")
+                if tutar == 0 and (t.durum or "") in ("ODENDI", "ERKEN_KAPATILDI"):
+                    tutar = BankaKrediService._d(t.anapara or 0, "Anapara")
             odenen += tutar
-        ara = session.scalars(
-            select(BankaKrediOdeme).where(
-                BankaKrediOdeme.kredi_id == kredi.id,
-                BankaKrediOdeme.durum == "AKTIF",
-                BankaKrediOdeme.taksit_id.is_(None),
-            )
-        ).all()
+        ara_q = select(BankaKrediOdeme).where(
+            BankaKrediOdeme.kredi_id == kredi.id,
+            BankaKrediOdeme.durum == "AKTIF",
+            BankaKrediOdeme.taksit_id.is_(None),
+        )
+        if asof is not None:
+            ara_q = ara_q.where(BankaKrediOdeme.odeme_tarihi <= asof)
+        ara = session.scalars(ara_q).all()
         for o in ara:
             odenen += BankaKrediService._d(o.anapara or 0, "Anapara")
         kalan = ana - odenen
@@ -644,13 +734,19 @@ class BankaKrediService:
                 for k in session.scalars(select(BankaKarti)).all()
             }
             sonuc = []
+            bugun = date.today()
             for k in session.scalars(q).all():
                 kart = kartlar.get(k.banka_karti_id)
-                acik = [
-                    t for t in (k.taksitler or []) if (t.durum or "") in ACIK_TAKSIT_DURUMLARI
-                ]
+                # Durum damgası + T itibarıyla kalan > 0 (erken ödeme / kısmi tutarlı)
+                acik = []
+                for t in (k.taksitler or []):
+                    kalan_t = BankaKrediService._taksit_kalan(t, session, bugun)
+                    if kalan_t <= 0:
+                        continue
+                    acik.append(t)
                 kalan_taksit = sum(
-                    (BankaKrediService._taksit_kalan(t) for t in acik), SIFIR
+                    (BankaKrediService._taksit_kalan(t, session, bugun) for t in acik),
+                    SIFIR,
                 )
                 acik_sirali = sorted(
                     acik, key=lambda t: (t.vade_tarihi or date.max, t.taksit_no or 0)
@@ -659,7 +755,7 @@ class BankaKrediService:
                 gelecek_vade = None
                 if acik_sirali:
                     sonraki = acik_sirali[0]
-                    kalan = BankaKrediService._taksit_kalan(sonraki)
+                    kalan = BankaKrediService._taksit_kalan(sonraki, session, bugun)
                     aylik_taksit = (
                         kalan
                         if kalan > 0
@@ -710,9 +806,10 @@ class BankaKrediService:
             taksitler = []
             odenen_toplam = SIFIR
             plan_toplam = SIFIR
+            bugun = date.today()
             for t in k.taksitler or []:
                 plan = BankaKrediService.taksit_bilesenleri(t)
-                odenen = BankaKrediService._d(t.odenen_tutar or 0, "Ödenen tutar")
+                odenen = BankaKrediService._taksit_odenen_asof(session, t, bugun)
                 if odenen == 0 and (t.durum or "") == "ODENDI":
                     odenen = plan["toplam"]
                 plan_toplam += plan["toplam"]
@@ -724,7 +821,7 @@ class BankaKrediService:
                     "vade_tarihi": t.vade_tarihi,
                     "durum": t.durum,
                     "odenen_tutar": odenen,
-                    "kalan": BankaKrediService._taksit_kalan(t),
+                    "kalan": BankaKrediService._taksit_kalan(t, session, bugun),
                     "odeme_tarihi": t.odeme_tarihi,
                     "odeme_belge_no": t.odeme_belge_no,
                     "gider_belge_no": t.gider_belge_no,
@@ -787,9 +884,11 @@ class BankaKrediService:
             }
 
     @staticmethod
-    def _taksit_satirlari(session, taksitler) -> list[dict]:
+    def _taksit_satirlari(session, taksitler, tarih: date | None = None) -> list[dict]:
+        """Bekleyen / vadesi geçen / takvim satırları — kalan T itibarıyla ortak kaynaktan."""
         kredi_map = {}
         sonuc = []
+        asof = tarih or date.today()
         for t in taksitler:
             kredi = kredi_map.get(t.kredi_id)
             if kredi is None:
@@ -797,6 +896,38 @@ class BankaKrediService:
                 kredi_map[t.kredi_id] = kredi
             kart = session.get(BankaKarti, kredi.banka_karti_id) if kredi else None
             plan = BankaKrediService.taksit_bilesenleri(t)
+            odenen_tutar = BankaKrediService._taksit_odenen_asof(session, t, asof)
+            odenen_anapara = BankaKrediService._taksit_anapara_odenen_asof(session, t, asof)
+            kalan = BankaKrediService._taksit_kalan(t, session, asof)
+            kalan_anapara = max(SIFIR, plan["anapara"] - odenen_anapara)
+            if kalan <= 0:
+                kalan_anapara = SIFIR
+            # Bileşen alanları: T itibarıyla kalan (kısmi ödemede plan şişirmez)
+            if kalan <= 0:
+                goster = {a: SIFIR for a in BILESEN_ALANLARI}
+            elif odenen_tutar > 0 and plan["toplam"] > 0:
+                odenmis = (
+                    BankaKrediService._odenen_bilesenler(session, t.id)
+                    if t.id and asof >= date.today()
+                    else None
+                )
+                if odenmis is not None:
+                    goster = {
+                        a: max(
+                            SIFIR,
+                            plan[a] - BankaKrediService._d(odenmis.get(a) or 0, ALAN_ETIKET[a]),
+                        )
+                        for a in BILESEN_ALANLARI
+                    }
+                else:
+                    oran = (plan["toplam"] - odenen_tutar) / plan["toplam"]
+                    goster = {
+                        a: (plan[a] * oran).quantize(KURUS, rounding=ROUND_HALF_UP)
+                        for a in BILESEN_ALANLARI
+                    }
+            else:
+                goster = {a: plan[a] for a in BILESEN_ALANLARI}
+            goster["toplam"] = kalan if kalan > 0 else SIFIR
             satir = {
                 "taksit_id": t.id,
                 "kredi_id": t.kredi_id,
@@ -807,15 +938,21 @@ class BankaKrediService:
                 "taksit_sayisi": kredi.taksit_sayisi if kredi else 0,
                 "vade_tarihi": t.vade_tarihi,
                 "durum": t.durum,
-                "odenen_tutar": BankaKrediService._d(t.odenen_tutar or 0, "Ödenen tutar"),
-                "kalan": BankaKrediService._taksit_kalan(t),
+                "odenen_tutar": odenen_tutar,
+                "odenen_anapara": odenen_anapara,
+                "kalan": kalan,
+                "kalan_anapara": kalan_anapara,
                 "odeme_tarihi": t.odeme_tarihi,
                 "odeme_belge_no": t.odeme_belge_no or "",
                 "gider_belge_no": t.gider_belge_no or "",
                 "banka_dekont_no": t.banka_dekont_no or "",
                 "odeme_hesap_turu": (kredi.odeme_hesap_turu if kredi else "MEVDUAT") or "MEVDUAT",
+                "para_birimi": (kredi.para_birimi if kredi else "TRY") or "TRY",
             }
-            satir.update(plan)
+            satir.update(goster)
+            # Plan yedekleri (Excel/PDF şablonları plan toplamı isterse)
+            satir["plan_anapara"] = plan["anapara"]
+            satir["plan_toplam"] = plan["toplam"]
             sonuc.append(satir)
         return sonuc
 
@@ -840,7 +977,9 @@ class BankaKrediService:
                 q = q.where(
                     BankaKrediTaksit.vade_tarihi <= date.today() + timedelta(days=int(gun))
                 )
-            return BankaKrediService._taksit_satirlari(session, session.scalars(q).all())
+            satirlar = BankaKrediService._taksit_satirlari(session, session.scalars(q).all())
+            # Tamamı T itibarıyla kapanmış satırları listeden çıkar (çift sayım yok)
+            return [s for s in satirlar if BankaKrediService._d(s.get("kalan") or 0, "Kalan") > 0]
 
     @staticmethod
     def odenen_taksitler(banka_karti_id=None, kredi_id=None, limit=500) -> list[dict]:
@@ -2942,24 +3081,7 @@ class BankaKrediService:
             if odeme.taksit_id:
                 taksit = session.get(BankaKrediTaksit, odeme.taksit_id)
                 if taksit is not None:
-                    odenmis = BankaKrediService._odenen_bilesenler(session, taksit.id)
-                    plan = BankaKrediService.taksit_bilesenleri(taksit)
-                    taksit.odenen_anapara = odenmis["anapara"]
-                    taksit.odenen_faiz = odenmis["faiz"]
-                    taksit.odenen_masraf = sum(
-                        (odenmis[a] for a in GIDER_ALANLARI if a != "faiz"), SIFIR
-                    )
-                    taksit.odenen_tutar = BankaKrediService.taksit_toplam(odenmis)
-                    if taksit.odenen_tutar == 0:
-                        taksit.odeme_tarihi = None
-                        taksit.odeme_belge_no = None
-                        taksit.gider_belge_no = None
-                        taksit.transaction_id = None
-                        taksit.banka_dekont_no = None
-                        taksit.odeme_hesap_id = None
-                    taksit.durum = BankaKrediService.taksit_durum_hesapla(
-                        taksit.vade_tarihi, taksit.odenen_tutar, plan["toplam"], None
-                    )
+                    BankaKrediService._taksit_odeme_alanlarini_yenile(session, taksit)
 
             # Erken kapama iptali — kapatılan taksitler yeniden açılır
             if (odeme.odeme_turu or "") == "ERKEN_KAPAMA":
@@ -2970,17 +3092,7 @@ class BankaKrediService:
                         BankaKrediTaksit.odeme_belge_no == odeme.odeme_belge_no,
                     )
                 ).all():
-                    odenmis = BankaKrediService._odenen_bilesenler(session, t.id)
-                    plan = BankaKrediService.taksit_bilesenleri(t)
-                    t.odeme_tarihi = None
-                    t.odeme_belge_no = None
-                    t.gider_belge_no = None
-                    t.durum = BankaKrediService.taksit_durum_hesapla(
-                        t.vade_tarihi,
-                        BankaKrediService.taksit_toplam(odenmis),
-                        plan["toplam"],
-                        None,
-                    )
+                    BankaKrediService._taksit_odeme_alanlarini_yenile(session, t)
 
             if (kredi.durum or "") == "KAPALI":
                 kredi.durum = "KULLANDIRILDI"
@@ -3004,6 +3116,196 @@ class BankaKrediService:
                 "anapara": anapara,
                 "neden": gerekce,
                 "durum": "IPTAL",
+                "mod": "ODEME_IPTAL",
+            }
+
+    @staticmethod
+    def _taksit_odeme_alanlarini_yenile(session, taksit) -> None:
+        """Aktif ödemelere göre taksit ödenen alanları ve durumunu yeniden yazar."""
+        odenmis = BankaKrediService._odenen_bilesenler(session, taksit.id)
+        plan = BankaKrediService.taksit_bilesenleri(taksit)
+        taksit.odenen_anapara = odenmis["anapara"]
+        taksit.odenen_faiz = odenmis["faiz"]
+        taksit.odenen_masraf = sum(
+            (odenmis[a] for a in GIDER_ALANLARI if a != "faiz"), SIFIR
+        )
+        taksit.odenen_tutar = BankaKrediService.taksit_toplam(odenmis)
+        if taksit.odenen_tutar == 0:
+            taksit.odeme_tarihi = None
+            taksit.odeme_belge_no = None
+            taksit.gider_belge_no = None
+            taksit.transaction_id = None
+            taksit.banka_dekont_no = None
+            taksit.odeme_hesap_id = None
+        else:
+            son = session.scalar(
+                select(BankaKrediOdeme)
+                .where(
+                    BankaKrediOdeme.taksit_id == int(taksit.id),
+                    BankaKrediOdeme.durum == "AKTIF",
+                )
+                .order_by(BankaKrediOdeme.odeme_tarihi.desc(), BankaKrediOdeme.id.desc())
+            )
+            if son is not None:
+                taksit.odeme_tarihi = son.odeme_tarihi
+                taksit.odeme_belge_no = son.odeme_belge_no
+                taksit.gider_belge_no = son.gider_belge_no
+                taksit.transaction_id = son.transaction_id
+                taksit.banka_dekont_no = son.banka_dekont_no
+                taksit.odeme_hesap_id = son.banka_hesap_id
+        taksit.durum = BankaKrediService.taksit_durum_hesapla(
+            taksit.vade_tarihi, taksit.odenen_tutar, plan["toplam"], None
+        )
+
+    @staticmethod
+    def odeme_geri_al_onizleme(taksit_id) -> dict:
+        """Seçili taksit için geri alma seçenekleri (salt okuma)."""
+        BankaKrediService._izin("finans_goruntuleme", yazma=False)
+        with get_session() as session:
+            taksit = session.get(BankaKrediTaksit, int(taksit_id))
+            if taksit is None:
+                raise ValueError("Taksit bulunamadı.")
+            kredi = session.get(BankaKredisi, taksit.kredi_id)
+            plan = BankaKrediService.taksit_bilesenleri(taksit)
+            kalan = BankaKrediService._taksit_kalan(taksit)
+            odemeler = [
+                BankaKrediService._odeme_sozluk(session, o)
+                for o in session.scalars(
+                    select(BankaKrediOdeme)
+                    .where(
+                        BankaKrediOdeme.taksit_id == int(taksit_id),
+                        BankaKrediOdeme.durum == "AKTIF",
+                    )
+                    .order_by(BankaKrediOdeme.odeme_tarihi.desc(), BankaKrediOdeme.id.desc())
+                ).all()
+            ]
+            durum = (taksit.durum or "").upper()
+            hatali_bayrak = (
+                not odemeler
+                and durum in ("ODENDI", "KISMEN_ODENDI", "ERKEN_KAPATILDI")
+                and BankaKrediService._d(taksit.odenen_tutar or 0, "Ödenen") > 0
+            )
+            return {
+                "taksit_id": int(taksit.id),
+                "kredi_id": int(taksit.kredi_id),
+                "kredi_adi": (kredi.kredi_adi if kredi else "") or "",
+                "belge_no": (kredi.belge_no if kredi else "") or "",
+                "taksit_no": taksit.taksit_no,
+                "vade_tarihi": taksit.vade_tarihi,
+                "durum": taksit.durum,
+                "plan_toplam": plan["toplam"],
+                "odenen_tutar": BankaKrediService._d(taksit.odenen_tutar or 0, "Ödenen"),
+                "kalan": kalan,
+                "odemeler": odemeler,
+                "hatali_odendi_bayragi": hatali_bayrak,
+            }
+
+    @staticmethod
+    def odeme_taksit_bagini_kaldir(odeme_id, neden=None) -> dict:
+        """Gerçek ödemeyi koruyup yalnız seçili taksit tahsisini çözer; banka bakiyesi değişmez."""
+        BankaKrediService._iptal_izni()
+        gerekce = (neden or "").strip()
+        if not gerekce:
+            raise ValueError("Gerekçe zorunludur.")
+        if not odeme_id:
+            raise ValueError("Ödeme seçilmelidir.")
+
+        with get_session() as session:
+            odeme = session.get(BankaKrediOdeme, int(odeme_id))
+            if odeme is None:
+                raise ValueError("Ödeme kaydı bulunamadı.")
+            if (odeme.durum or "") != "AKTIF":
+                raise ValueError("Yalnız aktif ödemenin taksit bağlantısı kaldırılabilir.")
+            if not odeme.taksit_id:
+                raise ValueError("Bu ödemenin zaten taksit bağlantısı yok.")
+
+            eski_taksit_id = int(odeme.taksit_id)
+            taksit = session.get(BankaKrediTaksit, eski_taksit_id)
+            odeme.taksit_id = None
+            odeme.aciklama = (
+                f"{(odeme.aciklama or '').rstrip()} | TAKSİT BAĞI KALDIRILDI: {gerekce}"
+            )[:500]
+            session.flush()
+
+            if taksit is not None:
+                BankaKrediService._taksit_odeme_alanlarini_yenile(session, taksit)
+
+            BankaKrediService._gunluk(
+                session,
+                "ODEME_TAHSIS_KALDIR",
+                kredi_id=odeme.kredi_id,
+                taksit_id=eski_taksit_id,
+                odeme_id=odeme.id,
+                transaction_id=odeme.transaction_id,
+                detay=f"{odeme.odeme_belge_no} taksit={eski_taksit_id} | {gerekce}",
+            )
+            session.flush()
+            return {
+                "mod": "TAHSIS_KALDIR",
+                "odeme_id": odeme.id,
+                "odeme_belge_no": odeme.odeme_belge_no,
+                "eski_taksit_id": eski_taksit_id,
+                "taksit_durum": taksit.durum if taksit is not None else None,
+                "kalan": (
+                    BankaKrediService._taksit_kalan(taksit) if taksit is not None else None
+                ),
+                "banka_etkisi": False,
+                "neden": gerekce,
+            }
+
+    @staticmethod
+    def taksit_hatali_odendi_duzelt(taksit_id, neden=None) -> dict:
+        """Aktif ödeme yokken yanlış ÖDENDİ/kapama damgasını plan kalanına göre açar.
+
+        Banka/kasa hareketi veya yeni ödeme üretmez.
+        """
+        BankaKrediService._iptal_izni()
+        gerekce = (neden or "").strip()
+        if not gerekce:
+            raise ValueError("Gerekçe zorunludur.")
+        if not taksit_id:
+            raise ValueError("Taksit seçilmelidir.")
+
+        with get_session() as session:
+            taksit = session.get(BankaKrediTaksit, int(taksit_id))
+            if taksit is None:
+                raise ValueError("Taksit bulunamadı.")
+            aktif = session.scalars(
+                select(BankaKrediOdeme.id).where(
+                    BankaKrediOdeme.taksit_id == int(taksit_id),
+                    BankaKrediOdeme.durum == "AKTIF",
+                )
+            ).first()
+            if aktif:
+                raise ValueError(
+                    "Bu takside aktif ödeme var. Bağlantı kaldır veya ödemeyi iptal et."
+                )
+            onceki = {
+                "durum": taksit.durum,
+                "odenen_tutar": BankaKrediService._d(taksit.odenen_tutar or 0, "Ödenen"),
+                "odeme_belge_no": taksit.odeme_belge_no,
+            }
+            BankaKrediService._taksit_odeme_alanlarini_yenile(session, taksit)
+            BankaKrediService._gunluk(
+                session,
+                "TAKSIT_HATALI_ODENDI",
+                kredi_id=taksit.kredi_id,
+                taksit_id=taksit.id,
+                detay=(
+                    f"{onceki['durum']}/{onceki['odenen_tutar']} "
+                    f"belge={onceki['odeme_belge_no'] or '-'} → {taksit.durum} | {gerekce}"
+                ),
+            )
+            session.flush()
+            return {
+                "mod": "HATALI_BAYRAK",
+                "taksit_id": int(taksit.id),
+                "onceki": onceki,
+                "durum": taksit.durum,
+                "odenen_tutar": BankaKrediService._d(taksit.odenen_tutar or 0, "Ödenen"),
+                "kalan": BankaKrediService._taksit_kalan(taksit),
+                "banka_etkisi": False,
+                "neden": gerekce,
             }
 
     @staticmethod
@@ -3226,7 +3528,8 @@ class BankaKrediService:
                 },
             )
             kayit["taksit_sayisi"] += 1
-            kayit["anapara"] += s["anapara"]
+            # Kısmi ödemede plan değil kalan bileşen / kalan tutar
+            kayit["anapara"] += s.get("kalan_anapara", s["anapara"])
             kayit["faiz"] += s["faiz"]
             kayit["masraf"] += sum(
                 (s[a] for a in GIDER_ALANLARI if a != "faiz"), SIFIR

@@ -9860,6 +9860,9 @@ class KredilerIslemleriDialog(tk.Toplevel):
             side="left", padx=4
         )
         ttk.Button(
+            menu, text="Ödemeyi Geri Al", command=self._odeme_geri_al
+        ).pack(side="left", padx=4)
+        ttk.Button(
             menu, text="Kredi Planını Aç / Düzenle", command=self._plan_duzenle_ac
         ).pack(side="left", padx=4)
         ttk.Button(menu, text="Gider Fişini Aç", command=self._gider_fisini_ac).pack(
@@ -10428,6 +10431,38 @@ class KredilerIslemleriDialog(tk.Toplevel):
                         odeme_belge_no=odeme or None,
                         gider_belge_no=gider or None,
                     )
+
+    def _odeme_geri_al(self):
+        secim = self.taksit_tablo.selection()
+        if not secim:
+            messagebox.showinfo("Ödemeyi Geri Al", "Taksit seçin.", parent=self)
+            return
+        tid = int(secim[0])
+        try:
+            det = FinansService.banka_kredi_taksit_detay(tid)
+        except ValueError as exc:
+            messagebox.showerror("Ödemeyi Geri Al", str(exc), parent=self)
+            return
+        if self._secili_kredi_id is not None and int(det.get("kredi_id") or 0) != int(
+            self._secili_kredi_id
+        ):
+            messagebox.showerror(
+                "Ödemeyi Geri Al",
+                "Seçili taksit bu krediye ait değil. Listeyi yenileyip tekrar seçin.",
+                parent=self,
+            )
+            self._detaylari_yenile()
+            return
+        from banka_kredi_ui import KrediOdemeGeriAlDialog
+
+        dialog = KrediOdemeGeriAlDialog(
+            self, tid, yenile_cb=self.listeyi_yenile
+        )
+        self.wait_window(dialog)
+        if getattr(dialog, "result", None):
+            self.listeyi_yenile()
+            if hasattr(self.parent_dlg, "bakiyeleri_yenile"):
+                self.parent_dlg.bakiyeleri_yenile()
 
     def _gider_fisini_ac(self):
         """Seçili ödenmiş taksit veya ödeme hareketinden gider fişini açar."""

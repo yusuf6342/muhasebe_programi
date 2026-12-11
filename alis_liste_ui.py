@@ -161,8 +161,18 @@ def alis_liste_ayarlari_kaydet(ekran_kodu: str, ayarlar: dict) -> None:
     )
 
 
-def alis_liste_uygula(tree: ttk.Treeview, ekran_kodu: str, ayarlar: dict | None = None) -> dict:
-    """Görünür kolon sırası ve genişlikleri uygular; ayar dict döner."""
+def alis_liste_uygula(
+    tree: ttk.Treeview,
+    ekran_kodu: str,
+    ayarlar: dict | None = None,
+    *,
+    sec: bool = False,
+) -> dict:
+    """Görünür kolon sırası ve genişlikleri uygular; ayar dict döner.
+
+    ``sec=True``: ağaç kolonlarının başına belge listesi «Seç» kolonu eklenir
+    (ayar/sıralama veri kolonlarında Seç yoktur).
+    """
     ayar = ayarlar or alis_liste_ayarlari_yukle(ekran_kodu)
     gorunen = [
         k
@@ -171,7 +181,17 @@ def alis_liste_uygula(tree: ttk.Treeview, ekran_kodu: str, ayarlar: dict | None 
     ]
     if not gorunen:
         gorunen = list(ayar["sira"])
-    tree.configure(columns=gorunen, displaycolumns=gorunen)
+    if sec:
+        from belge_liste_secim import SEC_BASLIK, SEC_GENISLIK, SEC_KOLON
+
+        tum = [SEC_KOLON, *gorunen]
+        tree.configure(columns=tum, displaycolumns=tum)
+        tree.column(
+            SEC_KOLON, width=SEC_GENISLIK, minwidth=SEC_GENISLIK, stretch=False, anchor="center"
+        )
+        tree.heading(SEC_KOLON, text=SEC_BASLIK, anchor="center")
+    else:
+        tree.configure(columns=gorunen, displaycolumns=gorunen)
     for k in gorunen:
         cfg = ayar["kolonlar"].get(k) or {}
         tree.heading(k, text=cfg.get("baslik") or k)

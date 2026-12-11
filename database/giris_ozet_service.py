@@ -417,6 +417,7 @@ class _Baglam:
         self._hesaplar = None
         self._bakiye = None
         self._evo_rapor = None
+        self._satis_bolumu = None
 
     def evo_rapor(self):
         if self._evo_rapor is None:
@@ -753,6 +754,9 @@ def _satis_odeme_kaynaklari(session, faturalar) -> dict[tuple[int, str], list[di
 
 # ----------------------------------------------------------------------------- satış
 def satis_bolumu(b: _Baglam) -> dict:
+    if b._satis_bolumu is not None:
+        return b._satis_bolumu
+
     from database.belge_kdv import EKSIK as KDV_EKSIK
     from database.belge_kdv import belge_kdv, satis_faturasi_kdv
     from database.models.cari import CariIslem, SatisHareketi
@@ -1013,8 +1017,789 @@ def satis_bolumu(b: _Baglam) -> dict:
     if any(satirlar[a]["kdv_bilinmeyen"] for a in satirlar):
         notlar.append("KDV'si belirlenemeyen belgeler KDV hariç net ciroya katılmadı (Bilinen tutarlar).")
     durum = HAZIR if kalemler else BOS
-    return _bolum(durum, satirlar=satirlar, kalemler=kalemler, uyarilar=uyarilar, notlar=notlar,
-                  gun_devam=b.d == b.bugun)
+    sonuc = _bolum(durum, satirlar=satirlar, kalemler=kalemler, uyarilar=uyarilar, notlar=notlar,
+                   gun_devam=b.d == b.bugun)
+    b._satis_bolumu = sonuc
+    return sonuc
+
+
+def urun_grubu_satis_bolumu(b: _Baglam, *, parent_id: int | None = None) -> dict:
+    """Ürün grubu bazında günlük/aylık net satış + FIFO stok envanter değeri.
+
+    Satış özetiyle aynı belge kapsamını kullanır. Belge neti, ürün satırlarının KDV dahil
+    tutarlarına oransal dağıtılır. Demirbaş (işaretli grup / kart türü / muhasebe sınıfı 2)
+    ticari emtia olmadığı için listeden ve paneli toplamlarından çıkarılır; FIFO değeri
+    ``StokService.fifo_envanter_degerleri`` ile rapor tarihi itibarıyladır.
+    """
+    from database.donen_sermaye_service import demirbas_grup_idleri, demirbas_mi
+    from database.models.satis_faturasi import SatisFaturasiSatiri
+    from database.models.satis_iade_faturasi import SatisIadeFaturasiSatiri
+    from database.models.stok import StokGrubu, StokKarti
+    from database.satis_faturasi_service import SatisFaturasiService
+    from database.satis_iade_faturasi_service import SatisIadeFaturasiService
+    from database.stok_grup_service import SEVIYE_ALT, SEVIYE_ANA, SEVIYE_TALI
+    from database.stok_rapor_service import maliyet_gorunur
+    from database.stok_service import StokService
+    from database.turkce_normalize import turkce_normalize
+
+    satis = satis_bolumu(b)
+    if satis.get("durum") not in (HAZIR, BOS):
+        return _bolum(
+            HATA,
+            satirlar=[],
+            yol=[],
+            parent_id=parent_id,
+            genel={"gunluk": SIFIR, "aylik": SIFIR, "fifo_stok": SIFIR},
+            secili_toplam=None,
+            mesaj="Satış özeti hesaplanamadığı için ürün grupları hazırlanamadı.",
+        )
+
+    satis_genel = {
+        "gunluk": _q2(satis["satirlar"]["bugun"]["net"]),
+        "aylik": _q2(satis["satirlar"]["ay"]["net"]),
+    }
+    gruplar = list(
+        b.s.scalars(select(StokGrubu).order_by(StokGrubu.sira_no, StokGrubu.ad)).all()
+    )
+    grup_by_id = {int(g.id): g for g in gruplar}
+    gruplar_meta = {
+        int(g.id): {"kod": g.kod or "", "ad": g.ad or "", "parent_id": g.parent_id}
+        for g in gruplar
+    }
+    isaretli = demirbas_grup_idleri(b.s)
+    by_parent: dict[int | None, list[Any]] = defaultdict(list)
+    for g in gruplar:
+        by_parent[int(g.parent_id) if g.parent_id is not None else None].append(g)
+
+    def _ad_demirbas_mi(ad: str | None) -> bool:
+        # Bu panel: işaretli grup + açık demirbaş adlı ana gruplar (örn. DEMİRBAŞLAR)
+        n = turkce_normalize((ad or "").strip())
+        return n in {"demirbas", "demirbaslar"} or n.startswith("demirbas ")
+
+    def demirbas_agacinda(gid: int | None) -> bool:
+        if gid is None:
+            return False
+        cur = int(gid)
+        gorulen: set[int] = set()
+        while cur not in gorulen:
+            if cur in isaretli:
+                return True
+            g = grup_by_id.get(cur)
+            if g is not None and _ad_demirbas_mi(g.ad or ""):
+                return True
+            gorulen.add(cur)
+            if g is None or g.parent_id is None:
+                break
+            cur = int(g.parent_id)
+        return False
+
+    parent = None
+    if parent_id is not None:
+        parent_id = int(parent_id)
+        parent = grup_by_id.get(parent_id)
+        if parent is None:
+            raise ValueError("Ürün grubu bulunamadı.")
+        if demirbas_agacinda(parent_id):
+            raise ValueError("Demirbaş grubu bu panelde gösterilmez.")
+
+    ay_bas = donemler(b.d)["ay"][0]
+    belgeler = [
+        x for x in satis.get("kalemler", [])
+        if x.get("belge_turu") in ("satis", "iade")
+        and _icinde(x.get("tarih"), (ay_bas, b.d))
+    ]
+    satis_idler = sorted({int(x["belge_id"]) for x in belgeler if x["belge_turu"] == "satis"})
+    iade_idler = sorted({int(x["belge_id"]) for x in belgeler if x["belge_turu"] == "iade"})
+
+    satis_satirlari = list(
+        b.s.scalars(
+            select(SatisFaturasiSatiri)
+            .where(SatisFaturasiSatiri.fatura_id.in_(satis_idler or [-1]))
+            .order_by(SatisFaturasiSatiri.fatura_id, SatisFaturasiSatiri.id)
+        ).all()
+    )
+    iade_satirlari = list(
+        b.s.scalars(
+            select(SatisIadeFaturasiSatiri)
+            .where(SatisIadeFaturasiSatiri.iade_id.in_(iade_idler or [-1]))
+            .order_by(SatisIadeFaturasiSatiri.iade_id, SatisIadeFaturasiSatiri.id)
+        ).all()
+    )
+    kodlar = sorted({
+        (s.urun_kodu or "").strip()
+        for s in [*satis_satirlari, *iade_satirlari]
+        if (s.urun_kodu or "").strip()
+    })
+    stoklar = {
+        (s.stok_kodu or "").strip(): s
+        for s in b.s.scalars(
+            select(StokKarti).where(StokKarti.stok_kodu.in_(kodlar or [""]))
+        ).all()
+    }
+
+    satir_by_belge: dict[tuple[str, int], list[Any]] = defaultdict(list)
+    for s in satis_satirlari:
+        satir_by_belge[("satis", int(s.fatura_id))].append(s)
+    for s in iade_satirlari:
+        satir_by_belge[("iade", int(s.iade_id))].append(s)
+
+    def satir_tutari(satir, tur: str) -> Decimal:
+        if tur == "satis":
+            return _q2(SatisFaturasiService.toplam([satir])["genel_toplam"])
+        return _q2(SatisIadeFaturasiService.toplam([satir])["genel_toplam"])
+
+    def dagit(hedef: Decimal, satirlar: list[Any], tur: str) -> list[tuple[Any | None, Decimal]]:
+        """Belge hedefini satır ağırlıklarına dağıt; kalan kuruş en büyük satıra gider."""
+        hedef = _q2(hedef)
+        if not satirlar:
+            return [(None, hedef)] if hedef else []
+        agirliklar = [max(SIFIR, satir_tutari(s, tur)) for s in satirlar]
+        toplam = sum(agirliklar, SIFIR)
+        if toplam == 0:
+            return [(satirlar[0], hedef)] + [(s, SIFIR) for s in satirlar[1:]]
+        paylar = [_q2(hedef * a / toplam) for a in agirliklar]
+        fark = _q2(hedef - sum(paylar, SIFIR))
+        if fark:
+            # Eşit ağırlıkta küçük satır id'si seçilir; sonuç her çalıştırmada aynıdır.
+            hedef_i = min(range(len(satirlar)), key=lambda i: (-agirliklar[i], int(satirlar[i].id)))
+            paylar[hedef_i] = _q2(paylar[hedef_i] + fark)
+        return list(zip(satirlar, paylar))
+
+    uyarilar: list[str] = []
+
+    def kart_dict(stok) -> dict:
+        return {
+            "ana_grup_id": stok.ana_grup_id,
+            "tali_grup_id": stok.tali_grup_id,
+            "alt_grup_id": stok.alt_grup_id,
+            "kart_turu": getattr(stok, "kart_turu", None),
+            "muhasebe_stok_kodu": getattr(stok, "muhasebe_stok_kodu", None),
+            "muhasebe_maliyet_kodu": getattr(stok, "muhasebe_maliyet_kodu", None),
+        }
+
+    def stok_hedefi_kart(stok) -> tuple[str, int | None]:
+        if stok is None:
+            return "belirsiz", None
+        if demirbas_mi(kart_dict(stok), gruplar_meta, isaretli):
+            return "demirbas", None
+        ana = int(stok.ana_grup_id) if stok.ana_grup_id else None
+        tali = int(stok.tali_grup_id) if stok.tali_grup_id else None
+        alt = int(stok.alt_grup_id) if stok.alt_grup_id else None
+        if ana is None and tali is None and alt is None:
+            return "grupsuz", None
+        ga, gt, gl = grup_by_id.get(ana), grup_by_id.get(tali), grup_by_id.get(alt)
+        tutarli = (
+            ga is not None
+            and int(ga.seviye) == SEVIYE_ANA
+            and ga.parent_id is None
+            and (tali is None or (
+                gt is not None
+                and int(gt.seviye) == SEVIYE_TALI
+                and int(gt.parent_id or 0) == ana
+            ))
+            and (alt is None or (
+                tali is not None
+                and gl is not None
+                and int(gl.seviye) == SEVIYE_ALT
+                and int(gl.parent_id or 0) == tali
+            ))
+        )
+        if not tutarli:
+            return "belirsiz", None
+        leaf = alt or tali or ana
+        if demirbas_agacinda(leaf):
+            return "demirbas", None
+        return "grup", leaf
+
+    def stok_hedefi(satir) -> tuple[str, int | None]:
+        if satir is None:
+            return "belirsiz", None
+        return stok_hedefi_kart(stoklar.get((satir.urun_kodu or "").strip()))
+
+    toplamlar: dict[tuple[str, int | None], dict[str, Decimal]] = defaultdict(
+        lambda: {"gunluk": SIFIR, "aylik": SIFIR}
+    )
+    demirbas_satis = {"gunluk": SIFIR, "aylik": SIFIR}
+    eksik_satir_belgesi = 0
+    for belge in belgeler:
+        anahtar = (belge["belge_turu"], int(belge["belge_id"]))
+        satirlar = satir_by_belge.get(anahtar, [])
+        if not satirlar and _d(belge["tutar"]):
+            eksik_satir_belgesi += 1
+        for satir, pay in dagit(_d(belge["tutar"]), satirlar, belge["belge_turu"]):
+            hedef = stok_hedefi(satir)
+            if hedef[0] == "demirbas":
+                demirbas_satis["aylik"] += pay
+                if belge.get("tarih") == b.d:
+                    demirbas_satis["gunluk"] += pay
+                continue
+            toplamlar[hedef]["aylik"] += pay
+            if belge.get("tarih") == b.d:
+                toplamlar[hedef]["gunluk"] += pay
+    if eksik_satir_belgesi:
+        uyarilar.append(
+            f"{eksik_satir_belgesi} belgenin ürün satırı bulunamadı; tutarı Belirsiz satırına eklendi."
+        )
+
+    genel = {
+        "gunluk": _q2(satis_genel["gunluk"] - demirbas_satis["gunluk"]),
+        "aylik": _q2(satis_genel["aylik"] - demirbas_satis["aylik"]),
+        "fifo_stok": SIFIR,
+    }
+
+    def kok_id(gid: int) -> int | None:
+        gorulen = set()
+        cur = grup_by_id.get(gid)
+        while cur is not None and cur.parent_id is not None and int(cur.id) not in gorulen:
+            gorulen.add(int(cur.id))
+            cur = grup_by_id.get(int(cur.parent_id))
+        return int(cur.id) if cur is not None and int(cur.seviye) == SEVIYE_ANA else None
+
+    def parent_altindaki_ilk(gid: int, pid: int) -> int | None:
+        gorulen = set()
+        cur = grup_by_id.get(gid)
+        while cur is not None and int(cur.id) not in gorulen:
+            gorulen.add(int(cur.id))
+            if int(cur.id) == pid:
+                return pid
+            if cur.parent_id is None:
+                return None
+            if int(cur.parent_id) == pid:
+                return int(cur.id)
+            cur = grup_by_id.get(int(cur.parent_id))
+        return None
+
+    def gorunume_yaz(hedef: tuple[str, int | None], alan: str, tutar: Decimal, hedef_dict) -> None:
+        hedef_dict[hedef][alan] += tutar
+
+    gorunum: dict[tuple[str, int | None], dict[str, Decimal]] = defaultdict(
+        lambda: {"gunluk": SIFIR, "aylik": SIFIR}
+    )
+    for kaynak, degerler in list(toplamlar.items()):
+        tur, gid = kaynak
+        if tur != "grup":
+            if parent_id is None:
+                for alan in ("gunluk", "aylik"):
+                    gorunum[kaynak][alan] += degerler[alan]
+            continue
+        if parent_id is None:
+            kok = kok_id(int(gid))
+            if kok is not None and demirbas_agacinda(kok):
+                continue
+            hedef = ("grup", kok) if kok is not None and grup_by_id[kok].aktif else ("belirsiz", None)
+        else:
+            ilk = parent_altindaki_ilk(int(gid), parent_id)
+            if ilk is None:
+                continue
+            if demirbas_agacinda(ilk):
+                continue
+            hedef = ("dogrudan", parent_id) if ilk == parent_id else ("grup", ilk)
+        for alan in ("gunluk", "aylik"):
+            gorunume_yaz(hedef, alan, degerler[alan], gorunum)
+
+    # FIFO stok envanter değeri (rapor tarihi) — demirbaş hariç, satışla aynı grup ağacı
+    fifo_gorunum: dict[tuple[str, int | None], Decimal] = defaultdict(lambda: SIFIR)
+    fifo_genel = SIFIR
+    if maliyet_gorunur():
+        try:
+            fifo_map = StokService.fifo_envanter_degerleri(b.s, b.d)
+            stok_idler = {int(sid) for (sid, _did) in fifo_map}
+            fifo_kartlar = {
+                int(k.id): k
+                for k in b.s.scalars(
+                    select(StokKarti).where(StokKarti.id.in_(stok_idler or [-1]))
+                ).all()
+            }
+            for (sid, _did), v in fifo_map.items():
+                miktar = _d(v.get("miktar"))
+                deger_f = _q2(v.get("deger"))
+                if miktar <= 0 or deger_f == 0:
+                    continue
+                kart = fifo_kartlar.get(int(sid))
+                leaf_tur, leaf_gid = stok_hedefi_kart(kart)
+                if leaf_tur == "demirbas":
+                    continue
+                if leaf_tur != "grup":
+                    if parent_id is None:
+                        fifo_gorunum[(leaf_tur, None)] += deger_f
+                        fifo_genel += deger_f
+                    continue
+                if parent_id is None:
+                    kok = kok_id(int(leaf_gid))
+                    if kok is not None and demirbas_agacinda(kok):
+                        continue
+                    hedef = (
+                        ("grup", kok)
+                        if kok is not None and grup_by_id[kok].aktif
+                        else ("belirsiz", None)
+                    )
+                else:
+                    ilk = parent_altindaki_ilk(int(leaf_gid), parent_id)
+                    if ilk is None or demirbas_agacinda(ilk):
+                        continue
+                    hedef = ("dogrudan", parent_id) if ilk == parent_id else ("grup", ilk)
+                fifo_gorunum[hedef] += deger_f
+                fifo_genel += deger_f
+        except PermissionError as hata:
+            uyarilar.append(f"FIFO stok değeri hesaplanamadı: {hata}")
+    else:
+        uyarilar.append(
+            "Stok maliyetlerini görme yetkiniz yok; FIFO stok envanter değeri gösterilemedi."
+        )
+    genel["fifo_stok"] = _q2(fifo_genel)
+
+    def deger(anahtar: tuple[str, int | None]) -> dict[str, Decimal]:
+        return {
+            "gunluk_net": _q2(gorunum[anahtar]["gunluk"]),
+            "aylik_net": _q2(gorunum[anahtar]["aylik"]),
+            "fifo_stok": _q2(fifo_gorunum[anahtar]),
+        }
+
+    satirlar: list[dict] = []
+    if parent_id is None:
+        gosterilecek = [
+            g for g in gruplar
+            if int(g.seviye) == SEVIYE_ANA and g.aktif and not demirbas_agacinda(int(g.id))
+        ]
+    else:
+        gosterilecek = [
+            g for g in by_parent.get(parent_id, [])
+            if g.aktif and not demirbas_agacinda(int(g.id))
+        ]
+    for g in gosterilecek:
+        gid = int(g.id)
+        satirlar.append({
+            "id": gid,
+            "ad": g.ad or "",
+            **deger(("grup", gid)),
+            "cocuk_var": any(
+                c.aktif and not demirbas_agacinda(int(c.id))
+                for c in by_parent.get(gid, [])
+            ),
+            "tur": "grup",
+        })
+    if parent_id is None:
+        for tur, ad in (("grupsuz", "Grupsuz"), ("belirsiz", "Belirsiz")):
+            satirlar.append({
+                "id": tur,
+                "ad": ad,
+                **deger((tur, None)),
+                "cocuk_var": False,
+                "tur": tur,
+            })
+        secili_toplam = None
+        yol = []
+    else:
+        satirlar.append({
+            "id": f"dogrudan:{parent_id}",
+            "ad": "Doğrudan bu gruba bağlı ürünler",
+            **deger(("dogrudan", parent_id)),
+            "cocuk_var": False,
+            "tur": "dogrudan",
+        })
+        secili_toplam = {
+            "gunluk": _q2(sum((_d(x["gunluk_net"]) for x in satirlar), SIFIR)),
+            "aylik": _q2(sum((_d(x["aylik_net"]) for x in satirlar), SIFIR)),
+            "fifo_stok": _q2(sum((_d(x["fifo_stok"]) for x in satirlar), SIFIR)),
+        }
+        yol_ters = []
+        cur = parent
+        gorulen = set()
+        while cur is not None and int(cur.id) not in gorulen:
+            gorulen.add(int(cur.id))
+            yol_ters.append({"id": int(cur.id), "ad": cur.ad or ""})
+            cur = grup_by_id.get(int(cur.parent_id)) if cur.parent_id is not None else None
+        yol = list(reversed(yol_ters))
+
+    # Kök görünüm: satış satırları ticari (demirbaşsız) genele uzlaşır; FIFO satır toplamı genele eşit.
+    if parent_id is None:
+        for alan in ("gunluk", "aylik"):
+            satir_alani = f"{alan}_net"
+            fark = _q2(genel[alan] - sum((_d(x[satir_alani]) for x in satirlar), SIFIR))
+            if fark:
+                belirsiz = next(x for x in satirlar if x["tur"] == "belirsiz")
+                belirsiz[satir_alani] = _q2(belirsiz[satir_alani] + fark)
+                uyarilar.append(f"{alan.capitalize()} dağıtımındaki {fark} TL fark Belirsiz'e tamamlandı.")
+        fifo_fark = _q2(genel["fifo_stok"] - sum((_d(x["fifo_stok"]) for x in satirlar), SIFIR))
+        if fifo_fark:
+            belirsiz = next(x for x in satirlar if x["tur"] == "belirsiz")
+            belirsiz["fifo_stok"] = _q2(belirsiz["fifo_stok"] + fifo_fark)
+            uyarilar.append(f"FIFO dağıtımındaki {fifo_fark} TL fark Belirsiz'e tamamlandı.")
+
+    notlar = [
+        "Net satış = onaylı satış faturaları − satış iadeleri (KDV dahil, indirim sonrası).",
+        "İade kendi belge tarihinde düşülür; hizmet faturaları ve ayrıca Hızlı Satış fişleri dahil edilmez.",
+        "Belge neti ile ürün satırları farklıysa belge neti satırlara oransal dağıtılır.",
+        "Demirbaş grupları ve demirbaş ürünleri ticari emtia olmadığı için bu panelde yok.",
+        f"FIFO stok = rapor tarihi ({b.d.strftime('%d.%m.%Y')}) itibarıyla açık FIFO katman değeri (demirbaş hariç).",
+    ]
+    if any(demirbas_satis[a] for a in ("gunluk", "aylik")):
+        notlar.insert(
+            0,
+            "GENEL TOPLAM = Satışlar net − demirbaş ürün satışları "
+            f"(günlük {_tl(genel['gunluk'])}, aylık {_tl(genel['aylik'])}).",
+        )
+    durum = HAZIR if belgeler or fifo_genel else BOS
+    return _bolum(
+        durum,
+        satirlar=satirlar,
+        yol=yol,
+        parent_id=parent_id,
+        genel=genel,
+        secili_toplam=secili_toplam,
+        satis_genel=satis_genel,
+        demirbas_satis={k: _q2(v) for k, v in demirbas_satis.items()},
+        notlar=notlar,
+        uyarilar=uyarilar,
+    )
+
+
+def urun_grubu_urun_detayi(
+    b: _Baglam,
+    *,
+    tur: str,
+    hedef_id: int | str | None = None,
+    donem: str = "gunluk",
+    beklenen_net: Decimal | None = None,
+) -> dict:
+    """Tıklanan grup tutarının ürün kırılımı — ``urun_grubu_satis_bolumu`` ile aynı dağıtım.
+
+    ``tur``: grup | dogrudan | grupsuz | belirsiz | genel
+    ``donem``: gunluk | aylik
+    """
+    from database.models.satis_faturasi import SatisFaturasiSatiri
+    from database.models.satis_iade_faturasi import SatisIadeFaturasiSatiri
+    from database.models.stok import StokGrubu, StokKarti
+    from database.satis_faturasi_service import SatisFaturasiService
+    from database.satis_iade_faturasi_service import SatisIadeFaturasiService
+    from database.stok_grup_service import SEVIYE_ALT, SEVIYE_ANA, SEVIYE_TALI
+
+    tur = (tur or "").strip().lower()
+    donem = "gunluk" if (donem or "").strip().lower() == "gunluk" else "aylik"
+    if tur not in ("grup", "dogrudan", "grupsuz", "belirsiz", "genel"):
+        raise ValueError("Geçersiz ürün grubu kapsamı.")
+
+    satis = satis_bolumu(b)
+    if satis.get("durum") not in (HAZIR, BOS):
+        return _bolum(
+            HATA,
+            urunler=[],
+            net=SIFIR,
+            beklenen=SIFIR,
+            mesaj="Satış özeti hazır değil; ürün listesi açılamadı.",
+            donem=donem,
+            tur=tur,
+            hedef_id=hedef_id,
+        )
+
+    genel = {
+        "gunluk": _q2(satis["satirlar"]["bugun"]["net"]),
+        "aylik": _q2(satis["satirlar"]["ay"]["net"]),
+    }
+    ay_bas = donemler(b.d)["ay"][0]
+    if donem == "gunluk":
+        bas, bit = b.d, b.d
+    else:
+        bas, bit = ay_bas, b.d
+
+    from database.donen_sermaye_service import demirbas_grup_idleri, demirbas_mi
+    from database.turkce_normalize import turkce_normalize
+
+    gruplar = list(
+        b.s.scalars(select(StokGrubu).order_by(StokGrubu.sira_no, StokGrubu.ad)).all()
+    )
+    grup_by_id = {int(g.id): g for g in gruplar}
+    gruplar_meta = {
+        int(g.id): {"kod": g.kod or "", "ad": g.ad or "", "parent_id": g.parent_id}
+        for g in gruplar
+    }
+    isaretli = demirbas_grup_idleri(b.s)
+
+    def _ad_demirbas_mi(ad: str | None) -> bool:
+        n = turkce_normalize((ad or "").strip())
+        return n in {"demirbas", "demirbaslar"} or n.startswith("demirbas ")
+
+    def demirbas_agacinda(gid: int | None) -> bool:
+        if gid is None:
+            return False
+        cur = int(gid)
+        gorulen: set[int] = set()
+        while cur not in gorulen:
+            if cur in isaretli:
+                return True
+            g = grup_by_id.get(cur)
+            if g is not None and _ad_demirbas_mi(g.ad or ""):
+                return True
+            gorulen.add(cur)
+            if g is None or g.parent_id is None:
+                break
+            cur = int(g.parent_id)
+        return False
+
+    hedef_gid: int | None = None
+    if tur in ("grup", "dogrudan") and hedef_id is not None and str(hedef_id).isdigit():
+        hedef_gid = int(hedef_id)
+        if hedef_gid not in grup_by_id:
+            raise ValueError("Ürün grubu bulunamadı.")
+        if demirbas_agacinda(hedef_gid):
+            raise ValueError("Demirbaş grubu bu panelde gösterilmez.")
+
+    belgeler = [
+        x for x in satis.get("kalemler", [])
+        if x.get("belge_turu") in ("satis", "iade") and _icinde(x.get("tarih"), (bas, bit))
+    ]
+    satis_idler = sorted({int(x["belge_id"]) for x in belgeler if x["belge_turu"] == "satis"})
+    iade_idler = sorted({int(x["belge_id"]) for x in belgeler if x["belge_turu"] == "iade"})
+    satis_satirlari = list(
+        b.s.scalars(
+            select(SatisFaturasiSatiri)
+            .where(SatisFaturasiSatiri.fatura_id.in_(satis_idler or [-1]))
+            .order_by(SatisFaturasiSatiri.fatura_id, SatisFaturasiSatiri.id)
+        ).all()
+    )
+    iade_satirlari = list(
+        b.s.scalars(
+            select(SatisIadeFaturasiSatiri)
+            .where(SatisIadeFaturasiSatiri.iade_id.in_(iade_idler or [-1]))
+            .order_by(SatisIadeFaturasiSatiri.iade_id, SatisIadeFaturasiSatiri.id)
+        ).all()
+    )
+    kodlar = sorted({
+        (s.urun_kodu or "").strip()
+        for s in [*satis_satirlari, *iade_satirlari]
+        if (s.urun_kodu or "").strip()
+    })
+    stoklar = {
+        (s.stok_kodu or "").strip(): s
+        for s in b.s.scalars(
+            select(StokKarti).where(StokKarti.stok_kodu.in_(kodlar or [""]))
+        ).all()
+    }
+    satir_by_belge: dict[tuple[str, int], list[Any]] = defaultdict(list)
+    for s in satis_satirlari:
+        satir_by_belge[("satis", int(s.fatura_id))].append(s)
+    for s in iade_satirlari:
+        satir_by_belge[("iade", int(s.iade_id))].append(s)
+
+    def satir_tutari(satir, belge_tur: str) -> Decimal:
+        if belge_tur == "satis":
+            return _q2(SatisFaturasiService.toplam([satir])["genel_toplam"])
+        return _q2(SatisIadeFaturasiService.toplam([satir])["genel_toplam"])
+
+    def dagit(hedef: Decimal, satirlar: list[Any], belge_tur: str) -> list[tuple[Any | None, Decimal]]:
+        hedef = _q2(hedef)
+        if not satirlar:
+            return [(None, hedef)] if hedef else []
+        agirliklar = [max(SIFIR, satir_tutari(s, belge_tur)) for s in satirlar]
+        toplam = sum(agirliklar, SIFIR)
+        if toplam == 0:
+            return [(satirlar[0], hedef)] + [(s, SIFIR) for s in satirlar[1:]]
+        paylar = [_q2(hedef * a / toplam) for a in agirliklar]
+        fark = _q2(hedef - sum(paylar, SIFIR))
+        if fark:
+            hedef_i = min(range(len(satirlar)), key=lambda i: (-agirliklar[i], int(satirlar[i].id)))
+            paylar[hedef_i] = _q2(paylar[hedef_i] + fark)
+        return list(zip(satirlar, paylar))
+
+    def stok_hedefi(satir) -> tuple[str, int | None]:
+        if satir is None:
+            return "belirsiz", None
+        stok = stoklar.get((satir.urun_kodu or "").strip())
+        if stok is None:
+            return "belirsiz", None
+        kart = {
+            "ana_grup_id": stok.ana_grup_id,
+            "tali_grup_id": stok.tali_grup_id,
+            "alt_grup_id": stok.alt_grup_id,
+            "kart_turu": getattr(stok, "kart_turu", None),
+            "muhasebe_stok_kodu": getattr(stok, "muhasebe_stok_kodu", None),
+            "muhasebe_maliyet_kodu": getattr(stok, "muhasebe_maliyet_kodu", None),
+        }
+        if demirbas_mi(kart, gruplar_meta, isaretli):
+            return "demirbas", None
+        ana = int(stok.ana_grup_id) if stok.ana_grup_id else None
+        tali = int(stok.tali_grup_id) if stok.tali_grup_id else None
+        alt = int(stok.alt_grup_id) if stok.alt_grup_id else None
+        if ana is None and tali is None and alt is None:
+            return "grupsuz", None
+        ga, gt, gl = grup_by_id.get(ana), grup_by_id.get(tali), grup_by_id.get(alt)
+        tutarli = (
+            ga is not None
+            and int(ga.seviye) == SEVIYE_ANA
+            and ga.parent_id is None
+            and (tali is None or (
+                gt is not None
+                and int(gt.seviye) == SEVIYE_TALI
+                and int(gt.parent_id or 0) == ana
+            ))
+            and (alt is None or (
+                tali is not None
+                and gl is not None
+                and int(gl.seviye) == SEVIYE_ALT
+                and int(gl.parent_id or 0) == tali
+            ))
+        )
+        if not tutarli:
+            return "belirsiz", None
+        leaf = alt or tali or ana
+        if demirbas_agacinda(leaf):
+            return "demirbas", None
+        return "grup", leaf
+
+    def kapsamda_mi(leaf_tur: str, leaf_gid: int | None) -> bool:
+        if leaf_tur == "demirbas":
+            return False
+        if tur == "genel":
+            return True
+        if tur in ("grupsuz", "belirsiz"):
+            return leaf_tur == tur
+        if tur == "dogrudan":
+            return leaf_tur == "grup" and leaf_gid is not None and hedef_gid is not None and int(leaf_gid) == hedef_gid
+        # grup: yaprak bu grup veya altı
+        if leaf_tur != "grup" or leaf_gid is None or hedef_gid is None:
+            return False
+        cur = int(leaf_gid)
+        gorulen: set[int] = set()
+        while cur not in gorulen:
+            gorulen.add(cur)
+            if cur == hedef_gid:
+                return True
+            g = grup_by_id.get(cur)
+            if g is None or g.parent_id is None:
+                break
+            cur = int(g.parent_id)
+        return False
+
+    # urun_kodu + birim anahtarı
+    urun_map: dict[tuple[str, str], dict] = {}
+    belgesiz_net = SIFIR
+
+    for belge in belgeler:
+        belge_tur = belge["belge_turu"]
+        anahtar = (belge_tur, int(belge["belge_id"]))
+        satirlar = satir_by_belge.get(anahtar, [])
+        # İade kalem tutarı özette negatif; dağıtıma mutlak ağırlık için belge netini olduğu gibi kullan
+        for satir, pay in dagit(_d(belge["tutar"]), satirlar, belge_tur):
+            leaf_tur, leaf_gid = stok_hedefi(satir)
+            if not kapsamda_mi(leaf_tur, leaf_gid):
+                continue
+            if satir is None:
+                belgesiz_net = _q2(belgesiz_net + pay)
+                continue
+            kod = (satir.urun_kodu or "").strip() or "?"
+            birim = (satir.birim or "").strip() or ""
+            ad = (satir.urun_adi or "").strip() or kod
+            barkod = (getattr(satir, "barkod", None) or "").strip()
+            miktar = _d(getattr(satir, "miktar", 0))
+            anahtar_u = (kod, birim)
+            kayit = urun_map.get(anahtar_u)
+            if kayit is None:
+                kayit = {
+                    "urun_kodu": kod,
+                    "urun_adi": ad,
+                    "birim": birim,
+                    "barkod": barkod,
+                    "satis_miktar": SIFIR,
+                    "iade_miktar": SIFIR,
+                    "satis_tutar": SIFIR,
+                    "iade_tutar": SIFIR,
+                    "net_tutar": SIFIR,
+                }
+                urun_map[anahtar_u] = kayit
+            elif not kayit["barkod"] and barkod:
+                kayit["barkod"] = barkod
+            if belge_tur == "iade":
+                # pay negatif (özet kalemi); iade tutarı pozitif gösterilir
+                kayit["iade_miktar"] = _q2(kayit["iade_miktar"] + miktar)
+                kayit["iade_tutar"] = _q2(kayit["iade_tutar"] + abs(pay))
+                kayit["net_tutar"] = _q2(kayit["net_tutar"] + pay)
+            else:
+                kayit["satis_miktar"] = _q2(kayit["satis_miktar"] + miktar)
+                kayit["satis_tutar"] = _q2(kayit["satis_tutar"] + pay)
+                kayit["net_tutar"] = _q2(kayit["net_tutar"] + pay)
+
+    urunler = sorted(
+        urun_map.values(),
+        key=lambda x: ((x["urun_adi"] or "").casefold(), x["urun_kodu"], x["birim"]),
+    )
+    for u in urunler:
+        u["net_miktar"] = _q2(_d(u["satis_miktar"]) - _d(u["iade_miktar"]))
+
+    net = _q2(sum((_d(u["net_tutar"]) for u in urunler), SIFIR) + belgesiz_net)
+    if belgesiz_net:
+        urunler.append({
+            "urun_kodu": "",
+            "urun_adi": "(Belge satırı yok / belirsiz dağıtım)",
+            "birim": "",
+            "barkod": "",
+            "satis_miktar": SIFIR,
+            "iade_miktar": SIFIR,
+            "net_miktar": SIFIR,
+            "satis_tutar": belgesiz_net if belgesiz_net > 0 else SIFIR,
+            "iade_tutar": abs(belgesiz_net) if belgesiz_net < 0 else SIFIR,
+            "net_tutar": belgesiz_net,
+        })
+
+    beklenen = _q2(beklenen_net) if beklenen_net is not None else (
+        genel[donem] if tur == "genel" else net
+    )
+    uyarilar: list[str] = []
+    fark = _q2(beklenen - net)
+    if abs(fark) > Decimal("0.00"):
+        # Özet satırı ile ürün toplamı kuruş farkı — gizli düzeltme yok; satırda göster
+        urunler.append({
+            "urun_kodu": "",
+            "urun_adi": "Yuvarlama / özet dağıtım farkı",
+            "birim": "",
+            "barkod": "",
+            "satis_miktar": SIFIR,
+            "iade_miktar": SIFIR,
+            "net_miktar": SIFIR,
+            "satis_tutar": fark if fark > 0 else SIFIR,
+            "iade_tutar": abs(fark) if fark < 0 else SIFIR,
+            "net_tutar": fark,
+        })
+        net = _q2(net + fark)
+        uyarilar.append(f"Özet tutarı ile ürün dağıtımı arasında {fark} TL fark satırda gösterildi.")
+
+    yol_ad = ""
+    if tur == "grup" and hedef_gid is not None:
+        yol_ad = grup_by_id[hedef_gid].ad or ""
+    elif tur == "dogrudan" and hedef_gid is not None:
+        yol_ad = f"Doğrudan — {grup_by_id[hedef_gid].ad or ''}"
+    elif tur == "grupsuz":
+        yol_ad = "Grupsuz"
+    elif tur == "belirsiz":
+        yol_ad = "Belirsiz"
+    elif tur == "genel":
+        yol_ad = "GENEL TOPLAM"
+
+    notlar = [
+        f"Dönem: {_tl_tarih(bas)}–{_tl_tarih(bit)}" if bas != bit else f"Gün: {_tl_tarih(bas)}",
+        "Net satış = satış − iade (KDV dahil); özet paneliyle aynı belge kapsamı.",
+    ]
+    if not urunler and net == 0 and beklenen == 0:
+        notlar.append("Seçili kapsamda satış/iade hareketi yok.")
+    durum = HAZIR if urunler or net or beklenen else BOS
+    return _bolum(
+        durum,
+        urunler=urunler,
+        net=net,
+        beklenen=beklenen,
+        donem=donem,
+        tur=tur,
+        hedef_id=hedef_id,
+        bas=bas,
+        bit=bit,
+        yol_ad=yol_ad,
+        genel=genel,
+        notlar=notlar,
+        uyarilar=uyarilar,
+    )
+
+
+def _tl_tarih(d: date) -> str:
+    return d.strftime("%d.%m.%Y")
 
 
 # ----------------------------------------------------------------------------- tahsilat
@@ -1943,11 +2728,17 @@ def cari_bakiyeleri(b: _Baglam) -> tuple[dict[int, Decimal], list[str]]:
 
 
 # ----------------------------------------------------------------------------- ödeme takvimi ve borçlar
-def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
+def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[dict]]:
+    """Açık kredi taksitleri + rapor ayındaki T itibarıyla ödenmiş taksitler.
+
+    Dördüncü liste yalnızca «Ödenmişleri göster» görünümü içindir; açık borç
+    toplamına ve üst karta katılmaz (tutar/acik=0, kapanan=ödenen).
+    """
     from database.banka_kredi_service import BankaKrediService
     from database.models.finans import BankaKredisi
 
-    kalemler, borc, uyarilar = [], SIFIR, []
+    kalemler, odenmisler, borc, uyarilar = [], [], SIFIR, []
+    ay_bas, ay_bit = ay_araliklari(b.d)["ay1"]
     for k in b.s.scalars(select(BankaKredisi).options(selectinload(BankaKredisi.taksitler))
                          .where(BankaKredisi.durum == "KULLANDIRILDI")).all():
         pb = (k.para_birimi or "TRY").upper()
@@ -1959,18 +2750,76 @@ def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
                 continue
             uyarilar.append(f"{k.belge_no}: {pb} kredi kayıtlı kullandırım kuruyla TL'ye çevrildi.")
         tahakkuk = SIFIR
+        plan_n = int(getattr(k, "taksit_sayisi", 0) or 0)
+        vadeler = sorted(
+            {x.vade_tarihi for x in (k.taksitler or []) if x.vade_tarihi is not None}
+        )
         for t in k.taksitler or []:
-            kalan = _d(BankaKrediService._taksit_kalan(t))
-            if kalan <= 0:
-                continue
+            # Ortak kaynak: seçilen rapor tarihi T itibarıyla ödeme/kapama
+            kalan = _d(BankaKrediService.taksit_kalan_asof(b.s, t, b.d))
             bil = BankaKrediService.taksit_bilesenleri(t)
-            ana_kalan = max(SIFIR, _d(bil.get("anapara")) - _d(t.odenen_anapara))
-            if t.vade_tarihi <= b.d:
-                tahakkuk += max(SIFIR, kalan - ana_kalan)
-            kalemler.append(_kalem(TAKVIM_ADI[KREDI], kalan * kur, belge_no=k.belge_no, vade=t.vade_tarihi,
-                                   cari=k.kredi_adi, aciklama=f"Taksit {t.taksit_no}", tarih=t.vade_tarihi))
-        borc += (_d(BankaKrediService._kalan_anapara(b.s, k)) + tahakkuk) * kur
-    return kalemler, _q2(borc), uyarilar
+            plan_top = _d(bil.get("toplam"))
+            odenen = _d(BankaKrediService._taksit_odenen_asof(b.s, t, b.d))
+            odenen_ana = _d(BankaKrediService._taksit_anapara_odenen_asof(b.s, t, b.d))
+            vade = t.vade_tarihi
+            tn = int(getattr(t, "taksit_no", 0) or 0)
+            # Plan no (ör. 13) ile kalan sıra (1/24) birlikte — H132 ekranı
+            if vade in vadeler:
+                kalan_sira = vadeler.index(vade) + 1
+                n_goster = plan_n or len(vadeler)
+                aciklama_taban = f"Taksit {kalan_sira}/{n_goster} (plan no {tn})"
+            else:
+                aciklama_taban = f"Taksit {tn}"
+            if kalan > 0:
+                ana_kalan = max(SIFIR, _d(bil.get("anapara")) - odenen_ana)
+                if vade is not None and vade <= b.d:
+                    tahakkuk += max(SIFIR, kalan - ana_kalan)
+                kalemler.append(_kalem(
+                    TAKVIM_ADI[KREDI], kalan * kur,
+                    belge_no=k.belge_no, vade=vade,
+                    cari=k.kredi_adi, aciklama=aciklama_taban, tarih=vade,
+                    kapanan_tutar=_q2(odenen * kur) if odenen > 0 else _q2(SIFIR),
+                    acik_kalan_tutar=_q2(kalan * kur),
+                    plan_toplam=_q2(plan_top * kur) if plan_top > 0 else None,
+                    odenmis=False,
+                    taksit_id=int(t.id) if getattr(t, "id", None) else None,
+                ))
+                continue
+            # Tam ödenmiş: yalnız rapor ayı vadeli taksitler (ör. H132 11.12)
+            if (
+                vade is None
+                or not (ay_bas <= vade <= ay_bit)
+                or odenen <= 0
+                or plan_top <= 0
+            ):
+                continue
+            odeme_belge = (getattr(t, "odeme_belge_no", None) or "").strip()
+            odeme_tarih = getattr(t, "odeme_tarihi", None)
+            # Asof T'den sonra ödenen taksit bu günün ödenmiş listesine girmez
+            if odeme_tarih is not None and odeme_tarih > b.d:
+                continue
+            aciklama = f"{aciklama_taban} · ÖDENDİ"
+            if odeme_belge:
+                aciklama += f" · {odeme_belge}"
+            if odeme_tarih is not None:
+                aciklama += f" · {odeme_tarih.strftime('%d.%m.%Y')}"
+            # Tutar = brüt plan (görünüm); odenmis bayrağı açık toplama katılmayı engeller
+            odenmisler.append(_kalem(
+                TAKVIM_ADI[KREDI], plan_top * kur,
+                belge_no=k.belge_no, vade=vade,
+                cari=k.kredi_adi, aciklama=aciklama, tarih=odeme_tarih or vade,
+                kapanan_tutar=_q2(odenen * kur),
+                acik_kalan_tutar=_q2(SIFIR),
+                plan_toplam=_q2(plan_top * kur),
+                yontem="Ödenmiş kredi taksiti",
+                odenmis=True,
+                gercek_borc=False,
+                odeme_belge_no=odeme_belge or None,
+                odeme_tarihi=odeme_tarih,
+                taksit_id=int(t.id) if getattr(t, "id", None) else None,
+            ))
+        borc += (_d(BankaKrediService._kalan_anapara(b.s, k, b.d)) + tahakkuk) * kur
+    return kalemler, _q2(borc), uyarilar, odenmisler
 
 
 def _kart_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
@@ -2038,11 +2887,25 @@ def _kart_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
                         "kaynak ekstre yok, bankayla kesinleşmedi"
                     )
                 vade = son
-        kalemler.append(_kalem(TAKVIM_ADI[KK], kalan, belge_no=belgeler, vade=vade, tarih=kesim,
-                               cari=kart.kart_adi, aciklama=aciklama,
-                               tahmini=kesim is not None and kesim > b.d,
-                               ekstre_id=g.get("ekstre_id"), kesim=kesim, kart_id=int(kart.id),
-                               belge_nolari=belge_nolari))
+        # Tutar/açık = kalan (net açık borç). Kapanan = yalnız açık kaleme
+        # yazılan ödeme: ODENDI satırları + önceki dönem pay tahsisi «kapanan»
+        # gibi görünmesin (QNB 12.892,80 / KKE-0010→T3).
+        odenen_ekstre = _d(g.get("odenen") or 0)
+        kapali_odendi = _d(g.get("kapali_odendi_toplam") or 0)
+        brut = _d(g.get("toplam") or (kalan + odenen_ekstre))
+        acik_brut = max(SIFIR, brut - kapali_odendi)
+        kapanan_acik = max(SIFIR, acik_brut - kalan)
+        if kapanan_acik > odenen_ekstre:
+            kapanan_acik = odenen_ekstre
+        kalemler.append(_kalem(
+            TAKVIM_ADI[KK], kalan, belge_no=belgeler, vade=vade, tarih=kesim,
+            cari=kart.kart_adi, aciklama=aciklama,
+            tahmini=kesim is not None and kesim > b.d,
+            ekstre_id=g.get("ekstre_id"), kesim=kesim, kart_id=int(kart.id),
+            belge_nolari=belge_nolari,
+            kapanan_tutar=_q2(kapanan_acik) if kapanan_acik > 0 else _q2(SIFIR),
+            acik_kalan_tutar=_q2(kalan),
+        ))
     return kalemler, _q2(borc), notlar
 
 
@@ -2354,8 +3217,8 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
         notlar.append("KMH: kullanılan tutar bu ay sonuna planlandı (yalnız gösterim tarihi); kayıtlı KMH faizi "
                       "kaynağı yok, kullanılmamış limit varlık sayılmaz.")
 
-    def kaynak(ad, fn):
-        if b.gecmis:
+    def kaynak(ad, fn, *, tarihsel_izin: bool = False):
+        if b.gecmis and not tarihsel_izin:
             satir_durum[ad] = TARIHSEL_YOK
             eksik.append(TAKVIM_ADI[ad])
             return None
@@ -2367,15 +3230,21 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
             uyarilar.append(f"{TAKVIM_ADI[ad]}: {hata}")
             return None
 
-    r = kaynak(KREDI, lambda: _kredi_kalemleri(b))
+    # Kredi / KK / sabit: T itibarıyla ödeme-kapama — geçmiş raporda da hesaplanır.
+    # Verilen çek: kalan_tutar güncel damga; T asof geçmişi yok → geçmişte eksik bırakılır.
+    r = kaynak(KREDI, lambda: _kredi_kalemleri(b), tarihsel_izin=True)
     if r is not None:
         kalemler += [{**k, "satir": KREDI} for k in r[0]]
         borc["kredi"] = r[1]
         uyarilar += r[2]
+        borc["odenmis_kredi_kalemleri"] = [
+            {**k, "satir": KREDI} for k in (r[3] if len(r) > 3 else [])
+        ]
         satir_durum[KREDI] = HAZIR
     else:
         borc["kredi"] = None
-    r = kaynak(KK, lambda: _kart_kalemleri(b))
+        borc["odenmis_kredi_kalemleri"] = []
+    r = kaynak(KK, lambda: _kart_kalemleri(b), tarihsel_izin=True)
     if r is not None:
         kalemler += [{**k, "satir": KK} for k in r[0]]
         borc["kart"] = r[1]
@@ -2398,8 +3267,8 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
             return []
         return [x for x in sg.takvim_kalemleri(b.s, b.d)]
 
-    sabit_donemler = kaynak(SABIT, sabit) or []
-    if satir_durum.get(SABIT) is None and not b.gecmis:
+    sabit_donemler = kaynak(SABIT, sabit, tarihsel_izin=True) or []
+    if satir_durum.get(SABIT) is None:
         satir_durum[SABIT] = HAZIR
     sabit_bagli = []
     for x in sabit_donemler:
@@ -2422,7 +3291,8 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
                                   aciklama=f"{e.evrak_no} · {e.durum}"))
         return out
 
-    cek = kaynak(DIGER, cekler)
+    # Çek: T günü asof kalan geçmişi yok; bugün dışı raporda güncel kalan yanıltır
+    cek = kaynak(DIGER, cekler, tarihsel_izin=False)
     if cek is not None:
         kalemler += cek
         satir_durum.setdefault(DIGER, HAZIR)
@@ -2431,6 +3301,14 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
         borc["cek"] = None
 
     d = b.d
+    # Tüm belge türleri birlikte gerçek ödeme/vade tarihine göre artan sıra
+    def _odeme_sira_anahtar(k: dict):
+        v = k.get("vade")
+        if v is None:
+            return (1, date.max, "", (k.get("cari") or "").casefold(), k.get("belge_no") or "")
+        return (0, v, k.get("islem_saati") or "", (k.get("cari") or "").casefold(), k.get("belge_no") or "")
+
+    kalemler.sort(key=_odeme_sira_anahtar)
     satirlar = []
     for kod, ad in TAKVIM_SATIRLARI:
         sec = [k for k in kalemler if k.get("satir") == kod]
@@ -2476,12 +3354,31 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
     notlar.append("Tedarikçi açık cari borcu bu tabloya ve ödeme yükü toplamlarına eklenmez; ayrı başlıkta "
                   "gösterilir. Tedarikçiye verilen çek / senet 'Diğer kayıtlı ödemeler'de kalır.")
     notlar.append("Müşteriden alınıp ciro edilen çeklerin şarta bağlı riski borca eklenmez.")
+    notlar.append(
+        "Kredi taksitleri ve kredi kartı ekstreleri seçilen rapor tarihi (T) sonuna kadar geçerli "
+        "ödemelerle hesaplanır; T sonrası kapama o günün borcunu kapatmış sayılmaz. "
+        "Aynı ay içinde T sonrası vadeli mevcut borçlar aylık toplamda yer alır."
+    )
     if b.gecmis:
-        notlar.append("Geçmiş tarihte kredi, kart, çek ve sabit gider planı güncel durumdan hesaplanır; bu "
-                      "satırlar 'Geçmiş bakiye hesaplanamıyor' olarak bırakıldı.")
-    durum = HAZIR if not eksik else EKSIK
-    if b.gecmis:
+        if "Diğer kayıtlı ödemeler" in eksik or TAKVIM_ADI.get(DIGER) in eksik:
+            notlar.append(
+                "Geçmiş görünümde verilen çek/senet T itibarıyla asof kalan geçmişi olmadığı için "
+                "eksik bırakıldı; kredi ve kart T günü ödemeleriyle hesaplandı."
+            )
+        elif eksik:
+            notlar.append(
+                "Geçmiş görünümde bazı ödeme kaynakları henüz T itibarıyla hesaplanamadı: "
+                + ", ".join(eksik)
+            )
+    # Ana kaynaklar (kredi/kart) T asof hazırsa kısmi eksik = EKSIK; hepsi tarihsel yoksa TARIHSEL_YOK
+    if not eksik:
+        durum = HAZIR
+    elif satir_durum.get(KREDI) == HAZIR or satir_durum.get(KK) == HAZIR:
+        durum = EKSIK
+    elif any(st == TARIHSEL_YOK for st in satir_durum.values()):
         durum = TARIHSEL_YOK
+    else:
+        durum = EKSIK
     return _bolum(durum, satirlar=satirlar, toplam=toplam, planlanan_ek=planlanan_ek, kalemler=kalemler,
                   borc_satirlari=borc_satirlari,
                   gercek_borc=gercek_borc, bilinen_borc=bilinen_borc, eksik=eksik, uyarilar=uyarilar,
@@ -2794,6 +3691,7 @@ def karsilama_orani(likit, odeme, *, likit_durum: str | None = None, odeme_durum
     """Likit varlıklar / bu ay ödenecek toplam × 100. Tutarlar önce yuvarlanmaz.
 
     Yüzde, gösterimde iki ondalıktır. %40 değeri 0,40'ın ikinci kez 100 ile çarpımı değildir.
+    Eksik/kısmi ödeme kapsamındayken ana karşılama oranı kesinmiş gibi sunulmaz.
     """
     if likit_durum in (YETKISIZ, HATA) or odeme_durum in (YETKISIZ, HATA):
         return {
@@ -2811,6 +3709,18 @@ def karsilama_orani(likit, odeme, *, likit_durum: str | None = None, odeme_durum
         }
     likit_d = _d(likit)
     odeme_d = _d(odeme)
+    if odeme_durum in (EKSIK, TARIHSEL_YOK):
+        return {
+            "durum": "eksik_kapsam",
+            "yuzde": None,
+            "likit": _q2(likit_d),
+            "odeme": _q2(odeme_d),
+            "satir": "Bu ayki ödemeleri karşılama: Bilinen ödemeler — eksik kapsam",
+            "formul": (
+                f"Likit {_tl(likit_d)} / bilinen ödeme {_tl(odeme_d)} "
+                "(eksik kaynak varken kesin karşılama oranı değildir)"
+            ),
+        }
     if odeme_d < 0:
         return {
             "durum": "odeme_negatif",
@@ -2927,46 +3837,93 @@ def _guvenli(ad: str, fn, sureler: dict, *, yetki: bool = True):
         sureler[ad] = round((time.perf_counter() - t0) * 1000)
 
 
-def hesapla(tarih: date | None = None, sube_id: int | None = None, *, bugun: date | None = None) -> dict:
-    """Tüm bölümler. Hata bir bölümle sınırlı kalır; yetkisiz bölümde tutar dönmez."""
+_TUM_BOLUMLER = {
+    "satis", "tahsilat", "urun_grup", "alis", "odeme",
+    "borc", "likit", "mutabakat", "tedarikci_acik",
+}
+
+
+def hesapla(
+    tarih: date | None = None,
+    sube_id: int | None = None,
+    *,
+    bugun: date | None = None,
+    dahil: set[str] | None = None,
+) -> dict:
+    """Seçilen bölümleri hesapla; ``dahil=None`` tüm bölümleri yükler."""
     bugun = bugun or date.today()
     d = tarih or bugun
     if d > bugun:
         raise ValueError("Rapor tarihi gelecekte olamaz.")
+    secilen = set(_TUM_BOLUMLER if dahil is None else dahil)
+    gecersiz = secilen - _TUM_BOLUMLER
+    if gecersiz:
+        raise ValueError("Bilinmeyen giriş özeti bölümü: " + ", ".join(sorted(gecersiz)))
     # Satış satırı ORM yüklemesinden önce konsinye kolonu hazır olsun
-    try:
-        from database.konsinye_service import KonsinyeService
+    if {"satis", "urun_grup"} & secilen:
+        try:
+            from database.konsinye_service import KonsinyeService
 
-        KonsinyeService.ensure_schema()
-    except Exception:
-        import logging
+            KonsinyeService.ensure_schema()
+        except Exception:
+            import logging
 
-        logging.getLogger("giris_ozet").exception("konsinye şema (giriş özeti öncesi)")
-    _sabit_donem_uret(d, bugun)
+            logging.getLogger("giris_ozet").exception("konsinye şema (giriş özeti öncesi)")
+    if "borc" in secilen:
+        _sabit_donem_uret(d, bugun)
     y = yetkiler()
     sureler: dict[str, int] = {}
     t0 = time.perf_counter()
+
+    def yuklenmedi():
+        return _bolum(BOS, yuklenmedi=True)
+
     with get_session() as session:
         b = _Baglam(session, d, bugun, sube_id)
-        satis = _guvenli("satis", lambda: satis_bolumu(b), sureler, yetki=y["satis"])
+        satis = (
+            _guvenli("satis", lambda: satis_bolumu(b), sureler, yetki=y["satis"])
+            if "satis" in secilen else yuklenmedi()
+        )
         net = ({k: satis["satirlar"][k]["net"] for k in ("bugun", "ay")}
-               if satis["durum"] in (HAZIR, BOS) else None)
-        tahsilat = _guvenli("tahsilat", lambda: tahsilat_bolumu(b, net), sureler, yetki=y["finans"])
-        alis = _guvenli("alis", lambda: alis_bolumu(b), sureler, yetki=y["alis"])
+               if satis["durum"] in (HAZIR, BOS) and not satis.get("yuklenmedi") else None)
+        tahsilat = (
+            _guvenli("tahsilat", lambda: tahsilat_bolumu(b, net), sureler, yetki=y["finans"])
+            if "tahsilat" in secilen else yuklenmedi()
+        )
+        urun_grup = (
+            _guvenli("urun_grup", lambda: urun_grubu_satis_bolumu(b), sureler, yetki=y["satis"])
+            if "urun_grup" in secilen else yuklenmedi()
+        )
+        alis = (
+            _guvenli("alis", lambda: alis_bolumu(b), sureler, yetki=y["alis"])
+            if "alis" in secilen else yuklenmedi()
+        )
         net_alis = ({k: alis["satirlar"][k]["net"] for k in ("bugun", "ay")}
-                    if alis["durum"] in (HAZIR, BOS) else None)
-        odeme = _guvenli("odeme", lambda: odeme_bolumu(b, net_alis), sureler, yetki=y["finans"])
+                    if alis["durum"] in (HAZIR, BOS) and not alis.get("yuklenmedi") else None)
+        odeme = (
+            _guvenli("odeme", lambda: odeme_bolumu(b, net_alis), sureler, yetki=y["finans"])
+            if "odeme" in secilen else yuklenmedi()
+        )
         bakiyeler, cari_notlari = None, []
-        if y["finans"]:
+        if y["finans"] and {"borc", "tedarikci_acik"} & secilen:
             t1 = time.perf_counter()
             try:
                 bakiyeler, cari_notlari = cari_bakiyeleri(b)
             except Exception as hata:  # noqa: BLE001
                 cari_notlari = [f"Cari bakiyeleri hesaplanamadı: {hata}"]
             sureler["cari_bakiye"] = round((time.perf_counter() - t1) * 1000)
-        borc = _guvenli("borc", lambda: borc_bolumu(b, bakiyeler, cari_notlari), sureler, yetki=y["finans"])
-        likit = _guvenli("likit", lambda: likit_bolumu(b), sureler, yetki=y["finans"])
-        mutabakat = _guvenli("mutabakat", lambda: mutabakat_bolumu(b), sureler, yetki=y["finans"])
+        borc = (
+            _guvenli("borc", lambda: borc_bolumu(b, bakiyeler, cari_notlari), sureler, yetki=y["finans"])
+            if "borc" in secilen else yuklenmedi()
+        )
+        likit = (
+            _guvenli("likit", lambda: likit_bolumu(b), sureler, yetki=y["finans"])
+            if "likit" in secilen else yuklenmedi()
+        )
+        mutabakat = (
+            _guvenli("mutabakat", lambda: mutabakat_bolumu(b), sureler, yetki=y["finans"])
+            if "mutabakat" in secilen else yuklenmedi()
+        )
 
         def tedarikci():
             if d == bugun:
@@ -2978,7 +3935,10 @@ def hesapla(tarih: date | None = None, sube_id: int | None = None, *, bugun: dat
                 bak, notlar = None, [f"Cari bakiyeleri hesaplanamadı: {hata}"]
             return tedarikci_acik_bolumu(bb, bak, notlar)
 
-        ted = _guvenli("tedarikci_acik", tedarikci, sureler, yetki=y["finans"])
+        ted = (
+            _guvenli("tedarikci_acik", tedarikci, sureler, yetki=y["finans"])
+            if "tedarikci_acik" in secilen else yuklenmedi()
+        )
     sureler["toplam"] = round((time.perf_counter() - t0) * 1000)
     likit_tutar = likit.get("likit") if isinstance(likit, dict) else None
     odeme_tutar = ((borc.get("toplam") or {}).get("ay1") if isinstance(borc, dict) else None)
@@ -2989,7 +3949,7 @@ def hesapla(tarih: date | None = None, sube_id: int | None = None, *, bugun: dat
         odeme_durum=(borc or {}).get("durum") if isinstance(borc, dict) else HATA,
     )
     return {"tarih": d, "bugun": bugun, "sube_id": sube_id, "zaman": datetime.now(), "yetki": y,
-            "satis": satis, "tahsilat": tahsilat, "alis": alis, "odeme": odeme,
+            "satis": satis, "tahsilat": tahsilat, "urun_grup": urun_grup, "alis": alis, "odeme": odeme,
             "borc": borc, "likit": likit,
             "karsilama": karsilama,
             "mutabakat": mutabakat, "tedarikci_acik": ted,
@@ -3000,19 +3960,20 @@ _onbellek: dict[tuple, tuple[int, dict]] = {}
 _onbellek_kilit = threading.Lock()
 
 
-def _anahtar(tarih: date, sube_id) -> tuple:
+def _anahtar(tarih: date, sube_id, dahil: set[str] | None = None) -> tuple:
     from branding import APP_VERSION
 
     return (oturum.company_id, oturum.db_path, tarih, sube_id, oturum.user_id, oturum.role_kod,
-            frozenset(oturum.permissions or ()), APP_VERSION, "alis-cari-v2")
+            frozenset(oturum.permissions or ()), APP_VERSION, "urun-grup-v1",
+            None if dahil is None else frozenset(dahil))
 
 
 def ozet(tarih: date | None = None, sube_id: int | None = None, *, zorla: bool = False,
-         bugun: date | None = None) -> dict:
+         bugun: date | None = None, dahil: set[str] | None = None) -> dict:
     """Önbellekli hesap: firma / şube / tarih / kullanıcı yetkisi anahtarlı; araya yazma girerse yeniden okunur."""
     bugun = bugun or date.today()
     d = tarih or bugun
-    anahtar = _anahtar(d, sube_id)
+    anahtar = _anahtar(d, sube_id, dahil)
     with _onbellek_kilit:
         kayit = _onbellek.get(anahtar)
     if kayit is not None and not zorla and kayit[0] == degisim_sayaci():
@@ -3020,7 +3981,7 @@ def ozet(tarih: date | None = None, sube_id: int | None = None, *, zorla: bool =
     sonuc = None
     for _deneme in range(2):
         once = degisim_sayaci()
-        sonuc = hesapla(d, sube_id, bugun=bugun)
+        sonuc = hesapla(d, sube_id, bugun=bugun, dahil=dahil)
         if degisim_sayaci() == once:
             break
     sonuc["veri_degisti"] = degisim_sayaci() != once

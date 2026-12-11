@@ -11,6 +11,9 @@ class EvoKkOdemeIsaretTest(unittest.TestCase):
     def test_hesap_106_odeme_borcu_azaltir_iptal_geri_getirir(self):
         self.assertEqual(FinansService.defter_isareti("KK EKSTRE ÖDEME", 106), 1)
         self.assertEqual(FinansService.defter_isareti("KK EKSTRE ÖDEME İPTAL", 106), -1)
+        # Vakıf World (111) — aynı Evo eksi-açılış kanıtı
+        self.assertEqual(FinansService.defter_isareti("KK EKSTRE ÖDEME", 111), 1)
+        self.assertEqual(FinansService.defter_isareti("KK EKSTRE ÖDEME İPTAL", 111), -1)
         hesap = SimpleNamespace(
             id=106,
             acilis_bakiyesi=Decimal("-17665.00"),

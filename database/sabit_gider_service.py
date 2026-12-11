@@ -588,6 +588,8 @@ def takvim_kalemleri(session, tarih: date) -> list[dict]:
         .options(selectinload(SabitGiderDonemi.baglantilar), selectinload(SabitGiderDonemi.plan))
         .order_by(SabitGiderDonemi.vade_tarihi, SabitGiderDonemi.id)).all()
     onbellek: dict = {}
+    # donem_ozeti T itibarıyla kalanı hesaplar. olusturma üst sınırı gerçek
+    # takvim gününü de kapsar (test/simüle bugün geçmiş olabilir).
     return [donem_ozeti(session, d, tarih, onbellek) for d in donemler
             if d.olusturma is None or d.olusturma.date() <= max(tarih, date.today())]
 

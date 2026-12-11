@@ -71,7 +71,16 @@ class BackupService:
 
         ayar = ayari_yukle()
         damga = datetime.now().strftime("%Y%m%d_%H%M%S")
-        yerel_kok = BackupService.yedek_klasoru_onerisi() / f"YEDEK_{damga}"
+        # Önce hedef yolu (benzersiz); Bu Bilgisayar'da tek klasöre yazılır
+        hedef_kok = BackupService._hedef_kok_coz(
+            hedef_turu, hedef_klasor=hedef_klasor, damga=damga
+        )
+        if hedef_turu == HEDEF_BU_BILGISAYAR:
+            yerel_kok = Path(hedef_kok)
+        else:
+            yerel_kok = BackupService._benzersiz_yedek_klasoru(
+                BackupService.yedek_klasoru_onerisi(), damga
+            )
         yerel_kok.mkdir(parents=True, exist_ok=True)
 
         sonuc: dict = {
@@ -80,6 +89,7 @@ class BackupService:
             "hedef_etiket": HEDEF_ETIKET[hedef_turu],
             "yerel_yedek": str(yerel_kok),
             "sonuc_yolu": str(yerel_kok),
+            "hedef_kok": str(hedef_kok),
             "kipi": ayar.kipi,
             "bulut_durum": "uygulanmaz",
             "aktarim_ok": False,
@@ -99,13 +109,19 @@ class BackupService:
                 sonuc["mesaj"] = hazir.get("mesaj") or "Yedek hazırlanamadı."
                 return sonuc
 
-            _p("Yerel yedek doğrulandı.", 55)
-            hedef_kok = BackupService._hedef_kok_coz(
-                hedef_turu, hedef_klasor=hedef_klasor, damga=damga
-            )
-            sonuc["hedef_kok"] = str(hedef_kok)
+            # Yerel bütünlük zorunlu; aktarım başarısız olsa bile bu klasör kalır
+            yerel_dogrula = BackupService._yerel_yedek_butunluk(yerel_kok)
+            if not yerel_dogrula.get("ok"):
+                sonuc["mesaj"] = (
+                    yerel_dogrula.get("mesaj")
+                    or "Yerel yedek bütünlük kontrolü başarısız."
+                )
+                return sonuc
+            sonuc["yerel_butunluk"] = yerel_dogrula
 
-            if hedef_turu == HEDEF_BU_BILGISAYAR and Path(hedef_kok).resolve() == yerel_kok.resolve():
+            _p("Yerel yedek doğrulandı.", 55)
+
+            if BackupService._ayni_yol(Path(hedef_kok), yerel_kok):
                 sonuc["ok"] = True
                 sonuc["aktarim_ok"] = True
                 sonuc["sonuc_yolu"] = str(yerel_kok)
@@ -116,21 +132,37 @@ class BackupService:
 
             _p(f"{HEDEF_ETIKET[hedef_turu]} konumuna kopyalanıyor…", 60)
             try:
-                BackupService._klasor_kopyala(yerel_kok, Path(hedef_kok), _p)
-                BackupService._kopya_dogrula(yerel_kok, Path(hedef_kok))
-                sonuc["aktarim_ok"] = True
-                sonuc["sonuc_yolu"] = str(hedef_kok)
+                fiili_hedef = BackupService._klasor_kopyala(
+                    yerel_kok, Path(hedef_kok), _p
+                )
+                if BackupService._ayni_yol(fiili_hedef, yerel_kok):
+                    sonuc["aktarim_ok"] = True
+                    sonuc["sonuc_yolu"] = str(yerel_kok)
+                    sonuc["hedef_kok"] = str(yerel_kok)
+                else:
+                    BackupService._kopya_dogrula(yerel_kok, fiili_hedef)
+                    sonuc["aktarim_ok"] = True
+                    sonuc["sonuc_yolu"] = str(fiili_hedef)
+                    sonuc["hedef_kok"] = str(fiili_hedef)
+                    hedef_kok = fiili_hedef
             except Exception as exc:  # noqa: BLE001
                 sonuc["ok"] = False
                 sonuc["aktarim_ok"] = False
                 sonuc["sonuc_yolu"] = str(yerel_kok)
                 sonuc["mesaj"] = (
                     f"Hedefe aktarım başarısız: {exc}\n"
-                    f"Yerel yedek korundu:\n{yerel_kok}"
+                    f"Yerel yedek korundu (bütünlük OK):\n{yerel_kok}"
                 )
                 if hedef_turu == HEDEF_GOOGLE_DRIVE:
                     sonuc["bulut_durum"] = "basarisiz"
                 _p("Aktarım başarısız — yerel yedek duruyor.", None)
+                return sonuc
+
+            if not sonuc.get("aktarim_ok"):
+                sonuc["ok"] = False
+                sonuc["mesaj"] = (
+                    f"Hedefe aktarım doğrulanamadı.\nYerel yedek korundu:\n{yerel_kok}"
+                )
                 return sonuc
 
             if hedef_turu == HEDEF_GOOGLE_DRIVE:
@@ -139,7 +171,8 @@ class BackupService:
                 sonuc["bulut_durum"] = bulut["durum"]
                 sonuc["bulut_ayrinti"] = bulut.get("ayrinti")
                 sonuc["bulut_yukleme_tamam"] = bulut["durum"] == "tamamlandi"
-                # Yerel Drive klasörüne kopya başarılı → veri güvende; bulut ayrı bayrak
+                # Yerel Drive klasörüne kopya + doğrulama başarılı → aktarım OK;
+                # bulut senkronu ayrı bayrak (tamamlanmadıysa «yükleme tamam» denmez)
                 sonuc["ok"] = True
                 if sonuc["bulut_yukleme_tamam"]:
                     sonuc["mesaj"] = (
@@ -353,6 +386,19 @@ class BackupService:
             shutil.copy2(p, ek / f"baglanti_ayari_{i}.json")
 
     @staticmethod
+    def _benzersiz_yedek_klasoru(ust: Path, damga: str) -> Path:
+        """Mevcut YEDEK_* klasörlerini silmeden boş benzersiz alt klasör üretir."""
+        ust.mkdir(parents=True, exist_ok=True)
+        aday = ust / f"YEDEK_{damga}"
+        if not aday.exists():
+            return aday
+        for i in range(2, 1000):
+            aday_i = ust / f"YEDEK_{damga}_{i}"
+            if not aday_i.exists():
+                return aday_i
+        return ust / f"YEDEK_{damga}_{datetime.now().strftime('%H%M%S_%f')}"
+
+    @staticmethod
     def _hedef_kok_coz(
         hedef_turu: str,
         *,
@@ -363,20 +409,26 @@ class BackupService:
             kok = Path(hedef_klasor)
             if kok.exists() and kok.is_file():
                 raise ValueError("Hedef bir klasör olmalıdır.")
-            # Kullanıcı üst klasör seçtiyse alt YEDEK_ damgası aç
+            # Kullanıcı mevcut YEDEK_* seçtiyse üzerine yazma — kardeş benzersiz klasör
             if kok.name.startswith("YEDEK_"):
+                if kok.exists():
+                    return BackupService._benzersiz_yedek_klasoru(kok.parent, damga)
                 return kok
-            return kok / f"YEDEK_{damga}"
+            return BackupService._benzersiz_yedek_klasoru(kok, damga)
 
         if hedef_turu == HEDEF_BU_BILGISAYAR:
-            return BackupService.yedek_klasoru_onerisi() / f"YEDEK_{damga}"
+            return BackupService._benzersiz_yedek_klasoru(
+                BackupService.yedek_klasoru_onerisi(), damga
+            )
 
         if hedef_turu == HEDEF_USB:
             suruculer = BackupService.usb_suruculeri()
             if not suruculer:
                 raise ValueError("Takılı USB bellek bulunamadı.")
             # Tek USB varsa onu kullan; birden fazlaysa ilkini (UI seçtirir)
-            return Path(suruculer[0]["yol"]) / "CinMuhasebe_Yedekler" / f"YEDEK_{damga}"
+            return BackupService._benzersiz_yedek_klasoru(
+                Path(suruculer[0]["yol"]) / "CinMuhasebe_Yedekler", damga
+            )
 
         if hedef_turu == HEDEF_GOOGLE_DRIVE:
             gd = BackupService.google_drive_klasoru_bul()
@@ -384,16 +436,39 @@ class BackupService:
                 raise ValueError(
                     "Google Drive klasörü bulunamadı (G:\\Drive'ım veya Google Drive)."
                 )
-            return gd / "CinMuhasebe_Yedekler" / f"YEDEK_{damga}"
+            return BackupService._benzersiz_yedek_klasoru(
+                gd / "CinMuhasebe_Yedekler", damga
+            )
 
         raise ValueError(hedef_turu)
 
     @staticmethod
-    def _klasor_kopyala(src: Path, dst: Path, _p: ProgressCb) -> None:
+    def _ayni_yol(a: Path, b: Path) -> bool:
+        try:
+            return a.resolve() == b.resolve()
+        except OSError:
+            return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+    @staticmethod
+    def _klasor_kopyala(src: Path, dst: Path, _p: ProgressCb) -> Path:
+        """src → dst kopyalar. Aynı yolsa kopyalamaz. dst doluysa benzersiz ad üretir.
+
+        Mevcut yedek klasörlerini silmez. Dönüş: fiilen kullanılan hedef yolu.
+        """
+        if BackupService._ayni_yol(src, dst):
+            _p("Kaynak ve hedef aynı — ek kopya yok.", 80)
+            return src
+
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
-            raise ValueError(f"Hedef zaten var: {dst}")
-        # copytree; büyük dosyalarda ara durum
+            # Eski yedeği koru; çakışmada yeni benzersiz klasör
+            damga = dst.name.replace("YEDEK_", "", 1) if dst.name.startswith("YEDEK_") else (
+                datetime.now().strftime("%Y%m%d_%H%M%S")
+            )
+            dst = BackupService._benzersiz_yedek_klasoru(dst.parent, damga)
+            if BackupService._ayni_yol(src, dst):
+                return src
+
         dosyalar = [p for p in src.rglob("*") if p.is_file()]
         toplam = max(len(dosyalar), 1)
         for i, f in enumerate(dosyalar):
@@ -403,6 +478,7 @@ class BackupService:
             shutil.copy2(f, hedef)
             if i % 5 == 0 or i + 1 == toplam:
                 _p(f"Kopyalanıyor ({i + 1}/{toplam}): {rel}", 60 + 20 * (i + 1) / toplam)
+        return dst
 
     @staticmethod
     def _kopya_dogrula(src: Path, dst: Path) -> None:
@@ -415,6 +491,44 @@ class BackupService:
                 raise ValueError(f"Hedefte eksik: {rel}")
             if h.stat().st_size != f.stat().st_size:
                 raise ValueError(f"Boyut uyuşmuyor: {rel}")
+
+    @staticmethod
+    def _yerel_yedek_butunluk(yerel_kok: Path) -> dict:
+        """Hazır yerel yedek klasörünün zorunlu bütünlük kontrolü."""
+        kok = Path(yerel_kok)
+        if not kok.is_dir():
+            return {"ok": False, "mesaj": f"Yerel yedek klasörü yok: {kok}"}
+        bilgi = kok / "YEDEK_BILGI.json"
+        if not bilgi.is_file() or bilgi.stat().st_size <= 0:
+            return {"ok": False, "mesaj": f"YEDEK_BILGI.json eksik/boş: {kok}"}
+        try:
+            meta = json.loads(bilgi.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "mesaj": f"YEDEK_BILGI.json okunamadı: {exc}"}
+        fmt = (meta.get("format") or "").strip()
+        dosyalar = [p for p in kok.rglob("*") if p.is_file()]
+        if not dosyalar:
+            return {"ok": False, "mesaj": f"Yerel yedek boş: {kok}"}
+        if fmt.startswith("cin-yedek-pg"):
+            dump_dir = kok / "01_veritabani"
+            dumps = list(dump_dir.glob("*.dump")) if dump_dir.is_dir() else []
+            if len(dumps) < 1:
+                return {"ok": False, "mesaj": f"pg_dump dosyası yok: {dump_dir}"}
+            for d in dumps:
+                if d.stat().st_size <= 0:
+                    return {"ok": False, "mesaj": f"Boş dump: {d.name}"}
+        elif fmt.startswith("cin-yedek-sqlite"):
+            dbs = [p for p in dosyalar if p.suffix.lower() in (".db", ".sqlite", ".sqlite3")]
+            if not dbs:
+                return {"ok": False, "mesaj": f"SQLite yedek dosyası yok: {kok}"}
+            for d in dbs:
+                BackupService.dogrula_yedek(d)
+        return {
+            "ok": True,
+            "format": fmt,
+            "dosya_sayisi": len(dosyalar),
+            "toplam_bayt": sum(p.stat().st_size for p in dosyalar),
+        }
 
     @staticmethod
     def _sha256(path: Path) -> str:

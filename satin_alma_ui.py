@@ -60,6 +60,8 @@ TANIM_KARTLARI: tuple[tuple[str, str, str], ...] = (
 SATIN_ALMA_HUB_KARTLARI: tuple[tuple[str, str, str], ...] = ISLEM_KARTLARI + LISTE_KARTLARI + TANIM_KARTLARI
 
 RAPOR_KARTLARI: tuple[tuple[str, str, str], ...] = (
+    ("ALIŞLAR", "Günlük/aylık net alış özeti (eski giriş paneli)", "giris_alis"),
+    ("ÖDEMELER VE CARİ İŞLEMLER", "Günlük/aylık gerçek ödeme özeti (eski giriş paneli)", "giris_odeme"),
     ("TEDARİKÇİ BAKİYE DURUM", "Ortalama vadeli tedarikçi bakiyeleri", "bakiye"),
     ("TEDARİKÇİ BORÇ VE VADE", "Açık, vadesi geçmiş, ileri vade; ödeme sözleri ayrı", "borc_vade"),
     ("TEDARİKÇİ EKSTRESİ", "Valörlü / ağırlıklı ekstre", "ekstre"),
@@ -441,6 +443,8 @@ def _rapor_komutlar(app) -> dict[str, Callable]:
     import satin_alma_rapor_ui as r
 
     return {
+        "giris_alis": lambda: giris_alis_raporu_ac(app),
+        "giris_odeme": lambda: giris_odeme_raporu_ac(app),
         "bakiye": app.rapor_tedarikci_bakiye_durum,
         "borc_vade": lambda: r.tedarikci_borc_vade_goster(app),
         "ekstre": app.rapor_tedarikci_ekstresi,
@@ -459,6 +463,20 @@ def _rapor_komutlar(app) -> dict[str, Callable]:
         "acik_valor": lambda: r.acik_alis_faturalari_valor_goster(app),
         "kdv": lambda: __import__("kdv_raporu_ui").kdv_raporu_goster(app, "satin_alma"),
     }
+
+
+def giris_alis_raporu_ac(app):
+    """Satın Alma > Raporlar > Alışlar — eski giriş paneli alış özeti."""
+    from giris_paneli_ui import giris_rapor_penceresi_ac
+
+    giris_rapor_penceresi_ac(app, tur="alis")
+
+
+def giris_odeme_raporu_ac(app):
+    """Satın Alma > Raporlar > Ödemeler ve cari işlemler — eski giriş paneli ödeme özeti."""
+    from giris_paneli_ui import giris_rapor_penceresi_ac
+
+    giris_rapor_penceresi_ac(app, tur="odeme")
 
 
 def _hub_komutlar(app) -> dict[str, Callable]:

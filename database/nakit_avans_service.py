@@ -1257,6 +1257,11 @@ def _taksit_tutari_plan_hazirla(
 def _taksit_karta_islenmis_yerinde_guncelle(s, t: NakitAvansTaksit, yeni_b: dict) -> None:
     """KARTA_ISLENDI: mevcut NAT / KK ödeme / gider tutarlarını yerinde güncelle (mükerrer yok)."""
     yeni_top = _q2(yeni_b["toplam"])
+    avans = s.get(NakitAvans, int(t.avans_id))
+    n_toplam = max(int(getattr(avans, "taksit_sayisi", 1) or 1), 1) if avans else 1
+    n_no = max(int(t.taksit_no or 1), 1)
+    cekim = "TEK_CEKIM" if n_toplam <= 1 else "TAKSITLI"
+    etiket = f"{n_no}/{n_toplam}"
     if t.kk_hareket_belge_no:
         fh = s.scalars(
             select(FinansHareketi).where(
@@ -1267,7 +1272,7 @@ def _taksit_karta_islenmis_yerinde_guncelle(s, t: NakitAvansTaksit, yeni_b: dict
         if fh is not None:
             fh.tutar = yeni_top
             fh.aciklama = (
-                f"Nakit avans taksit {int(t.taksit_no)} · "
+                f"Nakit avans taksit {etiket} · "
                 f"A{yeni_b['anapara']}+F{yeni_b['faiz']}"
                 f"+M{yeni_b['masraf']}+V{yeni_b['vergi']}"
             )
@@ -1275,6 +1280,10 @@ def _taksit_karta_islenmis_yerinde_guncelle(s, t: NakitAvansTaksit, yeni_b: dict
         od = s.get(KrediKartiOdeme, int(t.kk_odeme_id))
         if od is not None and (od.durum or "").upper() not in ("IPTAL", "İPTAL"):
             od.tutar = yeni_top
+            od.cekim_turu = cekim
+            od.taksit_sayisi = n_toplam
+            if avans is not None:
+                od.aciklama = f"Nakit avans {avans.belge_no} taksit {etiket}"
             for kt in od.taksitler or []:
                 if not kt.aktif:
                     continue
@@ -1282,6 +1291,7 @@ def _taksit_karta_islenmis_yerinde_guncelle(s, t: NakitAvansTaksit, yeni_b: dict
                 if kd in ("ODENDI", "ÖDENDİ", "ODENMIS", "ÖDENMİŞ"):
                     continue
                 kt.tutar = yeni_top
+                kt.taksit_no = n_no
     for belge_g, alan in (
         (t.faiz_gider_belge_no, "faiz"),
         (t.masraf_gider_belge_no, "masraf"),
@@ -1292,6 +1302,37 @@ def _taksit_karta_islenmis_yerinde_guncelle(s, t: NakitAvansTaksit, yeni_b: dict
         gf = s.scalar(select(GiderFisi).where(GiderFisi.belge_no == belge_g))
         if gf is not None and (gf.durum or "").upper() not in ("IPTAL", "İPTAL"):
             gf.tutar = _q2(yeni_b[alan])
+    # Bileşen sonradan eklendiyse (ör. banka BSMV) eksik gider fişini oluştur
+    if avans is not None:
+        ref = t.kk_hareket_belge_no or avans.belge_no
+        tarih = t.islem_tarihi or t.yansima_tarihi or avans.islem_tarihi
+        if _q2(yeni_b["faiz"]) > 0 and not t.faiz_gider_belge_no:
+            t.faiz_gider_belge_no = _gider_yaz(
+                s,
+                tarih=tarih,
+                tutar=_q2(yeni_b["faiz"]),
+                tur="NAKIT_AVANS_FAIZ",
+                aciklama=f"Nakit avans faiz {avans.belge_no} T{n_no}",
+                ref=ref,
+            )
+        if _q2(yeni_b["masraf"]) > 0 and not t.masraf_gider_belge_no:
+            t.masraf_gider_belge_no = _gider_yaz(
+                s,
+                tarih=tarih,
+                tutar=_q2(yeni_b["masraf"]),
+                tur="NAKIT_AVANS_MASRAF",
+                aciklama=f"Nakit avans masraf {avans.belge_no} T{n_no}",
+                ref=ref,
+            )
+        if _q2(yeni_b["vergi"]) > 0 and not t.vergi_gider_belge_no:
+            t.vergi_gider_belge_no = _gider_yaz(
+                s,
+                tarih=tarih,
+                tutar=_q2(yeni_b["vergi"]),
+                tur="NAKIT_AVANS_VERGI",
+                aciklama=f"Nakit avans vergi/BSMV {avans.belge_no} T{n_no}",
+                ref=ref,
+            )
 
 
 def _kk_hesap(s, kart: KrediKartiTanimi) -> FinansHesabi:
@@ -1448,6 +1489,10 @@ def _taksit_karta_isle_oturum(
     toplam = _q2(t.toplam)
     if toplam <= 0:
         raise ValueError("Taksit toplamı pozitif olmalıdır.")
+    n_toplam = max(int(avans.taksit_sayisi or 1), 1)
+    n_no = max(int(t.taksit_no or 1), 1)
+    # Çok taksitli avansta her NAT ayrı evrak olsa da gösterim 1/n … n/n olmalı.
+    cekim = "TEK_CEKIM" if n_toplam <= 1 else "TAKSITLI"
     s.add(
         FinansHareketi(
             hesap_id=int(kk_hesap.id),
@@ -1457,7 +1502,7 @@ def _taksit_karta_isle_oturum(
             belge_no=belge,
             tutar=toplam,
             aciklama=(
-                f"Nakit avans taksit {t.taksit_no}/{avans.taksit_sayisi} · "
+                f"Nakit avans taksit {n_no}/{n_toplam} · "
                 f"A{_q2(t.anapara)}+F{_q2(t.faiz)}+M{_q2(t.masraf)}+V{_q2(t.vergi)}"
             ),
         )
@@ -1469,10 +1514,10 @@ def _taksit_karta_isle_oturum(
         banka_karti_id=int(avans.banka_karti_id),
         kredi_karti_id=int(avans.kredi_karti_id),
         cari_id=0,
-        cekim_turu="TEK_CEKIM",
-        taksit_sayisi=1,
+        cekim_turu=cekim,
+        taksit_sayisi=n_toplam,
         tutar=toplam,
-        aciklama=f"Nakit avans {avans.belge_no} taksit {t.taksit_no}",
+        aciklama=f"Nakit avans {avans.belge_no} taksit {n_no}/{n_toplam}",
         durum="AÇIK",
         kaynak_turu="NAKIT_AVANS",
         plan_versiyon=1,
@@ -1483,7 +1528,7 @@ def _taksit_karta_isle_oturum(
     s.add(
         KrediKartiOdemeTaksit(
             odeme_id=int(kk_odeme.id),
-            taksit_no=1,
+            taksit_no=n_no,
             vade_tarihi=t.son_odeme_tarihi or t.yansima_tarihi,
             tutar=toplam,
             durum="BEKLIYOR",

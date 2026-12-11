@@ -106,6 +106,15 @@ class KarsilamaOraniTest(unittest.TestCase):
         self.assertIn("yükleniyor", eksik["satir"].lower())
         hata = karsilama_orani(Decimal("1"), Decimal("1"), likit_durum="hata")
         self.assertIn("Hesaplanamadı", hata["satir"])
+        kismi = karsilama_orani(
+            Decimal("458748.17"),
+            Decimal("57432.30"),
+            odeme_durum="eksik_kaynak",
+        )
+        self.assertIsNone(kismi["yuzde"])
+        self.assertEqual(kismi["durum"], "eksik_kapsam")
+        self.assertIn("eksik kapsam", kismi["satir"].lower())
+        self.assertNotIn("%798", kismi["satir"])
 
 
 if __name__ == "__main__":

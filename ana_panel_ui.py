@@ -99,6 +99,10 @@ MENU_ALT_OGELERI: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         ("Tedarikçi Kartları", "tedarikci_kartlari_goster", ("cari_duzenleme", "cari_goruntuleme", "alis_goruntuleme",
                                                        "goruntuleme")),
         ("Sorulan Ürünler", "sorulan_urunler", ("satis_goruntuleme", "alis_goruntuleme", "goruntuleme")),
+        ("Raporlar — Alışlar", "giris_alis_raporu_ac",
+         ("alis_goruntuleme", "alis_duzenleme", "goruntuleme")),
+        ("Raporlar — Ödemeler ve cari işlemler", "giris_odeme_raporu_ac",
+         ("finans_goruntuleme", "alis_goruntuleme", "goruntuleme")),
     ),
     "aktivite": (
         ("Aktivite Listesi", "aktivite_listesi_ac", ("satis_goruntuleme", "goruntuleme")),

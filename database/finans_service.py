@@ -109,8 +109,10 @@ def iban_dogrula(deger, *, zorunlu: bool = False) -> str | None:
 # Evo aktarımında kart ayağı, banka çıkışıyla aynı "KK EKSTRE ÖDEME" türünü kullanıyor.
 # Native kartta bu çıkış borcu azaltır. Eksi açılışlı RSÇ World hesabında aynı işaret
 # borcu büyütür (açılış 17.665 − iki banka girişi 7.000 + üç kart ayağı 10.500 = 21.165).
+# Vakıf World (111): aynı Evo örüntü (açılış −130.715,58; BANKA GİRİŞ/ÇIKIŞ;
+# KK EKSTRE ÖDEME varsayılan −1 ile borcu şişiriyordu). Kanıt: KKE-2026-0009 / 0016.
 # Diğer Evo kartların zinciri tek tek kanıtlanmadan toplu çevrilmez.
-EVO_KK_ODEME_BORCU_AZALTAN_HESAPLAR = frozenset({106})
+EVO_KK_ODEME_BORCU_AZALTAN_HESAPLAR = frozenset({106, 111})
 _EVO_KK_TERS_ISARET_TURLERI = frozenset({"KK EKSTRE ÖDEME", "KK EKSTRE ÖDEME İPTAL"})
 
 # Bakiyeyi artıran hareketler

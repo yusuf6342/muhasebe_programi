@@ -186,11 +186,13 @@ class OdemeDurumuService:
         satirlar: list[dict] = []
         for t in BankaKrediService.bekleyen_taksitler(limit=5000):
             vade = t.get("vade_tarihi")
-            toplam = _d(t.get("toplam") or t.get("kalan") or 0)
+            plan = _d(t.get("plan_toplam") or t.get("toplam") or t.get("kalan") or 0)
             odenen = _d(t.get("odenen_tutar") or 0)
-            kalan = _d(t.get("kalan") if t.get("kalan") is not None else (toplam - odenen))
+            kalan = _d(t.get("kalan") if t.get("kalan") is not None else (plan - odenen))
             if kalan < 0:
                 kalan = SIFIR
+            if kalan <= 0:
+                continue
             sid = t.get("taksit_id") or t.get("id")
             satirlar.append({
                 "obligation_key": OdemeDurumuService.obligation_key(KAYNAK_KREDI, sid, vade),
@@ -205,11 +207,11 @@ class OdemeDurumuService:
                 "belge_no": t.get("belge_no") or t.get("odeme_belge_no") or "",
                 "kategori": "Kredi taksiti",
                 "para_birimi": t.get("para_birimi") or "TRY",
-                "orijinal_tutar": toplam,
-                "tl_tutar": toplam,
+                "orijinal_tutar": plan,
+                "tl_tutar": plan,
                 "odenen": odenen,
                 "kalan": kalan,
-                "anapara": _d(t.get("anapara") or 0),
+                "anapara": _d(t.get("kalan_anapara") if t.get("kalan_anapara") is not None else t.get("anapara") or 0),
                 "faiz": _d(t.get("faiz") or 0),
                 "masraf": _d(
                     Decimal(str(t.get("bsmv") or 0))
@@ -227,8 +229,14 @@ class OdemeDurumuService:
             })
         if odenenleri_dahil:
             for t in BankaKrediService.odenen_taksitler(limit=2000):
+                # KISMEN_ODENDI zaten bekleyen listede kalanıyla durur; üzerine yazma
+                if (t.get("durum") or "").strip().upper() == "KISMEN_ODENDI":
+                    continue
+                # T itibarıyla hâlâ açık kalan (erken ödeme öncesi tarih) bekleyende
+                if BankaKrediService._d(t.get("kalan") or 0, "Kalan") > 0:
+                    continue
                 vade = t.get("vade_tarihi") or t.get("odeme_tarihi")
-                toplam = _d(t.get("toplam") or t.get("odenen_tutar") or 0)
+                plan = _d(t.get("plan_toplam") or t.get("toplam") or t.get("odenen_tutar") or 0)
                 sid = t.get("taksit_id") or t.get("id")
                 satirlar.append({
                     "obligation_key": OdemeDurumuService.obligation_key(KAYNAK_KREDI, sid, vade),
@@ -243,11 +251,11 @@ class OdemeDurumuService:
                     "belge_no": t.get("odeme_belge_no") or t.get("belge_no") or "",
                     "kategori": "Kredi taksiti",
                     "para_birimi": "TRY",
-                    "orijinal_tutar": toplam,
-                    "tl_tutar": toplam,
-                    "odenen": toplam,
+                    "orijinal_tutar": plan,
+                    "tl_tutar": plan,
+                    "odenen": plan,
                     "kalan": SIFIR,
-                    "anapara": _d(t.get("anapara") or 0),
+                    "anapara": _d(t.get("plan_anapara") or t.get("anapara") or 0),
                     "faiz": _d(t.get("faiz") or 0),
                     "masraf": SIFIR,
                     "certainty": "KESIN",

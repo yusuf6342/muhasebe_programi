@@ -964,6 +964,15 @@ class KrediKartiEkstreService:
             for g in k["donemler"].values():
                 g["toplam"] = _d(g["toplam"])
                 g["odenen"] = _d(g["odenen"])
+                # ODENDI satır tutarı (görünüm/kapanan ayrımı için; brüt/kalan değişmez).
+                # Dönem brütünden düşülmez — asof T'de taksit.durum tarihsel değil;
+                # aksi halde 09.12'de bugün ODENDI olan borç yanlışlıkla sıfırlanır.
+                kapali = SIFIR
+                for sat in g.get("satirlar") or []:
+                    if (sat.get("taksit_durum") or "").upper() != "ODENDI":
+                        continue
+                    kapali += max(SIFIR, _d(sat.get("tutar") or sat.get("etki") or 0))
+                g["kapali_odendi_toplam"] = _d(kapali)
                 g["net"] = _d(g["toplam"] - g["odenen"])
                 g["kalan"] = max(g["net"], SIFIR)
                 ref = g.get("banka_referans_borc")

@@ -438,7 +438,10 @@ class TreeviewSutunAltiFiltre:
         self._yaz_filtre(f)
         self._ops[kolon] = self._varsayilan_op(kolon)
         self._arasinda.pop(kolon, None)
-        self._hucre[kolon]["giris"].delete(0, "end")
+        try:
+            self._hucre[kolon]["giris"].delete(0, "end")
+        except tk.TclError:  # Seç sütunu: giriş kutusu başlık onay kutusuna çevrilmiş olabilir
+            pass
         self.basliklari_guncelle()
         if yenile:
             self._yenile()
@@ -448,7 +451,10 @@ class TreeviewSutunAltiFiltre:
         self._arasinda.clear()
         for kolon in self.kolonlar:
             self._ops[kolon] = self._varsayilan_op(kolon)
-            self._hucre[kolon]["giris"].delete(0, "end")
+            try:
+                self._hucre[kolon]["giris"].delete(0, "end")
+            except tk.TclError:  # Seç sütunu
+                pass
         self.basliklari_guncelle()
         self._yenile()
 

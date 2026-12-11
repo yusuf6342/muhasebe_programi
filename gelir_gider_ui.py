@@ -366,10 +366,24 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
     ozet_lbl = ttk.Label(kriter, text="")
     ozet_lbl.pack(side="left", padx=8)
 
+    from belge_liste_secim import (
+        SEC_KOLON,
+        BelgeListeSecim,
+        belge_liste_stil,
+        kolonlara_sec_ekle,
+        sayac_etiket_yaz,
+    )
+
     cerceve = ttk.Frame(govde)
     cerceve.pack(fill="both", expand=True, pady=10)
     odeme_baslik = "Ödeme/İade" if iade_mi else ("Ödeme" if gider_mi else "Tahsilat")
     filtre_satir = None  # birleşik ekranda Evo sütun-altı
+    secilen_lbl = ttk.Label(govde, text="Seçilen: 0", foreground="#555555")
+    _secim_ref: list = [None]  # BelgeListeSecim (tablo kurulunca atanır)
+
+    def _isaretleri_temizle():
+        if _secim_ref[0] is not None:
+            _secim_ref[0].filtre_degisti_temizle()
 
     if birlesik_gider:
         kolonlar = (
@@ -430,13 +444,12 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         }
         cerceve.rowconfigure(1, weight=1)
         cerceve.columnconfigure(0, weight=1)
+        tree_kolonlar, tree_baslik_t = kolonlara_sec_ekle(kolonlar, [basliklar[k] for k in kolonlar])
+        tree_basliklar = dict(zip(tree_kolonlar, tree_baslik_t or ()))
         tablo = ttk.Treeview(
-            cerceve, columns=kolonlar, show=(), selectmode="browse"
+            cerceve, columns=tree_kolonlar, show=(), selectmode="browse"
         )
-        try:
-            treeview_stil(tablo)
-        except Exception:
-            pass
+        belge_liste_stil(tablo, root=app)
         for k, w in kolon_genislik:
             anchor = "e" if k in ("toplam", "odeme", "kalan") else "w"
             tablo.column(k, width=w, minwidth=48, anchor=anchor, stretch=False)
@@ -449,6 +462,8 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         _siralama: list = [None]  # [(kolon, reverse)] mutable
 
         def _siralama_tik(kolon: str):
+            if kolon == SEC_KOLON:
+                return
             sk = _siralama[0]
             if sk and sk[0] == kolon:
                 _siralama[0] = (kolon, not sk[1])
@@ -462,9 +477,9 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         filtre_satir = TreeviewSutunAltiFiltre(
             cerceve,
             tablo,
-            kolonlar,
+            tree_kolonlar,
             kolon_tipleri=kolon_tipleri,
-            basliklar=basliklar,
+            basliklar=tree_basliklar,
             get_filtre=lambda: _liste_filtre,
             set_filtre=lambda f: (_liste_filtre.clear(), _liste_filtre.update(f)),
             yenile_cb=lambda: listeyi_yenile(),
@@ -479,9 +494,13 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         )
         # set_filtre clear+update yanlış — düzelt
         def _set_filtre(f: dict):
+            once = dict(_liste_filtre)
             _liste_filtre.clear()
             _liste_filtre.update(f or {})
             _liste_filtre.pop("cari_hesap", None)  # kaldırılan sütun
+            _liste_filtre.pop(SEC_KOLON, None)
+            if once != _liste_filtre:
+                _isaretleri_temizle()
 
         filtre_satir._set_filtre = _set_filtre
         filtre_satir.grid(row=0, column=0, sticky="ew")
@@ -512,13 +531,11 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
             ("durum", 80),
             ("muhasebe", 130),
         )
+        tree_kolonlar, _tree_baslik_t = kolonlara_sec_ekle(kolonlar, [basliklar[k] for k in kolonlar])
         tablo = ttk.Treeview(
-            cerceve, columns=kolonlar, show="headings", selectmode="browse"
+            cerceve, columns=tree_kolonlar, show="headings", selectmode="browse"
         )
-        try:
-            treeview_stil(tablo)
-        except Exception:
-            pass
+        belge_liste_stil(tablo, root=app)
         for k, w in kolon_genislik:
             tablo.heading(k, text=basliklar[k])
             tablo.column(k, width=w, anchor="w")
@@ -530,11 +547,23 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         _ham_satirlar = []
         _siralama = [None]
 
+    liste_secim = BelgeListeSecim(
+        tablo,
+        belge_turu="hizmet_fatura_" + tur.lower(),
+        host=app,
+        sayac_cb=lambda n: sayac_etiket_yaz(secilen_lbl, n),
+    )
+    _secim_ref[0] = liste_secim
+    liste_secim.bagla()
+    if birlesik_gider:
+        liste_secim.sutun_alti_sec_hucresi(filtre_satir)
+
     def listeyi_yenile():
         from collections import defaultdict
         from muhasebe_durum_ui import toplu_durum
         from database.finans_service import FinansService
 
+        onceki_isaret = set(liste_secim.isaretli)
         for item in tablo.get_children():
             tablo.delete(item)
         _ham_satirlar.clear()
@@ -610,11 +639,16 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                 except Exception:
                     pass
 
-            for h in uygun:
-                tablo.insert("", "end", iid=h["id"], values=h["values"])
+            for sira, h in enumerate(uygun):
+                tablo.insert(
+                    "", "end", iid=h["id"],
+                    values=liste_secim.values_ile(h["id"], h["values"]),
+                    tags=("cift" if sira % 2 else "tek",),
+                )
                 pb = h["satir"].get("para_birimi") or "TL"
                 pb_toplam[pb] += Decimal(str(h["satir"].get("toplam") or 0))
                 gorunen += 1
+            liste_secim.yenile_sonrasi_koru(onceki_isaret)
 
             if filtre_satir is not None:
                 pb_set = sorted(
@@ -689,8 +723,14 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                         break
                 if atla:
                     continue
-                tablo.insert("", "end", iid=str(f.id), values=values)
+                iid_f = str(f.id)
+                tablo.insert(
+                    "", "end", iid=iid_f,
+                    values=liste_secim.values_ile(iid_f, values),
+                    tags=("cift" if gorunen % 2 else "tek",),
+                )
                 gorunen += 1
+            liste_secim.yenile_sonrasi_koru(onceki_isaret)
 
             basliklari_filtre_isaretle(tablo, basliklar, _liste_filtre)
             ozet_lbl.configure(
@@ -706,16 +746,23 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
             _liste_filtre.pop(kolon, None)
         else:
             _liste_filtre[kolon] = set(secilen)
+        _isaretleri_temizle()
         listeyi_yenile()
 
     def _filtre_temizle(kolon):
         _liste_filtre.pop(kolon, None)
+        _isaretleri_temizle()
+        listeyi_yenile()
+
+    def _kriter_uygula():
+        """Tarih / tutar kriteri değişti: işaretleri temizle, listeyi yenile."""
+        _isaretleri_temizle()
         listeyi_yenile()
 
     if not birlesik_gider:
         def _baslik_tik(event):
-            kolon = heading_kolon_bul(tablo, event, kolonlar)
-            if not kolon:
+            kolon = heading_kolon_bul(tablo, event, tree_kolonlar)
+            if not kolon or kolon == SEC_KOLON:
                 return
             kolon_filtre_popup_ac(
                 app,
@@ -729,15 +776,16 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                 temizle_cb=_filtre_temizle,
             )
 
-        tablo.bind("<Button-1>", _baslik_tik)
+        tablo.bind("<Button-1>", _baslik_tik, add="+")
 
-    ttk.Button(kriter, text="Uygula", command=listeyi_yenile).pack(side="left", padx=4)
+    ttk.Button(kriter, text="Uygula", command=_kriter_uygula).pack(side="left", padx=4)
 
     def _kriter_temizle():
         bas_var.set("")
         bit_var.set("")
         tutar_min_e.delete(0, "end")
         tutar_max_e.delete(0, "end")
+        _isaretleri_temizle()
         if birlesik_gider and filtre_satir is not None:
             filtre_satir.temizle_hepsi()
         else:
@@ -832,7 +880,21 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         ttk.Button(butonlar, text="Aç / Düzenle", command=ac).pack(side="left", padx=6)
         ttk.Button(butonlar, text="Faturayı Kalıcı Sil", command=sil).pack(side="left", padx=6)
         ttk.Button(butonlar, text="Yenile", command=listeyi_yenile).pack(side="left", padx=6)
-    tablo.bind("<Double-1>", lambda _e: ac())
+    secilen_lbl.pack(in_=butonlar, side="left", padx=(14, 4))
+
+    def _cift_tik(e):
+        """Çift tık: satırın iid'si ile açar; Seç kutusu belge açmaz."""
+        if liste_secim.acma_yok_mu(e):
+            return "break"
+        satir = tablo.identify_row(e.y)
+        if not satir:
+            return "break"
+        tablo.selection_set(satir)
+        tablo.focus(satir)
+        ac()
+        return "break"
+
+    tablo.bind("<Double-1>", _cift_tik)
     listeyi_yenile()
 
 

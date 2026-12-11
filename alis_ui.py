@@ -582,36 +582,54 @@ class _AlisSatirGirisi:
 
 
 class AlisSiparisOdemeDialog(tk.Toplevel):
-    def __init__(self, parent, odeme=None):
+    """Alış ödeme ekle — hesap listesi FinansService.odeme_hesaplari ile (Hizmet ile aynı kaynak)."""
+
+    def __init__(self, parent, odeme=None, *, max_tutar: Decimal | None = None):
         super().__init__(parent)
         self.result = None
-        self.title("Ödeme")
-        self.geometry("420x280")
+        self.max_tutar = (
+            Decimal(str(max_tutar)).quantize(Decimal("0.01")) if max_tutar is not None else None
+        )
+        self.title("Ödeme Ekle")
+        self.geometry("460x320")
         self.transient(parent)
         self.grab_set()
         try:
             from ui_pencere import popup_ortala
 
-            popup_ortala(self, parent, genislik=420, yukseklik=280)
+            popup_ortala(self, parent, genislik=460, yukseklik=320)
         except Exception:
             pass
         self.girdiler = {}
+        self._hesap_secenekleri: list[str] = []
+        self._hesap_id_map: dict[str, int] = {}
+        self._hesap_bilgi: dict[str, str] = {}
+        self._sekil_turu: str | None = None
         frame = ttk.Frame(self, padding=12)
         frame.pack(fill="both", expand=True)
+        self._hesap_etiket = ttk.Label(frame, text="Hesap")
         for sira, (etiket, alan) in enumerate((
-            ("Ödeme Tarihi", "odeme_tarihi"), ("Tutar", "tutar"),
-            ("Ödeme Şekli", "odeme_sekli"), ("Hesap", "hesap"), ("Açıklama", "aciklama"),
+            ("Ödeme Tarihi", "odeme_tarihi"),
+            ("Tutar", "tutar"),
+            ("Ödeme Şekli", "odeme_sekli"),
+            ("Hesap", "hesap"),
+            ("Açıklama", "aciklama"),
         )):
-            ttk.Label(frame, text=etiket).grid(row=sira, column=0, sticky="w", pady=4)
+            lbl = self._hesap_etiket if alan == "hesap" else ttk.Label(frame, text=etiket)
+            lbl.grid(row=sira, column=0, sticky="w", pady=4)
             if alan == "odeme_sekli":
-                w = ttk.Combobox(frame, values=ODEME_SEKILLERI, state="readonly", width=28)
+                w = ttk.Combobox(frame, values=ODEME_SEKILLERI, state="readonly", width=32)
                 w.set((odeme or {}).get(alan) or ODEME_SEKILLERI[0])
+                w.bind("<<ComboboxSelected>>", lambda _e: self._sekil_degisti(), add="+")
+                w.grid(row=sira, column=1, padx=6, pady=4, sticky="w")
+            elif alan == "hesap":
+                w = ttk.Combobox(frame, values=(), width=32)
                 w.grid(row=sira, column=1, padx=6, pady=4, sticky="w")
             elif alan == "odeme_tarihi":
                 from ui_takvim import takvim_butonu
 
                 tarih_fr = ttk.Frame(frame)
-                w = ttk.Entry(tarih_fr, width=30)
+                w = ttk.Entry(tarih_fr, width=34)
                 if odeme and odeme.get(alan) is not None:
                     deger = odeme[alan]
                     w.insert(
@@ -624,22 +642,134 @@ class AlisSiparisOdemeDialog(tk.Toplevel):
                 takvim_butonu(tarih_fr, w)
                 tarih_fr.grid(row=sira, column=1, padx=6, pady=4, sticky="w")
             else:
-                w = ttk.Entry(frame, width=30)
+                w = ttk.Entry(frame, width=34)
                 if odeme and odeme.get(alan) is not None:
                     deger = odeme[alan]
-                    w.insert(0, deger.strftime("%d.%m.%Y") if hasattr(deger, "strftime") else str(deger))
-                w.grid(row=sira, column=1, padx=6, pady=4)
+                    w.insert(
+                        0,
+                        deger.strftime("%d.%m.%Y") if hasattr(deger, "strftime") else str(deger),
+                    )
+                elif alan == "tutar" and self.max_tutar is not None and not (odeme or {}).get("tutar"):
+                    w.insert(0, f"{self.max_tutar:.2f}".replace(".", ","))
+                w.grid(row=sira, column=1, padx=6, pady=4, sticky="w")
             self.girdiler[alan] = w
+        self._uyari_lbl = ttk.Label(frame, text="", foreground="#a33", wraplength=320)
+        self._uyari_lbl.grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self._bilgi_lbl = ttk.Label(frame, text="", foreground="#555", wraplength=320)
+        self._bilgi_lbl.grid(row=6, column=0, columnspan=2, sticky="w")
+        self._onceki_hesap = ((odeme or {}).get("hesap") or "").strip()
+        self._onceki_hesap_id = (odeme or {}).get("hesap_id")
+        self.girdiler["hesap"].bind("<<ComboboxSelected>>", lambda _e: self._hesap_bilgi_goster(), add="+")
+        self._sekil_degisti(ilk=True)
         alt = ttk.Frame(frame)
-        alt.grid(row=6, column=0, columnspan=2, sticky="e", pady=10)
+        alt.grid(row=7, column=0, columnspan=2, sticky="e", pady=10)
         ttk.Button(alt, text="İptal", command=self.destroy).pack(side="right")
         ttk.Button(alt, text="Kaydet", command=self.tamam).pack(side="right", padx=8)
 
+    def _sekil_degisti(self, ilk: bool = False):
+        from database.finans_service import FinansService
+        from database.hizmet_faturasi_service import odeme_sekli_hesap_uygun_mu
+
+        sekil = (self.girdiler["odeme_sekli"].get() or "").strip()
+        onceki = (self.girdiler["hesap"].get() or "").strip()
+        self._sekil_turu = FinansService.odeme_sekil_turu(sekil, gelir_mi=False)
+        etiket_map = {
+            "KART": "Kredi Kartı",
+            "HAVALE": "Banka Hesabı",
+            "KASA": "Kasa",
+        }
+        self._hesap_etiket.configure(text=etiket_map.get(self._sekil_turu or "", "Hesap"))
+        self._hesap_secenekleri = []
+        self._hesap_id_map = {}
+        self._hesap_bilgi = {}
+        okuma_hatasi = None
+        try:
+            for h in FinansService.odeme_hesaplari(sekil):
+                if not getattr(h, "aktif", True):
+                    continue
+                ad = (h.hesap_adi or "").strip()
+                if not ad:
+                    continue
+                tur = (getattr(h, "alt_hesap_turu", None) or getattr(h, "hesap_turu", None) or "").strip()
+                pb = (getattr(h, "para_birimi", None) or "TL").strip() or "TL"
+                etiket = ad
+                if ad in self._hesap_id_map and int(self._hesap_id_map[ad]) != int(h.id):
+                    etiket = f"{ad} · #{int(h.id)}"
+                if etiket not in self._hesap_secenekleri:
+                    self._hesap_secenekleri.append(etiket)
+                if getattr(h, "id", None) is not None:
+                    self._hesap_id_map[etiket] = int(h.id)
+                self._hesap_bilgi[etiket] = f"{tur} · {pb}".strip(" ·") if (tur or pb) else ""
+        except Exception as hata:
+            okuma_hatasi = str(hata)
+            self._hesap_secenekleri = []
+            self._hesap_id_map = {}
+        w = self.girdiler["hesap"]
+        w.configure(values=self._hesap_secenekleri)
+        aday = ""
+        if self._onceki_hesap_id is not None:
+            for ad, hid in self._hesap_id_map.items():
+                if int(hid) == int(self._onceki_hesap_id):
+                    aday = ad
+                    break
+        if not aday:
+            aday = onceki if onceki in self._hesap_secenekleri else (
+                self._onceki_hesap if self._onceki_hesap in self._hesap_secenekleri else ""
+            )
+        if not aday and len(self._hesap_secenekleri) == 1:
+            aday = self._hesap_secenekleri[0]
+        if not ilk and onceki and onceki not in self._hesap_secenekleri:
+            aday = ""
+        w.set(aday)
+        if okuma_hatasi:
+            self._uyari_lbl.configure(text=f"Hesap listesi okunamadı: {okuma_hatasi}")
+        elif not self._hesap_secenekleri:
+            msg = odeme_sekli_hesap_uygun_mu(sekil, "", gelir_mi=False) or ""
+            if not msg or "Hesap seçin" in msg:
+                if self._sekil_turu == "KART":
+                    msg = "Bu ödeme şekli için tanımlı kredi kartı hesabı yok."
+                elif self._sekil_turu == "HAVALE":
+                    msg = "Bu şekil için uygun mevduat/KMH hesabı yok."
+                elif self._sekil_turu == "KASA":
+                    msg = "Bu şekil için uygun kasa hesabı yok."
+                else:
+                    msg = "Bu ödeme şekli için uygun hesap yok."
+            self._uyari_lbl.configure(text=msg)
+        else:
+            self._uyari_lbl.configure(text="")
+        self._hesap_bilgi_goster()
+
+    def _hesap_bilgi_goster(self):
+        ad = (self.girdiler["hesap"].get() or "").strip()
+        self._bilgi_lbl.configure(text=self._hesap_bilgi.get(ad, ""))
+
     def tamam(self):
+        from database.hizmet_faturasi_service import odeme_sekli_hesap_uygun_mu
+
         try:
             veri = {a: w.get().strip() for a, w in self.girdiler.items()}
             veri["odeme_tarihi"] = datetime.strptime(veri["odeme_tarihi"], "%d.%m.%Y").date()
             veri["tutar"] = decimal(veri["tutar"], "Tutar", Decimal("0.01"))
+            if veri["tutar"] <= 0:
+                raise ValueError("Ödeme tutarı sıfır veya negatif olamaz.")
+            if self.max_tutar is not None and veri["tutar"] > self.max_tutar:
+                raise ValueError(
+                    f"Tutar kalanı aşamaz (kalan {self.max_tutar:.2f} TL)."
+                )
+            hesap = (veri.get("hesap") or "").strip()
+            hesap_id = self._hesap_id_map.get(hesap)
+            uyum = odeme_sekli_hesap_uygun_mu(
+                veri.get("odeme_sekli"),
+                hesap,
+                gelir_mi=False,
+                finans_hesap_id=hesap_id,
+            )
+            if uyum:
+                raise ValueError(uyum)
+            if hesap_id is None:
+                raise ValueError("Listeden kayıtlı bir hesap seçin; serbest metin kabul edilmez.")
+            veri["hesap_id"] = int(hesap_id)
+            veri["finans_hesap_id"] = int(hesap_id)
             self.result = veri
             self.destroy()
         except ValueError as hata:
@@ -3379,8 +3509,8 @@ class AlisFaturasiDialog(tk.Toplevel):
             foreground=ftema.IKINCIL,
         ).grid(row=4, column=0, columnspan=3, sticky="w", pady=py)
 
-        # ========== 4 — Borç / Alacak Özeti ==========
-        p_borc = ttk.LabelFrame(ust, text="Borç / Alacak Özeti", style="AlisUst.TLabelframe")
+        # ========== 4 — Cari hesap özeti (tüm cari; bu faturanın ödemeleri altta) ==========
+        p_borc = ttk.LabelFrame(ust, text="Cari Hesap Özeti", style="AlisUst.TLabelframe")
         p_borc.grid(row=0, column=3, sticky="nsew")
         self._alis_ust_borc = p_borc
         from cari_borc_alacak_ozet import EvrakCariOzetPaneli
@@ -3772,7 +3902,7 @@ class AlisFaturasiDialog(tk.Toplevel):
         not_fr = ttk.Frame(nb, padding=4)
         odeme_fr = ttk.Frame(nb, padding=4)
         nb.add(not_fr, text="Ayrıntılı Notlar")
-        nb.add(odeme_fr, text="Ödemeler")
+        nb.add(odeme_fr, text="Bu Faturanın Ödemeleri")
         if "aciklama" not in self.girdiler:
             self.girdiler["aciklama"] = ttk.Entry(not_fr)
         self.ayrintili_notlar = tk.Text(not_fr, height=2, width=40, relief="flat", bd=0)
@@ -3788,7 +3918,7 @@ class AlisFaturasiDialog(tk.Toplevel):
         ttk.Button(odeme_alt, text="Ödeme Ekle", command=self.odeme_ekle).pack(side="left")
         ttk.Button(odeme_alt, text="Ödeme Düzenle", command=self.odeme_duzenle).pack(side="left", padx=6)
         ttk.Button(odeme_alt, text="Ödeme Kaldır", command=self.odeme_kaldir).pack(side="left")
-        self.odeme_ozet = ttk.Label(odeme_fr, text="Ödenen: 0,00 TL | Kalan: 0,00 TL")
+        self.odeme_ozet = ttk.Label(odeme_fr, text="Bu fatura — Ödenen: 0,00 TL | Kalan: 0,00 TL")
         self.odeme_ozet.pack(anchor="w", pady=(2, 0))
 
         sag = tk.Frame(kart, bg=ftema.BEYAZ)
@@ -4489,7 +4619,7 @@ class AlisFaturasiDialog(tk.Toplevel):
         kalan = net - odeme
         if hasattr(self, "odeme_ozet"):
             self.odeme_ozet.configure(
-                text=f"Ödenen: {para_goster(odeme)} | Kalan: {para_goster(kalan)}"
+                text=f"Bu fatura — Ödenen: {para_goster(odeme)} | Kalan: {para_goster(kalan)}"
             )
 
     def _toplamlari_guncelle(self, borc=None):
@@ -4588,7 +4718,22 @@ class AlisFaturasiDialog(tk.Toplevel):
 
         Kredi kartı seçilirse ortak KK formu kullanılır (taksit/yansıma).
         """
-        dialog = AlisSiparisOdemeDialog(self)
+        kalan = None
+        try:
+            satirlar_hesap = [
+                {**dict(s), "birim_fiyat": s.get("birim_alis_fiyati", s.get("birim_fiyat", 0))}
+                for s in self.satirlar
+            ]
+            toplam = AlisFaturasiService.toplam(satirlar_hesap)["genel_toplam"]
+            odenen = sum(
+                (decimal(o["tutar"], "Ödeme") for o in self.odemeler), Decimal("0")
+            )
+            kalan = (toplam - odenen).quantize(Decimal("0.01"))
+            if kalan < 0:
+                kalan = Decimal("0.00")
+        except Exception:
+            kalan = None
+        dialog = AlisSiparisOdemeDialog(self, max_tutar=kalan)
         self.wait_window(dialog)
         if not dialog.result:
             return

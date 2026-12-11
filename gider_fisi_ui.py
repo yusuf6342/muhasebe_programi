@@ -618,35 +618,52 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
     cerceve.rowconfigure(1, weight=1)
     cerceve.columnconfigure(0, weight=1)
 
+    from belge_liste_secim import (
+        SEC_KOLON,
+        BelgeListeSecim,
+        belge_liste_stil,
+        kolonlara_sec_ekle,
+        sayac_etiket_yaz,
+    )
+
+    TREE_KOLONLAR, TREE_BASLIK_T = kolonlara_sec_ekle(KOLONLAR, [BASLIKLAR[k] for k in KOLONLAR])
+    TREE_BASLIKLAR = dict(zip(TREE_KOLONLAR, TREE_BASLIK_T or ()))
+    secilen_lbl = ttk.Label(govde, text="Seçilen: 0", foreground="#555555")
+
     # show=() → Treeview kendi başlığını çizmez; başlıklar filtre bileşeninde
     tablo = ttk.Treeview(
         cerceve,
-        columns=KOLONLAR,
+        columns=TREE_KOLONLAR,
         show=(),
         selectmode="browse",
     )
-    try:
-        if treeview_stil:
-            treeview_stil(tablo)
-    except Exception:
-        pass
+    belge_liste_stil(tablo, root=app)
     for k in KOLONLAR:
         anchor = "e" if k == "tutar" else "w"
         tablo.column(k, width=GENISLIK[k], minwidth=48, anchor=anchor, stretch=False)
 
     def _siralama_tik(kolon: str):
+        if kolon == SEC_KOLON:
+            return
         # Yön TreeviewSutunAltiFiltre._baslik_tik içinde çevrildi
         state["siralama"] = getattr(filtre_satir, "_siralama", None) or (kolon, False)
         _doldur()
 
+    def _set_filtre(f: dict):
+        once = state.get("filtre") or {}
+        yeni_f = {k: v for k, v in (f or {}).items() if k != SEC_KOLON}
+        state["filtre"] = yeni_f
+        if once != yeni_f and "liste_secim" in state:
+            state["liste_secim"].filtre_degisti_temizle()
+
     filtre_satir = TreeviewSutunAltiFiltre(
         cerceve,
         tablo,
-        KOLONLAR,
+        TREE_KOLONLAR,
         kolon_tipleri=TIPLER,
-        basliklar=BASLIKLAR,
+        basliklar=TREE_BASLIKLAR,
         get_filtre=lambda: state["filtre"],
-        set_filtre=lambda f: state.update({"filtre": f}),
+        set_filtre=_set_filtre,
         yenile_cb=lambda: _doldur(),
         siralama_cb=_siralama_tik,
         baslik_goster=True,
@@ -665,6 +682,16 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
     y_kaydir.grid(row=1, column=1, sticky="ns")
     x_kaydir.grid(row=2, column=0, sticky="ew")
     filtre_satir.bagla_xscroll(x_kaydir)
+
+    liste_secim = BelgeListeSecim(
+        tablo,
+        belge_turu="gider_fisi",
+        host=app,
+        sayac_cb=lambda n: sayac_etiket_yaz(secilen_lbl, n),
+    )
+    state["liste_secim"] = liste_secim
+    liste_secim.bagla()
+    liste_secim.sutun_alti_sec_hucresi(filtre_satir)
 
     def _values_from_satir(s: dict, muh: str) -> tuple:
         return (
@@ -757,6 +784,7 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
     def _doldur():
         from muhasebe_durum_ui import toplu_durum
 
+        onceki_isaret = set(liste_secim.isaretli)
         for item in tablo.get_children():
             tablo.delete(item)
         state["satir_meta"].clear()
@@ -776,12 +804,17 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
 
         uygun = _sirala(uygun)
         pb_toplam: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
-        for s in uygun:
+        for sira, s in enumerate(uygun):
             values = _values_from_satir(s, s.get("_muhasebe") or "")
             iid = str(s["id"])
-            tablo.insert("", "end", iid=iid, values=values)
+            tablo.insert(
+                "", "end", iid=iid,
+                values=liste_secim.values_ile(iid, values),
+                tags=("cift" if sira % 2 else "tek",),
+            )
             state["satir_meta"][iid] = s
             pb_toplam[s.get("para_birimi") or "TL"] += Decimal(str(s.get("tutar") or 0))
+        liste_secim.yenile_sonrasi_koru(onceki_isaret)
 
         # Combobox seçenekleri (gerçek değerler)
         pb_set = sorted({(s.get("para_birimi") or "TL") for s in state["ham"]})
@@ -1008,7 +1041,21 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
         butonlar, text="Tablo Filtrelerini Temizle", command=lambda: filtre_satir.temizle_hepsi()
     ).pack(side="left", padx=8)
     ttk.Button(butonlar, text="Yenile", command=yenile).pack(side="left")
-    tablo.bind("<Double-1>", ac)
+    secilen_lbl.pack(in_=butonlar, side="left", padx=(14, 4))
+
+    def _cift_tik(e):
+        """Çift tık: satırın iid'si (fiş kimliği) ile açar; Seç kutusu açmaz."""
+        if liste_secim.acma_yok_mu(e):
+            return "break"
+        satir = tablo.identify_row(e.y)
+        if not satir:
+            return "break"
+        tablo.selection_set(satir)
+        tablo.focus(satir)
+        ac()
+        return "break"
+
+    tablo.bind("<Double-1>", _cift_tik)
 
     yenile()
     if hasattr(app, "nav_sayfa_isaretle"):

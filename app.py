@@ -21021,10 +21021,19 @@ tr.detay td{{color:#333;background:#fafafa}}
 
         cerceve = ttk.Frame(govde)
         cerceve.pack(fill="both", expand=True, pady=(10, 0))
+        from belge_liste_secim import (
+            SEC_KOLON,
+            BelgeListeSecim,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
         kolonlar = SATIS_FATURA_LISTE_KOLONLARI
         basliklar = SATIS_FATURA_LISTE_BASLIKLARI
         self._fatura_liste_kolonlar = kolonlar
         self._fatura_liste_basliklar = dict(zip(kolonlar, basliklar))
+        tree_kolonlar, tree_baslik_t = kolonlara_sec_ekle(kolonlar, basliklar)
+        tree_basliklar = dict(zip(tree_kolonlar, tree_baslik_t or ()))
         self._fatura_liste_filtre = {}
         self._fatura_liste_ham = []
         self._fatura_liste_siralama = None  # (kolon, reverse:bool) reverse=False → küçükten büyüğe
@@ -21032,6 +21041,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         self._fatura_para_kolonlari = ("toplam", "tahsilat", "kalan")
         # Kolon genişlik / hiza (nizami görünüm)
         self._fatura_kolon_duzen = {
+            SEC_KOLON: (42, "center"),
             "no": (108, "center"),
             "tarih": (100, "center"),
             "saat": (58, "center"),
@@ -21063,26 +21073,26 @@ tr.detay td{{color:#333;background:#fafafa}}
             bilgi, text="", bg="#eef3fb", fg="#0d2b52", font=("Segoe UI", 14, "bold"), anchor="e"
         )
         self.fatura_secili_bakiye_etiket.pack(side="right", padx=8, pady=4)
-        self.fatura_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show=(), selectmode="browse")
-        treeview_stil(self.fatura_tablosu)
-        for kolon, baslik in zip(kolonlar, basliklar):
-            genislik, hiza = self._fatura_kolon_duzen[kolon]
+        self.fatura_tablosu = ttk.Treeview(
+            cerceve, columns=tree_kolonlar, show=(), selectmode="browse"
+        )
+        for kolon in tree_kolonlar:
+            genislik, hiza = self._fatura_kolon_duzen.get(kolon, (90, "w"))
             self.fatura_tablosu.column(
                 kolon,
                 width=genislik,
-                minwidth=max(50, min(genislik, 72)),
+                minwidth=max(42 if kolon == SEC_KOLON else 50, min(genislik, 72)),
                 anchor=hiza,
                 stretch=(kolon == "musteri"),
             )
-        # Onay satır renkleri (en sağdaki Onay kolonuna göre tüm satır)
+        # Onaysız: kırmızı uyarı korunsun. Onaylı: yeşil blok yerine zebra (tek/cift)
         self.fatura_tablosu.tag_configure("onaysiz", background="#c62828", foreground="#ffffff")
-        self.fatura_tablosu.tag_configure("onayli", background="#c8e6c9", foreground="#000000")
         self.fatura_tablosu.tag_configure("grupbaslik", background="#e8eef6", foreground="#0d2b52")
 
         from liste_filtre_ui import TIP_METIN, TIP_SAAT, TIP_SAYI, TIP_TARIH
         from sutun_alti_filtre_ui import TreeviewSutunAltiFiltre, kolon_tipi_varsayilan
 
-        fat_tipler = {k: kolon_tipi_varsayilan(k) for k in kolonlar}
+        fat_tipler = {k: kolon_tipi_varsayilan(k) for k in tree_kolonlar}
         fat_tipler.update(
             {
                 "tarih": TIP_TARIH,
@@ -21100,14 +21110,19 @@ tr.detay td{{color:#333;background:#fafafa}}
         )
 
         def _fat_set_filtre(f: dict):
-            self._fatura_liste_filtre = dict(f or {})
+            once = getattr(self, "_fatura_liste_filtre", {}) or {}
+            yeni = dict(f or {})
+            yeni.pop(SEC_KOLON, None)
+            self._fatura_liste_filtre = yeni
+            if once != yeni and getattr(self, "_fatura_secim", None) is not None:
+                self._fatura_secim.filtre_degisti_temizle()
 
         self._fatura_sutun_filtre = TreeviewSutunAltiFiltre(
             cerceve,
             self.fatura_tablosu,
-            kolonlar,
+            tree_kolonlar,
             kolon_tipleri=fat_tipler,
-            basliklar=self._fatura_liste_basliklar,
+            basliklar=tree_basliklar,
             get_filtre=lambda: getattr(self, "_fatura_liste_filtre", {}) or {},
             set_filtre=_fat_set_filtre,
             yenile_cb=lambda: self._fatura_listeyi_goster(),
@@ -21123,20 +21138,27 @@ tr.detay td{{color:#333;background:#fafafa}}
 
         # Kolon altına hizalı toplam satırı
         self.fatura_toplam_satiri = ttk.Treeview(
-            cerceve, columns=kolonlar, show="headings", height=1, selectmode="none"
+            cerceve, columns=tree_kolonlar, show="headings", height=1, selectmode="none"
         )
-        treeview_stil(self.fatura_toplam_satiri)
-        for kolon in kolonlar:
-            genislik, hiza = self._fatura_kolon_duzen[kolon]
+        from belge_liste_secim import belge_liste_stil
+
+        belge_liste_stil(self.fatura_toplam_satiri, root=self)
+        for kolon in tree_kolonlar:
+            genislik, hiza = self._fatura_kolon_duzen.get(kolon, (90, "w"))
             self.fatura_toplam_satiri.heading(kolon, text="", anchor="center")
             self.fatura_toplam_satiri.column(
-                kolon, width=genislik, minwidth=max(50, min(genislik, 72)), anchor=hiza, stretch=(kolon == "musteri")
+                kolon,
+                width=genislik,
+                minwidth=max(42 if kolon == SEC_KOLON else 50, min(genislik, 72)),
+                anchor=hiza,
+                stretch=(kolon == "musteri"),
             )
         self.fatura_toplam_satiri.heading("depo", text="Σ Filtre")
         self.fatura_toplam_satiri.heading("toplam", text="Σ Toplam")
         self.fatura_toplam_satiri.heading("tahsilat", text="Σ Kapanan")
         self.fatura_toplam_satiri.heading("kalan", text="Σ Açık")
         self.fatura_toplam_satiri.tag_configure("toplam", background="#fff8e1", font=("Segoe UI", 9, "bold"))
+        self._fatura_tree_kolonlar = tree_kolonlar
 
         dikey = ttk.Scrollbar(cerceve, orient="vertical", command=self.fatura_tablosu.yview)
         self._fatura_yatay_scroll = ttk.Scrollbar(cerceve, orient="horizontal")
@@ -21156,6 +21178,16 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.fatura_tablosu.bind("<Configure>", lambda _e: self._fatura_toplam_genislikleri_esitle())
         self._acik_satis_faturalari = getattr(self, "_acik_satis_faturalari", {}) or {}
         self._fatura_ac_kilit = False
+        self.fatura_secilen_lbl = ttk.Label(govde, text="Seçilen: 0", foreground="#555555")
+        self._fatura_secim = BelgeListeSecim(
+            self.fatura_tablosu,
+            belge_turu="satis_fatura",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "fatura_secilen_lbl", None), n),
+            acma_engelle=lambda: setattr(self, "_fatura_ac_kilit", True),
+        )
+        self._fatura_secim.bagla()
+        self._fatura_secim.sutun_alti_sec_hucresi(self._fatura_sutun_filtre)
         alt = ttk.Frame(govde); alt.pack(fill="x", pady=10)
         ttk.Button(alt, text="Yeni Fatura", command=self.yeni_fatura).pack(side="left")
         ttk.Button(
@@ -21169,6 +21201,7 @@ tr.detay td{{color:#333;background:#fafafa}}
             side="left", padx=8
         )
         ttk.Button(alt, text="Filtreleri Temizle", command=self._fatura_filtreleri_temizle).pack(side="left", padx=8)
+        self.fatura_secilen_lbl.pack(in_=alt, side="left", padx=(10, 4))
         ttk.Label(alt, text="Σ Kuruş:").pack(side="left", padx=(12, 2))
         self._fatura_liste_kurus_yon = "normal"
         self.fatura_liste_kurus_etiket = ttk.Label(alt, text="Normal", foreground="#555555")
@@ -21729,9 +21762,14 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.fatura_listesini_yenile()
 
     def _fatura_grup_satiri_ekle(self, iid: str, metin: str) -> None:
-        kolonlar = getattr(self, "_fatura_liste_kolonlar", ())
-        degerler = [""] * len(kolonlar)
-        if degerler:
+        tree_kolonlar = getattr(self, "_fatura_tree_kolonlar", None) or getattr(
+            self, "_fatura_liste_kolonlar", ()
+        )
+        degerler = [""] * len(tree_kolonlar)
+        # Seç sütunu varsa metin 2. hücrede (Evrak No)
+        if tree_kolonlar and tree_kolonlar[0] == "sec" and len(degerler) > 1:
+            degerler[1] = metin
+        elif degerler:
             degerler[0] = metin
         self.fatura_tablosu.insert(
             "", "end", iid=iid, values=tuple(degerler), tags=("grupbaslik",)
@@ -21807,6 +21845,9 @@ tr.detay td{{color:#333;background:#fafafa}}
             self._fatura_liste_filtre["onay"] = {"Onaylı"}
         else:
             self._fatura_liste_filtre.pop("onay", None)
+        fs = getattr(self, "_fatura_secim", None)
+        if fs is not None:
+            fs.filtre_degisti_temizle()
         self._fatura_listeyi_goster()
 
     def _fatura_onay_filtre_esitle(self) -> None:
@@ -21840,22 +21881,26 @@ tr.detay td{{color:#333;background:#fafafa}}
     def _fatura_listeyi_goster(self):
         if not hasattr(self, "fatura_tablosu"):
             return
+        onceki_isaret = set(getattr(getattr(self, "_fatura_secim", None), "isaretli", set()) or ())
         for item in self.fatura_tablosu.get_children():
             self.fatura_tablosu.delete(item)
         oncelik = self._fatura_oncelik_satirlari()
         alt = self._fatura_filtreli_satirlar()
         gorunen = oncelik + alt
+        secim = getattr(self, "_fatura_secim", None)
         if oncelik:
             self._fatura_grup_satiri_ekle(
                 "grup:acik-onaysiz",
                 "Açık ve onaysız faturalar — tüm tarihler",
             )
         for satir in oncelik:
+            iid = str(satir["id"])
+            vals = secim.values_ile(iid, satir["values"]) if secim else satir["values"]
             self.fatura_tablosu.insert(
                 "",
                 "end",
-                iid=str(satir["id"]),
-                values=satir["values"],
+                iid=iid,
+                values=vals,
                 tags=("onaysiz",),
             )
         if oncelik or alt:
@@ -21864,11 +21909,18 @@ tr.detay td{{color:#333;background:#fafafa}}
                     "grup:alt",
                     "Filtrelenen faturalar",
                 )
-        for satir in alt:
-            etiket = "onayli" if satir.get("onaylandi") else "onaysiz"
+        for i, satir in enumerate(alt):
+            iid = str(satir["id"])
+            vals = secim.values_ile(iid, satir["values"]) if secim else satir["values"]
+            if satir.get("onaylandi"):
+                etiket = "tek" if i % 2 == 0 else "cift"
+            else:
+                etiket = "onaysiz"
             self.fatura_tablosu.insert(
-                "", "end", iid=str(satir["id"]), values=satir["values"], tags=(etiket,)
+                "", "end", iid=iid, values=vals, tags=(etiket,)
             )
+        if secim is not None:
+            secim.yenile_sonrasi_koru(onceki_isaret)
         self._fatura_onaysiz_sayac_yaz(oncelik)
         self._fatura_onay_filtre_esitle()
         self._fatura_basliklari_guncelle()
@@ -21958,9 +22010,12 @@ tr.detay td{{color:#333;background:#fafafa}}
         kolon_id = tablo.identify_column(event.x)
         try:
             idx = int(kolon_id.replace("#", "")) - 1
-            kolon = self._fatura_liste_kolonlar[idx]
+            tree_kolonlar = getattr(self, "_fatura_tree_kolonlar", None) or self._fatura_liste_kolonlar
+            kolon = tree_kolonlar[idx]
         except (ValueError, IndexError, AttributeError):
             return
+        if kolon == "sec":
+            return "break"
         if kolon in getattr(self, "_fatura_para_kolonlari", ()):
             # Shift+sağ tık → filtre; düz sağ tık → görünen (filtrelenmiş) satır toplamı
             if event.state & 0x0001:  # Shift
@@ -21975,7 +22030,10 @@ tr.detay td{{color:#333;background:#fafafa}}
         if not hasattr(self, "fatura_toplam_satiri") or not hasattr(self, "fatura_tablosu"):
             return
         duzen = getattr(self, "_fatura_kolon_duzen", {})
-        for kolon in getattr(self, "_fatura_liste_kolonlar", ()):
+        kolonlar = getattr(self, "_fatura_tree_kolonlar", None) or getattr(
+            self, "_fatura_liste_kolonlar", ()
+        )
+        for kolon in kolonlar:
             try:
                 genislik = self.fatura_tablosu.column(kolon, "width")
                 hiza = duzen.get(kolon, (genislik, "w"))[1]
@@ -21988,10 +22046,12 @@ tr.detay td{{color:#333;background:#fafafa}}
             return
         for item in self.fatura_toplam_satiri.get_children():
             self.fatura_toplam_satiri.delete(item)
-        kolonlar = getattr(self, "_fatura_liste_kolonlar", ())
+        kolonlar = getattr(self, "_fatura_tree_kolonlar", None) or getattr(
+            self, "_fatura_liste_kolonlar", ()
+        )
         degerler = [""] * len(kolonlar)
         if "depo" in kolonlar:
-            degerler[kolonlar.index("depo")] = "—"
+            degerler[list(kolonlar).index("depo")] = "—"
         self.fatura_toplam_satiri.insert("", "end", iid="toplam", values=tuple(degerler), tags=("toplam",))
 
     def _fatura_liste_kurus_ayarla(self, yon):
@@ -22029,11 +22089,15 @@ tr.detay td{{color:#333;background:#fafafa}}
         t_tahsilat = kurus_yuvarla(t_tahsilat, yon)
         t_kalan = kurus_yuvarla(t_kalan, yon)
         adet = len(satirlar)
-        degerler = [""] * len(kolonlar)
-        degerler[kolonlar.index("depo")] = f"Alt {adet}"
-        degerler[idx_toplam] = para_goster(t_toplam)
-        degerler[idx_tahsilat] = para_goster(t_tahsilat)
-        degerler[idx_kalan] = para_goster(t_kalan)
+        tree_kolonlar = getattr(self, "_fatura_tree_kolonlar", None) or kolonlar
+        degerler = [""] * len(tree_kolonlar)
+        # Data kolon indeksleri → tree (sec varsa +1)
+        kaydir = 1 if tree_kolonlar and tree_kolonlar[0] == "sec" else 0
+        if "depo" in tree_kolonlar:
+            degerler[list(tree_kolonlar).index("depo")] = f"Alt {adet}"
+        degerler[idx_toplam + kaydir] = para_goster(t_toplam)
+        degerler[idx_tahsilat + kaydir] = para_goster(t_tahsilat)
+        degerler[idx_kalan + kaydir] = para_goster(t_kalan)
         for item in self.fatura_toplam_satiri.get_children():
             self.fatura_toplam_satiri.delete(item)
         self.fatura_toplam_satiri.insert("", "end", iid="toplam", values=tuple(degerler), tags=("toplam",))
@@ -22120,9 +22184,17 @@ tr.detay td{{color:#333;background:#fafafa}}
             self._fatura_liste_filtre.pop("odeme", None)
         else:
             self._fatura_liste_filtre["odeme"] = {secim}
+        fs = getattr(self, "_fatura_secim", None)
+        if fs is not None:
+            fs.filtre_degisti_temizle()
         self._fatura_listeyi_goster()
 
     def _fatura_sutun_siralama_cb(self, kolon: str):
+        if kolon == "sec":
+            fs = getattr(self, "_fatura_secim", None)
+            if fs is not None:
+                fs._baslik_secim_toggle()
+            return
         sf = getattr(self, "_fatura_sutun_filtre", None)
         if sf is not None and getattr(sf, "_siralama", None):
             self._fatura_liste_siralama = sf._siralama
@@ -22138,6 +22210,8 @@ tr.detay td{{color:#333;background:#fafafa}}
         if sf is not None:
             try:
                 for kolon in list(getattr(sf, "kolonlar", ())):
+                    if kolon == "sec":
+                        continue
                     sf.temizle_kolon(kolon, yenile=False)
             except Exception:
                 pass
@@ -22161,6 +22235,9 @@ tr.detay td{{color:#333;background:#fafafa}}
                 w.delete(0, "end")
             except tk.TclError:
                 pass
+        secim = getattr(self, "_fatura_secim", None)
+        if secim is not None:
+            secim.filtre_degisti_temizle()
         self._fatura_tarih_varsayilan_yaz()
         self.fatura_listesini_yenile()
 
@@ -22188,10 +22265,13 @@ tr.detay td{{color:#333;background:#fafafa}}
             return None
 
     def _fatura_tablo_sol_tik(self, event):
-        """Evrak No hücresine tek sol tık → doğru fatura id ile aç."""
+        """Evrak No hücresine tek sol tık → doğru fatura id ile aç. Seç kutusu belge açmaz."""
         tablo = getattr(self, "fatura_tablosu", None)
         if tablo is None:
             return
+        secim = getattr(self, "_fatura_secim", None)
+        if secim is not None and secim.kutucuk_tiklandi_mi():
+            return "break"
         try:
             bolge = tablo.identify_region(event.x, event.y)
         except tk.TclError:
@@ -22205,8 +22285,10 @@ tr.detay td{{color:#333;background:#fafafa}}
             return
         if not satir_id:
             return
-        # #1 = Evrak No (no)
-        if kolon_id != "#1":
+        # Seç sütunu #1 ise Evrak No #2
+        tree_kolonlar = getattr(self, "_fatura_tree_kolonlar", None) or ()
+        hedef = "#2" if tree_kolonlar and tree_kolonlar[0] == "sec" else "#1"
+        if kolon_id != hedef:
             return
         try:
             fatura_id = int(satir_id)
@@ -22222,6 +22304,9 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.after_idle(lambda fid=fatura_id: self.fatura_ac(fatura_id=fid))
 
     def _fatura_tablo_cift_tik(self, _event=None):
+        secim = getattr(self, "_fatura_secim", None)
+        if secim is not None and secim.kutucuk_tiklandi_mi():
+            return "break"
         self.fatura_ac()
         return "break"
 
@@ -22237,6 +22322,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         Yalnızca aç/kapat mali yazım yapmaz. iid = fatura.id — satır sırası/evrak no metni kullanılmaz.
         """
         if getattr(self, "_fatura_ac_kilit", False):
+            self.after(120, lambda: setattr(self, "_fatura_ac_kilit", False))
             return
         if fatura_id is None:
             fatura_id = self._secili_fatura_id(sessiz=False)
@@ -22385,20 +22471,37 @@ tr.detay td{{color:#333;background:#fafafa}}
             "durum": "Durum",
             "muhasebe": "Muhasebe",
         }
+        from belge_liste_secim import (
+            SEC_KOLON,
+            BelgeListeSecim,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
         self._iade_liste_kolonlar = kolonlar
         self._iade_liste_filtre = {}
         self._iade_liste_ham = []
-        self.iade_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show=(), selectmode="browse")
+        tree_kolonlar, tree_baslik_t = kolonlara_sec_ekle(kolonlar, [basliklar[k] for k in kolonlar])
+        tree_basliklar = dict(zip(tree_kolonlar, tree_baslik_t or ()))
+        self.iade_tablosu = ttk.Treeview(cerceve, columns=tree_kolonlar, show=(), selectmode="browse")
         for kolon in kolonlar:
             w = 220 if kolon == "musteri" else 140
             self.iade_tablosu.column(kolon, width=w, minwidth=60, stretch=False)
         from liste_filtre_ui import TIP_METIN, TIP_SAYI, TIP_TARIH
         from sutun_alti_filtre_ui import TreeviewSutunAltiFiltre
 
+        def _iade_set_filtre(f: dict):
+            once = getattr(self, "_iade_liste_filtre", {}) or {}
+            yeni = dict(f or {})
+            yeni.pop(SEC_KOLON, None)
+            self._iade_liste_filtre = yeni
+            if once != yeni and getattr(self, "_iade_secim", None) is not None:
+                self._iade_secim.filtre_degisti_temizle()
+
         self._iade_sutun_filtre = TreeviewSutunAltiFiltre(
             cerceve,
             self.iade_tablosu,
-            kolonlar,
+            tree_kolonlar,
             kolon_tipleri={
                 "no": TIP_METIN,
                 "tarih": TIP_TARIH,
@@ -22409,9 +22512,9 @@ tr.detay td{{color:#333;background:#fafafa}}
                 "durum": TIP_METIN,
                 "muhasebe": TIP_METIN,
             },
-            basliklar=basliklar,
+            basliklar=tree_basliklar,
             get_filtre=lambda: getattr(self, "_iade_liste_filtre", {}) or {},
-            set_filtre=lambda f: setattr(self, "_iade_liste_filtre", dict(f or {})),
+            set_filtre=_iade_set_filtre,
             yenile_cb=lambda: self._iade_listeyi_goster(),
             baslik_goster=True,
             secenekler={"durum": ["Açık", "Kapalı", "İptal", "Taslak"]},
@@ -22426,7 +22529,28 @@ tr.detay td{{color:#333;background:#fafafa}}
         self._iade_sutun_filtre.bagla_xscroll(yatay)
         cerceve.rowconfigure(1, weight=1)
         cerceve.columnconfigure(0, weight=1)
-        self.iade_tablosu.bind("<Double-1>", lambda _e: self.iade_ac())
+        self.iade_secilen_lbl = ttk.Label(self.icerik, text="Seçilen: 0", foreground="#555555")
+        self._iade_secim = BelgeListeSecim(
+            self.iade_tablosu,
+            belge_turu="satis_iade",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "iade_secilen_lbl", None), n),
+        )
+        self._iade_secim.bagla()
+        self._iade_secim.sutun_alti_sec_hucresi(self._iade_sutun_filtre)
+
+        def _iade_cift_tik(e):
+            if self._iade_secim.acma_yok_mu(e):
+                return "break"
+            satir = self.iade_tablosu.identify_row(e.y)
+            if not satir:
+                return "break"
+            self.iade_tablosu.selection_set(satir)
+            self.iade_tablosu.focus(satir)
+            self.iade_ac()
+            return "break"
+
+        self.iade_tablosu.bind("<Double-1>", _iade_cift_tik)
         alt = ttk.Frame(self.icerik)
         alt.pack(fill="x", pady=10)
         ttk.Button(alt, text="Yeni İade Faturası", command=self.yeni_iade).pack(side="left")
@@ -22440,9 +22564,11 @@ tr.detay td{{color:#333;background:#fafafa}}
             text="Filtreleri Temizle",
             command=lambda: (
                 setattr(self, "_iade_liste_filtre", {}),
+                self._iade_secim.filtre_degisti_temizle(),
                 self._iade_sutun_filtre.temizle_hepsi(),
             ),
         ).pack(side="left", padx=8)
+        self.iade_secilen_lbl.pack(in_=alt, side="left", padx=(10, 4))
         self.iade_listesini_yenile()
 
     def iade_listesini_yenile(self):
@@ -22478,16 +22604,25 @@ tr.detay td{{color:#333;background:#fafafa}}
 
         if not hasattr(self, "iade_tablosu"):
             return
+        secim = getattr(self, "_iade_secim", None)
+        onceki_isaret = set(getattr(secim, "isaretli", set()) or ())
         for item in self.iade_tablosu.get_children():
             self.iade_tablosu.delete(item)
         kolonlar = getattr(self, "_iade_liste_kolonlar", ())
         filtre = getattr(self, "_iade_liste_filtre", {}) or {}
+        sira = 0
         for satir in getattr(self, "_iade_liste_ham", []):
             if filtre and not satir_kolon_filtre_uygun(satir["values"], kolonlar, filtre):
                 continue
+            iid = str(satir["id"])
+            vals = secim.values_ile(iid, satir["values"]) if secim else satir["values"]
             self.iade_tablosu.insert(
-                "", "end", iid=str(satir["id"]), values=satir["values"]
+                "", "end", iid=iid, values=vals,
+                tags=("cift" if sira % 2 else "tek",),
             )
+            sira += 1
+        if secim is not None:
+            secim.yenile_sonrasi_koru(onceki_isaret)
         sf = getattr(self, "_iade_sutun_filtre", None)
         if sf is not None:
             try:
@@ -22574,7 +22709,7 @@ tr.detay td{{color:#333;background:#fafafa}}
             tk.Label(filtre, text=etiket, bg="#FFFFFF", fg="#172B4D").grid(row=0, column=sutun, padx=(6, 2), sticky="w")
             w = ttk.Entry(filtre, width=genislik)
             w.grid(row=0, column=sutun + 1, padx=(0, 6), sticky="ew")
-            w.bind("<Return>", lambda _e: self.irsaliye_listesini_yenile())
+            w.bind("<Return>", lambda _e: self._irsaliye_filtre_uygula())
             self._irs_filtre[anahtar] = w
             return w
 
@@ -22594,9 +22729,9 @@ tr.detay td{{color:#333;background:#fafafa}}
         )
         durum_cb.set("Tümü")
         durum_cb.grid(row=0, column=9, padx=(0, 6))
-        durum_cb.bind("<<ComboboxSelected>>", lambda _e: self.irsaliye_listesini_yenile())
+        durum_cb.bind("<<ComboboxSelected>>", lambda _e: self._irsaliye_filtre_uygula())
         self._irs_filtre["durum"] = durum_cb
-        tk_buton(filtre, "Listele", self.irsaliye_listesini_yenile, rol="ara").grid(row=0, column=10, padx=4)
+        tk_buton(filtre, "Listele", self._irsaliye_filtre_uygula, rol="ara").grid(row=0, column=10, padx=4)
 
         def _temizle():
             for anahtar, w in self._irs_filtre.items():
@@ -22604,7 +22739,7 @@ tr.detay td{{color:#333;background:#fafafa}}
                     w.set("Tümü")
                 else:
                     w.delete(0, "end")
-            self.irsaliye_listesini_yenile()
+            self._irsaliye_filtre_uygula()
 
         tk_buton(filtre, "Temizle", _temizle, rol="geri").grid(row=0, column=11, padx=4)
         filtre.columnconfigure(5, weight=1)
@@ -22620,8 +22755,18 @@ tr.detay td{{color:#333;background:#fafafa}}
             "Faturalanan", "Genel Toplam", "Durum", "Faturalama", "Fatura No",
         )
         genislik = (90, 120, 100, 220, 100, 110, 80, 90, 110, 130, 130, 150)
-        self.irsaliye_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show="headings", selectmode="browse")
-        treeview_stil(self.irsaliye_tablosu)
+        from belge_liste_secim import (
+            BelgeListeSecim,
+            belge_liste_stil,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
+        tree_kolonlar, _tree_bas = kolonlara_sec_ekle(kolonlar, basliklar)
+        self.irsaliye_tablosu = ttk.Treeview(
+            cerceve, columns=tree_kolonlar, show="headings", selectmode="browse"
+        )
+        belge_liste_stil(self.irsaliye_tablosu, root=self)
         self._irs_kolonlar = kolonlar
         self._irs_basliklar = dict(zip(kolonlar, basliklar))
         self._irs_siralama: tuple[str | None, bool] = (None, False)
@@ -22648,6 +22793,17 @@ tr.detay td{{color:#333;background:#fafafa}}
             govde, text="", bg="#FFE89A", fg="#081B2C", anchor="w", padx=8, pady=4,
         )
         self._irs_ozet.pack(fill="x", pady=(6, 0))
+        self.irsaliye_secilen_lbl = tk.Label(
+            govde, text="Seçilen: 0", bg="#FFFFFF", fg="#555555", anchor="w",
+        )
+        self.irsaliye_secilen_lbl.pack(fill="x", pady=(2, 0))
+        self._irs_secim = BelgeListeSecim(
+            self.irsaliye_tablosu,
+            belge_turu="satis_irsaliye",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "irsaliye_secilen_lbl", None), n),
+        )
+        self._irs_secim.bagla()
         alt = tk.Frame(govde, bg="#FFFFFF")
         alt.pack(fill="x", pady=(8, 2))
         for metin, komut, rol in (
@@ -22687,10 +22843,17 @@ tr.detay td{{color:#333;background:#fafafa}}
         return tablo.identify_row(event.y) or None
 
     def _irsaliye_tik_basildi(self, event):
+        secim = getattr(self, "_irs_secim", None)
+        if secim is not None and secim.acma_yok_mu(event):
+            self._irs_tik_satiri = None
+            return
         self._irs_tik_satiri = self._irsaliye_tik_satiri(event)
 
     def _irsaliye_tik_birakildi(self, event):
         basilan, self._irs_tik_satiri = self._irs_tik_satiri, None
+        secim = getattr(self, "_irs_secim", None)
+        if secim is not None and secim.acma_yok_mu(event):
+            return  # Seç kutusu belge açmaz
         if int(getattr(event, "state", 0) or 0) & 0x0005:  # Shift / Ctrl ile yalnızca seçim
             return
         satir = self._irsaliye_tik_satiri(event)
@@ -22699,6 +22862,13 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.irsaliye_tablosu.selection_set(satir)
         self.irsaliye_tablosu.focus(satir)
         self.after_idle(lambda: self.irsaliye_ac(int(satir)))
+
+    def _irsaliye_filtre_uygula(self):
+        """Filtre/tarih değişti: Seç işaretlerini temizle, sonra listeyi yenile."""
+        secim = getattr(self, "_irs_secim", None)
+        if secim is not None:
+            secim.filtre_degisti_temizle()
+        self.irsaliye_listesini_yenile()
 
     def _irsaliye_sirala(self, kolon: str):
         from ui_tablo_siralama import siralama_yonu_degistir
@@ -22749,6 +22919,8 @@ tr.detay td{{color:#333;background:#fafafa}}
         )
 
         secili = self.irsaliye_tablosu.selection()
+        secim_nesne = getattr(self, "_irs_secim", None)
+        onceki_isaret = set(getattr(secim_nesne, "isaretli", set()) or ())
         self.irsaliye_tablosu.delete(*self.irsaliye_tablosu.get_children())
         kayitlar = SatisIrsaliyesiService.listele(**filtreler)
         kolon, azalan = getattr(self, "_irs_siralama", (None, False))
@@ -22778,26 +22950,30 @@ tr.detay td{{color:#333;background:#fafafa}}
         for i, kayit in enumerate(kayitlar):
             irsaliye = kayit["irsaliye"]
             siparis = irsaliye.siparis
+            iid = str(irsaliye.id)
+            degerler = (
+                tarih_goster(irsaliye.irsaliye_tarihi),
+                irsaliye.irsaliye_no,
+                kayit["musteri_kodu"],
+                kayit["musteri_adi"],
+                kayit["depo"],
+                siparis.siparis_no if siparis else "",
+                f"{kayit.get('sevk_miktar', 0):g}",
+                f"{kayit.get('fatura_miktar', 0):g}",
+                para_goster(kayit["toplam"]),
+                kayit["durum"],
+                kayit["faturalama_durumu"],
+                ", ".join(kayit["fatura_nolari"]),
+            )
             self.irsaliye_tablosu.insert(
                 "",
                 "end",
-                iid=str(irsaliye.id),
+                iid=iid,
                 tags=("cift" if i % 2 else "tek",),
-                values=(
-                    tarih_goster(irsaliye.irsaliye_tarihi),
-                    irsaliye.irsaliye_no,
-                    kayit["musteri_kodu"],
-                    kayit["musteri_adi"],
-                    kayit["depo"],
-                    siparis.siparis_no if siparis else "",
-                    f"{kayit.get('sevk_miktar', 0):g}",
-                    f"{kayit.get('fatura_miktar', 0):g}",
-                    para_goster(kayit["toplam"]),
-                    kayit["durum"],
-                    kayit["faturalama_durumu"],
-                    ", ".join(kayit["fatura_nolari"]),
-                ),
+                values=secim_nesne.values_ile(iid, degerler) if secim_nesne else degerler,
             )
+        if secim_nesne is not None:
+            secim_nesne.yenile_sonrasi_koru(onceki_isaret)
         if secili and self.irsaliye_tablosu.exists(secili[0]):
             self.irsaliye_tablosu.selection_set(secili[0])
             self.irsaliye_tablosu.see(secili[0])
@@ -23016,7 +23192,7 @@ tr.detay td{{color:#333;background:#fafafa}}
             )
             w = ttk.Entry(filtre, width=genislik)
             w.grid(row=satir, column=sutun + 1, padx=(0, 6), pady=2, sticky="ew")
-            w.bind("<Return>", lambda _e: self.siparis_listesini_yenile())
+            w.bind("<Return>", lambda _e: self._siparis_filtre_uygula())
             self._sip_filtre[anahtar] = w
             return w
 
@@ -23037,9 +23213,9 @@ tr.detay td{{color:#333;background:#fafafa}}
         )
         durum_cb.set("Tümü")
         durum_cb.grid(row=1, column=5, padx=(0, 6), sticky="w")
-        durum_cb.bind("<<ComboboxSelected>>", lambda _e: self.siparis_listesini_yenile())
+        durum_cb.bind("<<ComboboxSelected>>", lambda _e: self._siparis_filtre_uygula())
         self._sip_filtre["durum"] = durum_cb
-        tk_buton(filtre, "Listele", self.siparis_listesini_yenile, rol="ara").grid(row=0, column=8, padx=4)
+        tk_buton(filtre, "Listele", self._siparis_filtre_uygula, rol="ara").grid(row=0, column=8, padx=4)
 
         def _temizle():
             for anahtar, w in self._sip_filtre.items():
@@ -23047,7 +23223,7 @@ tr.detay td{{color:#333;background:#fafafa}}
                     w.set("Tümü")
                 else:
                     w.delete(0, "end")
-            self.siparis_listesini_yenile()
+            self._siparis_filtre_uygula()
 
         tk_buton(filtre, "Temizle", _temizle, rol="geri").grid(row=1, column=8, padx=4)
         filtre.columnconfigure(5, weight=1)
@@ -23063,8 +23239,18 @@ tr.detay td{{color:#333;background:#fafafa}}
             "Durum", "Sevk / Fatura Durumu", "Sevk (Edilen/Sipariş)", "Fatura (Edilen/Sipariş)", "Müşteri Ref.",
         )
         genislik = (90, 130, 100, 230, 90, 80, 120, 130, 150, 140, 140, 120)
-        self.siparis_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show="headings", selectmode="browse")
-        treeview_stil(self.siparis_tablosu)
+        from belge_liste_secim import (
+            BelgeListeSecim,
+            belge_liste_stil,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
+        tree_kolonlar, _tree_bas = kolonlara_sec_ekle(kolonlar, basliklar)
+        self.siparis_tablosu = ttk.Treeview(
+            cerceve, columns=tree_kolonlar, show="headings", selectmode="browse"
+        )
+        belge_liste_stil(self.siparis_tablosu, root=self)
         self.siparis_tablosu.tag_configure("iptal", foreground="#D64545")
         self.siparis_tablosu.tag_configure("tamam", foreground="#1F9D74")
         self.siparis_tablosu.tag_configure("kismen", foreground="#B45F06")
@@ -23094,6 +23280,17 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.siparis_tablosu.bind("<Return>", lambda _e: self.siparis_ac())
         self._sip_ozet = tk.Label(govde, text="", bg="#FFE89A", fg="#081B2C", anchor="w", padx=8, pady=4)
         self._sip_ozet.pack(fill="x", pady=(6, 0))
+        self.siparis_secilen_lbl = tk.Label(
+            govde, text="Seçilen: 0", bg="#FFFFFF", fg="#555555", anchor="w",
+        )
+        self.siparis_secilen_lbl.pack(fill="x", pady=(2, 0))
+        self._sip_secim = BelgeListeSecim(
+            self.siparis_tablosu,
+            belge_turu="satis_siparis",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "siparis_secilen_lbl", None), n),
+        )
+        self._sip_secim.bagla()
         alt = tk.Frame(govde, bg="#FFFFFF")
         alt.pack(fill="x", pady=(8, 2))
         for metin, komut, rol in (
@@ -23128,10 +23325,24 @@ tr.detay td{{color:#333;background:#fafafa}}
         return tablo.identify_row(event.y) or None
 
     def _siparis_tik_basildi(self, event):
+        secim = getattr(self, "_sip_secim", None)
+        if secim is not None and secim.acma_yok_mu(event):
+            self._sip_tik_satiri = None
+            return
         self._sip_tik_satiri = self._siparis_tik_satiri(event)
+
+    def _siparis_filtre_uygula(self):
+        """Filtre/tarih değişti: Seç işaretlerini temizle, sonra listeyi yenile."""
+        secim = getattr(self, "_sip_secim", None)
+        if secim is not None:
+            secim.filtre_degisti_temizle()
+        self.siparis_listesini_yenile()
 
     def _siparis_tik_birakildi(self, event):
         basilan, self._sip_tik_satiri = self._sip_tik_satiri, None
+        secim = getattr(self, "_sip_secim", None)
+        if secim is not None and secim.acma_yok_mu(event):
+            return  # Seç kutusu belge açmaz
         if int(getattr(event, "state", 0) or 0) & 0x0005:
             return
         satir = self._siparis_tik_satiri(event)
@@ -23193,6 +23404,8 @@ tr.detay td{{color:#333;background:#fafafa}}
         )
 
         secili = self.siparis_tablosu.selection()
+        secim_nesne = getattr(self, "_sip_secim", None)
+        onceki_isaret = set(getattr(secim_nesne, "isaretli", set()) or ())
         self.siparis_tablosu.delete(*self.siparis_tablosu.get_children())
         kayitlar = siparis_listesi_filtrele(SatisSiparisiService.listele(), **filtreler)
         kolon, azalan = getattr(self, "_sip_siralama", (None, False))
@@ -23233,26 +23446,30 @@ tr.detay td{{color:#333;background:#fafafa}}
                 geciken += 1
             pb = siparis.para_birimi or "TRY"
             ilerleme = kayit["ilerleme"] + ("  ⚠ GECİKTİ" if kayit.get("gecikti") else "")
+            iid = str(siparis.id)
+            degerler = (
+                tarih_goster(siparis.siparis_tarihi),
+                siparis.siparis_no,
+                musteri.cari_kodu if musteri else "",
+                musteri.unvan if musteri else "",
+                tarih_goster(siparis.termin_tarihi),
+                "TL" if pb == "TRY" else pb,
+                para_goster(kayit["toplam"]),
+                siparis.durum,
+                ilerleme,
+                f'{m["sevk_miktar"]:g} / {m["siparis_miktar"]:g}',
+                f'{m["fatura_miktar"]:g} / {m["siparis_miktar"]:g}',
+                siparis.musteri_siparis_no or "",
+            )
             self.siparis_tablosu.insert(
                 "",
                 "end",
-                iid=str(siparis.id),
+                iid=iid,
                 tags=tuple(etiketler),
-                values=(
-                    tarih_goster(siparis.siparis_tarihi),
-                    siparis.siparis_no,
-                    musteri.cari_kodu if musteri else "",
-                    musteri.unvan if musteri else "",
-                    tarih_goster(siparis.termin_tarihi),
-                    "TL" if pb == "TRY" else pb,
-                    para_goster(kayit["toplam"]),
-                    siparis.durum,
-                    ilerleme,
-                    f'{m["sevk_miktar"]:g} / {m["siparis_miktar"]:g}',
-                    f'{m["fatura_miktar"]:g} / {m["siparis_miktar"]:g}',
-                    siparis.musteri_siparis_no or "",
-                ),
+                values=secim_nesne.values_ile(iid, degerler) if secim_nesne else degerler,
             )
+        if secim_nesne is not None:
+            secim_nesne.yenile_sonrasi_koru(onceki_isaret)
         if secili and self.siparis_tablosu.exists(secili[0]):
             self.siparis_tablosu.selection_set(secili[0])
             self.siparis_tablosu.see(secili[0])
@@ -25006,7 +25223,7 @@ tr.detay td{{color:#333;background:#fafafa}}
             if ayarlar is not None:
                 self._alis_siparis_kolon_ayarlari = ayarlar
             alis_liste_uygula(
-                self.alis_siparis_tablosu, ekran, self._alis_siparis_kolon_ayarlari
+                self.alis_siparis_tablosu, ekran, self._alis_siparis_kolon_ayarlari, sec=True
             )
             yenile()
 
@@ -25020,13 +25237,45 @@ tr.detay td{{color:#333;background:#fafafa}}
         cerceve = ttk.Frame(self.icerik)
         cerceve.pack(fill="both", expand=True, pady=(10, 0))
         kolonlar = ("no", "tarih", "termin", "kod", "tedarikci", "toplam", "odeme", "kalan", "durum")
-        self.alis_siparis_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show="headings", selectmode="browse")
+        from belge_liste_secim import (
+            SEC_KOLON,
+            BelgeListeSecim,
+            sayac_etiket_yaz,
+        )
+
+        self.alis_siparis_tablosu = ttk.Treeview(
+            cerceve, columns=(SEC_KOLON, *kolonlar), show="headings", selectmode="browse"
+        )
         dikey = ttk.Scrollbar(cerceve, orient="vertical", command=self.alis_siparis_tablosu.yview)
         self.alis_siparis_tablosu.configure(yscrollcommand=dikey.set)
         self.alis_siparis_tablosu.pack(side="left", fill="both", expand=True)
         dikey.pack(side="right", fill="y")
-        self.alis_siparis_tablosu.bind("<Double-1>", lambda _e: self.alis_siparis_ac())
-        alis_liste_uygula(self.alis_siparis_tablosu, ekran, self._alis_siparis_kolon_ayarlari)
+        self.alis_siparis_secilen_lbl = ttk.Label(self.icerik, text="Seçilen: 0", foreground="#555555")
+        secim = BelgeListeSecim(
+            self.alis_siparis_tablosu,
+            belge_turu="alis_siparis",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "alis_siparis_secilen_lbl", None), n),
+        )
+        self._alis_siparis_secim = secim
+        secim.bagla()
+
+        def _sip_cift_tik(e):
+            if secim.acma_yok_mu(e):
+                return "break"
+            satir = self.alis_siparis_tablosu.identify_row(e.y)
+            if not satir:
+                return "break"
+            self.alis_siparis_tablosu.selection_set(satir)
+            self.alis_siparis_tablosu.focus(satir)
+            self.alis_siparis_ac()
+            return "break"
+
+        self.alis_siparis_tablosu.bind("<Double-1>", _sip_cift_tik)
+        alis_liste_uygula(
+            self.alis_siparis_tablosu, ekran, self._alis_siparis_kolon_ayarlari, sec=True
+        )
+        secim.sec_kolon_ayarla()
 
         def yenile():
             from satin_alma_ui import bos_liste_bilgisi, secimi_koruyarak
@@ -25042,10 +25291,11 @@ tr.detay td{{color:#333;background:#fafafa}}
                               yeni, "Yeni Sipariş")
 
         def doldur():
+            onceki_isaret = set(secim.isaretli)
             for item in self.alis_siparis_tablosu.get_children():
                 self.alis_siparis_tablosu.delete(item)
             ayar = self._alis_siparis_kolon_ayarlari
-            for kayit in AlisSiparisiService.listele():
+            for sira, kayit in enumerate(AlisSiparisiService.listele()):
                 s = kayit["siparis"]
                 t = kayit["tedarikci"]
                 ham = {
@@ -25059,9 +25309,13 @@ tr.detay td{{color:#333;background:#fafafa}}
                     "kalan": para_goster(kayit["kalan"]),
                     "durum": s.durum,
                 }
+                iid = str(s.id)
                 self.alis_siparis_tablosu.insert(
-                    "", "end", iid=str(s.id), values=alis_liste_degerleri(ekran, ayar, ham)
+                    "", "end", iid=iid,
+                    values=secim.values_ile(iid, alis_liste_degerleri(ekran, ayar, ham)),
+                    tags=("cift" if sira % 2 else "tek",),
                 )
+            secim.yenile_sonrasi_koru(onceki_isaret)
         self._alis_siparis_yenile = yenile
 
         alt = ttk.Frame(self.icerik)
@@ -25173,6 +25427,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         ttk.Button(alt, text="İrsaliyeye Çevir", command=irsaliyeye).pack(side="left")
         ttk.Button(alt, text="Faturaya Çevir", command=faturaya).pack(side="left", padx=8)
         ttk.Button(alt, text="İptal Et", command=iptal).pack(side="left")
+        self.alis_siparis_secilen_lbl.pack(in_=alt, side="left", padx=(14, 4))
         yenile()
 
     def alis_irsaliyeleri_goster(self):
@@ -25194,7 +25449,9 @@ tr.detay td{{color:#333;background:#fafafa}}
         def kolon_uygula(ayarlar=None):
             if ayarlar is not None:
                 self._alis_irs_kolon_ayarlari = ayarlar
-            alis_liste_uygula(self.alis_irs_tablosu, ekran, self._alis_irs_kolon_ayarlari)
+            alis_liste_uygula(
+                self.alis_irs_tablosu, ekran, self._alis_irs_kolon_ayarlari, sec=True
+            )
             yenile()
 
         ttk.Button(
@@ -25207,13 +25464,45 @@ tr.detay td{{color:#333;background:#fafafa}}
         cerceve = ttk.Frame(self.icerik)
         cerceve.pack(fill="both", expand=True, pady=(10, 0))
         kolonlar = ("no", "tarih", "kod", "tedarikci", "siparis", "toplam", "fatura", "kalan", "durum")
-        self.alis_irs_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show="headings", selectmode="browse")
+        from belge_liste_secim import (
+            SEC_KOLON,
+            BelgeListeSecim,
+            sayac_etiket_yaz,
+        )
+
+        self.alis_irs_tablosu = ttk.Treeview(
+            cerceve, columns=(SEC_KOLON, *kolonlar), show="headings", selectmode="browse"
+        )
         dikey = ttk.Scrollbar(cerceve, orient="vertical", command=self.alis_irs_tablosu.yview)
         self.alis_irs_tablosu.configure(yscrollcommand=dikey.set)
         self.alis_irs_tablosu.pack(side="left", fill="both", expand=True)
         dikey.pack(side="right", fill="y")
-        self.alis_irs_tablosu.bind("<Double-1>", lambda _e: ac())
-        alis_liste_uygula(self.alis_irs_tablosu, ekran, self._alis_irs_kolon_ayarlari)
+        self.alis_irs_secilen_lbl = ttk.Label(self.icerik, text="Seçilen: 0", foreground="#555555")
+        secim = BelgeListeSecim(
+            self.alis_irs_tablosu,
+            belge_turu="alis_irsaliye",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "alis_irs_secilen_lbl", None), n),
+        )
+        self._alis_irs_secim = secim
+        secim.bagla()
+
+        def _irs_cift_tik(e):
+            if secim.acma_yok_mu(e):
+                return "break"
+            satir = self.alis_irs_tablosu.identify_row(e.y)
+            if not satir:
+                return "break"
+            self.alis_irs_tablosu.selection_set(satir)
+            self.alis_irs_tablosu.focus(satir)
+            ac()
+            return "break"
+
+        self.alis_irs_tablosu.bind("<Double-1>", _irs_cift_tik)
+        alis_liste_uygula(
+            self.alis_irs_tablosu, ekran, self._alis_irs_kolon_ayarlari, sec=True
+        )
+        secim.sec_kolon_ayarla()
 
         def yenile():
             from satin_alma_ui import bos_liste_bilgisi, secimi_koruyarak
@@ -25229,10 +25518,11 @@ tr.detay td{{color:#333;background:#fafafa}}
                               yeni, "Yeni İrsaliye")
 
         def doldur():
+            onceki_isaret = set(secim.isaretli)
             for item in self.alis_irs_tablosu.get_children():
                 self.alis_irs_tablosu.delete(item)
             ayar = self._alis_irs_kolon_ayarlari
-            for kayit in AlisIrsaliyesiService.listele():
+            for sira, kayit in enumerate(AlisIrsaliyesiService.listele()):
                 i = kayit["irsaliye"]
                 cari = i.cari
                 siparis = i.siparis
@@ -25247,9 +25537,13 @@ tr.detay td{{color:#333;background:#fafafa}}
                     "kalan": para_goster(kayit["kalan"]),
                     "durum": i.durum,
                 }
+                iid = str(i.id)
                 self.alis_irs_tablosu.insert(
-                    "", "end", iid=str(i.id), values=alis_liste_degerleri(ekran, ayar, ham)
+                    "", "end", iid=iid,
+                    values=secim.values_ile(iid, alis_liste_degerleri(ekran, ayar, ham)),
+                    tags=("cift" if sira % 2 else "tek",),
                 )
+            secim.yenile_sonrasi_koru(onceki_isaret)
 
         def yeni():
             dialog = AlisIrsaliyesiDialog(self)
@@ -25299,6 +25593,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         ttk.Button(alt, text="Aç / Düzenle", command=ac).pack(side="left", padx=8)
         ttk.Button(alt, text="Faturaya Çevir", command=faturaya).pack(side="left")
         ttk.Button(alt, text="İptal Et", command=iptal).pack(side="left", padx=8)
+        self.alis_irs_secilen_lbl.pack(in_=alt, side="left", padx=(6, 4))
         yenile()
 
     def alis_faturalari_goster(self):
@@ -25320,7 +25615,15 @@ tr.detay td{{color:#333;background:#fafafa}}
         def kolon_uygula(ayarlar=None):
             if ayarlar is not None:
                 self._alis_fat_kolon_ayarlari = ayarlar
-            alis_liste_uygula(self.alis_fat_tablosu, ekran, self._alis_fat_kolon_ayarlari)
+            # Evo filtre sabit kolon sırası kullanır (Seç + veri kolonları); yalnız genişlik uygulanır
+            for k in kolonlar:
+                cfg = (self._alis_fat_kolon_ayarlari.get("kolonlar") or {}).get(k) or {}
+                try:
+                    self.alis_fat_tablosu.column(
+                        k, width=int(cfg.get("genislik") or 100), minwidth=40, stretch=False
+                    )
+                except tk.TclError:
+                    pass
             yenile()
 
         ttk.Button(
@@ -25348,11 +25651,33 @@ tr.detay td{{color:#333;background:#fafafa}}
             "kalan": "Kalan",
             "durum": "Durum",
         }
+        from belge_liste_secim import (
+            SEC_KOLON,
+            BelgeListeSecim,
+            kolonlara_sec_ekle,
+            sayac_etiket_yaz,
+        )
+
         self._alis_fat_liste_filtre = {}
         self._alis_fat_liste_ham = []
-        self.alis_fat_tablosu = ttk.Treeview(cerceve, columns=kolonlar, show=(), selectmode="browse")
+        tree_kolonlar, tree_baslik_t = kolonlara_sec_ekle(
+            kolonlar, [basliklar_alis[k] for k in kolonlar]
+        )
+        tree_basliklar = dict(zip(tree_kolonlar, tree_baslik_t or ()))
+        self.alis_fat_tablosu = ttk.Treeview(
+            cerceve, columns=tree_kolonlar, show=(), selectmode="browse"
+        )
         from liste_filtre_ui import TIP_METIN, TIP_SAAT, TIP_SAYI, TIP_TARIH
         from sutun_alti_filtre_ui import TreeviewSutunAltiFiltre
+
+        def _alis_fat_set_filtre(f: dict):
+            once = getattr(self, "_alis_fat_liste_filtre", {}) or {}
+            yeni = dict(f or {})
+            yeni.pop(SEC_KOLON, None)
+            self._alis_fat_liste_filtre = yeni
+            sm = getattr(self, "_alis_fat_secim", None)
+            if once != yeni and sm is not None:
+                sm.filtre_degisti_temizle()
 
         # Evo filtre sabit kolon sırası kullanır; görünürlük ayarı genişlik için uygulanır
         for k in kolonlar:
@@ -25363,7 +25688,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         self._alis_fat_sutun_filtre = TreeviewSutunAltiFiltre(
             cerceve,
             self.alis_fat_tablosu,
-            kolonlar,
+            tree_kolonlar,
             kolon_tipleri={
                 "no": TIP_METIN,
                 "ted_no": TIP_METIN,
@@ -25379,9 +25704,9 @@ tr.detay td{{color:#333;background:#fafafa}}
                 "kalan": TIP_SAYI,
                 "durum": TIP_METIN,
             },
-            basliklar=basliklar_alis,
+            basliklar=tree_basliklar,
             get_filtre=lambda: getattr(self, "_alis_fat_liste_filtre", {}) or {},
-            set_filtre=lambda f: setattr(self, "_alis_fat_liste_filtre", dict(f or {})),
+            set_filtre=_alis_fat_set_filtre,
             yenile_cb=lambda: _alis_goster(),
             baslik_goster=True,
             secenekler={"durum": ["Açık", "Kapalı", "İptal", "Taslak"]},
@@ -25396,20 +25721,49 @@ tr.detay td{{color:#333;background:#fafafa}}
         self._alis_fat_sutun_filtre.bagla_xscroll(yatay)
         cerceve.rowconfigure(1, weight=1)
         cerceve.columnconfigure(0, weight=1)
-        self.alis_fat_tablosu.bind("<Double-1>", lambda _e: ac())
+        self.alis_fat_secilen_lbl = ttk.Label(self.icerik, text="Seçilen: 0", foreground="#555555")
+        alis_fat_secim = BelgeListeSecim(
+            self.alis_fat_tablosu,
+            belge_turu="alis_fatura",
+            host=self,
+            sayac_cb=lambda n: sayac_etiket_yaz(getattr(self, "alis_fat_secilen_lbl", None), n),
+        )
+        self._alis_fat_secim = alis_fat_secim
+        alis_fat_secim.bagla()
+        alis_fat_secim.sutun_alti_sec_hucresi(self._alis_fat_sutun_filtre)
+
+        def _alis_fat_cift_tik(e):
+            if alis_fat_secim.acma_yok_mu(e):
+                return "break"
+            satir = self.alis_fat_tablosu.identify_row(e.y)
+            if not satir:
+                return "break"
+            self.alis_fat_tablosu.selection_set(satir)
+            self.alis_fat_tablosu.focus(satir)
+            ac()
+            return "break"
+
+        self.alis_fat_tablosu.bind("<Double-1>", _alis_fat_cift_tik)
 
         def _alis_goster():
             from liste_filtre_ui import satir_kolon_filtre_uygun
 
+            onceki_isaret = set(alis_fat_secim.isaretli)
             for item in self.alis_fat_tablosu.get_children():
                 self.alis_fat_tablosu.delete(item)
             filtre = getattr(self, "_alis_fat_liste_filtre", {}) or {}
+            sira = 0
             for satir in getattr(self, "_alis_fat_liste_ham", []):
                 if filtre and not satir_kolon_filtre_uygun(satir["values"], kolonlar, filtre):
                     continue
+                iid = str(satir["id"])
                 self.alis_fat_tablosu.insert(
-                    "", "end", iid=str(satir["id"]), values=satir["values"]
+                    "", "end", iid=iid,
+                    values=alis_fat_secim.values_ile(iid, satir["values"]),
+                    tags=("cift" if sira % 2 else "tek",),
                 )
+                sira += 1
+            alis_fat_secim.yenile_sonrasi_koru(onceki_isaret)
             try:
                 self._alis_fat_sutun_filtre.basliklari_guncelle()
             except Exception:
@@ -25536,6 +25890,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         ttk.Button(alt, text="EvoBulut’tan Aktar", command=evobulut_aktar).pack(
             side="left", padx=8
         )
+        self.alis_fat_secilen_lbl.pack(in_=alt, side="left", padx=(6, 4))
         yenile()
 
     def alis_iade_faturasi_ac(self, iade_id: int | None = None, kaynak_fatura=None):

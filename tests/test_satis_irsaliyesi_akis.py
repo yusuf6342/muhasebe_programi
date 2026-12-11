@@ -689,6 +689,7 @@ class SatisIrsaliyesiListeTest(_EkranTemel):
         for ad in (
             "satis_irsaliyeleri_goster", "_irsaliye_tik_satiri", "_irsaliye_tik_basildi",
             "_irsaliye_tik_birakildi", "_irsaliye_sirala", "irsaliye_cikti", "_irsaliye_filtreleri",
+            "_irsaliye_filtre_uygula",
             "irsaliye_listesini_yenile", "_secili_irsaliye_id", "irsaliye_ac", "yeni_irsaliye",
             "irsaliye_sevk", "irsaliye_faturaya_cevir", "irsaliye_iptal", "irsaliye_sil",
         ):

@@ -489,6 +489,7 @@ class GirisOzetTest(unittest.TestCase):
                               taksit_sayisi=1, kullandirim_tarihi=date(2026, 9, 1), ilk_taksit_tarihi=date(2026, 11, 5))
             k2.taksitler = [BankaKrediTaksit(taksit_no=1, vade_tarihi=date(2026, 11, 5), anapara=D("10000"),
                                              faiz=D("0"), odenen_tutar=D("4000"), odenen_anapara=D("4000"),
+                                             odeme_tarihi=date(2026, 10, 1),
                                              durum="KISMEN_ODENDI")]
             s.add_all([k1, k2])
             kart = KrediKartiTanimi(banka_karti_id=self.bk, kart_adi="Firma Kartı", hesap_kesim_gunu=15,
@@ -678,8 +679,17 @@ class GirisOzetTest(unittest.TestCase):
     def test_gecmis_tarih_guncel_kaynaklari_katmaz(self):
         self._borc_verisi()
         oz = self.ozet(date(2026, 10, 1))
-        self.assertEqual(oz["borc"]["durum"], go.TARIHSEL_YOK)
-        self.assertIsNone(oz["borc"]["gercek_borc"])
+        b = oz["borc"]
+        # Kredi + kart + sabit T asof hesaplanır; verilen çek asof yok → kısmi EKSIK
+        self.assertEqual(b["durum"], go.EKSIK)
+        self.assertIn("Diğer kayıtlı ödemeler", b["eksik"])
+        self.assertIsNone(b["gercek_borc"])
+        sat = {r["kod"]: r for r in b["satirlar"]}
+        self.assertEqual(sat[go.KREDI]["durum"], go.HAZIR)
+        self.assertEqual(sat[go.KK]["durum"], go.HAZIR)
+        # 1 Ekim: Ekim vadeli faiz 2000 ay1'de; kart ekstre son ödeme 25.10 ay1'de
+        self.assertEqual(sat[go.KREDI]["ay1"], D("2000.00"))
+        self.assertGreater(sat[go.KK]["ay1"], D("0"))
         # Kasa / banka D itibarıyla: 9 Ekim gider fişi henüz yok
         self.assertEqual(oz["likit"]["likit"], D("35000.00"))
         # Tedarikçi açık borcu rapor tarihinden bağımsız, bugünün bakiyesi
@@ -687,6 +697,39 @@ class GirisOzetTest(unittest.TestCase):
         self.assertEqual((ted["tarih"], ted["toplam"]), (GUN, D("4020.00")))
         with self.assertRaises(ValueError):
             go.hesapla(date(2026, 10, 11), bugun=GUN)
+
+    def test_gecmis_tarih_ay_ici_ileri_vade_kredi_ay1de(self):
+        """T ay ortasında; aynı ayın T sonrası vadeli açık taksiti aylık toplama girer."""
+        from database.models.finans import BankaKredisi, BankaKrediTaksit
+
+        with get_session() as s:
+            k = BankaKredisi(
+                belge_no="KR-AYICI",
+                banka_karti_id=self.bk,
+                kredi_adi="Ay içi",
+                ana_para=D("28010.56"),
+                taksit_sayisi=1,
+                kullandirim_tarihi=date(2026, 9, 1),
+                ilk_taksit_tarihi=date(2026, 10, 11),
+                durum="KULLANDIRILDI",
+            )
+            k.taksitler = [
+                BankaKrediTaksit(
+                    taksit_no=1,
+                    vade_tarihi=date(2026, 10, 11),
+                    anapara=D("16638.88"),
+                    faiz=D("11371.68"),
+                    durum="BEKLIYOR",
+                )
+            ]
+            s.add(k)
+        oz = self.ozet(date(2026, 10, 8))
+        sat = {r["kod"]: r for r in oz["borc"]["satirlar"]}
+        self.assertEqual(sat[go.KREDI]["ay1"], D("28010.56"))
+        self.assertIn(
+            oz["borc"]["durum"],
+            (go.HAZIR, go.EKSIK, go.TARIHSEL_YOK),
+        )
 
     def test_yetkisiz_kullanici_tutar_gormez(self):
         oturum.set_user(user_id=2, kullanici_adi="satis", ad_soyad="Satış", role_kod="SATIS", role_ad="Satış",
