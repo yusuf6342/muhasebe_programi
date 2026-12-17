@@ -203,6 +203,10 @@ def _belge_ac(parent, belge_no: str, hareket_turu: str) -> bool:
                 raise ValueError("Alış iade faturası bulunamadı.")
             dialog = AlisIadeFaturasiDialog(parent, iade=iade)
             parent.wait_window(dialog)
+        elif tur == "stok_sayim":
+            from stok_sayim_detay_ui import sayim_fis_detay_penceresi
+
+            sayim_fis_detay_penceresi(parent, int(kimlik), lambda: None, sekme="fisler")
         elif tur == "stok_giris":
             messagebox.showinfo(
                 "Stok girişi",

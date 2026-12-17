@@ -1088,20 +1088,8 @@ class SatirIciUrunGirisi:
         if iid != YENI_SATIR_IID:
             if self.acik_mi() and self._hedef_idx is None and not self._var.get().strip():
                 self.kapat()
-            # Dolu satırda ürün adına tek tık → mevcut stok kartı (+ / F10 ürün değiştirir).
-            # Manuel (stoksuz) satırda ad hücresi düzenlenebilir kalsın.
-            kolon = _kolon_adi(self.tablo, event.x)
-            ad_kolon = (self.kolonlar or {}).get("ad")
-            if ad_kolon and kolon == ad_kolon:
-                idx = satir_indeksi(self.tablo, iid)
-                if idx is not None:
-                    satirlar = getattr(self.dialog, "satirlar", None) or []
-                    if 0 <= idx < len(satirlar) and (
-                        satirlar[idx].get("is_manual_item") or satirlar[idx].get("manuel")
-                    ):
-                        return None
-                    self.stok_karti_ac(idx)
-                    return "break"
+            # Dolu satırda tek tık yalnız satır/hücre seçer; ürün kartı ÇİFT tıkla açılır
+            # (SatirHucreDuzenleyici._cift_tik). + / F10 ürün değiştirir.
             return None
         if not self._hucre_editorlerini_birak():
             return "break"

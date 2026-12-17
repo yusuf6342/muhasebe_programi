@@ -81,6 +81,14 @@ class EkranYiginiTest(unittest.TestCase):
             patch.object(app_mod, "personel_menusu_goster", _sahte_ciz("personel")),
             patch.object(app_mod, "genel_muhasebe_menusu_goster", _sahte_ciz("genel_muhasebe")),
             patch.object(app_mod, "ozet_tablolar_menusu_goster", _sahte_ciz("ozet_tablolar")),
+            patch.object(app_mod, "butce_menusu_goster", _sahte_ciz("butce")),
+            patch("aktivite_ui.aktivite_hub_goster", _sahte_ciz("aktivite")),
+            patch("finans_ui.cek_senet_menusu_goster", _sahte_ciz("cek_senet")),
+            patch("proje_ui.proje_hub_goster", _sahte_ciz("proje_takip")),
+            patch.object(ana_panel_ui, "raporlar_menusu_goster", _sahte_ciz("raporlar")),
+            patch("sistem_ui.sistem_menusu_goster", _sahte_ciz("sistem")),
+            patch("servis_sistem_ui.servis_sistem_goster", _sahte_ciz("servis")),
+            patch.object(ana_panel_ui, "ayarlar_goster", _sahte_ciz("ayarlar")),
         ]
         for y in yamalar:
             y.start()
@@ -137,6 +145,85 @@ class EkranYiginiTest(unittest.TestCase):
         self.assertTrue(alt.winfo_exists(), "sol menüden tekrar tıklamak alt sayfayı silmemeli")
         self.assertEqual(alt.get(), "alt veri")
         self.assertEqual(self.app.cizim_sayaci["stoklar"], 1)
+
+    def test_sol_baslik_son_alt_ekrani_geri_getirmez(self):
+        bolumler = (
+            "satislar",
+            "satin_alma",
+            "stoklar",
+            "aktivite",
+            "finans",
+            "gelir_gider",
+            "personel",
+            "genel_muhasebe",
+            "cek_senet",
+            "ozet_tablolar",
+            "butce",
+            "proje_takip",
+            "raporlar",
+            "sistem",
+            "servis",
+            "ayarlar",
+        )
+        for anahtar in bolumler:
+            self.app.sayfa_goster(anahtar, ust_duzey=True, bolum_menusu=True)
+            self.app.update_idletasks()
+            alt = _alt_sayfa(self.app, anahtar)
+            alt.insert(0, "filtre")
+            self.app.sayfa_goster("giris")
+            self.app.update_idletasks()
+            once = self.app.cizim_sayaci.get(anahtar, 0)
+            self.app.sayfa_goster(anahtar, ust_duzey=True, bolum_menusu=True)
+            self.app.update_idletasks()
+            self.assertEqual(self.yon.aktif_anahtar(), anahtar)
+            self.assertEqual(self.yon.acilis_sirasi.count(anahtar), 1, anahtar)
+            self.assertTrue(self.yon.aktif.kokte, anahtar)
+            self.assertEqual(self.app.cizim_sayaci[anahtar], once + 1, anahtar)
+            self.assertFalse(alt.winfo_exists(), anahtar)
+            self.app.sayfa_goster(anahtar, ust_duzey=True, bolum_menusu=True)
+            self.app.update_idletasks()
+            self.assertEqual(self.yon.acilis_sirasi.count(anahtar), 1)
+            self.assertTrue(self.yon.aktif.kokte)
+
+    def test_ust_sekme_son_alt_ekrani_korur(self):
+        self.app.sayfa_goster("satislar", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        alt = _alt_sayfa(self.app, "satislar")
+        alt.insert(0, "1500")
+        self.app.sayfa_goster("stoklar", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        once = self.app.cizim_sayaci["satislar"]
+        self.app.sayfa_goster("satislar", ust_duzey=True)
+        self.app.update_idletasks()
+        self.assertTrue(alt.winfo_exists())
+        self.assertEqual(alt.get(), "1500")
+        self.assertEqual(self.app.cizim_sayaci["satislar"], once)
+        self.app.sayfa_goster("satislar", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        self.assertTrue(self.yon.aktif.kokte)
+        self.assertEqual(self.app.cizim_sayaci["satislar"], once + 1)
+
+    def test_kapatma_iptali_bolum_menusune_gecmez(self):
+        self.app.sayfa_goster("finans", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        alt = _alt_sayfa(self.app, "finans")
+        alt.insert(0, "kart hareketi")
+        self.app.ekran_kapatma_kontrolu_ekle(lambda: False)
+        self.app.sayfa_goster("finans", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        self.assertTrue(alt.winfo_exists())
+        self.assertEqual(alt.get(), "kart hareketi")
+        self.assertFalse(self.yon.aktif.kokte)
+
+    def test_kapatma_onayi_bolum_menusunu_acar(self):
+        self.app.sayfa_goster("finans", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        alt = _alt_sayfa(self.app, "finans")
+        self.app.ekran_kapatma_kontrolu_ekle(lambda: True)
+        self.app.sayfa_goster("finans", ust_duzey=True, bolum_menusu=True)
+        self.app.update_idletasks()
+        self.assertFalse(alt.winfo_exists())
+        self.assertTrue(self.yon.aktif.kokte)
 
     def test_modul_ici_geri_dugmesi_koke_doner(self):
         self._ac("stoklar")

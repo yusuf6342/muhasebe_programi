@@ -31,7 +31,7 @@ STOKLAR_HUB_KARTLARI: tuple[tuple[str, str, str], ...] = (
     ("STOK GİRİŞ", "Manuel stok giriş fişi", "giris"),
     ("DEPOLAR", "Depo kartları ve depo bakiyeleri", "depo"),
     ("DEPO TRANSFERLERİ", "Kaynak depodan hedef depoya aktarım", "transfer"),
-    ("STOK SAYIMI", "Sayım, fark önizleme ve düzeltme fişi", "sayim"),
+    ("STOK SAYIM FİŞLERİ", "Sayım fişleri listesi, yeni sayım, fark önizleme ve onay", "sayim"),
     ("KONSİNYE TAKİBİ", "Verilen / alınan konsinye, satış bildirimi ve iade", "konsinye"),
     ("BARKOD / BİRİM", "Barkod basımı ve birim dönüştürücü", "barkod"),
     ("BİRİM DÖNÜŞTÜRÜCÜ", "Ürün seçip birim, fiyat ve barkod tanımları", "birim_donusturucu"),
@@ -69,6 +69,7 @@ RAPOR_GRUPLARI: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     )),
     ("Sayım ve Kontrol", (
         ("SAYIM FARKLARI", "Sistem / sayılan farkı, maliyet etkisi ve düzeltme hareketi", "sayim_fark"),
+        ("BİRİKEN SAYIM FARKLARI ÖZETİ", "Uygulanmış sayımların giriş / çıkış / net parasal etkisi, manuel işlem takibi", "sayim_ozet"),
         ("STOK TUTARLILIK KONTROLÜ", "Salt okunur: negatif, maliyet, birim, barkod, evrak–hareket uyumu", "tutarlilik"),
     )),
 )
@@ -308,6 +309,7 @@ def _rapor_komutlar(app) -> dict[str, Callable]:
         "verimlilik": lambda: sr.yatirim_verimliligi_goster(app),
         "kar": lambda: rapor_kar_zarar(app),
         "sayim_fark": lambda: sr.sayim_farklari_goster(app),
+        "sayim_ozet": lambda: sr.sayim_ozeti_goster(app),
         "tutarlilik": lambda: sr.tutarlilik_kontrolu_goster(app),
     }
 
@@ -437,297 +439,114 @@ def depolar_goster(app) -> None:
         app.nav_sayfa_isaretle(lambda: depolar_goster(app))
 
 
-def stok_sayim_goster(app) -> None:
-    from database.stok_sayim_service import StokSayimService
-    from database.stok_service import StokService
+def _miktar_tr(m) -> str:
+    """Miktarı gereksiz sıfırsız, Türkçe ondalıklı yazar (boş = —)."""
+    if m is None or m == "":
+        return "—"
+    try:
+        d = Decimal(str(m))
+    except Exception:  # noqa: BLE001
+        return str(m)
+    metin = format(d.quantize(Decimal("0.0001")).normalize(), "f")
+    if "." in metin:
+        metin = metin.rstrip("0").rstrip(".")
+    return metin.replace(".", ",")
 
-    kok = _liste_ust(
-        app,
-        "STOK SAYIMI",
-        "Depo seçin, sayılan miktarları girin; farklar onayda stoğa yansır",
-        lambda: stoklar_hub_goster(app),
+
+def _sayim_fis_detay_penceresi(app, fis_id: int, yenile: Callable[[], None], eylem: str | None = None,
+                               sekme: str | None = None):
+    """Sayım fişi detayı (sekmeli): satırlar, oluşan stok fişleri, parasal özet, muhasebe durumu, düzelt / sil."""
+    from stok_sayim_detay_ui import sayim_fis_detay_penceresi
+
+    return sayim_fis_detay_penceresi(app, fis_id, yenile, eylem, sekme)
+
+
+def _sayim_onizleme_penceresi(app, on: dict):
+    """«Sayımı Uygula» öncesi giriş/çıkış önizlemesi (yalnız SAYILMIŞ satırlar). Dönüş: (pencere, sonuç)."""
+    sonuc = {"onay": False}
+    pen = tk.Toplevel(app)
+    pen.title(f"Sayım Önizleme — {on['fis_no']}")
+    pen.geometry("980x560")
+    pen.configure(bg=ACIK_BG)
+    pen.transient(app)
+    tk.Label(
+        pen, text=f"{on['fis_no']} · {on['depo']} — oluşacak stok hareketleri (stok henüz DEĞİŞMEDİ)",
+        bg=ACIK_BG, font=font(11, "bold", root=pen),
+    ).pack(anchor="w", padx=14, pady=(10, 2))
+    tk.Label(
+        pen,
+        text=(f"{on['sayilan_satir']} sayılmış satır fiş kapsamındadır (ekrandaki arama / görünüm ne olursa olsun) · "
+              f"{on['hareketli_satir']} satırda giriş/çıkış oluşacak · {on['sayilmayan_satir']} sayılmamış ürün "
+              "işlenmez (sıfır kabul edilmez)."),
+        bg=ACIK_BG, fg=IKINCIL, wraplength=940, justify="left",
+    ).pack(anchor="w", padx=14)
+    kolonlar = (
+        ("kod", "Kod", 90), ("ad", "Ürün", 230), ("birim", "Birim", 50), ("pc", "PC Miktarı", 75),
+        ("sayilan", "Sayılan", 75), ("fark", "Fark", 70), ("yon", "İşlem", 95), ("maliyet", "Birim Maliyet", 90),
+        ("tutar", "Fark Tutarı (TL)", 110),
     )
-    StokSayimService.schema_hazirla()
-
-    ust = tk.Frame(kok, bg=ACIK_BG)
-    ust.pack(fill="x", padx=16, pady=8)
-    from sube_ui import sube_secim_hazirla
-
-    tk.Label(ust, text="Şube:", bg=ACIK_BG).pack(side="left")
-    sube_cb, sube_map = sube_secim_hazirla(ust)
-    sube_cb.pack(side="left", padx=6)
-    tk.Label(ust, text="Depo:", bg=ACIK_BG).pack(side="left")
-    depolar = StokService.depolar()
-    depo_map = {d.ad: d for d in depolar}
-    depo_cb = ttk.Combobox(ust, values=list(depo_map.keys()), state="readonly", width=24)
-    if depolar:
-        depo_cb.set(depolar[0].ad)
-    depo_cb.pack(side="left", padx=6)
-    tk.Label(ust, text="Tarih:", bg=ACIK_BG).pack(side="left")
-    tarih_e = ttk.Entry(ust, width=12)
-    tarih_e.insert(0, date.today().strftime("%d.%m.%Y"))
-    tarih_e.pack(side="left", padx=4)
-
-    ozet = tk.Label(ust, text="", bg=ACIK_BG, fg=IKINCIL, font=font(9, root=app))
-    ozet.pack(side="right", padx=8)
-
-    cerceve = ttk.Frame(kok)
-    cerceve.pack(fill="both", expand=True, padx=16, pady=8)
-    tablo = ttk.Treeview(
-        cerceve,
-        columns=("kod", "ad", "birim", "mevcut", "sayilan", "fark", "durum", "maliyet", "kaynak"),
-        show="headings",
-        selectmode="browse",
-    )
+    cer = ttk.Frame(pen)
+    cer.pack(fill="both", expand=True, padx=14, pady=8)
+    tablo = ttk.Treeview(cer, columns=[k for k, _b, _w in kolonlar], show="headings", selectmode="browse")
     treeview_stil(tablo)
-    for k, b, w in (
-        ("kod", "Kod", 90),
-        ("ad", "Ürün", 200),
-        ("birim", "Temel Birim", 80),
-        ("mevcut", "Mevcut", 80),
-        ("sayilan", "Sayılan", 80),
-        ("fark", "Fark", 80),
-        ("durum", "Durum", 110),
-        ("maliyet", "Fazla Birim Maliyet", 110),
-        ("kaynak", "Maliyet Kaynağı", 160),
-    ):
+    for k, b, w in kolonlar:
         tablo.heading(k, text=b)
-        tablo.column(k, width=w, minwidth=50)
+        tablo.column(k, width=w, minwidth=45, anchor="w" if k in ("kod", "ad", "yon") else "e")
     tablo.pack(side="left", fill="both", expand=True)
-    ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview).pack(side="right", fill="y")
-
-    satir_veri: dict[str, dict] = {}
-
-    def _ozet_yenile():
-        toplam = len(satir_veri)
-        sayilan_n = sum(1 for s in satir_veri.values() if s.get("sayildi"))
-        fark_n = sum(
-            1
-            for s in satir_veri.values()
-            if s.get("sayildi") and s["sayilan_miktar"] != s["sistem_miktar"]
-        )
-        ozet.configure(
-            text=f"Toplam {toplam} · Sayılan {sayilan_n} · Sayılmayan {toplam - sayilan_n} · Fark {fark_n}"
-        )
-
-    def yukle():
-        """Listeyi yükler; Sayılan boş kalır (mevcut otomatik kopyalanmaz)."""
-        satir_veri.clear()
-        for i in tablo.get_children():
-            tablo.delete(i)
-        depo = depo_map.get(depo_cb.get())
-        if not depo:
-            return
-        for r in StokSayimService.depo_stok_listesi(depo.id):
-            iid = str(r["stok_id"])
-            birim = (r.get("birim") or r.get("temel_birim") or "Adet")
-            satir_veri[iid] = {
-                "stok_id": r["stok_id"],
-                "sistem_miktar": r["sistem_miktar"],
-                "sayilan_miktar": None,  # sayılmamış ≠ sıfır
-                "sayildi": False,
-                "birim": birim,
-            }
-            tablo.insert(
-                "",
-                "end",
-                iid=iid,
-                values=(
-                    r["urun_kodu"],
-                    r["urun_adi"],
-                    birim,
-                    _para(r["sistem_miktar"]),
-                    "—",
-                    "—",
-                    "Sayılmadı",
-                    "",
-                    "",
-                ),
-            )
-        _ozet_yenile()
-
-    def fazla_maliyeti_sor(iid: str, veri: dict) -> bool:
-        """Sayım fazlasında maliyet + kaynağı belirler; iptalde False (sessiz 0 maliyet yok)."""
-        from database.satis_siparisi_service import decimal as sayi_coz
-        from database.stok_sayim_service import MALIYET_KULLANICI
-
-        depo = depo_map.get(depo_cb.get())
-        oneri = StokSayimService.maliyet_onerisi(veri["stok_id"], depo.id if depo else None)
-        if oneri:
-            bilgi = (f"Önerilen birim maliyet: {_para(oneri['birim_maliyet'])}\n"
-                     f"Kaynak: {oneri['kaynak']} — {oneri['aciklama']}\n\n"
-                     "Öneriyi kabul edin veya başka bir maliyet girin:")
-            ilk = f"{oneri['birim_maliyet']:f}"
-        else:
-            bilgi = ("Bu ürün için geçerli maliyet bulunamadı (lot / alış yok).\n"
-                     "Sayım fazlası için birim maliyet girmeniz zorunludur:")
-            ilk = ""
-        while True:
-            metin = simpledialog.askstring("Sayım Fazlası Maliyeti", bilgi, parent=app, initialvalue=ilk)
-            if metin is None:
-                return False
-            try:
-                maliyet = sayi_coz(metin, "Birim maliyet")
-            except ValueError as hata:
-                messagebox.showerror("Maliyet", str(hata), parent=app)
-                continue
-            if maliyet <= 0:
-                messagebox.showerror("Maliyet", "Sayım fazlası 0 maliyetle stoğa alınamaz.", parent=app)
-                continue
-            break
-        if oneri and maliyet == oneri["birim_maliyet"]:
-            kaynak, etiket = oneri["kaynak"], f"{oneri['kaynak']} — {oneri['aciklama']}"
-        else:
-            kaynak = etiket = MALIYET_KULLANICI
-        veri["birim_maliyet"] = maliyet
-        veri["maliyet_kaynagi"] = kaynak
-        vals = list(tablo.item(iid, "values"))
-        vals[7] = _para(maliyet)
-        vals[8] = etiket
-        tablo.item(iid, values=vals)
-        return True
-
-    def sayilan_gir():
-        sec = tablo.selection()
-        if not sec:
-            messagebox.showinfo("Seçim", "Satır seçin.", parent=app)
-            return
-        iid = sec[0]
-        veri = satir_veri.get(iid)
-        if not veri:
-            return
-        onceki = "" if not veri.get("sayildi") else str(veri["sayilan_miktar"]).replace(".", ",")
-        metin = simpledialog.askstring(
-            "Sayılan Miktar",
-            f"Mevcut (sistem): {_para(veri['sistem_miktar'])} {veri.get('birim') or ''}\n"
-            "Sayılan miktar (boş bırakmayın; 0 = sayıldı ve yok):",
-            parent=app,
-            initialvalue=onceki,
-        )
-        if metin is None:
-            return
-        metin = metin.strip()
-        if not metin:
-            messagebox.showwarning(
-                "Sayılan",
-                "Boş giriş sayılmamış kabul edilir. Sıfır için 0 yazın.",
-                parent=app,
-            )
-            return
-        try:
-            sayilan = Decimal(metin.replace(",", "."))
-        except Exception:
-            messagebox.showerror("Miktar", "Geçersiz sayı.", parent=app)
-            return
-        if sayilan < 0:
-            messagebox.showerror("Miktar", "Sayılan negatif olamaz.", parent=app)
-            return
-        veri["sayilan_miktar"] = sayilan
-        veri["sayildi"] = True
-        fark = sayilan - veri["sistem_miktar"]
-        if fark > 0:
-            durum = "Fazla"
-        elif fark < 0:
-            durum = "Eksik"
-        else:
-            durum = "Eşit"
-        vals = list(tablo.item(iid, "values"))
-        # kod, ad, birim, mevcut, sayilan, fark, durum, maliyet, kaynak
-        vals[4] = _para(sayilan)
-        vals[5] = _para(fark)
-        vals[6] = durum
-        if fark <= 0:
-            veri.pop("birim_maliyet", None)
-            veri.pop("maliyet_kaynagi", None)
-            vals[7] = vals[8] = ""
-        tablo.item(iid, values=vals)
-        _ozet_yenile()
-        if fark > 0:
-            fazla_maliyeti_sor(iid, veri)
+    ttk.Scrollbar(cer, orient="vertical", command=tablo.yview).pack(side="right", fill="y")
+    tablo.tag_configure("eksik", foreground="#B42318")
+    for r in on["satirlar"]:
+        tutar = "Maliyet yok" if r["fark_tutari"] is None and r["fark"] != 0 else (
+            "" if r["fark_tutari"] is None else ("+" if r["fark_tutari"] > 0 else "") + _para(r["fark_tutari"]))
+        tablo.insert("", "end", tags=("eksik",) if r["maliyet_eksik"] else (), values=(
+            r["urun_kodu"], r["urun_adi"], r["birim"], _miktar_tr(r["sistem_miktar"]), _miktar_tr(r["sayilan_miktar"]),
+            _miktar_tr(r["fark"]), r["yon"], _para(r["birim_maliyet"]) if r["birim_maliyet"] is not None else "", tutar))
+    net = on["net_fark"]
+    ozet = tk.Frame(pen, bg="#F3F6FA", highlightbackground="#C9D3E0", highlightthickness=1)
+    ozet.pack(fill="x", padx=14)
+    tk.Label(ozet, text=f"Toplam Sayım Giriş Tutarı: {_para(on['giris_tutari'])} TL", bg="#F3F6FA", fg="#1B6B3A",
+             font=font(10, "bold", root=pen)).pack(side="left", padx=10, pady=5)
+    tk.Label(ozet, text=f"Toplam Sayım Çıkış Tutarı: {_para(on['cikis_tutari'])} TL", bg="#F3F6FA", fg="#B42318",
+             font=font(10, "bold", root=pen)).pack(side="left", padx=10)
+    tk.Label(ozet, text=f"NET SAYIM FARKI: {'+' if net > 0 else ''}{_para(net)} TL", bg="#F3F6FA", fg=LACIVERT,
+             font=font(13, "bold", root=pen)).pack(side="left", padx=10)
+    if on["engeller"]:
+        tk.Label(pen, text="Uygulanamaz: " + " ".join(on["engeller"]), bg="#fdecea", fg="#B42318", wraplength=940,
+                 justify="left", padx=8, pady=4).pack(fill="x", padx=14, pady=(6, 0))
+    tk.Label(pen, text="Bilgi amaçlıdır: Sayımı Uygula yalnız stok/maliyet hareketi üretir; genel muhasebe, gelir-gider, "
+                       "kasa veya banka kaydı oluşturmaz.", bg=ACIK_BG, fg=IKINCIL, wraplength=940,
+             justify="left").pack(anchor="w", padx=14, pady=(6, 0))
+    alt = tk.Frame(pen, bg=ACIK_BG)
+    alt.pack(fill="x", padx=14, pady=10)
 
     def onayla():
-        depo = depo_map.get(depo_cb.get())
-        if not depo:
-            messagebox.showerror("Depo", "Depo seçin.", parent=app)
-            return
-        try:
-            tarih = datetime.strptime(tarih_e.get().strip(), "%d.%m.%Y").date()
-        except ValueError:
-            messagebox.showerror("Tarih", "Tarih GG.AA.YYYY olmalı.", parent=app)
-            return
-        # Yalnız sayılan satırlar (sayılmamış ≠ sıfır fark)
-        satirlar = [s for s in satir_veri.values() if s.get("sayildi")]
-        if not satirlar:
-            messagebox.showwarning(
-                "Sayım",
-                "Hiç satır sayılmadı. Önce «Sayılan Gir» ile miktar girin.",
-                parent=app,
-            )
-            return
-        farkli = [s for s in satirlar if s["sayilan_miktar"] != s["sistem_miktar"]]
-        for iid, s in satir_veri.items():
-            if not s.get("sayildi"):
-                continue
-            if s["sayilan_miktar"] > s["sistem_miktar"] and not s.get("birim_maliyet"):
-                tablo.selection_set(iid)
-                tablo.see(iid)
-                if not fazla_maliyeti_sor(iid, s):
-                    messagebox.showwarning(
-                        "Sayım", "Sayım fazlası satırlarında birim maliyet belirlenmeden onaylanamaz.", parent=app
-                    )
-                    return
-        sayilmayan = sum(1 for s in satir_veri.values() if not s.get("sayildi"))
-        if not messagebox.askyesno(
-            "Onay",
-            f"{len(satirlar)} sayılan satır · {len(farkli)} fark · {sayilmayan} sayılmayan (işlenmez).\n"
-            "Sayım onaylanıp stok güncellensin mi?",
-            parent=app,
-        ):
-            return
-        try:
-            fis_id = StokSayimService.kaydet_ve_onayla(
-                depo.id, tarih, satirlar, sube_id=sube_map.get(sube_cb.get())
-            )
-        except ValueError as e:
-            messagebox.showerror("Sayım", str(e), parent=app)
-            return
-        messagebox.showinfo("Sayım", f"Sayım fişi kaydedildi (id={fis_id}).", parent=app)
-        yukle()
+        sonuc["onay"] = True
+        pen.destroy()
 
-    alt = tk.Frame(kok, bg=ACIK_BG)
-    alt.pack(fill="x", padx=16, pady=10)
-    tk_buton(alt, "Listeyi Yükle", yukle, rol="ara").pack(side="left")
-    tk_buton(alt, "Sayılan Gir", sayilan_gir, rol="duzenle").pack(side="left", padx=6)
-    tk_buton(alt, "Onayla ve Uygula", onayla, rol="kaydet").pack(side="left", padx=6)
+    uygula_btn = tk_buton(alt, "Uygula ve Stoğa Yansıt", onayla, rol="kaydet")
+    uygula_btn.pack(side="left")
+    if on["engeller"]:
+        uygula_btn.configure(state="disabled")
+    tk_buton(alt, "Vazgeç", pen.destroy, rol="ara").pack(side="right")
+    pen.tablo = tablo
+    return pen, sonuc
 
-    # Önceki fişler
-    onceki = ttk.LabelFrame(kok, text="Önceki sayım fişleri", padding=8)
-    onceki.pack(fill="x", padx=16, pady=(0, 12))
-    onceki_tablo = ttk.Treeview(
-        onceki, columns=("no", "tarih", "depo", "durum", "satir"), show="headings", height=5
-    )
-    treeview_stil(onceki_tablo)
-    for k, b, w in (
-        ("no", "Fiş No", 110),
-        ("tarih", "Tarih", 90),
-        ("depo", "Depo", 120),
-        ("durum", "Durum", 100),
-        ("satir", "Satır", 60),
-    ):
-        onceki_tablo.heading(k, text=b)
-        onceki_tablo.column(k, width=w)
-    onceki_tablo.pack(fill="x")
-    for r in StokSayimService.listele()[:30]:
-        onceki_tablo.insert(
-            "",
-            "end",
-            values=(r["fis_no"], _tarih(r["tarih"]), r["depo"], r["durum"], r["satir"]),
-        )
 
-    if depolar:
-        yukle()
-    if hasattr(app, "nav_sayfa_isaretle"):
-        app.nav_sayfa_isaretle(lambda: stok_sayim_goster(app))
+def _sayim_onizleme_onayla(app, on: dict) -> bool:
+    pen, sonuc = _sayim_onizleme_penceresi(app, on)
+    try:
+        pen.grab_set()
+    except tk.TclError:
+        pass
+    app.wait_window(pen)
+    return bool(sonuc["onay"])
+
+
+def stok_sayim_goster(app):
+    """Stok Sayım Fişleri: önce kaydedilmiş fişlerin geniş listesi; yeni / taslak fiş ayrı belge formunda."""
+    from stok_sayim_liste_ui import sayim_fis_listesi_goster
+
+    return sayim_fis_listesi_goster(app)
 
 
 def kritik_eksi_stok_raporu(app) -> None:

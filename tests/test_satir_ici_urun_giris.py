@@ -74,6 +74,15 @@ class SatirIciYardimciTest(unittest.TestCase):
 
 
 class _GirisTemel(_EkranTemel):
+    @staticmethod
+    def _pencereyi_kapat(pen):
+        """Zaten kapanmış pencereyi tekrar yok etmeden güvenle kapat."""
+        try:
+            if pen.winfo_exists():
+                pen.destroy()
+        except Exception:
+            pass
+
     def setUp(self):
         super().setUp()
         with get_session() as s:
@@ -471,6 +480,8 @@ class EvrakUrunAramaAlanlariTest(_GirisTemel):
             for ad, yap, barkod_kolonu in self._kartlar():
                 with self.subTest(evrak=ad):
                     d = yap()
+                    # Başarısız alt test pencereyi açık bırakmasın (tearDown'da Tk çökmesine yol açar).
+                    self.addCleanup(self._pencereyi_kapat, d)
                     d.withdraw()
                     g = d._satir_ici_giris
                     self.assertEqual(sorted(g.kolonlar), ["ad", "barkod"])
@@ -504,6 +515,48 @@ class EvrakUrunAramaAlanlariTest(_GirisTemel):
                     d.destroy()
 
 
+class AlisKapanisYasamDongusuTest(_GirisTemel):
+    """Alış faturası kapanışı: bekleyen idle işleri yıkım ortasında çalışmamalı.
+
+    Kök neden (Tk 9.0.4 / Windows): ``_alis_acilis_sonrasi`` açılışta ``after_idle`` ile
+    sıraya alınır; pencere hemen kapatılınca iş yıkım ortasında çalışıp
+    "ButtonProc called on an invalid HWND" ile süreci düşürüyordu.
+    """
+
+    def _ac_ekle(self):
+        from alis_ui import AlisFaturasiDialog
+
+        d = AlisFaturasiDialog(self.root)
+        d.withdraw()
+        g = d._satir_ici_giris
+        with patch("fatura_barkod_ui.time", _SahteSaat()):
+            g.ac("barkod", "8690000000017")
+            g._enter()
+        self.assertEqual(len(d.satirlar), 1)
+        return d
+
+    def test_kapanista_bekleyen_acilis_isi_iptal_edilir(self):
+        with patch("ui_pencere.belge_penceresini_hazirla", lambda win, **_k: (win.withdraw(), {})[1]):
+            d = self._ac_ekle()
+            self.assertTrue(getattr(d, "_acilis_idle_id", None), "açılış işi bekliyor olmalı")
+            d.destroy()
+            self.assertFalse(d.winfo_exists())
+            # Aynı pencereye ait hiçbir bekleyen iş kalmamalı.
+            kalan = [
+                str(self.root.tk.call("after", "info", k))
+                for k in self.root.tk.call("after", "info")
+            ]
+            self.assertEqual([k for k in kalan if "idle" in k and "acilis_sonrasi" in k], [])
+
+    def test_ac_urun_ekle_kapat_20_kez_ayni_ana_pencere(self):
+        with patch("ui_pencere.belge_penceresini_hazirla", lambda win, **_k: (win.withdraw(), {})[1]):
+            for _ in range(20):
+                d = self._ac_ekle()
+                d.destroy()
+                self.assertFalse(d.winfo_exists())
+            self.assertEqual(self.root.winfo_children(), [])
+
+
 class _SahteSaat:
     """``fatura_barkod_ui.time`` yerine: ``time()`` saniye döner, test elle ilerletir."""
 
@@ -511,6 +564,13 @@ class _SahteSaat:
         self.sn = baslangic_sn
 
     def time(self) -> float:
+        return self.sn
+
+    def perf_counter(self) -> float:
+        # fatura_barkod_ui süre ölçümü (ölçüm amaçlı); aynı sahte saati kullan.
+        return self.sn
+
+    def monotonic(self) -> float:
         return self.sn
 
     def ileri_ms(self, ms: float) -> None:

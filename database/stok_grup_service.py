@@ -8,10 +8,11 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from database.access import yazma_zorunlu, yetki_zorunlu
 from database.database import get_session
-from database.models.stok import StokGrubu, StokKarti, StokSecenek
+from database.models.stok import StokGrubu, StokGrubuSayaci, StokKarti, StokSecenek
 from database.turkce_normalize import tr_iceriyor
 from database.user_audit import audit_document
 
@@ -47,10 +48,32 @@ def _kod_uret(ad: str) -> str:
     return (temiz[:20] or "GRUP")
 
 
+_SAYISAL_KOD = re.compile(r"\d{1,9}")
+_SAYAC_HAZIR: set[int] = set()
+
+
+def kod_sayisi(kod: str | None) -> int | None:
+    """Yalnız rakamlardan oluşan kodun sayı değeri; harfli/özel kodlar None (sayıya zorlanmaz)."""
+    m = (kod or "").strip()
+    return int(m) if _SAYISAL_KOD.fullmatch(m) else None
+
+
+def numara_goster(deger) -> str:
+    """Grup Kodu / Sıra No gösterimi: en az iki hane (01, 02 … 99, 100). Veri değişmez."""
+    if deger is None or deger == "":
+        return ""
+    m = str(deger).strip()
+    if _SAYISAL_KOD.fullmatch(m):
+        return m.zfill(2)
+    return m
+
+
 def _grup_dict(g: StokGrubu, *, yol: str | None = None, stok_adet: int | None = None, cocuk_adet: int | None = None) -> dict:
     return {
         "id": int(g.id),
         "kod": g.kod or "",
+        "kod_gosterim": numara_goster(g.kod),
+        "sira_gosterim": numara_goster(int(g.sira_no or 0)),
         "ad": g.ad or "",
         "seviye": int(g.seviye),
         "seviye_adi": SEVIYE_ADLARI.get(int(g.seviye), str(g.seviye)),
@@ -61,7 +84,7 @@ def _grup_dict(g: StokGrubu, *, yol: str | None = None, stok_adet: int | None = 
         "yol": yol or "",
         "stok_adet": stok_adet,
         "cocuk_adet": cocuk_adet,
-        "etiket": f"{(g.kod or '').strip()} — {(g.ad or '').strip()}".strip(" —"),
+        "etiket": f"{numara_goster(g.kod)} — {(g.ad or '').strip()}".strip(" —"),
     }
 
 
@@ -100,7 +123,9 @@ class StokGrupService:
         if haric_id:
             q = q.where(StokGrubu.id != haric_id)
         for g in session.scalars(q).all():
-            if _ad_anahtari(g.kod) == _ad_anahtari(kod):
+            if _ad_anahtari(g.kod) == _ad_anahtari(kod) or (
+                kod_sayisi(g.kod) is not None and kod_sayisi(g.kod) == kod_sayisi(kod)
+            ):
                 raise ValueError(f"Aynı üst altında «{g.kod}» kodlu grup zaten var.")
             if _ad_anahtari(g.ad) == _ad_anahtari(ad):
                 raise ValueError(f"Aynı üst altında «{g.ad}» adlı grup zaten var.")
@@ -142,6 +167,59 @@ class StokGrupService:
                     g for g in kayitlar if tr_iceriyor(arama_n, g.kod, g.ad, g.aciklama)
                 ]
             return [_grup_dict(g, yol=StokGrupService._yol_session(session, g)) for g in kayitlar]
+
+    @staticmethod
+    def kaynak_grup_adetleri(session) -> dict[int, int]:
+        """Grup başına bağlı FARKLI stok kartı sayısı (alt hiyerarşi dahil, aktif+pasif kart, silinmiş kart hariç).
+
+        Ürün listesi filtresinden / sayfadan / stok miktarından bağımsızdır; bir kart bir gruba yalnız bir kez sayılır.
+        """
+        satirlar = session.execute(
+            select(StokKarti.ana_grup_id, StokKarti.tali_grup_id, StokKarti.alt_grup_id, func.count())
+            .where(or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)))
+            .group_by(StokKarti.ana_grup_id, StokKarti.tali_grup_id, StokKarti.alt_grup_id)
+        ).all()
+        ust = dict(session.execute(select(StokGrubu.id, StokGrubu.parent_id)).all())
+        sayac: dict[int, int] = {}
+        for ana, tali, alt, adet in satirlar:
+            kume: set[int] = set()
+            for gid in (ana, tali, alt):
+                g, adim = gid, 0
+                while g and g in ust and g not in kume and adim < 6:
+                    kume.add(int(g))
+                    g = ust.get(g)
+                    adim += 1
+            for g in kume:
+                sayac[g] = sayac.get(g, 0) + int(adet)
+        return sayac
+
+    @staticmethod
+    def kaynak_grup_listele(*, seviye: int, parent_id: int | None = None) -> list[dict]:
+        """Toplu eşleştirme KAYNAK filtresi: aktif gruplar + içinde ürün kartı kalan pasif gruplar.
+
+        Pasif grup yalnız kendisine/alt hiyerarşisine bağlı kart varsa gelir; etiket
+        «07 — AD (Pasif · 3 ürün)». Boşalan pasif grup listeden kalkar. Veri değişmez.
+        """
+        yetki_zorunlu("stok_goruntuleme", "goruntuleme")
+        with get_session() as session:
+            q = select(StokGrubu).where(StokGrubu.seviye == int(seviye)).order_by(StokGrubu.sira_no, StokGrubu.ad)
+            if parent_id is not None:
+                q = q.where(StokGrubu.parent_id == int(parent_id))
+            kayitlar = list(session.scalars(q).all())
+            adetler = StokGrupService.kaynak_grup_adetleri(session) if any(not g.aktif for g in kayitlar) else {}
+            sonuc = []
+            for g in kayitlar:
+                if g.aktif:
+                    sonuc.append(_grup_dict(g, yol=StokGrupService._yol_session(session, g)))
+                    continue
+                adet = int(adetler.get(int(g.id), 0))
+                if adet <= 0:
+                    continue
+                d = _grup_dict(g, yol=StokGrupService._yol_session(session, g))
+                d["etiket"] = f"{numara_goster(g.kod)} — {(g.ad or '').strip()} (Pasif · {adet} ürün)"
+                d["urun_adedi"] = adet
+                sonuc.append(d)
+            return sonuc
 
     @staticmethod
     def agac(*, aktif_only: bool = False, arama: str = "") -> list[dict]:
@@ -229,31 +307,129 @@ class StokGrupService:
                 "ust_grup": _grup_dict(parent) if parent else None,
             }
 
+    # ------------------------------------------------------------------ otomatik numara
+    @staticmethod
+    def _sayac_semasi() -> None:
+        with get_session() as session:
+            eng = session.get_bind()
+        if id(eng) in _SAYAC_HAZIR:
+            return
+        StokGrubuSayaci.__table__.create(bind=eng, checkfirst=True)
+        _SAYAC_HAZIR.add(id(eng))
+
+    @staticmethod
+    def _kapsam_en_buyuk(session, seviye: int, parent_id: int | None) -> tuple[int, int]:
+        """Aynı kapsamdaki (aktif+pasif) kardeşlerin en büyük sayısal kodu ve sıra numarası."""
+        q = select(StokGrubu.kod, StokGrubu.sira_no).where(StokGrubu.seviye == seviye)
+        q = q.where(StokGrubu.parent_id.is_(None) if parent_id is None else StokGrubu.parent_id == parent_id)
+        en_kod = en_sira = 0
+        for kod, sira in session.execute(q).all():
+            n = kod_sayisi(kod)
+            if n is not None and n > en_kod:
+                en_kod = n
+            if sira is not None and int(sira) > en_sira:
+                en_sira = int(sira)
+        return en_kod, en_sira
+
+    @staticmethod
+    def _kapsam_kontrol(session, seviye: int, parent_id: int | None) -> StokGrubu | None:
+        if seviye not in (SEVIYE_ANA, SEVIYE_TALI, SEVIYE_ALT):
+            raise ValueError("Geçersiz grup seviyesi.")
+        if seviye != SEVIYE_ANA and not parent_id:
+            raise ValueError("Önce üst grubu seçin.")
+        parent = session.get(StokGrubu, int(parent_id)) if parent_id else None
+        StokGrupService._parent_seviye_kontrol(seviye, parent)
+        return parent
+
+    @staticmethod
+    def oneri(seviye: int, parent_id: int | None = None) -> dict:
+        """Formda gösterilecek bir sonraki Grup Kodu / Sıra No ÖNERİSİ (kullanılmış sayılmaz, sayaç ilerlemez)."""
+        StokGrupService._sayac_semasi()
+        seviye = int(seviye)
+        with get_session() as session:
+            parent = StokGrupService._kapsam_kontrol(session, seviye, parent_id)
+            pid = int(parent.id) if parent else None
+            satir = session.scalar(
+                select(StokGrubuSayaci).where(
+                    StokGrubuSayaci.seviye == seviye, StokGrubuSayaci.kapsam_id == (pid or 0)
+                )
+            )
+            en_kod, en_sira = StokGrupService._kapsam_en_buyuk(session, seviye, pid)
+            kod_no = max(int(satir.son_kod) if satir else 0, en_kod) + 1
+            sira_no = max(int(satir.son_sira) if satir else 0, en_sira) + 1
+            return {
+                "kod": numara_goster(kod_no),
+                "kod_no": kod_no,
+                "sira_no": sira_no,
+                "sira_gosterim": numara_goster(sira_no),
+                "seviye": seviye,
+                "parent_id": pid,
+            }
+
+    @staticmethod
+    def _sayac_kilitle(session, seviye: int, parent_id: int | None) -> StokGrubuSayaci:
+        """Kapsam sayacını bu işlem boyunca kilitler (yoksa mevcut kayıtlardan güvenli başlangıçla oluşturur)."""
+        kapsam = int(parent_id or 0)
+        q = select(StokGrubuSayaci).where(
+            StokGrubuSayaci.seviye == seviye, StokGrubuSayaci.kapsam_id == kapsam
+        ).with_for_update()
+        satir = session.scalar(q)
+        if satir is None:
+            en_kod, en_sira = StokGrupService._kapsam_en_buyuk(session, seviye, parent_id)
+            try:
+                with session.begin_nested():
+                    session.add(StokGrubuSayaci(
+                        seviye=seviye, kapsam_id=kapsam, son_kod=en_kod, son_sira=en_sira,
+                        guncelleme_tarihi=datetime.now(),
+                    ))
+                    session.flush()
+            except IntegrityError:
+                pass  # başka terminal aynı anda oluşturdu
+            satir = session.scalar(q)
+        return satir
+
     @staticmethod
     def ekle(
         *,
         seviye: int,
-        kod: str,
+        kod: str | None = None,
         ad: str,
         parent_id: int | None = None,
         aciklama: str | None = None,
-        sira_no: int = 0,
+        sira_no: int | None = None,
         aktif: bool = True,
     ) -> dict:
+        """Grup ekler. ``kod`` boş / ``sira_no`` None ise kapsamın bir sonraki numarası işlem içinde ayrılır.
+
+        Elle verilen değerler ezilmez; benzersizlik kontrol edilir ve sayaç (geri sarılmadan) en az o değere çekilir.
+        """
         yazma_zorunlu("stok_duzenleme", "stok_grup_yonetme", "yeni_kayit")
         seviye = int(seviye)
         if seviye not in (SEVIYE_ANA, SEVIYE_TALI, SEVIYE_ALT):
             raise ValueError("Geçersiz grup seviyesi.")
         kod_n = _norm(kod).upper()
         ad_n = _norm(ad)
-        if not kod_n:
-            raise ValueError("Grup kodu zorunludur.")
         if not ad_n:
             raise ValueError("Grup adı zorunludur.")
+        StokGrupService._sayac_semasi()
         with get_session() as session:
-            parent = session.get(StokGrubu, int(parent_id)) if parent_id else None
-            StokGrupService._parent_seviye_kontrol(seviye, parent)
+            parent = StokGrupService._kapsam_kontrol(session, seviye, parent_id)
             pid = int(parent.id) if parent else None
+            sayac = StokGrupService._sayac_kilitle(session, seviye, pid)
+            en_kod, en_sira = StokGrupService._kapsam_en_buyuk(session, seviye, pid)
+            if not kod_n:
+                yeni_kod = max(int(sayac.son_kod), en_kod) + 1
+                kod_n = numara_goster(yeni_kod)
+                sayac.son_kod = yeni_kod
+            elif kod_sayisi(kod_n) is not None:
+                sayac.son_kod = max(int(sayac.son_kod), en_kod, kod_sayisi(kod_n))
+            if sira_no is None:
+                sira_deger = max(int(sayac.son_sira), en_sira) + 1
+                sayac.son_sira = sira_deger
+            else:
+                sira_deger = int(sira_no or 0)
+                sayac.son_sira = max(int(sayac.son_sira), en_sira, sira_deger)
+            sayac.guncelleme_tarihi = datetime.now()
             StokGrupService._mukerrer_kontrol(
                 session, seviye=seviye, parent_id=pid, kod=kod_n, ad=ad_n
             )
@@ -263,7 +439,7 @@ class StokGrupService:
                 seviye=seviye,
                 parent_id=pid,
                 aciklama=_norm(aciklama) or None,
-                sira_no=int(sira_no or 0),
+                sira_no=sira_deger,
                 aktif=bool(aktif),
                 olusturma_tarihi=datetime.now(),
             )
@@ -277,7 +453,7 @@ class StokGrupService:
                 "stok_grup_olustur",
                 modul="stok",
                 kayit_id=str(g.id),
-                yeni={"kod": kod_n, "ad": ad_n, "seviye": seviye, "parent_id": pid},
+                yeni={"kod": kod_n, "ad": ad_n, "seviye": seviye, "parent_id": pid, "sira_no": sira_deger},
             )
             return _grup_dict(g, yol=StokGrupService._yol_session(session, g))
 

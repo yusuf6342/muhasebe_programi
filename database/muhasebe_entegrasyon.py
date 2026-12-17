@@ -235,6 +235,8 @@ ONERI_HESAPLAR = (
     ("120", "Alıcılar", "Aktif", "musteriler"),
     ("153", "Ticari Mallar", "Aktif", "ticari_mallar"),
     ("191", "İndirilecek KDV", "Aktif", "indirilecek_kdv"),
+    ("197", "Sayım ve Tesellüm Noksanları", "Aktif", "sayim_noksani_197"),
+    ("397", "Sayım ve Tesellüm Fazlaları", "Pasif", "sayim_fazlasi_397"),
     ("300", "Banka Kredileri", "Pasif", "kredi_kisa_vadeli"),
     ("309", "Diğer Mali Borçlar", "Pasif", "nakit_avans_borcu"),
     ("320", "Satıcılar", "Pasif", "tedarikciler"),

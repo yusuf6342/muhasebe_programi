@@ -28,4 +28,21 @@ def max_sayisal_kuyruk(session, *, tablo: str, kolon: str, onek: str) -> int:
         text(sql),
         {"bas": bas, "patern": f"{onek}%"},
     ).scalar()
-    return int(val or 0)
+    en_buyuk = int(val or 0)
+    # Kalıcı silinen belge numaraları (finans_belge_no_rezerv) yeniden verilmez: kuyruğa dahil edilir.
+    if _rezerv_tablosu_var(session):
+        rezerv_sql = sql.replace(f'FROM "{ad}"', 'FROM "finans_belge_no_rezerv"').replace(
+            f'"{kol}"', '"belge_no"'
+        )
+        rezerv = session.execute(text(rezerv_sql), {"bas": bas, "patern": f"{onek}%"}).scalar()
+        en_buyuk = max(en_buyuk, int(rezerv or 0))
+    return en_buyuk
+
+
+def _rezerv_tablosu_var(session) -> bool:
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        return bool(sa_inspect(session.connection()).has_table("finans_belge_no_rezerv"))
+    except Exception:  # noqa: BLE001
+        return False

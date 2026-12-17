@@ -489,8 +489,8 @@ def cari_liste_treeview_stil(tablo: ttk.Treeview, root: tk.Misc | None = None) -
         fieldbackground=BEYAZ,
         background=BEYAZ,
         foreground=METIN,
-        borderwidth=1,
-        relief="solid",
+        borderwidth=0,
+        relief="flat",
     )
     stil.configure(
         "CariListe.Treeview.Heading",
@@ -519,6 +519,20 @@ def cari_liste_treeview_stil(tablo: ttk.Treeview, root: tk.Misc | None = None) -
         foreground=_CARI_LISTE_BAKIYE_FG,
         font=f_bakiye,
     )
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        def _izgara():
+            tabloya_izgara_bagla(
+                root or None,
+                tablo,
+                style_name="CariListe.Treeview",
+                bag_adi=f"cari_liste_{abs(id(tablo)) % 10_000_000}",
+            )
+
+        tablo.after_idle(_izgara)
+    except Exception:
+        pass
 
 
 class HubKart(tk.Frame):

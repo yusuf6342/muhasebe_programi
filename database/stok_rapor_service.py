@@ -874,7 +874,11 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
         q = (select(StokSayimSatiri, StokSayimFisi, StokKarti, Depo.ad)
              .join(StokSayimFisi, StokSayimFisi.id == StokSayimSatiri.fis_id)
              .join(StokKarti, StokKarti.id == StokSayimSatiri.stok_id)
-             .join(Depo, Depo.id == StokSayimFisi.depo_id))
+             .join(Depo, Depo.id == StokSayimFisi.depo_id)
+             # Taslak ve iptal fişlerin stok etkisi yoktur: fark olarak sayılmaz
+             .where(StokSayimFisi.durum.in_(("FARK VAR", "TAMAM")))
+             # Sayılmamış (boş) satır = sayılmadı; 0 sayılmış demektir
+             .where((StokSayimSatiri.sayilan_miktar.is_not(None)) | (StokSayimSatiri.eski_fark.is_(True))))
         if bas:
             q = q.where(StokSayimFisi.fis_tarihi >= bas)
         if bit:
@@ -903,11 +907,16 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
                     kart.stok_adi or ""):
                 continue
             d = duzeltme.get((fis.fis_no, int(kart.id)))
-            sonraki = s.execute(
-                select(StokHareketi.hareket_turu, StokHareketi.miktar)
-                .where(StokHareketi.stok_id == kart.id, StokHareketi.depo_id == fis.depo_id,
-                       StokHareketi.olusturma_tarihi > fis.olusturma_tarihi,
-                       StokHareketi.belge_no != fis.fis_no)).all()
+            gecmisten = bool(satir.eski_fark)
+            if gecmisten:
+                sonraki = []     # geçmiş kayıttan dönüştürüldü: sayım anı bilinmiyor
+            else:
+                referans = fis.sayim_zamani or fis.olusturma_tarihi
+                sonraki = s.execute(
+                    select(StokHareketi.hareket_turu, StokHareketi.miktar)
+                    .where(StokHareketi.stok_id == kart.id, StokHareketi.depo_id == fis.depo_id,
+                           StokHareketi.olusturma_tarihi > referans,
+                           StokHareketi.belge_no != fis.fis_no)).all()
             net = sum(((_d(m) if t in GIRIS else -_d(m)) for t, m in sonraki), SIFIR)
             if fark != 0 and d is None:
                 bagli = "Düzeltme hareketi yok"
@@ -918,12 +927,15 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
             satirlar.append({
                 "fis_id": fis.id, "tarih": fis.fis_tarihi, "fis_no": fis.fis_no, "depo": depo_adi,
                 "urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi, "birim": kart.birim or "Adet",
-                "sistem": _d(satir.sistem_miktar), "sayilan": _d(satir.sayilan_miktar), "fark": fark,
+                "sistem": None if gecmisten else _d(satir.sistem_miktar),
+                "sayilan": None if gecmisten else _d(satir.sayilan_miktar), "fark": fark,
                 "eksik_fazla": "Fazla" if fark > 0 else ("Eksik" if fark < 0 else "Tam"),
                 "maliyet_farki": _q2(d["tutar"]) if (d and maliyet_ok) else None,
-                "durum": fis.durum, "onaylayan": "Kayıtlı değil", "bagli_evrak": bagli,
+                "durum": fis.durum, "onaylayan": fis.uygulayan or "Kayıtlı değil", "bagli_evrak": bagli,
                 "sonraki": f"Sayımdan sonra {len(sonraki)} hareket (net {net.normalize():f})" if sonraki else "",
-                "neden": satir.fark_nedeni or "",
+                "neden": (("Geçmiş sayım kaydından dönüştürüldü (eski belge " + (fis.eski_belge_no or "") + "); "
+                           "sistem/sayılan o gün tutulmadı, yalnız fark aktarıldı. ") if gecmisten else "")
+                         + (satir.fark_nedeni or "") + ((" | " + satir.cakisma_notu) if satir.cakisma_notu else ""),
             })
     fazla = sum((_d(r["maliyet_farki"]) for r in satirlar if r["fark"] > 0), SIFIR)
     eksik = sum((_d(r["maliyet_farki"]) for r in satirlar if r["fark"] < 0), SIFIR)
@@ -931,7 +943,8 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
         "Sistem miktarı sayımın kaydedildiği andaki depo bakiyesidir; sayımdan sonra oluşan hareketler 'Sonraki "
         "hareketler' sütununda ayrıca gösterilir ve farka karışmaz.",
         "Maliyet farkı, sayım fişinin oluşturduğu SAYIM GİRİŞ / SAYIM ÇIKIŞ hareketlerinin tutarıdır.",
-        "Sayım fişlerinde onaylayan kullanıcı alanı tutulmuyor ('Kayıtlı değil').",
+        "Yalnız uygulanmış fişler listelenir (taslak ve iptal fişler stok etkisi olmadığından dışarıda).",
+        "Geçmiş sayım faturalarından dönüştürülen fişlerde sistem/sayılan miktar boştur; yalnız fark ve maliyet etkisi vardır.",
         "Rapor düzeltme fişi oluşturmaz. " + SALT_OKUNUR_NOTU,
     ]
     if not maliyet_ok:

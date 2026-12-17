@@ -430,6 +430,16 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
     kaydir.pack(side="right", fill="y")
     xkaydir.pack(fill="x")
     tablo.bind("<Double-1>", lambda _e: _duzenle())
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        tablo.after_idle(
+            lambda: tabloya_izgara_bagla(
+                app, tablo, style_name="PosListe.Treeview", bag_adi="pos_liste"
+            )
+        )
+    except Exception:
+        pass
 
     def _serit_img(serit_hex: str):
         if serit_hex in state["serit_img"]:

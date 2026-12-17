@@ -18,7 +18,7 @@ ISARET = "☑"
 BOS = "☐"
 AKTIF_MAVI = "#BBDEFB"
 AKTIF_FG = "#0D2B52"
-CIZGI_RENK = "#B0BCC8"
+CIZGI_RENK = "#C6CCD3"
 SEC_GENISLIK = 42
 
 _STYLE = "BelgeListe.Treeview"

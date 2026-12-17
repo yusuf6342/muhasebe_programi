@@ -97,10 +97,12 @@ def kapanma_sekli_metni(
     tahsilat_sekli: str | None = None,
     iptal: bool = False,
     ayrintili: bool = False,
+    iade_mahsup=None,
 ) -> str:
     """Faturaya bağlı geçerli tahsilatlardan kapanma şekli (yapay kayıt üretmez).
 
     ``tahsilatlar``: ``{odeme_sekli, tutar}`` veya ORM satırları.
+    ``iade_mahsup``: satış iadesinden mahsup edilen tutar (nakit değil; ayrı kanal).
     """
     from decimal import Decimal as _D
 
@@ -123,6 +125,10 @@ def kapanma_sekli_metni(
             continue
         etiket = _kanal_etiket(sekil) or "Ödeme"
         kanallar[etiket] = kanallar.get(etiket, _D("0")) + tut
+
+    mahsup_d = _D(str(iade_mahsup or 0))
+    if mahsup_d > 0:
+        kanallar["İade Mahsubu"] = kanallar.get("İade Mahsubu", _D("0")) + mahsup_d
 
     if not kanallar and (tahsilat_sekli or "").strip() and kapanan_d > 0:
         etiket = _kanal_etiket(tahsilat_sekli) or (tahsilat_sekli or "").strip()
@@ -682,10 +688,48 @@ class SatisFaturasiService:
         if not hareket:
             hareket = SatisHareketi(cari_id=fatura.cari_id, belge_no=fatura.fatura_no)
             session.add(hareket)
+        # Aktif tahsilat makbuzu kapatması + fatura içi tahsilat aynı faturada
+        # toplamı aşarsa bankaya çift düşer (M00876 / RAY-00839 + TMK-2026-1164).
+        # Kısmi fatura tahsilatı + kalan için TMK (toplam ≤ fatura) serbesttir.
+        aktif_kap_satir: list[tuple[str, Decimal]] = []
+        if getattr(hareket, "id", None):
+            from database.models.cari import CariKapatma
+            from database.models.finans import KasaMakbuzu
+
+            aktif_kap_satir = [
+                (str(b), Decimal(str(t or 0)))
+                for b, t in session.execute(
+                    select(CariKapatma.kaynak_belge_no, CariKapatma.tutar)
+                    .join(KasaMakbuzu, KasaMakbuzu.belge_no == CariKapatma.kaynak_belge_no)
+                    .where(
+                        CariKapatma.hedef_hareket_id == int(hareket.id),
+                        CariKapatma.iptal.is_(False),
+                        CariKapatma.kaynak_tur == "TAHSILAT",
+                        KasaMakbuzu.makbuz_turu == "TAHSILAT",
+                        KasaMakbuzu.durum != "IPTAL",
+                    )
+                ).all()
+            ]
+            aktif_tmk_kap = sum((t for _, t in aktif_kap_satir), Decimal("0"))
+            if (
+                tahsilat_toplam > 0
+                and aktif_tmk_kap > 0
+                and (tahsilat_toplam + aktif_tmk_kap) > (toplam + Decimal("0.01"))
+            ):
+                belgeler = ", ".join(sorted({b for b, _ in aktif_kap_satir if b}))
+                raise ValueError(
+                    f"{fatura.fatura_no}: açık tahsilat makbuzu kapatması ({belgeler}, "
+                    f"{aktif_tmk_kap:.2f} TL) ile fatura tahsilatı ({tahsilat_toplam:.2f} TL) "
+                    f"fatura tutarını ({toplam:.2f} TL) aşıyor. Önce ilgili makbuzu iptal edin "
+                    "veya fatura tahsilatını buna göre düzeltin."
+                )
         hareket.cari_id = fatura.cari_id
         hareket.satis_tarihi = tarih
         hareket.satis_tutari = toplam
-        hareket.kalan_acik_tutar = toplam - tahsilat_toplam
+        # Fatura içi tahsilat düşülür; mevcut aktif makbuz kapatmaları da korunur
+        # (senkron kalanı sıfırdan yazarken TMK kapatmasını yok saymasın).
+        _aktif_kap_dus = sum((t for _, t in aktif_kap_satir), Decimal("0"))
+        hareket.kalan_acik_tutar = max(Decimal("0"), toplam - tahsilat_toplam - _aktif_kap_dus)
         hareket.para_birimi = getattr(fatura, "para_birimi", "TRY") or "TRY"
         hareket.kur = Decimal(str(getattr(fatura, "kur", 1) or 1))
         hareket.borc_esasi = getattr(fatura, "borc_esasi", "TL_SABIT") or "TL_SABIT"
@@ -784,6 +828,11 @@ class SatisFaturasiService:
             raise ValueError("Vade tarihi fatura tarihinden önce olamaz.")
         if not satir_verileri:
             raise ValueError("En az bir fatura satırı ekleyin.")
+        if not fatura_id and veriler.get("cari_id"):
+            from database.stok_sayim_donusum_service import sayim_cari_korumasi
+
+            with get_session() as _koruma:
+                sayim_cari_korumasi(_koruma, veriler.get("cari_id"), islem="satış faturası")
         from database.satis_personeli import secimi_dogrula
 
         # UI satış personeli alanını kaldırdı; yeni faturalarda boş bırakılabilir.

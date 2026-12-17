@@ -981,6 +981,14 @@ def hizmet_kartlari_sayfasi(app, hizmet_turu: str):
     tablo.configure(yscrollcommand=kaydir.set)
     tablo.pack(side="left", fill="both", expand=True)
     kaydir.pack(side="right", fill="y")
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        tablo.after_idle(
+            lambda: tabloya_izgara_bagla(app, tablo, bag_adi="gelir_gider_liste")
+        )
+    except Exception:
+        pass
 
     ozet = ttk.Label(app.icerik, text="")
     ozet.pack(anchor="w", pady=4)
@@ -1435,6 +1443,16 @@ class HizmetKartiDialog(tk.Toplevel):
         self.hareket_tablo.configure(yscrollcommand=kaydir.set)
         self.hareket_tablo.pack(side="left", fill="both", expand=True)
         kaydir.pack(side="right", fill="y")
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.hareket_tablo.after_idle(
+                lambda: tabloya_izgara_bagla(
+                    self, self.hareket_tablo, bag_adi="hizmet_hareket"
+                )
+            )
+        except Exception:
+            pass
         self.hareketleri_yenile()
 
     def _secili_gider_sinifi_kodu(self):

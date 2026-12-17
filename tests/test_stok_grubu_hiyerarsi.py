@@ -49,6 +49,7 @@ class StokGrubuHiyerarsiTest(unittest.TestCase):
 
         import database.models.donem  # noqa: F401
         import database.models.firma  # noqa: F401
+        import database.models.kart_turu  # noqa: F401
         import database.models.stok  # noqa: F401
 
         Base.metadata.create_all(eng)
@@ -375,6 +376,43 @@ class StokGrubuHiyerarsiTest(unittest.TestCase):
         self.assertEqual(kodlar, {"F1", "F2"})
         r2 = StokService.stoklari_liste_filtreli(filtre={"alt_grup_id": l1["id"]}, limit=50)
         self.assertEqual({x["values"]["kod"] for x in r2["satirlar"]}, {"F1"})
+
+    def test_11_liste_kapali_session_kullanmaz(self):
+        from sqlalchemy.orm import Session
+
+        from database.stok_service import StokService
+
+        ana = StokGrupService.ekle(seviye=SEVIYE_ANA, kod="KA", ad="KapaliAna")
+        with get_session() as s:
+            s.add(
+                StokKarti(
+                    stok_kodu="K1",
+                    stok_adi="Kapali Kart",
+                    birim="Adet",
+                    aktif=True,
+                    ana_grup_id=ana["id"],
+                )
+            )
+            s.commit()
+
+        kapali = set()
+        orig_close = Session.close
+        orig_get = Session.get
+
+        def _close(sess):
+            kapali.add(id(sess))
+            return orig_close(sess)
+
+        def _get(sess, *args, **kwargs):
+            if id(sess) in kapali:
+                raise AssertionError("kapalı session yeniden kullanıldı")
+            return orig_get(sess, *args, **kwargs)
+
+        with patch.object(Session, "close", _close), patch.object(Session, "get", _get):
+            sonuc = StokService.stoklari_liste_filtreli(hizli_arama="Kapali", limit=20)
+
+        adlar = [x["values"].get("ana_grup") for x in sonuc["satirlar"] if x["values"].get("kod") == "K1"]
+        self.assertEqual(adlar, ["KapaliAna"])
 
 
 if __name__ == "__main__":

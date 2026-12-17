@@ -49,6 +49,11 @@ KAYNAK_TUR_ADLARI = {
 
 
 def _tur_adi(kayit: CariKapatma) -> str:
+    if (kayit.kaynak_belge_no or "").strip().upper().startswith("IAD-") and (
+        (kayit.kaynak_tur or "").upper() in ("AVANS", "IADE", "FATURA_MAHSUP")
+    ):
+        # Satış iadesinden doğan alacağın uygulanması (kaynak belge türünden türer).
+        return "İade mahsubu / Ürün değişimi"
     if kayit.kaynak_hareket_id:
         return "Avans kullanımı"
     return KAYNAK_TUR_ADLARI.get((kayit.kaynak_tur or "").upper(), kayit.kaynak_tur or "")

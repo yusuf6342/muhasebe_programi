@@ -556,6 +556,116 @@ def sayim_farklari_goster(app, **kw) -> RaporEkrani | None:
 
 
 # ---------------------------------------------------------------------------
+# Biriken sayım farkları özeti
+# ---------------------------------------------------------------------------
+
+def sayim_ozeti_goster(app, bas=None, bit=None, depo_adi: str | None = None, manuel: str = "hepsi",
+                       **kw) -> RaporEkrani | None:
+    """Uygulanmış sayım fişlerinin birikmiş parasal özeti (taslak / iptal firma toplamına girmez)."""
+    from database import stok_sayim_ozet_service as srv
+
+    def kur():
+        def hesapla(f):
+            return srv.ozet(bas=f.get("bas"), bit=f.get("bit"), depo_adi=f.get("depo") or None,
+                            manuel=f.get("manuel") or "hepsi")
+
+        def _fis_ac(r):
+            from stoklar_ui import _sayim_fis_detay_penceresi
+
+            _sayim_fis_detay_penceresi(app, int(r["fis_id"]), lambda: ekran_ref[0].raporla())
+
+        def _manuel_isle(e):
+            secili = e.secili("fisler")
+            if not secili:
+                messagebox.showinfo("Sayım Özeti", "Önce «Fişler» tablosundan bir veya birkaç fiş seçin.", parent=app)
+                return
+            from tkinter import simpledialog
+            from database.stok_sayim_service import StokSayimService
+
+            ref = simpledialog.askstring(
+                "Manuel İşlendi", f"{len(secili)} fiş manuel işlendi olarak işaretlenecek.\n"
+                "Muhasebe belge referansı / not (isteğe bağlı):", parent=app)
+            if ref is None:
+                return
+            try:
+                s = StokSayimService.manuel_isle([int(r["fis_id"]) for r in secili], belge_ref=ref.strip())
+            except ValueError as hata:
+                messagebox.showerror("Sayım Özeti", str(hata), parent=app)
+                return
+            messagebox.showinfo(
+                "Sayım Özeti",
+                f"İşaretlenen: {len(s.get('islenen', []))} · zaten işlenmiş: {len(s.get('zaten_islenmis', []))} · "
+                f"uygun olmayan: {len(s.get('uygun_degil', []))}\n(Yalnız takip bayrağıdır; muhasebe kaydı üretilmedi.)",
+                parent=app)
+            e.raporla()
+
+        def _isaret_kaldir(e):
+            secili = e.secili("fisler")
+            if not secili:
+                messagebox.showinfo("Sayım Özeti", "Önce bir fiş seçin.", parent=app)
+                return
+            from database.stok_sayim_service import StokSayimService
+
+            try:
+                StokSayimService.manuel_isaret_kaldir([int(r["fis_id"]) for r in secili])
+            except ValueError as hata:
+                messagebox.showerror("Sayım Özeti", str(hata), parent=app)
+                return
+            e.raporla()
+
+        def _fis_ac_buton(e):
+            secili = e.secili("fisler")
+            if secili:
+                _fis_ac(secili[0])
+
+        def toplam(s):
+            if not s:
+                return ""
+            ek = "" if s.get("tam", True) else f"   ⚠ {s['maliyet_eksik_fis']} fişte maliyet eksik"
+            return (f"Fiş: {s['fis_sayisi']}   Toplam Giriş: {bicimle(s['toplam_giris'], 'para')} TL   "
+                    f"Toplam Çıkış: {bicimle(s['toplam_cikis'], 'para')} TL   "
+                    f"NET SAYIM FARKI: {bicimle(s['net_fark'], 'para')} TL   "
+                    f"Manuel işlenen net: {bicimle(s['islenen_net'], 'para')}   "
+                    f"Manuel bekleyen net: {bicimle(s['bekleyen_net'], 'para')} TL ({s['bekleyen_fis']} fiş){ek}")
+
+        ekran_ref: list = [None]
+        ekran = RaporEkrani(
+            app, baslik="BİRİKEN SAYIM FARKLARI ÖZETİ",
+            alt="Uygulanmış sayım fişlerinin giriş / çıkış / net parasal etkisi — bilgi amaçlı; muhasebe kaydı üretmez",
+            filtreler=[Filtre("tarih", "bas", "Başlangıç", bas or date(date.today().year, 1, 1)),
+                       Filtre("tarih", "bit", "Bitiş", bit or date.today()),
+                       Filtre("combo", "depo", "Depo", depo_adi or "", _depo_secenek()),
+                       Filtre("combo", "manuel", "Manuel işlem", manuel, list(srv.MANUEL_SECENEKLERI))],
+            tablolar=[
+                Tablo("fisler", "Fişler", [
+                    Kolon("tarih", "Tarih", 85, "tarih"), Kolon("fis_no", "Fiş No", 95), Kolon("depo", "Depo", 110),
+                    Kolon("durum", "Durum", 100), Kolon("giris_tutari", "Giriş Tutarı", 100, "para"),
+                    Kolon("cikis_tutari", "Çıkış Tutarı", 100, "para"), Kolon("net_fark", "Net Fark", 100, "para"),
+                    Kolon("maliyet", "Maliyet", 95), Kolon("manuel", "Manuel İşlem", 100),
+                    Kolon("muhasebe", "Muhasebe Durumu", 140), Kolon("islem_tarihi", "İşlem Tarihi", 90, "tarih"), Kolon("belge_ref", "Belge Ref.", 120),
+                    Kolon("islem_kullanici", "İşleyen", 90), Kolon("kaynak", "Kaynak", 150)],
+                    cift_tik=_fis_ac, coklu_secim=True,
+                    etiket=lambda r: "uyari" if r.get("maliyet") != "Tamam" else None),
+                Tablo("satirlar", "Ürün / Satır Ayrıntısı", [
+                    Kolon("tarih", "Tarih", 85, "tarih"), Kolon("fis_no", "Fiş No", 95), Kolon("depo", "Depo", 100),
+                    Kolon("urun_kodu", "Ürün Kodu", 100), Kolon("urun_adi", "Ürün Adı", 200),
+                    Kolon("birim", "Birim", 55), Kolon("miktar", "Fark Miktarı", 80, "miktar"),
+                    Kolon("yon", "Yön", 95), Kolon("giris_tutari", "Giriş Tutarı", 100, "para"),
+                    Kolon("cikis_tutari", "Çıkış Tutarı", 100, "para"), Kolon("net_fark", "Net", 100, "para"),
+                    Kolon("maliyet", "Maliyet", 95), Kolon("manuel", "Manuel İşlem", 100)],
+                    cift_tik=lambda r: urun_ekstresi_ac(app, r),
+                    etiket=lambda r: "uyari" if r.get("maliyet") != "Tamam" else None),
+            ],
+            hesapla=hesapla, toplam_metni=toplam,
+            ek_butonlar=[("Manuel İşlendi", _manuel_isle, "duzenle"), ("İşareti Kaldır", _isaret_kaldir, "ara"),
+                         ("Fişi Aç", _fis_ac_buton, "ara")],
+            ust=_ust, **kw)
+        ekran_ref[0] = ekran
+        return ekran
+    return _ekran(app, "Biriken Sayım Farkları Özeti", kur)
+
+
+# ---------------------------------------------------------------------------
 # Depo transfer takibi
 # ---------------------------------------------------------------------------
 

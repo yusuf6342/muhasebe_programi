@@ -457,11 +457,31 @@ class _EkranTemel(_IrsaliyeTemel):
     def tearDown(self):
         for p in self._yamalar:
             p.stop()
+        self._kok_kapat()
+        super().tearDown()
+
+    def _kok_kapat(self):
+        """Açık kalan alt pencereleri önce kapat, bekleyen olayları boşalt, sonra kökü yok et.
+
+        Kök, üstünde açık Toplevel/düğme varken yok edilirse Windows Tk'si
+        "ButtonProc called on an invalid HWND" ile süreci düşürebilir.
+        """
+        kok = getattr(self, "root", None)
+        if kok is None:
+            return
         try:
-            self.root.destroy()
+            for cocuk in list(kok.winfo_children()):
+                try:
+                    cocuk.destroy()
+                except Exception:
+                    pass
+            kok.update_idletasks()
         except Exception:
             pass
-        super().tearDown()
+        try:
+            kok.destroy()
+        except Exception:
+            pass
 
     def _kok_olustur(self):
         import tkinter as tk

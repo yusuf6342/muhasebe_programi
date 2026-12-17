@@ -186,11 +186,6 @@ class HizliStokKartiDialog(tk.Toplevel):
         for zorunlu in ("Adet", "Kilogram", "Metre", "Koli", "Paket", "Torba", "Boy", "Top"):
             if zorunlu not in birimler:
                 birimler.append(zorunlu)
-        from database.stok_grup_service import StokGrupService
-
-        self._gruplar = list(StokGrupService.secim_listesi() or [])
-        self._grup_yol = {g["yol"]: int(g["id"]) for g in self._gruplar}
-        gruplar = list(self._grup_yol)
         try:
             from database.models.stok import Depo
             from database.stok_service import StokService as _SS
@@ -222,11 +217,35 @@ class HizliStokKartiDialog(tk.Toplevel):
         self.kdv.insert(0, satir_kdv_metin_sayisal(bas.get("kdv_orani")))
         _satir("KDV oranı *", r, self.kdv)
         r += 1
-        self.grup = ttk.Combobox(govde, values=tuple(gruplar), width=33)
-        mevcut_yol = next((g["yol"] for g in self._gruplar if g["yol"] == (bas.get("rapor_grubu") or "")), "")
-        self.grup.set(mevcut_yol)
-        _satir("Stok grubu *", r, self.grup)
+
+        # Ürün grubu (Ana) + Alt grup (Tali) — ayrıntılı stok kartı / kısa ürün paneli ile aynı
+        self._ana_map: dict[str, int] = {}
+        self._alt_map: dict[str, int] = {}
+        ana_cerceve = ttk.Frame(govde)
+        self.grup = ttk.Combobox(ana_cerceve, width=24)
+        self.grup.pack(side="left", fill="x", expand=True)
+        ttk.Button(ana_cerceve, text="+ Grup Ekle", command=self._grup_ekle, width=12).pack(
+            side="left", padx=(6, 0)
+        )
+        _satir("Ürün grubu *", r, ana_cerceve)
+        self.grup.bind("<<ComboboxSelected>>", lambda _e: self._ana_grup_degisti())
+        self.grup.bind("<KeyRelease>", self._ana_filtre)
         r += 1
+        alt_cerceve = ttk.Frame(govde)
+        self.alt_grup = ttk.Combobox(alt_cerceve, width=24, state="disabled")
+        self.alt_grup.pack(side="left", fill="x", expand=True)
+        self.alt_grup_btn = ttk.Button(
+            alt_cerceve, text="+ Alt Grup Ekle", command=self._alt_grup_ekle, width=12
+        )
+        self.alt_grup_btn.pack(side="left", padx=(6, 0))
+        self.alt_grup_btn.state(["disabled"])
+        _satir("Alt grup", r, alt_cerceve)
+        self.alt_grup.bind("<KeyRelease>", self._alt_filtre)
+        r += 1
+        self._ana_listesini_yukle()
+        # Başlangıçta rapor_grubu yolu verilmişse en yakın ana/taliyi seç
+        self._baslangic_grubu_uygula(bas.get("rapor_grubu") or "")
+
         self.barkod = ttk.Entry(govde, width=36)
         self.barkod.insert(0, bas.get("barkod") or "")
         _satir("Barkod", r, self.barkod)
@@ -355,18 +374,240 @@ class HizliStokKartiDialog(tk.Toplevel):
         except Exception as exc:
             messagebox.showerror("Stok", str(exc), parent=self)
 
+    def _grup_etiket(self, g: dict) -> str:
+        return (g.get("etiket") or f"{(g.get('kod') or '').strip()} — {(g.get('ad') or '').strip()}").strip(" —")
+
+    def _ana_listesini_yukle(self, *, secili_id: int | None = None) -> None:
+        from database.stok_grup_service import SEVIYE_ANA, StokGrupService
+
+        liste = list(StokGrupService.listele(seviye=SEVIYE_ANA, aktif_only=True) or [])
+        self._ana_map = {}
+        vals: list[str] = []
+        sec_et = ""
+        for g in liste:
+            et = self._grup_etiket(g)
+            if not et:
+                continue
+            self._ana_map[et] = int(g["id"])
+            vals.append(et)
+            if secili_id is not None and int(g["id"]) == int(secili_id):
+                sec_et = et
+        self.grup.configure(values=tuple(vals))
+        if sec_et:
+            self.grup.set(sec_et)
+            self._ana_grup_degisti(temizle=False)
+        elif not (self.grup.get() or "").strip():
+            self.grup.set("")
+            self._alt_listesini_yukle(None)
+
+    def _alt_listesini_yukle(self, ana_id: int | None, *, secili_id: int | None = None) -> None:
+        from database.stok_grup_service import SEVIYE_TALI, StokGrupService
+
+        liste = (
+            list(StokGrupService.listele(seviye=SEVIYE_TALI, parent_id=int(ana_id), aktif_only=True) or [])
+            if ana_id
+            else []
+        )
+        self._alt_map = {}
+        vals: list[str] = []
+        sec_et = ""
+        for g in liste:
+            et = self._grup_etiket(g)
+            if not et:
+                continue
+            self._alt_map[et] = int(g["id"])
+            vals.append(et)
+            if secili_id is not None and int(g["id"]) == int(secili_id):
+                sec_et = et
+        if ana_id:
+            self.alt_grup.configure(values=tuple(vals), state="normal")
+            try:
+                self.alt_grup_btn.configure(state="normal")
+            except tk.TclError:
+                pass
+        else:
+            self.alt_grup.configure(values=(), state="disabled")
+            try:
+                self.alt_grup_btn.configure(state="disabled")
+            except tk.TclError:
+                pass
+        self.alt_grup.set(sec_et if sec_et else "")
+
+    def _ana_secili_id(self) -> int | None:
+        et = (self.grup.get() or "").strip()
+        return self._ana_map.get(et) if et else None
+
+    def _ana_grup_degisti(self, *, temizle: bool = True) -> None:
+        ana_id = self._ana_secili_id()
+        if temizle:
+            self.alt_grup.set("")
+        self._alt_listesini_yukle(ana_id)
+
+    def _ana_filtre(self, _e=None) -> None:
+        metin = (self.grup.get() or "").strip().casefold()
+        yollar = [et for et in self._ana_map if not metin or metin in et.casefold()]
+        self.grup.configure(values=tuple(yollar[:80]))
+
+    def _alt_filtre(self, _e=None) -> None:
+        metin = (self.alt_grup.get() or "").strip().casefold()
+        yollar = [et for et in self._alt_map if not metin or metin in et.casefold()]
+        self.alt_grup.configure(values=tuple(yollar[:80]))
+
+    def _baslangic_grubu_uygula(self, rapor_grubu: str) -> None:
+        """Eski yol (Ana / Tali / Alt) metninden ana+tali seçimini doldur."""
+        yol = (rapor_grubu or "").strip()
+        if not yol:
+            return
+        from database.stok_grup_service import StokGrupService
+
+        try:
+            hedef = next(
+                (g for g in (StokGrupService.secim_listesi() or []) if (g.get("yol") or "") == yol),
+                None,
+            )
+        except Exception:
+            hedef = None
+        if not hedef:
+            return
+        gid = int(hedef["id"])
+        seviye = int(hedef.get("seviye") or 0)
+        from database.stok_grup_service import SEVIYE_ALT, SEVIYE_ANA, SEVIYE_TALI
+
+        if seviye == SEVIYE_ANA:
+            self._ana_listesini_yukle(secili_id=gid)
+        elif seviye == SEVIYE_TALI:
+            self._ana_listesini_yukle(secili_id=int(hedef.get("parent_id") or 0) or None)
+            self._alt_listesini_yukle(self._ana_secili_id(), secili_id=gid)
+        elif seviye == SEVIYE_ALT:
+            tali = StokGrupService.getir(hedef.get("parent_id")) if hedef.get("parent_id") else None
+            if tali:
+                self._ana_listesini_yukle(secili_id=int(tali.get("parent_id") or 0) or None)
+                self._alt_listesini_yukle(self._ana_secili_id(), secili_id=int(tali["id"]))
+
+    def _form_alanlarini_koru(self) -> dict[str, str]:
+        return {
+            "kod": self.kod.get(),
+            "ad": self.ad.get(),
+            "birim": self.birim.get(),
+            "kdv": self.kdv.get(),
+            "barkod": self.barkod.get(),
+            "marka": self.marka.get(),
+            "alis": self.alis.get(),
+            "satis": self.satis.get(),
+            "pb": self.pb.get(),
+            "depo": self.depo.get(),
+            "acilis": self.acilis.get(),
+            "min_stok": self.min_stok.get(),
+            "raf": self.raf.get(),
+            "aciklama": self.aciklama.get(),
+            "grup": self.grup.get(),
+            "alt_grup": self.alt_grup.get(),
+        }
+
+    def _form_alanlarini_geri_yukle(self, kopya: dict[str, str]) -> None:
+        eslesme = (
+            (self.kod, "kod"),
+            (self.ad, "ad"),
+            (self.birim, "birim"),
+            (self.kdv, "kdv"),
+            (self.barkod, "barkod"),
+            (self.marka, "marka"),
+            (self.alis, "alis"),
+            (self.satis, "satis"),
+            (self.pb, "pb"),
+            (self.depo, "depo"),
+            (self.acilis, "acilis"),
+            (self.min_stok, "min_stok"),
+            (self.raf, "raf"),
+            (self.aciklama, "aciklama"),
+        )
+        for widget, anahtar in eslesme:
+            try:
+                if isinstance(widget, ttk.Combobox):
+                    widget.set(kopya.get(anahtar) or "")
+                else:
+                    widget.delete(0, "end")
+                    widget.insert(0, kopya.get(anahtar) or "")
+            except tk.TclError:
+                pass
+
+    def _grup_ekle(self) -> None:
+        from database.stok_grup_service import SEVIYE_ANA
+        from stok_grup_ui import StokGrupDialog
+
+        kopya = self._form_alanlarini_koru()
+        dlg = StokGrupDialog(self, seviye=SEVIYE_ANA, parent_id=None, seviye_sabit=True)
+        self.wait_window(dlg)
+        self._form_alanlarini_geri_yukle(kopya)
+        if not getattr(dlg, "result", None):
+            return
+        self._ana_listesini_yukle(secili_id=int(dlg.result["id"]))
+        self.lift()
+        self.focus_force()
+
+    def _alt_grup_ekle(self) -> None:
+        from database.stok_grup_service import SEVIYE_TALI
+        from stok_grup_ui import StokGrupDialog
+
+        ana_id = self._ana_secili_id()
+        if not ana_id:
+            messagebox.showwarning("Alt Grup", "Önce bir Ürün Grubu seçin.", parent=self)
+            return
+        kopya = self._form_alanlarini_koru()
+        dlg = StokGrupDialog(self, seviye=SEVIYE_TALI, parent_id=int(ana_id), seviye_sabit=True)
+        self.wait_window(dlg)
+        self._form_alanlarini_geri_yukle(kopya)
+        if not getattr(dlg, "result", None):
+            return
+        g = dlg.result
+        parent = int(g.get("parent_id") or ana_id)
+        self._ana_listesini_yukle(secili_id=parent)
+        self._alt_listesini_yukle(self._ana_secili_id(), secili_id=int(g["id"]))
+        self.lift()
+        self.focus_force()
+
+    @staticmethod
+    def _map_cozumle(mapping: dict[str, int], metin: str) -> int | None:
+        t = (metin or "").strip()
+        if not t:
+            return None
+        if t in mapping:
+            return mapping[t]
+        cf = t.casefold()
+        for et, gid in mapping.items():
+            if et.casefold() == cf:
+                return gid
+            for parca in (p.strip() for p in et.split("—")):
+                if parca.casefold() == cf:
+                    return gid
+        return None
+
+    def _grup_id(self) -> int | None:
+        alt_et = (self.alt_grup.get() or "").strip()
+        if alt_et:
+            gid = self._map_cozumle(self._alt_map, alt_et)
+            if gid is None:
+                raise ValueError("Alt grubu listeden seçin veya + Alt Grup Ekle ile oluşturun.")
+            return gid
+        ana_et = (self.grup.get() or "").strip()
+        if not ana_et:
+            return None
+        gid = self._map_cozumle(self._ana_map, ana_et)
+        if gid is None:
+            raise ValueError("Ürün grubunu listeden seçin veya + Grup Ekle ile oluşturun.")
+        return gid
+
     def _veri_topla(self) -> dict[str, Any]:
         kod = self.kod.get().strip()
         ad = self.ad.get().strip()
         birim = (self.birim.get() or "Adet").strip() or "Adet"
-        grup = (self.grup.get() or "").strip()
-        grup_id = self._grup_yol.get(grup) if grup else None
+        grup_id = self._grup_id()
         if not kod:
             raise ValueError("Stok kodu zorunludur.")
         if not ad:
             raise ValueError("Ürün adı zorunludur.")
         if not grup_id:
-            raise ValueError("Stok grubunu listeden seçin. Kart türü burada grup olmaz.")
+            raise ValueError("Ürün grubunu listeden seçin veya + Grup Ekle ile oluşturun.")
         kdv = decimal(self.kdv.get() or firma_varsayilan_kdv_orani(), "KDV oranı")
         acilis = decimal(self.acilis.get() or 0, "Açılış stok", Decimal("0"))
         if acilis < 0:

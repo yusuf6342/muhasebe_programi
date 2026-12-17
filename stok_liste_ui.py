@@ -188,8 +188,8 @@ def stok_liste_treeview_stil(tablo: ttk.Treeview, root: tk.Misc | None = None) -
         fieldbackground=BEYAZ,
         background=BEYAZ,
         foreground=METIN,
-        borderwidth=1,
-        relief="solid",
+        borderwidth=0,
+        relief="flat",
     )
     stil.configure(
         "StokListe.Treeview.Heading",
@@ -214,6 +214,20 @@ def stok_liste_treeview_stil(tablo: ttk.Treeview, root: tk.Misc | None = None) -
     tablo.tag_configure("tek", background=BEYAZ)
     tablo.tag_configure("cift", background=_STRIPE)
     tablo.tag_configure("pasif", foreground="#627D98")
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        def _izgara():
+            tabloya_izgara_bagla(
+                root or None,
+                tablo,
+                style_name="StokListe.Treeview",
+                bag_adi=f"stok_liste_{abs(id(tablo)) % 10_000_000}",
+            )
+
+        tablo.after_idle(_izgara)
+    except Exception:
+        pass
 
 
 def kolon_anchor(anahtar: str) -> str:

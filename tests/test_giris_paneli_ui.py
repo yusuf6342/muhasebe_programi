@@ -220,7 +220,8 @@ class GirisPaneliUITest(unittest.TestCase):
         self.assertEqual(kart_net, gp._toplam(ham))
         self.assertEqual(p._sonuc["satis"]["satirlar"]["bugun"]["belge_adedi"], 1)
         self.assertIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, " ".join(p._sonuc["satis"].get("notlar") or []))
-        self.assertIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, p.kartlar[0]["alt"].cget("text"))
+        self.assertNotIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, p.kartlar[0]["alt"].cget("text"))
+        self.assertNotIn(gp.NET_SATIS_AYRINTI_ACIKLAMA, " ".join(self._metinler(p.k_satis.not_f)))
         p.kartlar[0]["cmd"]()
         pencere = self._pencereler()[-1]
         self.assertFalse(
@@ -436,7 +437,7 @@ class GirisPaneliUITest(unittest.TestCase):
         p._ac("x", p._sonuc["tedarikci_acik"]["kalemler"])
         self.assertEqual(gp._toplam(self._pencereler()[-1]._kalemler), D("600.00"))
         # Ödeme yükü kartı tedarikçi borcunu içermez
-        self.assertEqual(p.kartlar[3]["deger"].cget("text"), para_tr(D("0.00")))
+        self.assertEqual(p.kartlar[4]["deger"].cget("text"), para_tr(D("0.00")))
         # Rapor tarihi değişse de tedarikçi bölümü bugünü gösterir
         p.tarih_e.delete(0, "end")
         p.tarih_e.insert(0, gp._tarih_tr(date.today() - timedelta(days=40)))
@@ -453,7 +454,7 @@ class GirisPaneliUITest(unittest.TestCase):
         oturum.set_user(user_id=2, kullanici_adi="satis", ad_soyad="Satış", role_kod="SATIS", role_ad="Satış",
                         permissions={"satis_goruntuleme"})
         p = self.panel()
-        for i in (2, 3):
+        for i in (3, 4):
             # Yetkisiz kartta tutar yerine —; açıklama alt satırda
             self.assertEqual(p.kartlar[i]["deger"].cget("text"), "—")
             self.assertIn("yetkiniz yok", (p.kartlar[i]["alt"].cget("text") or "").lower())
@@ -536,14 +537,67 @@ class GirisPaneliUITest(unittest.TestCase):
         kart_tutar = p._sonuc["likit"]["likit"]
         self.assertEqual(kart_tutar, D("3500.00"))
         self.assertEqual(len(p._sonuc["likit"]["kalemler"]), 2)
-        self.assertIsNotNone(p.kartlar[2]["cmd"])
-        p.kartlar[2]["cmd"]()
+        self.assertIsNotNone(p.kartlar[3]["cmd"])
+        p.kartlar[3]["cmd"]()
         pencere = self._pencereler()[-1]
         self.assertTrue(pencere._baslik.startswith("Likit varlıklar"))
         self.assertEqual(len(pencere._kalemler), 2, "Ayrıntı boş olmamalı (closure/filtre hatası)")
         self.assertEqual(gp._toplam(pencere._kalemler), kart_tutar)
         self.assertTrue(all(k.get("kaynak") in ("Kasa", "Banka mevduatı", "KMH") for k in pencere._kalemler))
         self.assertTrue(all(k.get("hesap_id") for k in pencere._kalemler))
+
+    def test_bes_kart_bekleyen_siparis_ve_dipnot_yok(self):
+        from database.satis_siparisi_service import SatisSiparisiService
+        from bekleyen_satis_siparis_ui import BekleyenSatisSiparisleriPenceresi
+
+        bugun = date.today()
+        SatisSiparisiService.kaydet(
+            {"siparis_tarihi": bugun, "termin_tarihi": bugun, "cari_id": self.o.mus_id, "onayla": True},
+            [{"urun_kodu": "U001", "urun_adi": "Test Ürün", "miktar": D("2"), "birim": "Adet",
+              "birim_satis_fiyati": D("100"), "kdv_orani": D("20")}],
+            [],
+        )
+        go.onbellegi_temizle()
+        p = self.panel()
+        self.assertEqual(len(p.kartlar), 5)
+        basliklar = []
+        for kart in p.kartlar:
+            basliklar.append(next(
+                w.cget("text") for w in kart["cerceve"].winfo_children()[1].winfo_children()
+                if isinstance(w, tk.Label)
+            ))
+        self.assertEqual(
+            basliklar,
+            ["Bugün net satış", "Bekleyen siparişler", "Bu ay net satış", "Likit varlıklar", "Bu ay ödenecek toplam"],
+        )
+        p._boyut(SimpleNamespace(width=1400))
+        genislikler = [int(k["cerceve"].winfo_width()) for k in p.kartlar]
+        if min(genislikler) > 20:
+            self.assertLessEqual(max(genislikler) - min(genislikler), 2)
+        self.assertEqual(
+            [int(k["cerceve"].grid_info()["column"]) for k in p.kartlar],
+            [0, 1, 2, 3, 4],
+        )
+        bek = p._sonuc["bekleyen_siparis"]
+        self.assertEqual(bek["adet"], 1)
+        self.assertEqual(p.kartlar[1]["deger"].cget("text"), f"{para_tr(bek['bekleyen_tutar'])} TL")
+        self.assertNotIn("Bekleyen tutar", p.kartlar[1]["deger"].cget("text"))
+        self.assertNotIn("—", p.kartlar[1]["deger"].cget("text"))
+        self.assertIn("sipariş", p.kartlar[1]["alt"].cget("text"))
+        self.assertIn("kısmen tamamlandı", p.kartlar[1]["alt"].cget("text"))
+        panel_metin = " ".join(self._metinler(p.ic))
+        for yok in (
+            "Hizmet faturaları hariç",
+            "GENEL TOPLAM =",
+            "Mutabakat bekleyen tutarlar banka/KMH borcuna eklenmez",
+        ):
+            self.assertNotIn(yok, panel_metin)
+        self.assertNotIn("Bekleyen sipariş", " ".join(self._metinler(p.k_satis.govde)))
+        p.kartlar[1]["cmd"]()
+        pencere = next(w for w in self.kok.winfo_children() if isinstance(w, BekleyenSatisSiparisleriPenceresi))
+        self.assertEqual(len(pencere.tablo.get_children()), 1)
+        self.assertIn(para_tr(bek["bekleyen_tutar"]), pencere.alt.cget("text"))
+        pencere.destroy()
 
     def test_ayrinti_tutar_sirala_ve_kolon_ayari(self):
         """Tutar sayısal sıralama + kolon tercihi kullanıcı/tablo bazında kalıcı."""

@@ -3213,6 +3213,7 @@ class HizliSatisPencere(tk.Toplevel):
             musteri_unvan=cari.get("unvan") or "",
             musteri_bakiye=cari.get("bakiye"),
             risk_limiti=cari.get("acik_hesap_risk_limiti"),
+            cari_id=cari_id,
         )
         self.wait_window(dlg)
         if dlg.result is None:

@@ -1202,6 +1202,16 @@ def _treeview_kur(parent, kolonlar) -> ttk.Treeview:
     x.grid(row=1, column=0, sticky="ew")
     cerceve.rowconfigure(0, weight=1)
     cerceve.columnconfigure(0, weight=1)
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        tablo.after_idle(
+            lambda t=tablo: tabloya_izgara_bagla(
+                None, t, bag_adi=f"cek_senet_{abs(id(t)) % 10_000_000}"
+            )
+        )
+    except Exception:
+        pass
     return tablo
 
 

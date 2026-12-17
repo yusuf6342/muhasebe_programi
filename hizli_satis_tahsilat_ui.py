@@ -25,6 +25,8 @@ NAKİT = "NAKİT / KASA"
 HAVALE = "GELEN HAVALE"
 KK = "KREDİ KARTIYLA TAHSİLAT"
 ACIK = "AÇIK HESAP"
+# Nakit/banka hareketi oluşturmaz; seçilen satış iadesi alacağı bu satışa mahsup edilir
+IADE = "İADE MAHSUBU / ÜRÜN DEĞİŞİMİ"
 
 HIZLI_NAKIT_TUTARLARI = (
     Decimal("5"),
@@ -73,6 +75,7 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
         musteri_bakiye=None,
         risk_limiti=None,
         on_onay: Callable[[list[dict[str, Any]]], None] | None = None,
+        cari_id: int | None = None,
     ):
         super().__init__(parent)
         self.title("TAHSİLAT — Hızlı Satış")
@@ -80,6 +83,8 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
         self.transient(parent)
         self.grab_set()
 
+        self.cari_id = int(cari_id) if cari_id else None
+        self._iade_alacaklari: list[dict[str, Any]] = []
         self.genel_toplam = _kurus(genel_toplam)
         self.musteri_unvan = (musteri_unvan or "").strip()
         self.musteri_bakiye = musteri_bakiye
@@ -245,6 +250,7 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
             (NAKİT, "NAKİT"),
             (KK, "K.KARTI / POS"),
             (HAVALE, "HAVALE"),
+            (IADE, "İADE MAHSUBU /\nÜRÜN DEĞİŞİMİ"),
             (ACIK, "AÇIK HESAP"),
         )
         for i, (kod, yazi) in enumerate(etiketler):
@@ -321,6 +327,49 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
         tk.Entry(self.kk_frame, textvariable=self.kk_taksit_var, width=6).grid(
             row=0, column=3, padx=6, sticky="w"
         )
+
+        # İade mahsubu: kaynak satış iadesi seçimi (otomatik seçim yok)
+        self.iade_frame = tk.Frame(form, bg=ACIK_GRI)
+        self.iade_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        tk.Label(
+            self.iade_frame,
+            text="Kaynak satış iadesini seçin (müşteriye ait, kalanı olan iadeler):",
+            bg=ACIK_GRI,
+            fg=KOYU_GRI,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        self.iade_agac = ttk.Treeview(
+            self.iade_frame,
+            columns=("no", "tarih", "urun", "toplam", "kullanilan", "kalan"),
+            show="headings",
+            height=4,
+            selectmode="browse",
+        )
+        for kolon, baslik, gen, hiza in (
+            ("no", "İade No", 130, "w"),
+            ("tarih", "Tarih / Saat", 100, "w"),
+            ("urun", "Ürün", 140, "w"),
+            ("toplam", "Toplam", 70, "e"),
+            ("kullanilan", "Kullanılan", 70, "e"),
+            ("kalan", "Kalan", 70, "e"),
+        ):
+            self.iade_agac.heading(kolon, text=baslik)
+            self.iade_agac.column(kolon, width=gen, anchor=hiza, stretch=(kolon == "urun"))
+        self.iade_agac.pack(fill="x", pady=(4, 0))
+        self.iade_agac.bind("<<TreeviewSelect>>", lambda _e: self._iade_secildi())
+        self.iade_bilgi_lbl = tk.Label(
+            self.iade_frame,
+            text="",
+            bg=ACIK_GRI,
+            fg=MAVI,
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        self.iade_bilgi_lbl.pack(fill="x", pady=(4, 0))
+        self.iade_frame.grid_remove()
 
         # Nakit hızlı tutarlar
         self.nakit_frame = tk.Frame(form, bg=ACIK_GRI)
@@ -422,7 +471,11 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
                 btn.configure(bg=KOYU_GRI, fg=SARİ, activebackground="#1a1d20")
 
         acik = sekil == ACIK
-        if acik:
+        if sekil == IADE:
+            self.hesap_cb.configure(state="disabled")
+            self.hesap_var.set("")
+            self._iade_listesini_yukle()
+        elif acik:
             self.hesap_cb.configure(state="disabled")
             self.hesap_var.set("")
             kalan = self._kalan()
@@ -444,8 +497,126 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
         else:
             self.nakit_frame.grid_remove()
 
+        if sekil == IADE:
+            self.iade_frame.grid()
+        else:
+            self.iade_frame.grid_remove()
+
         self._para_ustu_guncelle()
         self.after_idle(self._orta_scroll_guncelle)
+
+    # —— İade mahsubu / ürün değişimi ——
+
+    def _iade_kullanilan(self, iade_no: str) -> Decimal:
+        return _kurus(
+            sum(
+                (_kurus(s["tutar"]) for s in self.odeme_satirlari if s.get("iade_no") == iade_no),
+                Decimal("0"),
+            )
+        )
+
+    def _iade_listesini_yukle(self) -> None:
+        self._iade_alacaklari = []
+        if not self.cari_id:
+            self.iade_bilgi_lbl.configure(text="Müşteri seçilmediği için iade listelenemiyor.")
+        else:
+            try:
+                self._iade_alacaklari = HizliSatisService.iade_alacaklari(self.cari_id)
+            except Exception as hata:  # liste okunamazsa satış akışı bozulmaz
+                self.iade_bilgi_lbl.configure(text=f"İade listesi okunamadı: {hata}")
+        self._iade_agacini_doldur()
+
+    def _iade_agacini_doldur(self) -> None:
+        for i in self.iade_agac.get_children():
+            self.iade_agac.delete(i)
+        gosterilen = 0
+        for idx, a in enumerate(self._iade_alacaklari):
+            if self._iade_kullanilan(a["iade_no"]) > 0:
+                continue  # bu satışta zaten eklendi
+            tarih = a.get("tarih")
+            tarih_m = tarih.strftime("%d.%m.%Y") if hasattr(tarih, "strftime") else str(tarih or "")
+            if a.get("saat"):
+                tarih_m += f" {a['saat']}"
+            self.iade_agac.insert(
+                "",
+                "end",
+                iid=str(idx),
+                values=(
+                    a["iade_no"],
+                    tarih_m,
+                    a.get("urunler") or "—",
+                    _para(a["toplam"]),
+                    _para(a["kullanilan"]),
+                    _para(a["kalan"]),
+                ),
+            )
+            gosterilen += 1
+        if self._iade_alacaklari and not gosterilen:
+            self.iade_bilgi_lbl.configure(text="Listedeki tüm iadeler bu satışa eklendi.")
+        elif not self._iade_alacaklari and self.cari_id:
+            self.iade_bilgi_lbl.configure(
+                text="Bu müşteriye ait kullanılabilir (kalanı olan) satış iadesi yok."
+            )
+        else:
+            self.iade_bilgi_lbl.configure(text="Bir iade seçin; mahsup edilecek tutarı kontrol edin.")
+
+    def _secili_iade(self) -> dict[str, Any] | None:
+        sec = self.iade_agac.selection()
+        if not sec:
+            return None
+        try:
+            return self._iade_alacaklari[int(sec[0])]
+        except (ValueError, IndexError):
+            return None
+
+    def _iade_secildi(self) -> None:
+        a = self._secili_iade()
+        if a is None:
+            return
+        kalan = self._kalan()
+        uygulanacak = _kurus(min(a["kalan"], kalan)) if kalan > 0 else Decimal("0.00")
+        self.tutar_var.set(f"{uygulanacak:.2f}".replace(".", ","))
+        fazla = _kurus(a["kalan"] - uygulanacak)
+        fark = _kurus(kalan - uygulanacak)
+        parca = [f"{a['iade_no']}: kalan {_para(a['kalan'])}"]
+        if fazla > 0:
+            parca.append(f"Fazla iade {_para(fazla)} iade alacağı olarak kalır.")
+        if fark > 0:
+            parca.append(f"Satışta {_para(fark)} fark kalır (nakit/POS/havale ekleyin veya açık hesap).")
+        self.iade_bilgi_lbl.configure(text="  ".join(parca))
+
+    def _iade_ekle(self, tutar: Decimal) -> None:
+        a = self._secili_iade()
+        if a is None:
+            messagebox.showwarning("İade mahsubu", "Önce listeden bir satış iadesi seçin.", parent=self)
+            return
+        kalan = self._kalan()
+        if kalan <= 0:
+            messagebox.showinfo("İade mahsubu", "Satışın kalan tutarı yok.", parent=self)
+            return
+        if tutar > a["kalan"]:
+            messagebox.showinfo(
+                "İade mahsubu",
+                f"İade kalanı {_para(a['kalan'])}; en fazla bu kadar mahsup edilir.",
+                parent=self,
+            )
+        uygulanacak = _kurus(min(tutar, a["kalan"], kalan))
+        if uygulanacak <= 0:
+            messagebox.showwarning("Tutar", "Mahsup tutarı sıfırdan büyük olmalı.", parent=self)
+            return
+        self.odeme_satirlari.append(
+            {
+                "odeme_sekli": IADE,
+                "iade_no": a["iade_no"],
+                "hesap": None,
+                "tutar": uygulanacak,
+                "aciklama": f"İade mahsubu {a['iade_no']}",
+            }
+        )
+        self._liste_yenile()
+        self._iade_agacini_doldur()
+        yeni_kalan = self._kalan()
+        self.tutar_var.set(f"{yeni_kalan:.2f}".replace(".", ",") if yeni_kalan > 0 else "0,00")
 
     def _kart_tipi_degisti(self) -> None:
         if self.kk_tip_var.get() == "Banka Kartı":
@@ -499,12 +670,21 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
     def _ozet_yenile(self) -> None:
         ed = self._tahsil_edilen()
         kalan = self._kalan()
-        self.ozet_lbl.configure(
-            text=(
-                f"Tahsil edilen: {_para(ed)}   |   "
-                f"Kalan (açık hesap): {_para(kalan)}"
+        iade_t = _kurus(
+            sum(
+                (_kurus(s["tutar"]) for s in self.odeme_satirlari if s.get("iade_no")),
+                Decimal("0"),
             )
         )
+        if iade_t > 0:
+            metin = (
+                f"Tahsil edilen: {_para(ed - iade_t)}   |   "
+                f"İade mahsubu: {_para(iade_t)}   |   "
+                f"Kalan (açık hesap): {_para(kalan)}"
+            )
+        else:
+            metin = f"Tahsil edilen: {_para(ed)}   |   Kalan (açık hesap): {_para(kalan)}"
+        self.ozet_lbl.configure(text=metin)
         self._para_ustu_guncelle()
 
     def _liste_yenile(self) -> None:
@@ -515,7 +695,11 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
                 "",
                 "end",
                 iid=str(idx),
-                values=(s["odeme_sekli"], s.get("hesap") or "—", _para(s["tutar"])),
+                values=(
+                    "İADE MAHSUBU" if s.get("iade_no") else s["odeme_sekli"],
+                    s.get("hesap") or s.get("iade_no") or "—",
+                    _para(s["tutar"]),
+                ),
             )
         self._ozet_yenile()
 
@@ -531,6 +715,10 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
 
         kalan = self._kalan()
         sekil = self._aktif_sekil
+
+        if sekil == IADE:
+            self._iade_ekle(tutar)
+            return
 
         if sekil == ACIK:
             if not yetki_var(IZIN_ACIK_HESAP):
@@ -633,8 +821,20 @@ class HizliSatisTahsilatDialog(tk.Toplevel):
         self.destroy()
 
     def _tamamla(self) -> None:
+        # İade mahsubu seçiliyken seçili iade henüz listeye eklenmediyse ekle
+        if self._aktif_sekil == IADE:
+            if self._secili_iade() is not None and self._kalan() > 0:
+                self._odeme_ekle()
+            if not any(s.get("iade_no") for s in self.odeme_satirlari):
+                messagebox.showwarning(
+                    "İade mahsubu",
+                    "İade mahsubu için listeden bir iade seçip «ÖDEMEYİ LİSTEYE EKLE» yapın "
+                    "veya başka bir ödeme şekli seçin.",
+                    parent=self,
+                )
+                return
         # Formdan tek satır (liste boşsa)
-        if not self.odeme_satirlari and self._aktif_sekil != ACIK:
+        if not self.odeme_satirlari and self._aktif_sekil not in (ACIK, IADE):
             try:
                 tutar = _parse_tutar(self.tutar_var.get())
             except ValueError as hata:
@@ -725,6 +925,7 @@ def tahsilat_goster(
     musteri_unvan: str = "",
     musteri_bakiye=None,
     risk_limiti=None,
+    cari_id: int | None = None,
 ) -> list[dict[str, Any]] | None:
     """Modal tahsilat; onaylanırsa ödeme satırları listesi, iptalde None."""
     dlg = HizliSatisTahsilatDialog(
@@ -733,6 +934,7 @@ def tahsilat_goster(
         musteri_unvan=musteri_unvan,
         musteri_bakiye=musteri_bakiye,
         risk_limiti=risk_limiti,
+        cari_id=cari_id,
     )
     parent.wait_window(dlg)
     return dlg.result

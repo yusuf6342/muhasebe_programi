@@ -158,8 +158,11 @@ def son_odeme_katmani(session, kart_id: int, mantiksal_kesim: date | None, varsa
             )
     except Exception:
         return varsayilan
+    # Son ödeme kesimden sonra olmalı; kesim gününe eşit/önceki tarih doğrulanmış sayılmaz.
     if row is not None and row.banka_son_odeme is not None:
-        return row.banka_son_odeme
+        alt_sinir = min(mantiksal_kesim, row.banka_kesim) if row.banka_kesim else mantiksal_kesim
+        if row.banka_son_odeme > alt_sinir:
+            return row.banka_son_odeme
     return varsayilan
 
 
@@ -291,10 +294,26 @@ def rapor_kesim_katmani(
     if bilgi.get("belirsiz") or bilgi.get("donem_baslangic") is None:
         detay["kesim_uyari_mesaji"] = bilgi.get("mesaj")
         return detay
+    # Belgelenmiş üyelik, banka penceresindeki sınır günüyle ezilmez.
+    # 13.11 yansıması kasım kesimi 13.11 olsa da aralık üyesiyse kasım raporuna geri alınmaz.
     havuz = []
     for d in tum_donemler:
         havuz.extend(d.get("detay_satirlari") or [])
-    icinde, belirsiz = satirlari_pencereye_al(havuz, bilgi["donem_baslangic"], bilgi["donem_bitis"])
+    uyeler = []
+    pencere_disi = []
+    for s in havuz:
+        uye = s.get("ekstre_kesim_tarihi")
+        if uye == mantiksal:
+            uyeler.append(s)
+        elif uye is None:
+            pencere_disi.append(s)
+    if uyeler or any(s.get("ekstre_kesim_tarihi") for s in havuz):
+        icinde = uyeler
+        belirsiz = pencere_disi
+    else:
+        icinde, belirsiz = satirlari_pencereye_al(
+            havuz, bilgi["donem_baslangic"], bilgi["donem_bitis"]
+        )
     eski = list(detay.get("detay_satirlari") or [])
     eski_idler = {s.get("taksit_id") for s in eski}
     yeni_idler = {s.get("taksit_id") for s in icinde}

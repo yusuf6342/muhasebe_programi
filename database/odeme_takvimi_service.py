@@ -15,7 +15,8 @@ Kaynaklar (yalnız okunur; ekranı açmak kayıt, ekstre, dönem, hareket veya f
   satırdır (anahtar evrak kimliği). Kalan = evrakın kalan tutarı (iptal edilmiş ödemeler sayılmaz). Ödenmiş,
   iptal, iade edilmiş evrak gelmez; yön / tür çelişkisi veya tutarsız kalan "Eksik bilgiler"e yazılır.
 
-Tedarikçi açık cari borcu, alacak çek / senetleri, KMH ve müşteri ödeme sözleri kapsam dışıdır.
+Tedarikçi açık cari borcu, alacak çek / senetleri ve müşteri ödeme sözleri kapsam dışıdır.
+KMH yalnız rapor ayının son takvim gününde, açık bakiye kadar plan satırıdır; mali kayıt üretmez.
 """
 
 from __future__ import annotations
@@ -51,6 +52,9 @@ KAYNAK_CEK_SENET = "CEKSENET"
 TUR_BORC_CEKI = "Borç Çeki"
 TUR_BORC_SENEDI = "Borç Senedi"
 TUR_SIRASI.update({TUR_BORC_CEKI: 4, TUR_BORC_SENEDI: 5})
+KAYNAK_KMH = "KMH"
+TUR_KMH = "KMH Ay Sonu"
+TUR_SIRASI[TUR_KMH] = 6
 # Verilen firma evrakı: ödeme yükümlülüğü sürenler / kapananlar (IADE: borç açık hesaba döner, takvim dışı)
 CEK_SENET_ACIK = frozenset({"PORTFOYDE", "TEDARIKCIYE_VERILDI", "KISMI_ODENDI", "VADESI_GECTI", "KARSILIKSIZ",
                             "PROTESTO", "HUKUKI_TAKIP"})
@@ -150,14 +154,8 @@ def _kart_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
                                  f"Son ödeme günü yok; {kesim:%d.%m.%Y} kesimi aya yazılmadı. "
                                  "Kesim tarihi vade yerine kullanılmadı."})
                 # Son ödeme bilinmiyorsa kesim günü vade sayılmaz ve gecikmiş işaretlenmez.
-                aciklama = f"{ad} ekstre · kesim {kesim:%d.%m.%Y}" + (" — Tahmini" if not kesin else "")
-                kalemler.append(_kalem(
-                    KAYNAK_KART, f"{KAYNAK_KART}:{kid}:{kesim.isoformat()}", kesim, TUR_KART, ad, aciklama, kalan,
-                    tahmini=not kesin, vade=None, gecikmis=False,
-                    kart_id=kid, kesim=kesim, son_odeme=None, ekstre_id=g["ekstre_id"],
-                    donem_baslangic=g["donem_baslangic"], toplam=_q2(g["toplam"]),
-                    odenen=_q2(g["odenen"]),
-                ))
+                # Kesim tarihi vade değildir; satır ay listesine yazılmaz.
+                # Tutar eksik bilgilerde kalır, sıfırlanmaz.
                 continue
             detay = [{"belge_no": d["belge_no"], "islem_tarihi": d["islem_tarihi"],
                       "aciklama": ("Kart iadesi" if d["islem_turu"] == "IADE" else d["tek_cekim_taksit"])
@@ -432,6 +430,50 @@ def _nakit_avans_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
     return kalemler
 
 
+def _kmh_kalemleri(s, bugun: date, eksikler: list, notlar: list) -> list[dict]:
+    """Rapor ayının ay sonu KMH planı. Gelecek aylara kopyalanmaz; gecikmiş vade üretmez."""
+    from database.kmh_ay_sonu_plan_service import planlari_hesapla
+
+    plan = planlari_hesapla(bugun, session=s)
+    kalemler = []
+    for r in plan["satirlar"]:
+        if r["para_birimi"] != "TRY":
+            eksikler.append({
+                "tur": TUR_KMH, "ad": r["hesap_adi"], "tutar": r["acik_borc"],
+                "neden": f"{r['para_birimi']} KMH borcu TL takvim toplamına katılmadı",
+            })
+            continue
+        kalemler.append(_kalem(
+            KAYNAK_KMH,
+            r["anahtar"],
+            r["plan_tarihi"],
+            TUR_KMH,
+            r["hesap_adi"],
+            f"{r['banka_adi']} · açık KMH {tutar_metni(r['acik_borc'])} · {r['durum']}",
+            r["acik_borc"],
+            tahmini=False,
+            vade=r["plan_tarihi"],
+            gecikmis=False,
+            hesap_id=r["hesap_id"],
+            bakiye=r["bakiye"],
+            rapor_tarihi=r["rapor_tarihi"],
+            plan_durum=r["durum"],
+            son_hareket=r["kaynak_tarihi"],
+            para_birimi=r["para_birimi"],
+        ))
+    if plan["tutarsiz_eksi"]:
+        notlar.append(
+            f"{len(plan['tutarsiz_eksi'])} eksi mevduat/KMH hesabında KMH limiti yok; "
+            "KMH planına alınmadı."
+        )
+    if kalemler:
+        notlar.append(
+            "KMH ay sonu planı bankanın bildirdiği vade değildir; plan tarihi geçince "
+            "'Plan tarihi geçti' denir, 'vadesi geçmiş' sayılmaz."
+        )
+    return kalemler
+
+
 # ----------------------------------------------------------------------------- ana hesap
 def sirala(kalemler: list[dict]) -> list[dict]:
     return sorted(kalemler, key=lambda k: (k["tarih"], TUR_SIRASI.get(k["tur"], 9), k["hesap"], k["anahtar"]))
@@ -484,7 +526,8 @@ def hesapla(bugun: date | None = None) -> dict:
                        ("Nakit avans", lambda: _nakit_avans_kalemleri(s, bugun, eksikler)),
                        ("Kredi taksitleri", lambda: _kredi_kalemleri(s, bugun, eksikler)),
                        ("Sabit gider / vergi", lambda: _sabit_kalemleri(s, bugun, bas, bit, eksikler, notlar)),
-                       ("Borç çek / senet", lambda: _cek_senet_kalemleri(s, bugun, eksikler))):
+                       ("Borç çek / senet", lambda: _cek_senet_kalemleri(s, bugun, eksikler)),
+                       ("KMH ay sonu", lambda: _kmh_kalemleri(s, bugun, eksikler, notlar))):
             try:
                 kalemler += fn()
             except Exception as hata:  # noqa: BLE001
@@ -502,8 +545,9 @@ def hesapla(bugun: date | None = None) -> dict:
                       "harcamaları ve taksitleri; gelecek harcama veya faiz eklenmez).")
     if any(k["tahmini"] for k in kalemler if k["kaynak"] == KAYNAK_SABIT):
         notlar.append("Bazı sabit gider tutarları planda 'tahmini' işaretli.")
-    notlar.append("Tedarikçi açık cari borcu, alacak çek / senetleri, KMH ve müşteri ödeme sözleri bu takvime "
-                  "alınmaz.")
+    notlar.append("Tedarikçi açık cari borcu, alacak çek / senetleri ve müşteri ödeme sözleri bu takvime "
+                  "alınmaz. KMH yalnız rapor ayının son gününde, açık bakiye kadar plan satırı olarak durur; "
+                  "gelecek aylara kopyalanmaz. Plan satırı banka bakiyesini değiştirmez.")
     if eksikler:
         uyarilar.append(f"{len(eksikler)} kayıtta eksik bilgi var; toplamlar bu kayıtları içermediği için eksiktir.")
     return {

@@ -124,17 +124,16 @@ def _taksit_odenen(t: KrediKartiOdemeTaksit) -> Decimal:
 
 
 def _taksit_kilitli(t: KrediKartiOdemeTaksit) -> bool:
-    """Ödenmiş veya karta işlenmiş satır plan yeniden dağıtımında kilitli kalır."""
-    durum = (t.durum or "").upper()
-    if durum in ("ODENDI", "KARTA_ISLENDI"):
+    """Yalnız ödenmiş satır kilitlidir. Karta işlenmiş ödenmemiş kalan yeniden dağıtılır."""
+    if (t.durum or "").upper() == "ODENDI":
         return True
     return _taksit_kalan(t) <= 0
 
 
 def _taksit_kalan(t: KrediKartiOdemeTaksit) -> Decimal:
     durum = (t.durum or "").upper()
-    # Karta işlenmiş ama ekstre ödemesi yok: borç ledger'da; yeni plana taşınmaz
-    if durum == "KARTA_ISLENDI":
+    # Karta işleme ödeme değildir. Ödenmemiş pay, durum KARTA_ISLENDI olsa da kalan borçtur.
+    if durum in ("PLAN_IPTAL", "IADE", "ODENDI"):
         return SIFIR
     return max(SIFIR, _d(t.tutar) - _taksit_odenen(t))
 
@@ -174,7 +173,7 @@ def plan_durum_ozeti(odeme_id: int) -> dict[str, Any]:
                 "odenen": _taksit_odenen(t),
                 "kalan": _taksit_kalan(t),
                 "durum": t.durum,
-                "kilitli": _taksit_odenen(t) > 0 and _taksit_kalan(t) <= 0,
+                "kilitli": _taksit_kilitli(t),
                 "plan_versiyon": int(getattr(t, "plan_versiyon", None) or versiyon),
             })
         kk = o.kredi_karti
@@ -309,10 +308,24 @@ def plani_duzenle(
             )
         aktif = [t for t in (o.taksitler or []) if _taksit_aktif(t)]
         odenen_toplam = sum((_taksit_odenen(t) for t in aktif), SIFIR)
-        # KARTA_ISLENDI kilitli: ledger'da; yeni plan yalnız BEKLIYOR kalanını böler
+        # Karta işleme ödeme sayılmaz. Ödenmemiş kalan (BEKLIYOR veya KARTA_ISLENDI) bölünür.
         kalan = sum((_taksit_kalan(t) for t in aktif), SIFIR)
         if kalan <= 0:
             raise ValueError("Kalan borç yok; tamamen ödenmiş plan yeniden borçlandırılamaz.")
+        acik_ids = [int(t.id) for t in aktif if not _taksit_kilitli(t)]
+        if acik_ids:
+            from database.models.finans import KrediKartiEkstreOdemeTaksit
+
+            bagli = session.scalar(
+                select(KrediKartiEkstreOdemeTaksit.id).where(
+                    KrediKartiEkstreOdemeTaksit.taksit_id.in_(acik_ids),
+                    KrediKartiEkstreOdemeTaksit.iptal.is_(False),
+                ).limit(1)
+            )
+            if bagli is not None:
+                raise ValueError(
+                    "Ekstre ödemesine bağlı taksit yeniden dağıtılamaz; önce mahsup çözülmelidir."
+                )
 
         kart = o.kredi_karti or session.get(KrediKartiTanimi, int(o.kredi_karti_id))
         yeni_plan = plan_onizleme(
@@ -324,7 +337,7 @@ def plani_duzenle(
             manuel_tutarlar=manuel_tutarlar,
         )
 
-        # Eski ödenmemiş satırları pasife al (ödenen / karta işlenen kilitli)
+        # Eski ödenmemiş satırları pasife al; yalnız ödenmiş satır kilitli kalır
         eski_snapshot = []
         for t in aktif:
             eski_snapshot.append({
@@ -345,17 +358,21 @@ def plani_duzenle(
                 t.durum = "ODENDI"
                 if hasattr(t, "aktif"):
                     t.aktif = True
+                _kismi_taksit_hareketini_ode(session, o, t)
             else:
+                _odenmemis_taksit_hareketini_kaldir(session, o, t)
                 t.durum = "PLAN_IPTAL"
                 if hasattr(t, "aktif"):
                     t.aktif = False
 
         yeni_v = mevcut_v + 1
-        for satir in yeni_plan:
+        # İptal edilen satırın numarası yeniden kullanılmaz; kart hareket belgesi çakışmasın.
+        son_no = max((int(t.taksit_no or 0) for t in (o.taksitler or [])), default=0)
+        for sira, satir in enumerate(yeni_plan, start=1):
             session.add(
                 KrediKartiOdemeTaksit(
                     odeme_id=o.id,
-                    taksit_no=int(satir["taksit_no"]),
+                    taksit_no=son_no + sira,
                     vade_tarihi=satir["vade_tarihi"],
                     tutar=_d(satir["tutar"]),
                     durum="BEKLIYOR",
@@ -409,6 +426,16 @@ def plani_duzenle(
         )
         o.plan_versiyon = yeni_v
         session.flush()
+        session.refresh(o)
+        from database.kk_taksit_islem_service import odeme_tum_taksitleri_isle
+
+        # Yeni kalan plan, iptal edilen eski hareketin yerine karta yazılır; ana tutar değişmez.
+        islenen = odeme_tum_taksitleri_isle(session, o)
+        hatalar = [x for x in islenen if x.get("hata")]
+        if hatalar:
+            raise ValueError(
+                "Yeni plan karta yazılamadı: " + "; ".join(str(x.get("hata")) for x in hatalar)
+            )
         # Etkin satır sayısı = kilitli ödenen + yeni kalan plan
         etkin = [
             t
@@ -431,6 +458,36 @@ def plani_duzenle(
             "yeni_plan": yeni_plan,
             "ic_plan": True,
         }
+
+
+def _taksit_belgeleri(odeme: KrediKartiOdeme, taksit: KrediKartiOdemeTaksit) -> set[str]:
+    from database.kk_taksit_islem_service import taksit_hareket_belge
+
+    belgeler = {taksit_hareket_belge(odeme.belge_no or "", int(taksit.taksit_no))}
+    bagli = (getattr(taksit, "kk_hareket_belge_no", None) or "").strip()
+    if bagli:
+        belgeler.add(bagli)
+    ana = (odeme.belge_no or "").strip()
+    if ana:
+        belgeler.discard(ana)
+    return {b for b in belgeler if b}
+
+
+def _odenmemis_taksit_hareketini_kaldir(session, odeme, taksit) -> None:
+    """Yeniden dağıtılan ödenmemiş taksitin kart hareketini siler. Ana harcama belgesine dokunmaz."""
+    for belge in _taksit_belgeleri(odeme, taksit):
+        FinansService._finans_hareketlerini_sil(session, belge)
+    taksit.kk_hareket_belge_no = None
+    if hasattr(taksit, "islem_anahtari"):
+        taksit.islem_anahtari = None
+
+
+def _kismi_taksit_hareketini_ode(session, odeme, taksit) -> None:
+    """Kısmi ödenen satır kapandıysa bağlı kart hareketini ödenen paya indirir."""
+    from database.kk_taksit_islem_service import _taksit_hareket_guncelle
+
+    if (getattr(taksit, "kk_hareket_belge_no", None) or "").strip():
+        _taksit_hareket_guncelle(session, taksit)
 
 
 def cvv_temizle(*, kart_id: int | None = None) -> int:

@@ -79,10 +79,12 @@ class AcilisVeBakiyeTest(unittest.TestCase):
             )
             musteri = Cari(cari_kodu="M100", unvan="Musteri", cari_turu="Müşteri", aktif=True)
             personel = Cari(cari_kodu="P100", unvan="Personel", cari_turu="Personel", aktif=True)
-            s.add_all([musteri, personel])
+            tedarikci = Cari(cari_kodu="T100", unvan="Selectron", cari_turu="Tedarikçi", aktif=True)
+            s.add_all([musteri, personel, tedarikci])
             s.commit()
             self.musteri = int(musteri.id)
             self.personel = int(personel.id)
+            self.tedarikci = int(tedarikci.id)
             d = s.scalar(select(Donem).limit(1))
             self.donem_id = int(d.id)
         _aktif_engine_bagla(eng)
@@ -167,6 +169,51 @@ class AcilisVeBakiyeTest(unittest.TestCase):
         sonuc = CariDekontService.acilis_hedef_uygula(self.musteri, hedef_tutar=0, yon="")
         self.assertFalse(sonuc["yazildi"])
         self.assertEqual(self._say(self.musteri), 0)
+
+    def test_tedarikci_hedef_a_alacak_sutunu_yazar(self):
+        """Tedarikçide A hedefi farkı Alacak sütununa yazılır (eski ters yön bug'ı yok)."""
+        CariService.acilis_fisi_ekle(
+            self.tedarikci,
+            date(2026, 8, 31),
+            borc=Decimal("42924.92"),
+            alacak=0,
+            belge_no="EVB-AK-T1",
+        )
+        CariService.acilis_fisi_ekle(
+            self.tedarikci,
+            date(2026, 8, 31),
+            borc=0,
+            alacak=Decimal("70626.17"),
+            belge_no="EVB-AK-T1-DEV",
+        )
+        self.assertEqual(self._net(self.tedarikci), Decimal("-27701.25"))
+        sonuc = CariDekontService.acilis_hedef_uygula(
+            self.tedarikci,
+            hedef_tutar=Decimal("34856.19"),
+            yon="A",
+            tarih=GUN,
+            aciklama="SELECTRON test",
+        )
+        self.assertTrue(sonuc["yazildi"])
+        self.assertEqual(sonuc["plan"]["fark_alacak"], Decimal("7154.94"))
+        self.assertEqual(sonuc["plan"]["fark_borc"], Decimal("0.00"))
+        self.assertEqual(self._net(self.tedarikci), Decimal("-34856.19"))
+        with get_session() as s:
+            fark = s.scalar(
+                select(CariIslem).where(
+                    CariIslem.cari_id == self.tedarikci,
+                    CariIslem.belge_no == sonuc["belge_no"],
+                )
+            )
+            self.assertIsNotNone(fark)
+            self.assertEqual(Decimal(str(fark.borc or 0)), Decimal("0.00"))
+            self.assertEqual(Decimal(str(fark.alacak or 0)), Decimal("7154.94"))
+        # İkinci kayıt: fark sıfır
+        ikinci = CariDekontService.acilis_hedef_uygula(
+            self.tedarikci, hedef_tutar=Decimal("34856.19"), yon="A", tarih=GUN
+        )
+        self.assertFalse(ikinci["yazildi"])
+        self.assertEqual(self._say(self.tedarikci), 3)
 
     def test_duzenleme_bir_kez_ve_ayni_kayit_etkisiz(self):
         islem = CariService.acilis_fisi_ekle(

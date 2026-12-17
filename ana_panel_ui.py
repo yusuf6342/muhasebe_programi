@@ -75,6 +75,10 @@ MODUL_KARTLARI: tuple[tuple[str, str, str, str], ...] = (
 MENU_ALT_OGELERI: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     # Satışlar: anahtar, uygulamadaki mevcut ekranın metot adıdır. Listeler Satışlar ekranında açılır;
     # SATIS_PENCERELERI ayrı pencere (Toplevel) açar, ekran değiştirmez.
+    "finans": (
+        ("Bankalar", "bankalar_sayfasi_ac", ("finans_goruntuleme", "goruntuleme")),
+        ("Banka Hareketleri", "banka_hareketleri_ac", ("finans_goruntuleme", "goruntuleme")),
+    ),
     "satislar": (
         ("Satış Faturaları", "hizli_fatura_ac", ("satis_goruntuleme", "goruntuleme", "satis_duzenleme", "yeni_kayit")),
         ("Satış İade Faturaları", "satis_iade_faturalari_goster",
@@ -311,7 +315,7 @@ class SolMenuDugme(tk.Frame):
 
 
 class SolMenuGrup(SolMenuDugme):
-    """Alt öğeleri olan menü satırı: başlığın tamamı grubu açar/kapatır; açarken ana ekranı da gösterir."""
+    """Alt öğeleri olan menü satırı: başlık bölüm menüsünü açar; ok alt seçenekleri açıp kapatır."""
 
     def __init__(self, parent, *, alt_ogeler: list[tuple[str, str, Callable[[], None]]], acik: bool = False,
                  **kwargs):
@@ -327,7 +331,7 @@ class SolMenuGrup(SolMenuDugme):
         self.lbl_ok = tk.Label(self.inner, text="", font=FONT_MENU, fg=METIN_ACIK, bg=LACIVERT, width=2,
                                cursor="hand2", anchor="center")
         self.lbl_ok.pack(side="right", padx=(0, 6), before=self.lbl_text)
-        self.lbl_ok.bind("<Button-1>", self._on_click)
+        self.lbl_ok.bind("<Button-1>", self._ok_tik)
         self.lbl_ok.bind("<Enter>", self._on_enter)
         self.lbl_ok.bind("<Leave>", self._on_leave)
         self.bind("<Right>", lambda _e: self.ac_kapat(True) or "break")
@@ -340,9 +344,8 @@ class SolMenuGrup(SolMenuDugme):
         return "break"
 
     def _on_click(self, _e=None):
-        acilacak = not self.acik
-        if acilacak:
-            # Accordion: diğer açık grupları kapat (layout sade, tıklama daha hızlı)
+        # Başlık tıklaması grubu kapatmaz: alt seçenekler görünür kalır ve bölüm menüsü açılır.
+        if not self.acik:
             try:
                 for sibling in self.master.winfo_children():
                     if (
@@ -353,9 +356,8 @@ class SolMenuGrup(SolMenuDugme):
                         sibling.ac_kapat(False)
             except tk.TclError:
                 pass
-        self.ac_kapat(acilacak)
-        # Alt menüyü hemen boya; hub/sayfa yükünü sonraki tike bırak (UI donmasın)
-        if acilacak and self._komut:
+            self.ac_kapat(True)
+        if self._komut:
             komut = self._komut
             try:
                 self.update_idletasks()
@@ -828,7 +830,11 @@ class AnaPanelKabuk:
                 anahtar=anahtar,
                 simge=simge,
                 vurgulu=vurgulu,
-                komut=lambda a=anahtar: app.sayfa_goster(a, ust_duzey=True),
+                komut=lambda a=anahtar: app.sayfa_goster(
+                    a,
+                    ust_duzey=True,
+                    bolum_menusu=a not in ("giris", "hizli_satis"),
+                ),
             )
             alt = MENU_ALT_OGELERI.get(anahtar)
             if alt:
@@ -1103,6 +1109,24 @@ class AnaPanelKabuk:
         """Sol menü alt öğesi: Satın Alma hub kartlarıyla / Satışlar liste ekranlarıyla aynı komutu çalıştırır."""
         import satin_alma_ui
 
+        if alt_anahtar == "bankalar_sayfasi_ac":
+            from finans_ui import bankalar_sayfasi_goster
+
+            self._alt_oge_isaretle(alt_anahtar)
+            try:
+                bankalar_sayfasi_goster(self.app)
+            except Exception as hata:  # noqa: BLE001
+                messagebox.showerror("Bankalar", str(hata), parent=self.app)
+            return
+        if alt_anahtar == "banka_hareketleri_ac":
+            from banka_hareketleri_ui import banka_hareketleri_sayfasi_goster
+
+            self._alt_oge_isaretle(alt_anahtar)
+            try:
+                banka_hareketleri_sayfasi_goster(self.app)
+            except Exception as hata:  # noqa: BLE001
+                messagebox.showerror("Banka Hareketleri", str(hata), parent=self.app)
+            return
         if alt_anahtar == "sorulan_urunler":
             from sorulan_urun_ui import sorulan_urunler_goster
 
@@ -1213,10 +1237,13 @@ class AnaPanelKabuk:
         if yon is None or yon.aktif_anahtar() == "satislar":
             app.nav_ac(ciz)
             return
+        nesil = int(getattr(app, "_bolum_nav_nesil", 0))
         app.sayfa_goster("satislar", ust_duzey=True)
         bitis = time.monotonic() + 10
 
         def bekle():
+            if int(getattr(app, "_bolum_nav_nesil", 0)) != nesil:
+                return
             if yon.aktif_anahtar() == "satislar" and not getattr(app, "_busy_pending", False):
                 app.nav_ac(ciz)
             elif time.monotonic() < bitis:
@@ -1606,10 +1633,13 @@ def _hizli_islem_calistir(app, kod: str) -> None:
             _hazirlaniyor(app, "Müşteri Kartı")
     elif kod == "stok_sorgula":
         if hasattr(app, "stok_kartlari_goster"):
+            nesil = int(getattr(app, "_bolum_nav_nesil", 0))
             app.sayfa_goster("stoklar", ust_duzey=True)
 
             def _kartlar(deneme=0):
                 # Stoklar ekranı öne gelip yüklemesi bitince onun içinde aç
+                if int(getattr(app, "_bolum_nav_nesil", 0)) != nesil:
+                    return
                 if getattr(app, "_busy_pending", False) or getattr(app, "_aktif_sayfa", None) != "stoklar":
                     if deneme < 100:
                         app.after(50, lambda: _kartlar(deneme + 1))

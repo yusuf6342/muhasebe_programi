@@ -948,6 +948,15 @@ def hesapla(tarih: date | None = None, yontem: str | None = None, *, bugun: date
         "not ile ayrılır. Muhasebe fişleri kaynak değildir; mizan eşitliği iddia edilmez. "
         "Rapor firma genelidir; şube filtresi yok."
     )
+    # Net Stok Sayım Farkı: yalnız bilgi / izleme. Stok değeri sayım hareketlerini zaten içerdiğinden aktif/pasif
+    # veya dönen sermaye toplamına EKLENMEZ (çift sayım yok).
+    try:
+        from database.stok_sayim_ozet_service import bilanco_ozeti
+
+        sonuc["sayim_farki"] = bilanco_ozeti(d)
+    except Exception as hata:  # noqa: BLE001 — sayım özeti bilançoyu bozmasın
+        sonuc["sayim_farki"] = None
+        notlar.append(f"Net Stok Sayım Farkı hesaplanamadı: {hata}")
     sonuc.update(tarih=d, yontem=yontem, notlar=notlar, eksikler=eksikler, sayac=sayac,
                  zaman=datetime.now(), sure_ms=int((time.perf_counter() - bas) * 1000))
     return sonuc
@@ -961,5 +970,17 @@ def disa_aktarim_satirlari(sonuc: dict) -> list[list[str]]:
         for r in sonuc[taraf]:
             out.append([ad, r["seviye"], r["etiket"], "" if r["tutar"] is None else tutar_metni(r["tutar"])])
         out.append([ad, "genel_toplam", toplam_ad, tutar_metni(toplam)])
+    sf = sonuc.get("sayim_farki")
+    if sf:   # bilgi satırları sonuç satırından ÖNCE: son satır her zaman DÖNEN SERMAYE
+        out.append(["", "bilgi", "Net Stok Sayım Farkı (toplama dahil DEĞİL — bilgi)", tutar_metni(sf["net_fark"], arti=True)])
+        out.append(["", "bilgi", "  Fazla giriş toplamı", tutar_metni(sf["toplam_giris"])])
+        out.append(["", "bilgi", "  Eksik çıkış toplamı", tutar_metni(sf["toplam_cikis"])])
+        out.append(["", "bilgi", "  Manuel işlenmeyi bekleyen net", tutar_metni(sf["bekleyen_net"], arti=True)])
+        m = sf.get("muhasebe")
+        if m:
+            out.append(["", "bilgi", "  Muhasebe Kaydı Bekleyen (net)", tutar_metni(m["bekleyen_net"], arti=True)])
+            out.append(["", "bilgi", "  Gelir/Gider Olarak Sonuçlandırılan (net)",
+                        tutar_metni(m["sonuclanan_net"], arti=True)])
+            out.append(["", "bilgi", "  " + m["aciklama"], ""])
     out.append(["", "sonuc", "DÖNEN SERMAYE", tutar_metni(sonuc["donen_sermaye"])])
     return out

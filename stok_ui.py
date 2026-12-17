@@ -2413,6 +2413,10 @@ class StokHareketleriDialog(tk.Toplevel):
                     raise ValueError("Alış iade faturası bulunamadı.")
                 dialog = AlisIadeFaturasiDialog(self, iade=iade)
                 self.wait_window(dialog)
+            elif tur == "stok_sayim":
+                from stok_sayim_detay_ui import sayim_fis_detay_penceresi
+
+                sayim_fis_detay_penceresi(self, int(kimlik), lambda: None, sekme="fisler")
             elif tur == "stok_giris":
                 messagebox.showinfo(
                     "Stok girişi",
@@ -3487,6 +3491,19 @@ class StokKartiDialog(tk.Toplevel):
         self.hareket_tablo.tag_configure("notr", foreground=_HAREKET_NOTR_FG)
         self.hareket_tablo.tag_configure("negatif", background="#FFCDD2", foreground="#B71C1C")
         self.hareket_tablo.tag_configure("zebra", background="#F7F9FC")
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.hareket_tablo.after_idle(
+                lambda: tabloya_izgara_bagla(
+                    self,
+                    self.hareket_tablo,
+                    style_name="StokKart.Treeview",
+                    bag_adi="stok_kart_hareket",
+                )
+            )
+        except Exception:
+            pass
         self.hareket_tablo.bind("<Double-1>", self._hareket_evrak_ac)
         self.hareket_tablo.bind("<ButtonRelease-1>", self._hareket_kolon_genislik_kaydet)
         self.hareket_ozet_lbl = tk.Label(
@@ -4573,6 +4590,10 @@ class StokKartiDialog(tk.Toplevel):
                     raise ValueError("Alış iade faturası bulunamadı.")
                 dialog = AlisIadeFaturasiDialog(self, iade=iade)
                 self.wait_window(dialog)
+            elif tur == "stok_sayim":
+                from stok_sayim_detay_ui import sayim_fis_detay_penceresi
+
+                sayim_fis_detay_penceresi(self, int(kimlik), lambda: None, sekme="fisler")
             elif tur == "stok_giris":
                 messagebox.showinfo(
                     "Stok girişi",

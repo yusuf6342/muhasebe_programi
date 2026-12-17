@@ -42,11 +42,26 @@ def on_doldurma(metin: str) -> dict[str, str]:
     }
 
 
-def _grup_secimleri() -> list[dict]:
-    """Aktif stok grupları; kart türü ve pasif grup bu listede yok."""
-    from database.stok_grup_service import StokGrupService
+def _grup_etiket(g: dict) -> str:
+    return (g.get("etiket") or f"{(g.get('kod') or '').strip()} — {(g.get('ad') or '').strip()}").strip(" —")
 
-    return list(StokGrupService.secim_listesi() or [])
+
+def _ana_gruplari() -> list[dict]:
+    """Ayrıntılı stok kartı ile aynı Ana Grup listesi."""
+    from database.stok_grup_service import SEVIYE_ANA, StokGrupService
+
+    return list(StokGrupService.listele(seviye=SEVIYE_ANA, aktif_only=True) or [])
+
+
+def _alt_gruplari(ana_id: int | None) -> list[dict]:
+    """Seçilen ana gruba bağlı Tali (UI: Alt grup) listesi."""
+    if not ana_id:
+        return []
+    from database.stok_grup_service import SEVIYE_TALI, StokGrupService
+
+    return list(
+        StokGrupService.listele(seviye=SEVIYE_TALI, parent_id=int(ana_id), aktif_only=True) or []
+    )
 
 
 def _secenekler(tur: str, varsayilan: tuple[str, ...] = ()) -> list[str]:
@@ -135,7 +150,8 @@ class KisaUrunPaneli(tk.Toplevel):
         self._olusan = None  # kart oluştuysa tekrar denemede ikinci kart açılmaz
         self.title("Yeni Ürün Ekle")
         self.transient(dialog.winfo_toplevel())
-        self.resizable(False, False)
+        self.resizable(True, True)
+        self.minsize(460, 320)
         self.configure(bg="#0B2A4A")
 
         from database.fatura_kdv_service import firma_varsayilan_kdv_orani
@@ -146,14 +162,47 @@ class KisaUrunPaneli(tk.Toplevel):
             kdv_vars = "20"
         dolu = on_doldurma(metin)
 
-        govde = tk.Frame(self, bg="#FFFFFF", padx=10, pady=8)
-        govde.pack(fill="both", expand=True, padx=1, pady=1)
-        tk.Label(govde, text="Yeni Ürün Ekle", bg="#FFFFFF", fg="#0B2A4A",
-                 font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        dis = tk.Frame(self, bg="#FFFFFF")
+        dis.pack(fill="both", expand=True, padx=1, pady=1)
+
+        # Küçük ekranda alanlar kaydırılsın; kayıt düğmeleri altta sabit kalsın
+        orta = tk.Frame(dis, bg="#FFFFFF")
+        orta.pack(fill="both", expand=True)
+        canvas = tk.Canvas(orta, bg="#FFFFFF", highlightthickness=0, borderwidth=0)
+        kaydir = ttk.Scrollbar(orta, orient="vertical", command=canvas.yview)
+        govde = tk.Frame(canvas, bg="#FFFFFF", padx=10, pady=8)
+        govde.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        _pencere = canvas.create_window((0, 0), window=govde, anchor="nw")
+        canvas.configure(yscrollcommand=kaydir.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        kaydir.pack(side="right", fill="y")
+
+        def _canvas_genislik(_e=None):
+            try:
+                canvas.itemconfigure(_pencere, width=canvas.winfo_width())
+            except tk.TclError:
+                pass
+
+        canvas.bind("<Configure>", _canvas_genislik)
+
+        tk.Label(
+            govde,
+            text="Yeni Ürün Ekle",
+            bg="#FFFFFF",
+            fg="#0B2A4A",
+            font=("Segoe UI", 10, "bold"),
+        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
         def _etiket(metin_, satir, sutun):
             tk.Label(govde, text=metin_, bg="#FFFFFF", fg="#334155", font=("Segoe UI", 9)).grid(
-                row=satir, column=sutun, sticky="w", padx=(0 if sutun == 0 else 12, 4), pady=2)
+                row=satir, column=sutun, sticky="w", padx=(0 if sutun == 0 else 12, 4), pady=2
+            )
+
+        govde.columnconfigure(1, weight=1)
+        govde.columnconfigure(3, weight=1)
 
         _etiket("Ürün adı *", 1, 0)
         self.ad = ttk.Entry(govde, width=36)
@@ -170,17 +219,50 @@ class KisaUrunPaneli(tk.Toplevel):
         _etiket("KDV %", 3, 2)
         self.kdv = ttk.Combobox(govde, width=16, values=("0", "1", "10", "20"))
         self.kdv.grid(row=3, column=3, sticky="we", pady=2)
+
+        # Ürün grubu (Ana) + Alt grup (Tali) — ayrıntılı stok kartı ile aynı StokGrupService
+        self._ana_map: dict[str, int] = {}
+        self._alt_map: dict[str, int] = {}
+        self._ana_liste_ham: list[dict] = []
+        self._alt_liste_ham: list[dict] = []
+
         _etiket("Ürün grubu", 4, 0)
-        self._gruplar = _grup_secimleri()
-        self._grup_yol = {g["yol"]: int(g["id"]) for g in self._gruplar}
-        self.grup = ttk.Combobox(govde, width=36, values=tuple(self._grup_yol))
-        self.grup.grid(row=4, column=1, columnspan=3, sticky="we", pady=2)
-        self.grup.bind("<KeyRelease>", self._grup_filtre)
+        ana_satir = tk.Frame(govde, bg="#FFFFFF")
+        ana_satir.grid(row=4, column=1, columnspan=3, sticky="we", pady=2)
+        ana_satir.columnconfigure(0, weight=1)
+        self.grup = ttk.Combobox(ana_satir, width=28)
+        self.grup.grid(row=0, column=0, sticky="we")
+        ttk.Button(ana_satir, text="+ Grup Ekle", command=self._grup_ekle, width=12).grid(
+            row=0, column=1, padx=(6, 0)
+        )
+        self.grup.bind("<<ComboboxSelected>>", lambda _e: self._ana_grup_degisti())
+        self.grup.bind("<KeyRelease>", self._ana_filtre)
+
+        _etiket("Alt grup", 5, 0)
+        alt_satir = tk.Frame(govde, bg="#FFFFFF")
+        alt_satir.grid(row=5, column=1, columnspan=3, sticky="we", pady=2)
+        alt_satir.columnconfigure(0, weight=1)
+        self.alt_grup = ttk.Combobox(alt_satir, width=28, state="disabled")
+        self.alt_grup.grid(row=0, column=0, sticky="we")
+        self.alt_grup_btn = ttk.Button(
+            alt_satir, text="+ Alt Grup Ekle", command=self._alt_grup_ekle, width=12
+        )
+        self.alt_grup_btn.grid(row=0, column=1, padx=(6, 0))
+        self.alt_grup_btn.state(["disabled"])
+        self.alt_grup.bind("<KeyRelease>", self._alt_filtre)
+
         self.kod_bilgi = tk.Label(govde, text="", bg="#FFFFFF", fg="#64748B", font=("Segoe UI", 8))
-        self.kod_bilgi.grid(row=4, column=2, columnspan=2, sticky="w", padx=(12, 0))
-        self.hata_lbl = tk.Label(govde, text="", bg="#FFFFFF", fg="#B91C1C", font=("Segoe UI", 8),
-                                 wraplength=420, justify="left")
-        self.hata_lbl.grid(row=5, column=0, columnspan=4, sticky="w")
+        self.kod_bilgi.grid(row=6, column=0, columnspan=4, sticky="w")
+        self.hata_lbl = tk.Label(
+            govde,
+            text="",
+            bg="#FFFFFF",
+            fg="#B91C1C",
+            font=("Segoe UI", 8),
+            wraplength=420,
+            justify="left",
+        )
+        self.hata_lbl.grid(row=7, column=0, columnspan=4, sticky="w")
 
         self.ad.insert(0, dolu["stok_adi"])
         self._barkod_otomatik = False
@@ -198,12 +280,21 @@ class KisaUrunPaneli(tk.Toplevel):
             self._barkod_otomatik = False
         self.birim.set("Adet")
         self.kdv.set(kdv_vars)
+        self._ana_listesini_yukle()
 
-        alt = tk.Frame(govde, bg="#FFFFFF")
-        alt.grid(row=6, column=0, columnspan=4, sticky="we", pady=(8, 0))
+        alt = tk.Frame(dis, bg="#FFFFFF", padx=10, pady=8)
+        alt.pack(fill="x", side="bottom")
         self.kaydet_btn = tk.Button(
-            alt, text="Kaydet ve Satıra Ekle", command=self.kaydet, bg="#0B2A4A", fg="#FFD84D",
-            activebackground="#163E68", activeforeground="#FFD84D", relief="flat", padx=12, pady=4,
+            alt,
+            text="Kaydet ve Satıra Ekle",
+            command=self.kaydet,
+            bg="#0B2A4A",
+            fg="#FFD84D",
+            activebackground="#163E68",
+            activeforeground="#FFD84D",
+            relief="flat",
+            padx=12,
+            pady=4,
             font=("Segoe UI", 9, "bold"),
         )
         self.kaydet_btn.pack(side="right")
@@ -337,19 +428,174 @@ class KisaUrunPaneli(tk.Toplevel):
             "grup_id": self._grup_id(),
         }
 
-    def _grup_id(self) -> int | None:
-        yol = (self.grup.get() or "").strip()
-        if not yol:
+    @staticmethod
+    def _map_cozumle(mapping: dict[str, int], metin: str) -> int | None:
+        """Etiket, kod veya ad ile eşleştir (yazarak arama kolaylığı)."""
+        t = (metin or "").strip()
+        if not t:
             return None
-        gid = self._grup_yol.get(yol)
+        if t in mapping:
+            return mapping[t]
+        cf = t.casefold()
+        for et, gid in mapping.items():
+            if et.casefold() == cf:
+                return gid
+            for parca in (p.strip() for p in et.split("—")):
+                if parca.casefold() == cf:
+                    return gid
+        return None
+
+    def _grup_id(self) -> int | None:
+        """Öncelik: Alt grup (Tali); yoksa Ürün grubu (Ana). Yazılan ama listeden seçilmeyen değer reddedilir."""
+        alt_et = (self.alt_grup.get() or "").strip()
+        if alt_et:
+            gid = self._map_cozumle(self._alt_map, alt_et)
+            if gid is None:
+                raise ValueError("Alt grubu listeden seçin veya + Alt Grup Ekle ile oluşturun.")
+            return gid
+        ana_et = (self.grup.get() or "").strip()
+        if not ana_et:
+            return None
+        gid = self._map_cozumle(self._ana_map, ana_et)
         if gid is None:
-            raise ValueError("Ürün grubunu listeden seçin. Kart türü burada grup olmaz.")
+            raise ValueError("Ürün grubunu listeden seçin veya + Grup Ekle ile oluşturun.")
         return gid
 
-    def _grup_filtre(self, _e=None) -> None:
+    def _ana_listesini_yukle(self, *, secili_id: int | None = None) -> None:
+        self._ana_liste_ham = _ana_gruplari()
+        self._ana_map = {}
+        vals: list[str] = []
+        sec_et = ""
+        for g in self._ana_liste_ham:
+            et = _grup_etiket(g)
+            if not et:
+                continue
+            self._ana_map[et] = int(g["id"])
+            vals.append(et)
+            if secili_id is not None and int(g["id"]) == int(secili_id):
+                sec_et = et
+        self.grup.configure(values=tuple(vals))
+        if sec_et:
+            self.grup.set(sec_et)
+            self._ana_grup_degisti(temizle=False)
+        elif not (self.grup.get() or "").strip():
+            self.grup.set("")
+            self._alt_listesini_yukle(None)
+
+    def _alt_listesini_yukle(self, ana_id: int | None, *, secili_id: int | None = None) -> None:
+        self._alt_liste_ham = _alt_gruplari(ana_id)
+        self._alt_map = {}
+        vals: list[str] = []
+        sec_et = ""
+        for g in self._alt_liste_ham:
+            et = _grup_etiket(g)
+            if not et:
+                continue
+            self._alt_map[et] = int(g["id"])
+            vals.append(et)
+            if secili_id is not None and int(g["id"]) == int(secili_id):
+                sec_et = et
+        if ana_id:
+            self.alt_grup.configure(values=tuple(vals), state="normal")
+            try:
+                self.alt_grup_btn.configure(state="normal")
+            except tk.TclError:
+                pass
+        else:
+            self.alt_grup.configure(values=(), state="disabled")
+            try:
+                self.alt_grup_btn.configure(state="disabled")
+            except tk.TclError:
+                pass
+        self.alt_grup.set(sec_et if sec_et else "")
+
+    def _ana_secili_id(self) -> int | None:
+        et = (self.grup.get() or "").strip()
+        return self._ana_map.get(et) if et else None
+
+    def _ana_grup_degisti(self, *, temizle: bool = True) -> None:
+        ana_id = self._ana_secili_id()
+        if temizle:
+            self.alt_grup.set("")
+        self._alt_listesini_yukle(ana_id)
+
+    def _ana_filtre(self, _e=None) -> None:
         metin = (self.grup.get() or "").strip().casefold()
-        yollar = [y for y in self._grup_yol if not metin or metin in y.casefold()]
+        yollar = [et for et in self._ana_map if not metin or metin in et.casefold()]
         self.grup.configure(values=tuple(yollar[:80]))
+
+    def _alt_filtre(self, _e=None) -> None:
+        metin = (self.alt_grup.get() or "").strip().casefold()
+        yollar = [et for et in self._alt_map if not metin or metin in et.casefold()]
+        self.alt_grup.configure(values=tuple(yollar[:80]))
+
+    def _form_alanlarini_koru(self) -> dict[str, str]:
+        """Grup ekleme diyaloğu sonrası yazılan alanları geri yüklemek için anlık kopya."""
+        return {
+            "ad": self.ad.get(),
+            "kod": self.kod.get(),
+            "barkod": self.barkod.get(),
+            "birim": self.birim.get(),
+            "kdv": self.kdv.get(),
+            "grup": self.grup.get(),
+            "alt_grup": self.alt_grup.get(),
+        }
+
+    def _form_alanlarini_geri_yukle(self, kopya: dict[str, str]) -> None:
+        for widget, anahtar in (
+            (self.ad, "ad"),
+            (self.kod, "kod"),
+            (self.barkod, "barkod"),
+            (self.birim, "birim"),
+            (self.kdv, "kdv"),
+        ):
+            try:
+                widget.delete(0, "end")
+                widget.insert(0, kopya.get(anahtar) or "")
+            except tk.TclError:
+                try:
+                    widget.set(kopya.get(anahtar) or "")
+                except Exception:
+                    pass
+
+    def _grup_ekle(self) -> None:
+        from database.stok_grup_service import SEVIYE_ANA
+        from stok_grup_ui import StokGrupDialog
+
+        kopya = self._form_alanlarini_koru()
+        dlg = StokGrupDialog(self, seviye=SEVIYE_ANA, parent_id=None, seviye_sabit=True)
+        self.wait_window(dlg)
+        self._form_alanlarini_geri_yukle(kopya)
+        if not getattr(dlg, "result", None):
+            return
+        g = dlg.result
+        self._ana_listesini_yukle(secili_id=int(g["id"]))
+        self.lift()
+        self.focus_force()
+
+    def _alt_grup_ekle(self) -> None:
+        from database.stok_grup_service import SEVIYE_TALI
+        from stok_grup_ui import StokGrupDialog
+
+        ana_id = self._ana_secili_id()
+        if not ana_id:
+            messagebox.showwarning("Alt Grup", "Önce bir Ürün Grubu seçin.", parent=self)
+            return
+        kopya = self._form_alanlarini_koru()
+        dlg = StokGrupDialog(self, seviye=SEVIYE_TALI, parent_id=int(ana_id), seviye_sabit=True)
+        self.wait_window(dlg)
+        self._form_alanlarini_geri_yukle(kopya)
+        if not getattr(dlg, "result", None):
+            return
+        g = dlg.result
+        # Ana seçimini koru, yeni taliyi seç
+        if g.get("parent_id"):
+            self._ana_listesini_yukle(secili_id=int(g["parent_id"]))
+        else:
+            self._ana_listesini_yukle(secili_id=ana_id)
+        self._alt_listesini_yukle(self._ana_secili_id(), secili_id=int(g["id"]))
+        self.lift()
+        self.focus_force()
 
     def _mevcut_sec(self, stok, neden: str) -> bool:
         return messagebox.askyesno(

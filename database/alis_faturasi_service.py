@@ -470,6 +470,11 @@ class AlisFaturasiService:
             raise ValueError("Vade tarihi fatura tarihinden önce olamaz.")
         if not satir_verileri:
             raise ValueError("En az bir fatura satırı ekleyin.")
+        if not fatura_id and veriler.get("cari_id"):
+            from database.stok_sayim_donusum_service import sayim_cari_korumasi
+
+            with get_session() as _koruma:
+                sayim_cari_korumasi(_koruma, veriler.get("cari_id"), islem="alış faturası")
         beklenen_versiyon = veriler.get("row_version")
         if fatura_id:
             from database.masraf_dagitim_service import MasrafDagitimService
@@ -536,6 +541,15 @@ class AlisFaturasiService:
 
             fatura.sube_id = SubeService.transaction_subesi(session, veriler.get("sube_id"))
             fatura.odeme_tutari = decimal(veriler.get("odeme_tutari", 0), "Ödeme", Decimal("0"))
+            if fatura.odeme_tutari > 0 and not (fatura.odeme_hesabi or "").strip():
+                raise ValueError(
+                    "Ödeme için kasa/banka hesabı seçin. "
+                    "Ödeme yoksa ödeme tutarını boş bırakın."
+                )
+            if fatura.odeme_tutari <= 0:
+                fatura.odeme_tutari = Decimal("0")
+                fatura.odeme_sekli = None
+                fatura.odeme_hesabi = None
             pb = (veriler.get("para_birimi") or "TRY").upper()
             kur = decimal(veriler.get("kur", 1), "Kur", Decimal("0.000001"))
             fatura.para_birimi = pb
@@ -864,7 +878,14 @@ class AlisFaturasiService:
         hareket = AlisFaturasiService._cari_acik_kalem(session, fatura)
         hareket.satis_tarihi = tarih
         # Pozitif genel toplam → negatif satır (tedarikçiye borç = alacak)
+        odeme_hesap = (getattr(fatura, "odeme_hesabi", None) or "").strip()
         odeme_q = abs(Decimal(str(fatura.odeme_tutari or 0)))
+        # Hesapsız odeme_tutari (eski avans sızıntısı) peşin ödeme sayılmaz
+        if odeme_q > 0 and not odeme_hesap:
+            fatura.odeme_tutari = Decimal("0")
+            fatura.odeme_sekli = None
+            fatura.odeme_hesabi = None
+            odeme_q = Decimal("0")
         # Peşin ödemede SH önce tam açık; FZO CariKapatma kalanı düşürür
         if odeme_q > 0:
             hareket.satis_tutari = -abs(toplam)
@@ -879,20 +900,22 @@ class AlisFaturasiService:
         hareket.doviz_tutari = (
             Decimal(str(getattr(fatura, "doviz_ara_toplam", 0) or 0)) if pb != "TRY" else Decimal("0")
         )
-        FinansService.fatura_odemesi(
-            session,
-            fatura.fatura_no,
-            tarih,
-            fatura.odeme_tutari,
-            fatura.odeme_sekli,
-            fatura.odeme_hesabi,
-            cari_id=getattr(fatura, "cari_id", None),
-        )
-        if odeme_q > 0:
+        if odeme_q > 0 and odeme_hesap:
+            FinansService.fatura_odemesi(
+                session,
+                fatura.fatura_no,
+                tarih,
+                fatura.odeme_tutari,
+                fatura.odeme_sekli,
+                fatura.odeme_hesabi,
+                cari_id=getattr(fatura, "cari_id", None),
+            )
             session.flush()
             kalan_abs = abs(Decimal(str(hareket.kalan_acik_tutar or 0)))
             fatura.odeme_tutari = min(abs(toplam), (abs(toplam) - kalan_abs).quantize(Decimal("0.01")))
             fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
+        else:
+            fatura.durum = "AÇIK" if abs(toplam) > 0 else fatura.durum
 
     @staticmethod
     def _stok_girisi_var_mi(session, fatura_no: str) -> bool:

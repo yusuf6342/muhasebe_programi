@@ -1225,6 +1225,9 @@ class SatisSiparisiKarti(tk.Toplevel):
                 fiyat = Decimal(str(v.get("birim_satis_fiyati") or v.get("birim_fiyat") or 0))
                 v["birim_fiyat"] = fiyat
                 v["birim_satis_fiyati"] = fiyat
+            from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+            _uzlasma_sifirla(self)  # programın kendi fiyat dağıtımı kullanıcı değişikliği sayılmaz
             self.satir_listesini_yenile()
         self.toplam_guncelle()
 
@@ -1322,6 +1325,9 @@ class SatisSiparisiKarti(tk.Toplevel):
             veri["iskonto_orani_3"] = eski.get("iskonto_orani_3", 0)
         self._uzlasilan_fiyat_snapshot = None
         self._uzlasilan_snapshot_brut = None
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)
         self.satir_listesini_yenile()
         self.toplam_guncelle()
         return "break"
@@ -1554,6 +1560,12 @@ class SatisSiparisiKarti(tk.Toplevel):
         except Exception:
             ust = None
         self._siparis_stok_poll_durdur()
+        try:
+            from fatura_satir_yeni_urun import arti_butonlarini_kapat
+
+            arti_butonlarini_kapat(self)
+        except Exception:
+            pass
         try:
             self.unbind_all("<MouseWheel>")
         except tk.TclError:
@@ -2443,6 +2455,10 @@ class SatisSiparisiKarti(tk.Toplevel):
     def toplam_guncelle(self):
         """Satır + uzlaşılan indirim/masraf → fatura ile aynı alt toplamlar."""
         from database.fatura_genel_toplam_service import kurus
+        from uzlasma_gecersizlik import kontrol as _uzlasma_kontrol
+
+        # Satırlar uzlaşmadan sonra değiştiyse eski hedef tutar kaldırılır.
+        _uzlasma_kontrol(self)
 
         satirlar = [dict(s) for s in self.satirlar]
         pb = self.para_birimi.get() or "TRY"
@@ -2885,6 +2901,9 @@ class SatisSiparisiKarti(tk.Toplevel):
 
         self._uzlasilan_fiyat_snapshot = None
         self._uzlasilan_snapshot_brut = None
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)  # yüklenen kayıt kendi satırlarıyla geçerli uzlaşmayı kabul eder
         satir_brut = kurus(
             sum((self._uzlasilan_satir_genel(v) for v in self.satirlar), Decimal("0"))
         )

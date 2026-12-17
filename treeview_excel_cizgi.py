@@ -12,7 +12,8 @@ from tkinter import ttk
 from typing import Any, Callable
 
 
-CIZGI_RENK = "#BDBDBD"
+# İnce açık gri hücre sınırı (ekran ölçeğinde ~1 px Frame/Canvas çizgisi)
+CIZGI_RENK = "#C6CCD3"
 
 
 class TreeviewExcelCizgi:
@@ -148,8 +149,40 @@ class TreeviewExcelCizgi:
         tree.bind("<ButtonRelease-1>", planla, add="+")
         tree.bind("<<TreeviewSelect>>", planla, add="+")
         parent.bind("<Configure>", planla, add="+")
+        self._icerik_degisimini_izle(planla)
         self._kurulu = True
         planla()
+
+    def _icerik_degisimini_izle(self, planla: Callable[..., None]) -> None:
+        """Satır ekleme/silme sonrası ızgarayı yenile.
+
+        Satır yokken «boş alan» katmanı tüm tabloyu kaplar. Az satır eklenince ne Configure ne de
+        kaydırma çubuğu değişir (0..1 aynı kalır); katman yenilenmeyip satırı beyaz boyar ve satır
+        yalnız pencere boyutu değişince görünürdü (ör. 1 sonuçlu arama). Treeview'un satır
+        değiştiren yöntemleri sarılır; yenileme zaten 50 ms'de birleştirilir.
+        """
+        tree = self.tree
+        if getattr(tree, "_excel_izgara_icerik_izleme", False):
+            return
+        for ad in ("insert", "delete", "detach", "reattach", "move"):
+            orijinal = getattr(tree, ad, None)
+            if orijinal is None:
+                continue
+
+            def sarmal(*args, _orijinal=orijinal, **kw):
+                try:
+                    return _orijinal(*args, **kw)
+                finally:
+                    try:
+                        planla()
+                    except tk.TclError:
+                        pass
+
+            setattr(tree, ad, sarmal)
+        try:
+            setattr(tree, "_excel_izgara_icerik_izleme", True)
+        except Exception:
+            pass
 
     def _stil_rowheight(self) -> int:
         stil = ttk.Style(self.host)
@@ -527,18 +560,31 @@ def excel_cizgi_bagla(
     *,
     style_name: str = "Treeview",
     bag_adi: str = "excel",
+    renk: str | None = None,
     tiklama_sonrasi: Callable[[], None] | None = None,
     yenile_sonrasi: Callable[[], None] | None = None,
 ) -> TreeviewExcelCizgi:
-    """Host üzerinde tek örnek sakla ve kur."""
+    """Host üzerinde tek örnek sakla ve kur.
+
+    Aynı Treeview'a ikinci bağ ikinci katman eklemez; mevcut overlay güncellenir.
+    """
     attr = f"_{bag_adi}_excel_overlay"
-    mevcut = getattr(host, attr, None)
+    mevcut = getattr(tree, "_excel_izgara_overlay", None)
+    if not (isinstance(mevcut, TreeviewExcelCizgi) and mevcut.tree is tree):
+        mevcut = getattr(host, attr, None)
     if isinstance(mevcut, TreeviewExcelCizgi) and mevcut.tree is tree:
         mevcut.style_name = style_name
         mevcut.tiklama_sonrasi = tiklama_sonrasi
         if yenile_sonrasi is not None:
             mevcut.yenile_sonrasi = yenile_sonrasi
+        if renk:
+            mevcut.renk = renk
         mevcut.kur()
+        try:
+            setattr(tree, "_excel_izgara_overlay", mevcut)
+        except Exception:
+            pass
+        setattr(host, attr, mevcut)
         return mevcut
     overlay = TreeviewExcelCizgi(
         host,
@@ -548,6 +594,60 @@ def excel_cizgi_bagla(
         tiklama_sonrasi=tiklama_sonrasi,
         yenile_sonrasi=yenile_sonrasi,
     )
+    if renk:
+        overlay.renk = renk
+    try:
+        setattr(tree, "_excel_izgara_overlay", overlay)
+    except Exception:
+        pass
     setattr(host, attr, overlay)
     overlay.kur()
     return overlay
+
+
+def tabloya_izgara_bagla(
+    host: tk.Misc | None,
+    tree: ttk.Treeview,
+    *,
+    style_name: str | None = None,
+    bag_adi: str | None = None,
+    renk: str = CIZGI_RENK,
+    baslik_var: bool | None = None,
+    tiklama_sonrasi: Callable[[], None] | None = None,
+    yenile_sonrasi: Callable[[], None] | None = None,
+) -> TreeviewExcelCizgi | None:
+    """Kart hareket / rapor tablolarına standart ince yatay+dikey ızgara bağla."""
+    if tree is None:
+        return None
+    if host is None:
+        try:
+            host = tree.winfo_toplevel()
+        except tk.TclError:
+            return None
+    if style_name is None:
+        try:
+            style_name = str(tree.cget("style") or "Treeview") or "Treeview"
+        except tk.TclError:
+            style_name = "Treeview"
+    if not bag_adi:
+        bag_adi = f"izg_{abs(id(tree)) % 10_000_000}"
+    if baslik_var is None:
+        try:
+            baslik_var = "headings" in set(str(tree.cget("show") or "").split())
+        except tk.TclError:
+            baslik_var = True
+    try:
+        ov = excel_cizgi_bagla(
+            host,
+            tree,
+            style_name=style_name,
+            bag_adi=bag_adi,
+            renk=renk,
+            tiklama_sonrasi=tiklama_sonrasi,
+            yenile_sonrasi=yenile_sonrasi,
+        )
+        ov.renk = renk
+        ov.baslik_var = bool(baslik_var)
+        return ov
+    except Exception:
+        return None

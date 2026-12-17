@@ -88,11 +88,17 @@ def excel_yaz(
 ) -> Path:
     """Gerçek xlsx yazar. Satır yoksa yalnızca üst bilgi + sütun başlıkları yazılır."""
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
+    from openpyxl.styles import Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     yol = Path(yol)
     kolonlar = [_sutun_coz(s) for s in sutunlar]
+    kenar = Border(
+        left=Side(style="thin", color="C6CCD3"),
+        right=Side(style="thin", color="C6CCD3"),
+        top=Side(style="thin", color="C6CCD3"),
+        bottom=Side(style="thin", color="C6CCD3"),
+    )
     wb = Workbook()
     ws = wb.active
     ws.title = (baslik or "Liste")[:31].replace("/", "-").replace("\\", "-").replace(
@@ -117,8 +123,8 @@ def excel_yaz(
             ws.append([str(m)])
     ws.append([])
 
-    baslik_satiri = ws.max_row + 1
     ws.append([b for b, _t in kolonlar])
+    baslik_satiri = ws.max_row
     dolgu = PatternFill("solid", fgColor="DDE6F2")
     for col in range(1, len(kolonlar) + 1):
         c = ws.cell(row=baslik_satiri, column=col)
@@ -133,12 +139,17 @@ def excel_yaz(
         ws.append(hucreler)
         r = ws.max_row
         for i, (_b, tip) in enumerate(kolonlar, start=1):
+            h = ws.cell(row=r, column=i)
             if tip == TIP_TARIH:
-                ws.cell(row=r, column=i).number_format = TARIH_FORMAT
+                h.number_format = TARIH_FORMAT
             elif tip == TIP_SAYI:
-                ws.cell(row=r, column=i).number_format = TUTAR_FORMAT
+                h.number_format = TUTAR_FORMAT
 
+    # Kenarlıkları en sonda uygula (fill/font sonrası kaybolmasın)
     if kolonlar:
+        for r in range(baslik_satiri, ws.max_row + 1):
+            for col in range(1, len(kolonlar) + 1):
+                ws.cell(row=r, column=col).border = kenar
         ws.freeze_panes = ws.cell(row=baslik_satiri + 1, column=1)
         for i in range(1, len(kolonlar) + 1):
             ws.column_dimensions[get_column_letter(i)].width = 18

@@ -262,8 +262,18 @@ class KkVadeAktarimService:
                     islem_tarihi, max(1, taksit_no), kart
                 )
                 kesim = donem.get("kesim_tarihi")
-                # Kaynak vtarih esas; kural yalnızca dönem/kesim için
-                return kesim, vtarih, "evo_a_vtarih+kart_kesim_kurali"
+                # Kaynak vtarih esas; kural yalnızca dönem/kesim için.
+                # Evo vtarih sıkça kesim+1..+5 gün: yansıma bir sonraki
+                # ekstreye kaymasın (Enpara ÖZ METAL/EVOSOFT/SİBA, 10.12 ekstre).
+                vade = vtarih
+                if (
+                    isinstance(kesim, date)
+                    and isinstance(vtarih, date)
+                    and vtarih > kesim
+                    and (vtarih - kesim).days <= 5
+                ):
+                    vade = kesim
+                return kesim, vade, "evo_a_vtarih+kart_kesim_kurali"
             except Exception:
                 pass
         # Kesim günü yok: vade hem dönem hem son ödeme köprüsü
@@ -275,6 +285,8 @@ class KkVadeAktarimService:
         kart: KrediKartiTanimi,
         kesim: date,
         son_odeme: date | None,
+        *,
+        manuel: bool = False,
     ) -> KrediKartiEkstre:
         # Kartın kesim günü varsa günlük/geçersiz kesimde yeni ekstre üretme
         if (
@@ -288,16 +300,22 @@ class KkVadeAktarimService:
                 KrediKartiEkstre.kesim_tarihi == kesim,
             )
         )
+        gun = KrediKartiEkstreService.kesim_gunu(kart) or kesim.day
+        donem = KrediKartiEkstreService._donem(kesim, gun, kart)
+        kural_son = donem.get("son_odeme_tarihi") or KrediKartiEkstreService.son_odeme_hesapla(
+            kesim, kart
+        )
+        hedef_son = son_odeme or kural_son
         if ekstre is None:
-            gun = KrediKartiEkstreService.kesim_gunu(kart) or kesim.day
-            donem = KrediKartiEkstreService._donem(kesim, gun, kart)
             ekstre = KrediKartiEkstre(
                 kredi_karti_id=int(kart.id),
                 kesim_tarihi=kesim,
                 donem_baslangic=donem["donem_baslangic"],
                 donem_bitis=donem["donem_bitis"],
-                son_odeme_tarihi=son_odeme or donem.get("son_odeme_tarihi"),
-                son_odeme_manuel=bool(son_odeme),
+                son_odeme_tarihi=hedef_son,
+                # Yalnız bankadan doğrulanmış son ödeme manuel kilitlenir.
+                # Taksit vadesini son ödeme sanmak kesim gününü kilitliyordu.
+                son_odeme_manuel=bool(manuel and son_odeme),
                 durum="KESILMIS" if kesim <= date.today() else "KESILMEMIS",
                 toplam_borc=SIFIR,
                 odenen=SIFIR,
@@ -307,12 +325,17 @@ class KkVadeAktarimService:
             )
             session.add(ekstre)
             session.flush()
-        elif son_odeme and (
+        elif manuel and son_odeme and (
             ekstre.son_odeme_tarihi is None
-            or (not ekstre.son_odeme_manuel and ekstre.son_odeme_tarihi != son_odeme)
+            or ekstre.son_odeme_tarihi != son_odeme
         ):
             ekstre.son_odeme_tarihi = son_odeme
             ekstre.son_odeme_manuel = True
+            session.flush()
+        elif (not getattr(ekstre, "son_odeme_manuel", False)) and hedef_son and (
+            ekstre.son_odeme_tarihi is None or ekstre.son_odeme_tarihi != hedef_son
+        ):
+            ekstre.son_odeme_tarihi = hedef_son
             session.flush()
         return ekstre
 
@@ -409,7 +432,12 @@ class KkVadeAktarimService:
         except Exception:
             pass
         if kesim is not None:
-            KkVadeAktarimService._ekstre_garanti(session, kart, kesim, vade)
+            # Taksit vadesi / yansıma ≠ ekstre son ödeme. Kart kuralıyla hesapla;
+            # aksi halde vtarih=kesim satırları son ödemeyi kesim gününe kilitler.
+            son = KrediKartiEkstreService.son_odeme_hesapla(kesim, kart)
+            KkVadeAktarimService._ekstre_garanti(
+                session, kart, kesim, son, manuel=False
+            )
         return f"yazildi:{kaynak}"
 
     @staticmethod
@@ -421,65 +449,9 @@ class KkVadeAktarimService:
     ) -> list[tuple[KrediKartiEkstre, Decimal, Decimal]]:
         """Ödemeyi kesimi ≤ ödeme tarihi olan açık dönemlere eski→yeni dağıtır.
 
-        Dönüş: [(ekstre, uygulanan, fazla)]. Yeni finans hareketi yazılmaz.
-        Açık dönem yoksa ödeme günü ekstrene fazla olarak bağlanır.
+        Ortak motor: ``KrediKartiEkstreService.odeme_fifo_dagit``.
         """
-        tutar = _d(tutar)
-        if tutar <= 0:
-            return []
-        veri = KrediKartiEkstreService.donem_borclari(
-            session, kart_ids=[int(kart.id)], tarih=tarih
-        ).get(int(kart.id))
-        kalan_odeme = tutar
-        dagilim: list[tuple[KrediKartiEkstre, Decimal, Decimal]] = []
-        if veri:
-            for kesim, g in sorted(veri["donemler"].items()):
-                if kesim > tarih or kalan_odeme <= 0:
-                    continue
-                kalan = _d(g.get("kalan"))
-                if kalan <= 0:
-                    continue
-                pay = min(kalan_odeme, kalan)
-                son = g.get("son_odeme_tarihi") or kesim
-                ekstre_id = g.get("ekstre_id")
-                ekstre = (
-                    session.get(KrediKartiEkstre, int(ekstre_id))
-                    if ekstre_id
-                    else None
-                )
-                if ekstre is None:
-                    ekstre = KkVadeAktarimService._ekstre_garanti(
-                        session, kart, kesim, son
-                    )
-                dagilim.append((ekstre, pay, SIFIR))
-                kalan_odeme -= pay
-        if not dagilim:
-            # Açık dönem yok — peşin fazla; sentetik dönem üretme
-            if KrediKartiEkstreService.kesim_gunu(kart) is not None:
-                try:
-                    donem = KrediKartiEkstreService.donem_bilgisi(tarih, kart)
-                    kesim = donem["kesim_tarihi"]
-                    son = donem.get("son_odeme_tarihi") or tarih
-                except Exception:
-                    kesim, son = tarih, tarih
-            else:
-                # Kart kesim günü yoksa en yakın mevcut ekstre; yoksa tarih köprüsü
-                mevcut = session.scalars(
-                    select(KrediKartiEkstre)
-                    .where(KrediKartiEkstre.kredi_karti_id == int(kart.id))
-                    .order_by(KrediKartiEkstre.kesim_tarihi.desc())
-                ).first()
-                if mevcut is not None and mevcut.kesim_tarihi <= tarih:
-                    kesim, son = mevcut.kesim_tarihi, mevcut.son_odeme_tarihi or tarih
-                else:
-                    kesim, son = tarih, tarih
-            ekstre = KkVadeAktarimService._ekstre_garanti(session, kart, kesim, son)
-            dagilim.append((ekstre, tutar, tutar))
-            return dagilim
-        if kalan_odeme > 0:
-            e, p, _f = dagilim[-1]
-            dagilim[-1] = (e, p + kalan_odeme, kalan_odeme)
-        return dagilim
+        return KrediKartiEkstreService.odeme_fifo_dagit(session, kart, tarih, tutar)
 
     @staticmethod
     def _plan_odeme_bagla(
@@ -609,7 +581,14 @@ class KkVadeAktarimService:
         for a in adaylar:
             if kalan <= 0:
                 break
-            pay = min(a["plan_tutar"], kalan)
+            # Taksit satırı açılış bakiyesine sığmazsa kısmi yazma — yanlış tutar (ör. 5000→1112,45)
+            # üretmesin; bu satırı atla, kalan tek çekim/kalan kalemlerle kapanabilir.
+            if int(a.get("taksit") or 0) > 1:
+                if a["plan_tutar"] > kalan + KURUS:
+                    continue
+                pay = a["plan_tutar"]
+            else:
+                pay = min(a["plan_tutar"], kalan)
             if pay <= 0:
                 continue
             secilen.append({**a, "plan_tutar": pay})

@@ -276,8 +276,14 @@ class SatinAlmaSolMenuTest(unittest.TestCase):
                                  "alt öğeler başlığın hemen altında")
             self.assertGreater(stoklar.winfo_y(), kapali_y)
             self.assertEqual(self.app._ekran_yoneticisi.aktif_anahtar(), "satin_alma")
+            self.assertTrue(self.app._ekran_yoneticisi.aktif.kokte)
 
             grup.inner.event_generate("<Button-1>")
+            self._pompala(0.2)
+            self.assertTrue(grup.acik, "başlık tekrar tıklanınca bölüm menüsü açık kalır")
+            self.assertTrue(self.app._ekran_yoneticisi.aktif.kokte)
+
+            grup.lbl_ok.event_generate("<Button-1>")
             self._pompala(0.2)
             self.assertFalse(grup.acik)
             self.assertFalse(any(d.winfo_ismapped() for d in grup.alt_dugmeler.values()))
@@ -286,7 +292,7 @@ class SatinAlmaSolMenuTest(unittest.TestCase):
 
         grup.lbl_ok.event_generate("<Button-1>")
         self._pompala(0.2)
-        self.assertTrue(grup.acik, "ok da aynı şekilde açar")
+        self.assertTrue(grup.acik, "ok grubu açar")
         grup.lbl_ok.event_generate("<Button-1>")
         self._pompala(0.2)
         self.assertFalse(grup.acik)
@@ -320,7 +326,7 @@ class SatinAlmaSolMenuTest(unittest.TestCase):
             pencereler[0].destroy()
             self._pompala(0.2)
             self.assertTrue(grup.acik, "alt öğe tıklaması grubu kapatmaz")
-            grup.lbl_text.event_generate("<Button-1>")
+            grup.lbl_ok.event_generate("<Button-1>")
             self._pompala(0.2)
             self.assertFalse(grup.acik)
 

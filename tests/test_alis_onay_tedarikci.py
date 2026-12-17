@@ -31,7 +31,8 @@ from database.models.alis_faturasi import AlisFaturasi
 from database.models.cari import Cari, SatisHareketi
 from database.models.donem import Donem
 from database.models.firma import Firma
-from database.models.stok import Depo, StokHareketi, StokKarti
+from database.models.stok import Depo, StokGrubu, StokHareketi, StokKarti
+from database.stok_grup_service import SEVIYE_ANA
 from database.session_manager import oturum
 
 BUGUN = date.today()
@@ -66,6 +67,7 @@ class _Temel(unittest.TestCase):
             s.add(Donem(firma_id=firma.id, donem_adi=str(BUGUN.year), baslangic_tarihi=date(BUGUN.year, 1, 1),
                         bitis_tarihi=date(BUGUN.year, 12, 31), aktif=True, kapali=False, varsayilan=True))
             s.add(Depo(ad="ANA DEPO", aktif=True))
+            s.add(StokGrubu(kod="GENEL", ad="GENEL", seviye=SEVIYE_ANA, sira_no=0, aktif=True))
             s.add(StokKarti(stok_kodu="U001", stok_adi="Vida", birim="Adet", kdv_orani=Decimal("20"),
                             aktif=True, is_deleted=False))
             s.add(Cari(cari_kodu="T001", unvan="Çelik Ticaret", cari_turu="Tedarikçi", aktif=True))
@@ -379,6 +381,54 @@ class AlisEkranTest(_Temel):
         finally:
             d.destroy()
 
+    def _kart_isi_planla(self, d, is_fn, *, gecikme=300, en_gec=20000):
+        """``yeni_stok_olustur`` kartı modal bekler (wait_window). Zamanlanan iş hata verirse
+        kart açık kalıp testi sonsuza dek bekletmesin: hata kaydedilir, kart kapatılır ve
+        ``_kart_hatasi_denetle`` ile teste yeniden fırlatılır (kontrol kaldırılmaz).
+        Kart hiç kapanmazsa ``en_gec`` ms sonra zaman aşımı hatası kaydedilip kapatılır."""
+        import hizli_stok_karti_ui
+
+        self._kart_hatalari = getattr(self, "_kart_hatalari", [])
+
+        def _acik_kartlar():
+            try:
+                return [w for w in d.winfo_children()
+                        if isinstance(w, hizli_stok_karti_ui.HizliStokKartiDialog)]
+            except tk.TclError:
+                return []
+
+        def _calis():
+            try:
+                is_fn()
+            except BaseException as hata:  # noqa: BLE001 — testin kendisine yeniden fırlatılır
+                self._kart_hatalari.append(hata)
+            finally:
+                for w in _acik_kartlar():
+                    try:
+                        w.destroy()
+                    except tk.TclError:
+                        pass
+
+        def _zaman_asimi():
+            kartlar = _acik_kartlar()
+            if kartlar:
+                self._kart_hatalari.append(
+                    TimeoutError("Hızlı Stok Kartı kullanıcı girişi bekliyor (zaman aşımı)")
+                )
+                for w in kartlar:
+                    try:
+                        w.destroy()
+                    except tk.TclError:
+                        pass
+
+        d.after(gecikme, _calis)
+        d.after(en_gec, _zaman_asimi)
+
+    def _kart_hatasi_denetle(self):
+        hatalar, self._kart_hatalari = getattr(self, "_kart_hatalari", []), []
+        if hatalar:
+            raise hatalar[0]
+
     def test_yeni_stok_olustur_satira_eklenir_iptal_ve_mukerrer(self):
         import hizli_stok_karti_ui
 
@@ -386,9 +436,11 @@ class AlisEkranTest(_Temel):
         try:
             self.assertEqual(d.yeni_stok_btn.cget("text"), "Yeni Stok Oluştur (F6)")
             # İptal: kart da satır da oluşmaz
-            d.after(300, lambda: next(w for w in d.winfo_children()
-                                      if isinstance(w, hizli_stok_karti_ui.HizliStokKartiDialog)).destroy())
+            self._kart_isi_planla(d, lambda: next(
+                w for w in d.winfo_children()
+                if isinstance(w, hizli_stok_karti_ui.HizliStokKartiDialog)).destroy())
             d.yeni_stok_olustur()
+            self._kart_hatasi_denetle()
             self.assertEqual(d.satirlar, [])
             with get_session() as s:
                 self.assertEqual(s.scalar(select(func.count()).select_from(StokKarti)), 1)
@@ -403,26 +455,34 @@ class AlisEkranTest(_Temel):
                 w.birim.set("Kilogram")
                 w.kdv.delete(0, "end")
                 w.kdv.insert(0, "10")
-                w.grup.set("GENEL")
+                grup_vals = list(w.grup.cget("values") or [])
+                w.grup.set(next((v for v in grup_vals if "GENEL" in str(v).upper()), "GENEL"))
                 w.barkod.delete(0, "end")
                 w.barkod.insert(0, "8690000000017")
                 w.alis.insert(0, "12,5")
                 w._kaydet(faturaya=False)
 
-            d.after(300, _doldur_kaydet)
+            self._kart_isi_planla(d, _doldur_kaydet)
             with patch.object(hizli_stok_karti_ui, "messagebox"):
                 self.assertTrue(d.bind("<F6>"))
                 d.yeni_stok_olustur()
                 _pompala(d)
+            self._kart_hatasi_denetle()
             self.assertEqual(len(d.satirlar), 1)
             s0 = d.satirlar[0]
             self.assertEqual((s0["urun_kodu"], s0["birim"]), ("S-NEW", "Kilogram"))
-            self.assertEqual(Decimal(str(s0["kdv_orani"])), Decimal("10"))
+            # Alış satırı KDV stok kartından otomatik yazılmaz (ekranda %0)
+            self.assertEqual(Decimal(str(s0["kdv_orani"])), Decimal("0"))
             self.assertEqual(Decimal(str(s0["birim_fiyat"])), Decimal("12.5"))
-            # Miktar ve fiyat düzenlenir, toplam güncellenir
+            with get_session() as s:
+                kart = s.scalar(select(StokKarti).where(StokKarti.stok_kodu == "S-NEW"))
+                self.assertIsNotNone(kart)
+                self.assertEqual(Decimal(str(kart.kdv_orani)), Decimal("10"))
+                self.assertIsNotNone(kart.ana_grup_id)
+            # Miktar ve fiyat düzenlenir, toplam güncellenir (satır KDV %0 → net = 4×10)
             d.alis_fatura_hucre_uygula(0, "miktar", "4")
             d.alis_fatura_hucre_uygula(0, "fiyat", "10")
-            self.assertEqual(d._alis_net_toplam, Decimal("44.00"))
+            self.assertEqual(d._alis_net_toplam, Decimal("40.00"))
             # Mükerrer barkod: yeni kart açılmaz, satır eklenmez
             d._satir_ici_giris.ac("barkod", "8690000000017")
 
@@ -432,14 +492,16 @@ class AlisEkranTest(_Temel):
                 w.kod.insert(0, "S-DUP")
                 w.ad.delete(0, "end")
                 w.ad.insert(0, "Başka Ürün")
-                w.grup.set("GENEL")
+                grup_vals = list(w.grup.cget("values") or [])
+                w.grup.set(next((v for v in grup_vals if "GENEL" in str(v).upper()), "GENEL"))
                 with patch.object(w, "_mukerrer_dialog", return_value="vazgec"):
                     w._kaydet(faturaya=False)
                 w.destroy()
 
-            d.after(300, _mukerrer)
+            self._kart_isi_planla(d, _mukerrer)
             with patch.object(hizli_stok_karti_ui, "messagebox"):
                 d.yeni_stok_olustur()
+            self._kart_hatasi_denetle()
             self.assertEqual(len(d.satirlar), 1)
             with get_session() as s:
                 self.assertIsNone(s.scalar(select(StokKarti).where(StokKarti.stok_kodu == "S-DUP")))

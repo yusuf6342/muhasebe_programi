@@ -4861,6 +4861,10 @@ class SatisSiparisiDialog(tk.Toplevel):
         )
 
     def _toplamlari_guncelle(self, borc=None):
+        if getattr(self, "_siparis_karti_mi", False):
+            from uzlasma_gecersizlik import kontrol as _uzlasma_kontrol
+
+            _uzlasma_kontrol(self)
         toplam = {
             "ara_toplam": Decimal("0"),
             "iskonto": Decimal("0"),
@@ -5119,6 +5123,9 @@ class SatisSiparisiDialog(tk.Toplevel):
             satir_genel_fn=self._uzlasilan_satir_genel,
         )
         if sonuc.get("degisti"):
+            from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+            _uzlasma_sifirla(self)  # programın kendi fiyat dağıtımı kullanıcı değişikliği sayılmaz
             self._satir_listesini_yenile()
         self._toplamlari_guncelle()
 
@@ -5211,6 +5218,9 @@ class SatisSiparisiDialog(tk.Toplevel):
                 veri["birim_fiyat"] = eski.get("birim_fiyat", eski["birim_satis_fiyati"])
         self._uzlasilan_fiyat_snapshot = None
         self._uzlasilan_snapshot_brut = None
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)
         self._satir_listesini_yenile()
         self._toplamlari_guncelle()
         return "break"
@@ -6127,6 +6137,12 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
 
     def destroy(self):
         # Üst ekran geri yükleme: app.SatisSiparisiDialog.destroy (super → ui_kapanis)
+        try:
+            from fatura_satir_yeni_urun import arti_butonlarini_kapat
+
+            arti_butonlarini_kapat(self)
+        except Exception:
+            pass
         if hasattr(self, "_satis_stok_renk_poll_durdur"):
             try:
                 self._satis_stok_renk_poll_durdur()
@@ -11669,8 +11685,16 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                     except (TypeError, ValueError, tk.TclError):
                         pass
 
+                def _urun_kimlik_kolonu_mu(_kolon):
+                    try:
+                        from satir_klavye import urun_kolonlari
+
+                        return _kolon == "urun_adi" or _kolon in urun_kolonlari(self)
+                    except Exception:
+                        return _kolon == "urun_adi"
+
                 def _urun_adi_stok_ac(_iid):
-                    """Ürün adına tık → mevcut stok kartı (onaylı faturada da açık)."""
+                    """Ürün adına ÇİFT tık → mevcut stok kartı (onaylı faturada da açık)."""
                     try:
                         from satir_klavye import satir_stok_karti_ac
 
@@ -11691,16 +11715,15 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                     except tk.TclError:
                         return "break"
                     if _e is not None and not getattr(self, "_satir_cift_tik_engel", False):
-                        if _kolon == "urun_adi":
-                            _urun_adi_stok_ac(_iid)
-                        else:
+                        # Ürün kimliği hücrelerinde tek tık yalnız satırı seçer; kart çift tıkla açılır.
+                        if not _urun_kimlik_kolonu_mu(_kolon):
                             _duzenle(_iid, _kolon, _e)
                     return "break"
 
                 def _cift(_e=None, _iid=iid, _kolon=kolon):
                     self._satir_cift_tik_engel = True
                     self.after(250, lambda: setattr(self, "_satir_cift_tik_engel", False))
-                    if _kolon == "urun_adi":
+                    if _urun_kimlik_kolonu_mu(_kolon):
                         try:
                             tablo.selection_set(_iid)
                             tablo.focus(_iid)
@@ -12364,6 +12387,9 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
             veri.pop("referans_birim_fiyat", None)
         self._uzlasilan_fiyat_snapshot = None
         self._uzlasilan_snapshot_brut = None
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)
         self._satir_listesini_yenile()
         self._duzenlenen_satir_formunu_yenile()
         self._toplamlari_guncelle()
@@ -12416,6 +12442,9 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
                 veri.update(eski)
             raise
         self._doviz_fiyatlarini_esitle()
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)  # programın kendi fiyat dağıtımı kullanıcı değişikliği sayılmaz
         self._satir_listesini_yenile()
         self._duzenlenen_satir_formunu_yenile()
         self._toplamlari_guncelle()
@@ -13629,6 +13658,10 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
         """Satır brütü + uzlaşılan tutardan İndirim/Masraf/Net üret."""
         if not getattr(self, "_fatura_yukleniyor", False):
             self._fatura_form_kirli = True
+        from uzlasma_gecersizlik import kontrol as _uzlasma_kontrol
+
+        # Uzlaşmadan sonra satırlar değiştiyse eski hedef tutar kaldırılır (zorla sabitleme yok).
+        _uzlasma_kontrol(self)
         yon = getattr(self, "_fatura_kurus_yon", "normal")
         toplam = {
             "ara_toplam": Decimal("0"),
@@ -14118,12 +14151,16 @@ class SatisFaturasiDialog(SatisSiparisiDialog):
             elif evo_tahsilatlar is not None:
                 # Bilgi bağlantısı: var olan finans/cari hareketi tekrar oluşturulmaz.
                 self.tahsilatlar[:] = evo_tahsilatlar
-            elif Decimal(str(fatura.tahsilat_tutari or 0)) > self._bagli_makbuz_tahsilati():
-                # Bağlı makbuzların payı faturanın kendi tahsilatı değildir (yeniden kayıtta çift sayılmasın)
+            elif (
+                Decimal(str(fatura.tahsilat_tutari or 0)) > self._bagli_makbuz_tahsilati()
+                and (fatura.tahsilat_sekli or "").strip()
+            ):
+                # Yalnız kayıtlı ödeme şekli varsa özet satır göster.
+                # Avans kapatması tahsilat_tutari şişirip şekil boşken NAKİT uydurmasın.
                 self.tahsilatlar[:] = [{
                     "tahsilat_tarihi": fatura.fatura_tarihi,
                     "tutar": Decimal(str(fatura.tahsilat_tutari)) - self._bagli_makbuz_tahsilati(),
-                    "odeme_sekli": fatura.tahsilat_sekli or ODEME_SEKILLERI[0],
+                    "odeme_sekli": fatura.tahsilat_sekli,
                     "hesap": fatura.tahsilat_hesabi or "",
                     "aciklama": "Fatura tahsilatı",
                 }]
@@ -17068,6 +17105,20 @@ class MuhasebeApp(tk.Tk):
                         pass
 
                 self.after(900, _ac_virman)
+            if (_os.environ.get("CIN_KONTROL_ODEME_TAKVIMI") or "").strip().lower() in (
+                "1",
+                "true",
+                "evet",
+            ):
+                def _ac_odeme_takvimi():
+                    try:
+                        from odeme_takvimi_ui import odeme_takvimi_goster
+
+                        odeme_takvimi_goster(self)
+                    except Exception:
+                        pass
+
+                self.after(1200, _ac_odeme_takvimi)
         except Exception:
             pass
         # Hakkında için sürüm referansı
@@ -17830,22 +17881,32 @@ class MuhasebeApp(tk.Tk):
     def ana_sayfa_goster(self):
         self.sayfa_goster("giris")
 
-    def sayfa_goster(self, anahtar, ust_duzey=False):
+    def sayfa_goster(self, anahtar, ust_duzey=False, bolum_menusu=False):
         """Ana menü ekranını açar veya açıksa öne getirir.
 
         Her ana menü kendi kalıcı çerçevesinde yaşar; başka menüye geçmek önceki ekranı
-        (girilmiş veriyle birlikte) yok etmez. ``ust_duzey`` sol menü / şerit / kısayol
-        çağrılarıdır: ekran öndeyse alt sayfasına dokunulmaz. Modül içi «← X Menüsü»
+        (girilmiş veriyle birlikte) yok etmez. ``ust_duzey`` üst sekme / kısayol
+        çağrılarıdır: ekran öndeyse alt sayfasına dokunulmaz. ``bolum_menusu`` sol ana
+        başlık tıklamasıdır: aynı bölüm sekmesi yeniden kullanılır ve içerik o bölümün
+        başlangıç menüsüne döner; son alt ekran geri yüklenmez. Modül içi «← X Menüsü»
         çağrıları (ust_duzey=False) öndeki ekranı kök sayfasına döndürür.
         """
         from database.access import yetki_var
 
         yon = getattr(self, "_ekran_yoneticisi", None)
         geri = getattr(self, "_nav_geri_gidiyor", False)
+        dogrudan = anahtar in ("giris", "hizli_satis")
+        if bolum_menusu and not dogrudan:
+            self._bolum_nav_nesil = int(getattr(self, "_bolum_nav_nesil", 0)) + 1
         if yon is not None and getattr(self, "_busy_pending", False):
             # Yükleme sürerken ekran değişirse yarım çizim yanlış ekrana düşer
             try:
-                self.after(60, lambda: self.sayfa_goster(anahtar, ust_duzey=ust_duzey))
+                self.after(
+                    60,
+                    lambda a=anahtar, u=ust_duzey, b=bolum_menusu: self.sayfa_goster(
+                        a, ust_duzey=u, bolum_menusu=b
+                    ),
+                )
             except tk.TclError:
                 pass
             return
@@ -17879,6 +17940,16 @@ class MuhasebeApp(tk.Tk):
             self._menu_islemi(lambda: self._sayfa_goster_icerik(anahtar))
             return
 
+        if bolum_menusu and not dogrudan:
+            if not self._bolum_menusu_izinli(anahtar):
+                return
+
+            def _bolum_menusune_don(a=anahtar):
+                self._bolum_menusunu_ciz(a)
+
+            self._menu_islemi(_bolum_menusune_don)
+            return
+
         ekran = yon.getir(anahtar)
         if ekran is None:
             self._menu_islemi(lambda: self._ekran_ac_ve_ciz(anahtar))
@@ -17908,6 +17979,46 @@ class MuhasebeApp(tk.Tk):
                 self._sayfa_goster_icerik(anahtar)
 
         self._menu_islemi(_koke_don)
+
+    def _bolum_menusu_izinli(self, anahtar: str) -> bool:
+        """Bölüm menüsüne dönüşten önce mevcut kapatma / belge kontrolünü çalıştırır."""
+        yon = getattr(self, "_ekran_yoneticisi", None)
+        if yon is None or yon.aktif is None:
+            return True
+        hedef = yon.getir(anahtar)
+        if hedef is yon.aktif and hedef.kokte:
+            return True
+        if not yon._kapatilabilir_mi(yon.aktif):
+            return False
+        try:
+            tutan = self.grab_current()
+        except (tk.TclError, KeyError):
+            tutan = None
+        if tutan is not None:
+            try:
+                if tutan.winfo_exists() and tutan.winfo_toplevel() is not self:
+                    return False
+            except tk.TclError:
+                pass
+        return True
+
+    def _bolum_menusunu_ciz(self, anahtar: str) -> None:
+        """Açık bölüm sekmesini koruyarak başlangıç menüsünü yeniden çizer."""
+        yon = getattr(self, "_ekran_yoneticisi", None)
+        if yon is None:
+            self._sayfa_goster_icerik(anahtar)
+            return
+        ekran = yon.getir(anahtar)
+        if ekran is None:
+            self._ekran_ac_ve_ciz(anahtar)
+            return
+        if yon.aktif is not ekran:
+            yon.one_getir(anahtar)
+        if not getattr(self, "_nav_geri_gidiyor", False):
+            self._nav_gecmis = []
+            self._nav_son_push = False
+        if yon.aktif is ekran and ekran.var_mi():
+            self._sayfa_goster_icerik(anahtar)
 
     def _ekran_ac_ve_ciz(self, anahtar):
         yon = self._ekran_yoneticisi
@@ -18219,9 +18330,16 @@ class MuhasebeApp(tk.Tk):
             text="Kelime sırası önemli değildir; her kutu ürün adının herhangi bir yerinde bağımsız aranır.",
             foreground="#627D98",
         ).pack(anchor="w", pady=(6, 0))
+        for _after_ad in ("_stok_hizli_after", "_stok_ayrinti_after"):
+            _after_id = getattr(self, _after_ad, None)
+            if _after_id is not None:
+                try:
+                    self.after_cancel(_after_id)
+                except tk.TclError:
+                    pass
         self._stok_ayrinti_after = None
         self._stok_hizli_after = None
-        self._stok_yenile_token = 0
+        self._stok_yenile_token = int(getattr(self, "_stok_yenile_token", 0) or 0)
 
         # Aktif filtre etiketleri
         self.stok_filtre_serit = ttk.Frame(govde)
@@ -18633,8 +18751,25 @@ class MuhasebeApp(tk.Tk):
     def finans_goster(self):
         finans_menusu_goster(self)
 
+    def _stok_listesi_hazir_mi(self):
+        tablo = getattr(self, "stok_tablosu", None)
+        if tablo is None:
+            return False
+        try:
+            return bool(tablo.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _stok_yenile_bitti(self):
+        self._stok_yenile_calisiyor = False
+        if not getattr(self, "_stok_yenile_bekleyen", False):
+            return
+        self._stok_yenile_bekleyen = False
+        if self._stok_listesi_hazir_mi():
+            self.stok_listesini_yenile()
+
     def stok_listesini_yenile(self):
-        if not hasattr(self, "stok_tablosu"):
+        if not self._stok_listesi_hazir_mi():
             return
         from ui_bg import arka_planda
 
@@ -18652,6 +18787,16 @@ class MuhasebeApp(tk.Tk):
                 pass
         token = getattr(self, "_stok_yenile_token", 0) + 1
         self._stok_yenile_token = token
+        if getattr(self, "_stok_yenile_calisiyor", False):
+            self._stok_yenile_bekleyen = True
+            if getattr(self, "stok_ayrinti_durum", None):
+                try:
+                    self.stok_ayrinti_durum.configure(text="Aranıyor…")
+                except tk.TclError:
+                    pass
+            return
+        self._stok_yenile_calisiyor = True
+        self._stok_yenile_bekleyen = False
         if getattr(self, "stok_ayrinti_durum", None):
             self.stok_ayrinti_durum.configure(text="Aranıyor…")
 
@@ -18674,33 +18819,45 @@ class MuhasebeApp(tk.Tk):
             )
 
         def _doldur(sonuc):
-            if getattr(self, "_stok_yenile_token", 0) != token:
-                return
-            if not hasattr(self, "stok_tablosu"):
-                return
-            sonuc = sonuc or {"satirlar": [], "toplam": 0, "gosterilen": 0}
-            satirlar = sonuc.get("satirlar") or []
-            toplam = int(sonuc.get("toplam") or 0)
-            self._stok_liste_ham = satirlar
-            self._stok_liste_toplam = toplam
-            self._stok_listeyi_goster(satirlar)
-            gosterilen = len(satirlar)
-            if getattr(self, "stok_kayit_sayisi", None):
-                self.stok_kayit_sayisi.configure(
-                    text=f"Toplam {toplam:,} kart · Gösterilen {gosterilen}".replace(",", ".")
-                )
-            if getattr(self, "stok_sayfa_lbl", None):
-                max_sayfa = max(1, (toplam + boyut - 1) // boyut) if toplam else 1
-                self.stok_sayfa_lbl.configure(text=f"Sayfa {sayfa + 1} / {max_sayfa}")
-            if getattr(self, "stok_ayrinti_durum", None):
-                self.stok_ayrinti_durum.configure(text="")
+            try:
+                if getattr(self, "_stok_yenile_token", 0) != token:
+                    return
+                if not self._stok_listesi_hazir_mi():
+                    return
+                sonuc = sonuc or {"satirlar": [], "toplam": 0, "gosterilen": 0}
+                satirlar = sonuc.get("satirlar") or []
+                toplam = int(sonuc.get("toplam") or 0)
+                self._stok_liste_ham = satirlar
+                self._stok_liste_toplam = toplam
+                self._stok_listeyi_goster(satirlar)
+                gosterilen = len(satirlar)
+                if getattr(self, "stok_kayit_sayisi", None):
+                    self.stok_kayit_sayisi.configure(
+                        text=f"Toplam {toplam:,} kart · Gösterilen {gosterilen}".replace(",", ".")
+                    )
+                if getattr(self, "stok_sayfa_lbl", None):
+                    max_sayfa = max(1, (toplam + boyut - 1) // boyut) if toplam else 1
+                    self.stok_sayfa_lbl.configure(text=f"Sayfa {sayfa + 1} / {max_sayfa}")
+                if getattr(self, "stok_ayrinti_durum", None):
+                    self.stok_ayrinti_durum.configure(text="")
+            finally:
+                self._stok_yenile_bitti()
 
         def _hata(exc):
-            if getattr(self, "_stok_yenile_token", 0) != token:
-                return
-            if getattr(self, "stok_ayrinti_durum", None):
-                self.stok_ayrinti_durum.configure(text="")
-            messagebox.showerror("Stok arama", str(exc), parent=self)
+            try:
+                if getattr(self, "_stok_yenile_token", 0) != token:
+                    return
+                if getattr(self, "stok_ayrinti_durum", None):
+                    try:
+                        self.stok_ayrinti_durum.configure(text="")
+                    except tk.TclError:
+                        pass
+                from database.havuz_koruma import timeout_mesaji, timeout_mu
+
+                metin = timeout_mesaji(exc) if timeout_mu(exc) else str(exc)
+                messagebox.showerror("Stok arama", metin, parent=self)
+            finally:
+                self._stok_yenile_bitti()
 
         arka_planda(self, _yukle, on_ok=_doldur, on_err=_hata)
 
@@ -19703,6 +19860,117 @@ class MuhasebeApp(tk.Tk):
             turler=("Tümü", "Satış", "Tahsilat", "Ödeme", "Cari Virman", "KK Çekimi", "Satış İadesi"),
         )
 
+    def _ekstre_secili_ad_metin(self, cari) -> str:
+        if cari is None:
+            return ""
+        kod = (getattr(cari, "cari_kodu", None) or "").strip()
+        unvan = (getattr(cari, "unvan", None) or "").strip()
+        if kod and unvan:
+            return f"{kod} - {unvan}"
+        return unvan or kod
+
+    def _ekstre_cari_secildi(self, cari) -> None:
+        self._ekstre_secili = cari
+        self._ekstre_secili_ad = self._ekstre_secili_ad_metin(cari)
+        try:
+            self.ekstre_musteri.delete(0, "end")
+            if self._ekstre_secili_ad:
+                self.ekstre_musteri.insert(0, self._ekstre_secili_ad)
+        except tk.TclError:
+            pass
+        onceki = getattr(self, "_ekstre_cari", None)
+        if onceki is not None and getattr(onceki, "id", None) != getattr(cari, "id", None):
+            self._ekstre_ham = None
+            self._ekstre_cari = None
+
+    def _ekstre_cari_temizle(self) -> None:
+        self._ekstre_secili = None
+        self._ekstre_secili_ad = ""
+        self._ekstre_ham = None
+        self._ekstre_cari = None
+        self._ekstre_filtrelenmis = None
+        tablo = getattr(self, "ekstre_tablo", None)
+        if tablo is not None:
+            try:
+                tablo.delete(*tablo.get_children())
+            except tk.TclError:
+                pass
+        ozet = getattr(self, "ekstre_ozet", None)
+        if ozet is not None:
+            try:
+                etiket = getattr(self, "_ekstre_cari_etiketi", "Cari")
+                ozet.configure(text=f"{etiket} seçip raporu getirin.")
+            except tk.TclError:
+                pass
+
+    def _stok_ekstre_cari_secildi(self, cari) -> None:
+        self._stok_ekstre_secili = cari
+        self._stok_ekstre_secili_ad = self._ekstre_secili_ad_metin(cari)
+        try:
+            self.stok_ekstre_musteri.delete(0, "end")
+            if self._stok_ekstre_secili_ad:
+                self.stok_ekstre_musteri.insert(0, self._stok_ekstre_secili_ad)
+        except tk.TclError:
+            pass
+        onceki = getattr(self, "_stok_ekstre_cari", None)
+        if onceki is not None and getattr(onceki, "id", None) != getattr(cari, "id", None):
+            self._stok_ekstre_ham = None
+            self._stok_ekstre_cari = None
+
+    def _stok_ekstre_cari_temizle(self) -> None:
+        self._stok_ekstre_secili = None
+        self._stok_ekstre_secili_ad = ""
+        self._stok_ekstre_ham = None
+        self._stok_ekstre_cari = None
+        tablo = getattr(self, "stok_ekstre_tablo", None)
+        if tablo is not None:
+            try:
+                tablo.delete(*tablo.get_children())
+            except tk.TclError:
+                pass
+        ozet = getattr(self, "stok_ekstre_ozet", None)
+        if ozet is not None:
+            try:
+                ozet.configure(text="Cari seçip raporu getirin.")
+            except tk.TclError:
+                pass
+
+    def _cari_ekstre_arama_bagla(self, entry, *, cari_etiketi: str, cari_turu: str | None) -> None:
+        from cari_arama_alani import CariAramaAlani
+
+        CariAramaAlani(
+            self,
+            entry,
+            cari_turu=(cari_turu or "EVRAK"),
+            on_secim=self._ekstre_cari_secildi,
+            on_temizle=self._ekstre_cari_temizle,
+            secili_ad=lambda: getattr(self, "_ekstre_secili_ad", "") or "",
+            kayit_adi=cari_etiketi,
+            min_harf=2,
+            yalniz_unvan=False,
+            sadece_aktif=True,
+            kod_goster=True,
+            bakiye_goster=True,
+        )
+
+    def _stok_ekstre_arama_bagla(self, entry, *, cari_etiketi: str, cari_turu: str | None) -> None:
+        from cari_arama_alani import CariAramaAlani
+
+        CariAramaAlani(
+            self,
+            entry,
+            cari_turu=(cari_turu or "EVRAK"),
+            on_secim=self._stok_ekstre_cari_secildi,
+            on_temizle=self._stok_ekstre_cari_temizle,
+            secili_ad=lambda: getattr(self, "_stok_ekstre_secili_ad", "") or "",
+            kayit_adi=cari_etiketi,
+            min_harf=2,
+            yalniz_unvan=False,
+            sadece_aktif=True,
+            kod_goster=True,
+            bakiye_goster=True,
+        )
+
     def _cari_ekstre_ekrani(self, *, cari_etiketi, cari_turu, turler):
         """Müşteri / tedarikçi ekstresi: TL görünüm veya işlem tarihindeki USD karşılığı."""
         from cari_usd_rapor_ui import GORUNUM_SECENEKLERI, GORUNUM_TL
@@ -19713,19 +19981,24 @@ class MuhasebeApp(tk.Tk):
         self._ekstre_ham = None
         self._ekstre_cari = None
         self._ekstre_usd = None
+        self._ekstre_secili = None
+        self._ekstre_secili_ad = ""
+        self._ekstre_cari_etiketi = cari_etiketi
 
-        etiketler, eslesme = self._cari_secenekleri(cari_turu=cari_turu)
         ust = ttk.Frame(self.icerik)
         ust.pack(fill="x", pady=(10, 4))
         ttk.Label(ust, text=f"{cari_etiketi}:").pack(side="left")
-        self.ekstre_musteri = ttk.Combobox(ust, values=etiketler, width=36)
+        self.ekstre_musteri = ttk.Entry(ust, width=42)
         self.ekstre_musteri.pack(side="left", padx=6)
+        self._cari_ekstre_arama_bagla(
+            self.ekstre_musteri, cari_etiketi=cari_etiketi, cari_turu=cari_turu
+        )
         ttk.Label(ust, text="Görünüm:").pack(side="left", padx=(16, 4))
         self.ekstre_gorunum = tk.StringVar(value=GORUNUM_TL)
         for deger, metin in GORUNUM_SECENEKLERI:
             ttk.Radiobutton(
                 ust, text=metin, value=deger, variable=self.ekstre_gorunum,
-                command=lambda: self._ekstre_yenile(eslesme, sessiz=True),
+                command=lambda: self._ekstre_yenile(sessiz=True),
             ).pack(side="left", padx=4)
 
         filtre = ttk.Frame(self.icerik)
@@ -19745,7 +20018,7 @@ class MuhasebeApp(tk.Tk):
         self.ekstre_tur = ttk.Combobox(filtre, values=turler, state="readonly", width=14)
         self.ekstre_tur.set("Tümü")
         self.ekstre_tur.pack(side="left", padx=(4, 10))
-        ttk.Button(filtre, text="Raporu Getir / Uygula", command=lambda: self._ekstre_yenile(eslesme)).pack(
+        ttk.Button(filtre, text="Raporu Getir / Uygula", command=lambda: self._ekstre_yenile()).pack(
             side="left", padx=4
         )
 
@@ -19889,17 +20162,45 @@ class MuhasebeApp(tk.Tk):
             )
         )
 
-    def _ekstre_yenile(self, eslesme, sessiz=False):
+    def _ekstre_yenile(self, eslesme=None, sessiz=False):
         from cari_usd_rapor_ui import GORUNUM_USD
 
-        cari = eslesme.get(self.ekstre_musteri.get())
-        if not cari:
+        cari = getattr(self, "_ekstre_secili", None)
+        # Eski Combobox yolu (eslesme) — yalnızca kimlikli seçim yoksa
+        if (cari is None or getattr(cari, "id", None) is None) and isinstance(eslesme, dict):
+            try:
+                cari = eslesme.get(self.ekstre_musteri.get())
+            except tk.TclError:
+                cari = None
+        etiket = getattr(self, "_ekstre_cari_etiketi", "Cari")
+        if cari is None or getattr(cari, "id", None) is None:
             if not sessiz:
-                messagebox.showwarning("Cari", "Lütfen listeden cari seçin.", parent=self)
+                messagebox.showwarning(
+                    etiket,
+                    f"Önce aramadan bir {etiket.lower()} seçin.\n"
+                    "Yalnızca isim yazmak yeterli değildir; listeden kartı seçin.",
+                    parent=self,
+                )
             if getattr(self, "ekstre_gorunum", None) is not None and self.ekstre_gorunum.get() != GORUNUM_USD:
                 if self._ekstre_usd is not None:
                     self._ekstre_usd.pack_forget()
                 self._ekstre_tl_kutu.pack(fill="both", expand=True)
+            return
+        # Kutu metni seçimden sapmışsa eski kimlikle rapor getirme
+        try:
+            kutu = (self.ekstre_musteri.get() or "").strip()
+        except tk.TclError:
+            kutu = ""
+        secili_ad = (getattr(self, "_ekstre_secili_ad", "") or "").strip()
+        if secili_ad and kutu != secili_ad:
+            self._ekstre_cari_temizle()
+            if not sessiz:
+                messagebox.showwarning(
+                    etiket,
+                    f"Arama metni değişti; eski {etiket.lower()} seçimi geçersiz.\n"
+                    "Listeden yeniden seçin.",
+                    parent=self,
+                )
             return
         tarihler = self._ekstre_tarihleri()
         if tarihler is None:
@@ -19941,6 +20242,19 @@ class MuhasebeApp(tk.Tk):
             if tur_filtre and tur_filtre != "Tümü" and s.get("tur") != tur_filtre:
                 continue
             satirlar.append(s)
+        if not satirlar and not sessiz:
+            if not rapor.get("satirlar"):
+                messagebox.showinfo(
+                    "Rapor",
+                    f"Seçilen {etiket.lower()} için hareket bulunamadı.",
+                    parent=self,
+                )
+            else:
+                messagebox.showinfo(
+                    "Rapor",
+                    "Filtreye uyan hareket bulunamadı. Tarih / belge / tür filtrelerini kontrol edin.",
+                    parent=self,
+                )
 
         vade = tarih_goster(rapor["ortalama_vade"]) if rapor["ortalama_vade"] else "-"
         gercek_kapanis = rapor["bakiye"]
@@ -20369,13 +20683,17 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.stok_ekstre_ozet.pack(anchor="w", pady=(8, 0))
         self._stok_ekstre_ham = None
         self._stok_ekstre_cari = None
+        self._stok_ekstre_secili = None
+        self._stok_ekstre_secili_ad = ""
 
-        etiketler, eslesme = self._cari_secenekleri()
         ust = ttk.Frame(self.icerik)
         ust.pack(fill="x", pady=(10, 4))
         ttk.Label(ust, text="Müşteri:").pack(side="left")
-        self.stok_ekstre_musteri = ttk.Combobox(ust, values=etiketler, width=36)
+        self.stok_ekstre_musteri = ttk.Entry(ust, width=42)
         self.stok_ekstre_musteri.pack(side="left", padx=6)
+        self._stok_ekstre_arama_bagla(
+            self.stok_ekstre_musteri, cari_etiketi="Müşteri", cari_turu="EVRAK"
+        )
 
         filtre = ttk.Frame(self.icerik)
         filtre.pack(fill="x", pady=(0, 6))
@@ -20399,7 +20717,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.stok_ekstre_tur.pack(side="left", padx=(4, 8))
         ttk.Button(
             filtre, text="Raporu Getir / Uygula",
-            command=lambda: self._stok_ekstre_yenile(eslesme),
+            command=lambda: self._stok_ekstre_yenile(),
         ).pack(side="left", padx=4)
 
         self._stok_ekstre_tablo_kur()
@@ -20441,10 +20759,33 @@ tr.detay td{{color:#333;background:#fafafa}}
             self.stok_ekstre_tablo, basliklar, haric_kolonlar=("bakiye",), kolonlar=kolonlar
         )
 
-    def _stok_ekstre_yenile(self, eslesme):
-        cari = eslesme.get(self.stok_ekstre_musteri.get())
-        if not cari:
-            messagebox.showwarning("Cari", "Lütfen listeden cari seçin.", parent=self)
+    def _stok_ekstre_yenile(self, eslesme=None):
+        cari = getattr(self, "_stok_ekstre_secili", None)
+        if (cari is None or getattr(cari, "id", None) is None) and isinstance(eslesme, dict):
+            try:
+                cari = eslesme.get(self.stok_ekstre_musteri.get())
+            except tk.TclError:
+                cari = None
+        if cari is None or getattr(cari, "id", None) is None:
+            messagebox.showwarning(
+                "Cari",
+                "Önce aramadan bir cari seçin.\n"
+                "Yalnızca isim yazmak yeterli değildir; listeden kartı seçin.",
+                parent=self,
+            )
+            return
+        try:
+            kutu = (self.stok_ekstre_musteri.get() or "").strip()
+        except tk.TclError:
+            kutu = ""
+        secili_ad = (getattr(self, "_stok_ekstre_secili_ad", "") or "").strip()
+        if secili_ad and kutu != secili_ad:
+            self._stok_ekstre_cari_temizle()
+            messagebox.showwarning(
+                "Cari",
+                "Arama metni değişti; eski cari seçimi geçersiz.\nListeden yeniden seçin.",
+                parent=self,
+            )
             return
         if self._stok_ekstre_cari is None or self._stok_ekstre_cari.id != cari.id or self._stok_ekstre_ham is None:
             try:
@@ -20535,6 +20876,16 @@ tr.detay td{{color:#333;background:#fafafa}}
                 "alacak": belge["alacak"] or Decimal("0"),
                 "children": cocuklar,
             })
+
+        if not ham:
+            if not rapor.get("belgeler"):
+                messagebox.showinfo("Rapor", "Seçilen cari için hareket bulunamadı.", parent=self)
+            else:
+                messagebox.showinfo(
+                    "Rapor",
+                    "Filtreye uyan hareket bulunamadı. Tarih / stok / tür filtrelerini kontrol edin.",
+                    parent=self,
+                )
 
         durum = getattr(self.stok_ekstre_tablo, "_liste_filtre_durum", None) or {
             "filtre": {}, "ham": [], "bag": None,
@@ -24791,10 +25142,11 @@ tr.detay td{{color:#333;background:#fafafa}}
         kolonlar = getattr(self, "_cari_liste_kolonlar", ())
         toplam_bakiye = sum((b for _i, _d, b in filtreli), Decimal("0"))
         degerler = {k: "" for k in kolonlar}
+        satir_metni = f"{len(filtreli)} satır" if filtreli else "Kayıt bulunamadı"
         if "unvan" in kolonlar:
-            degerler["unvan"] = f"{len(filtreli)} satır"
+            degerler["unvan"] = satir_metni
         elif kolonlar:
-            degerler[kolonlar[0]] = f"{len(filtreli)} satır"
+            degerler[kolonlar[0]] = satir_metni
         if "bakiye" in kolonlar:
             degerler["bakiye"] = para_goster(toplam_bakiye)
         toplam_satiri_yaz(self.cari_toplam_satiri, kolonlar, degerler)
@@ -25128,12 +25480,16 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.stok_ekstre_ozet.pack(anchor="w", pady=(8, 0))
         self._stok_ekstre_ham = None
         self._stok_ekstre_cari = None
-        etiketler, eslesme = self._cari_secenekleri(cari_turu="Tedarikçi")
+        self._stok_ekstre_secili = None
+        self._stok_ekstre_secili_ad = ""
         ust = ttk.Frame(self.icerik)
         ust.pack(fill="x", pady=(10, 4))
         ttk.Label(ust, text="Tedarikçi:").pack(side="left")
-        self.stok_ekstre_musteri = ttk.Combobox(ust, values=etiketler, width=36)
+        self.stok_ekstre_musteri = ttk.Entry(ust, width=42)
         self.stok_ekstre_musteri.pack(side="left", padx=6)
+        self._stok_ekstre_arama_bagla(
+            self.stok_ekstre_musteri, cari_etiketi="Tedarikçi", cari_turu="Tedarikçi"
+        )
         filtre = ttk.Frame(self.icerik)
         filtre.pack(fill="x", pady=(0, 6))
         ttk.Label(filtre, text="Başlangıç:").pack(side="left")
@@ -25156,7 +25512,7 @@ tr.detay td{{color:#333;background:#fafafa}}
         self.stok_ekstre_tur.pack(side="left", padx=(4, 8))
         ttk.Button(
             filtre, text="Raporu Getir / Uygula",
-            command=lambda: self._stok_ekstre_yenile(eslesme),
+            command=lambda: self._stok_ekstre_yenile(),
         ).pack(side="left", padx=4)
         self._stok_ekstre_tablo_kur()
 

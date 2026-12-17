@@ -201,6 +201,7 @@ def gun_sonu_ozet_hesapla(
     kdv_toplami = Decimal("0.00")
     tahsilat_toplami = Decimal("0.00")
     acik_hesap = Decimal("0.00")
+    iade_mahsup_toplami = Decimal("0.00")
 
     for s in aktif_satislar or []:
         genel = _kurus(s.get("genel_toplam") or 0)
@@ -209,7 +210,9 @@ def gun_sonu_ozet_hesapla(
         iskonto_toplami += _kurus(s.get("iskonto") or 0)
         kdv_toplami += _kurus(s.get("kdv") or 0)
         tahsilat_toplami += th
-        kalan = _kurus(genel - th)
+        mahsup = _kurus(s.get("iade_mahsup_tutari") or 0)
+        iade_mahsup_toplami += mahsup
+        kalan = _kurus(genel - th - mahsup)
         if kalan > 0:
             acik_hesap += kalan
         satir_th = list(s.get("tahsilatlar") or [])
@@ -235,6 +238,7 @@ def gun_sonu_ozet_hesapla(
         "kdv_toplami": _kurus(kdv_toplami),
         "tahsilat_toplami": _kurus(tahsilat_toplami),
         "acik_hesap": _kurus(acik_hesap),
+        "iade_mahsup_toplami": _kurus(iade_mahsup_toplami),
         "odeme_turleri": odeme,
         "iptal_adedi": len(iptal_list),
         "iptal_toplami": _kurus(iptal_toplami),
@@ -275,6 +279,149 @@ class HizliSatisService:
     def _token_serbest_birak(token: str) -> None:
         with _token_kilidi:
             _kullanilan_tokenler.discard((token or "").strip())
+
+    # —— İade mahsubu / ürün değişimi ——
+    # Kaynak: fatura_mahsup_service (Fatura ile Kapat) — ikinci bir hesaplama mantığı yoktur.
+
+    @staticmethod
+    def _iade_satirlarini_ayir(
+        tahsilatlar: list[dict] | None,
+        iade_mahsuplari: list[dict] | None,
+    ) -> tuple[list[dict], list[dict]]:
+        """Tahsilat listesinden ``iade_no`` anahtarlı satırları ayırır; doğrular, toplar."""
+        normal: list[dict] = []
+        ham_iadeler: list[dict] = []
+        for ham in tahsilatlar or []:
+            if (ham.get("iade_no") or "").strip():
+                ham_iadeler.append(ham)
+            else:
+                normal.append(ham)
+        ham_iadeler.extend(iade_mahsuplari or [])
+        gorulen: set[str] = set()
+        istekler: list[dict] = []
+        for ham in ham_iadeler:
+            no = (ham.get("iade_no") or "").strip()
+            if not no:
+                continue
+            if no in gorulen:
+                raise ValueError(f"{no} iadesi aynı satışta birden fazla kez seçilemez.")
+            gorulen.add(no)
+            tutar = _kurus(decimal(ham.get("tutar", 0), "İade mahsup tutarı", Decimal("0.01")))
+            if tutar <= 0:
+                continue
+            istekler.append({"iade_no": no, "tutar": tutar})
+        return normal, istekler
+
+    @staticmethod
+    def _iade_mahsuplarini_uygula(
+        session,
+        *,
+        fatura,
+        hareket,
+        iade_istekleri: list[dict],
+        tarih: date,
+    ) -> dict[str, Any]:
+        """Seçilen iadeleri satışın açık kalemine mahsup eder (aynı işlem; nakit/finans yok)."""
+        from database import fatura_mahsup_service as fm
+        from database.acik_kalem_service import TOLERANS, AcikKalemDegisti
+
+        cari_id = int(fatura.cari_id)
+        kapsanacak = _kurus(
+            Decimal(str(hareket.kalan_acik_tutar or 0))
+        )
+        satirlar: list[dict[str, Any]] = []
+        toplam = Decimal("0")
+        for ist in iade_istekleri:
+            if kapsanacak <= TOLERANS:
+                break  # fazla iade: kalanı iade alacağı olarak kalır
+            no = ist["iade_no"]
+            meta = fm._belge_meta(session, no, cari_id)
+            if meta.get("belge_tur_kod") != "SATIS_IADE":
+                raise ValueError(
+                    f"{no} bu müşteriye ait bir satış iadesi değil; mahsup yapılamaz."
+                )
+            if meta.get("iptal") or not meta.get("onayli"):
+                raise ValueError(f"{no} onaylı / geçerli bir iade değil; mahsup yapılamaz.")
+            uygulanacak = _kurus(min(ist["tutar"], kapsanacak))
+            if uygulanacak <= 0:
+                continue
+            try:
+                sonuc = fm.uygula(
+                    cari_id,
+                    no,
+                    "SATIS_IADE",
+                    [{"hareket_id": int(hareket.id), "tutar": uygulanacak}],
+                    para_birimi="TRY",
+                    tarih=tarih,
+                    aciklama=f"Hızlı satış iade mahsubu / ürün değişimi ({fatura.fatura_no})",
+                    islem_kimligi=f"HS-IADE-{fatura.fatura_no}-{no}",
+                    session=session,
+                )
+            except AcikKalemDegisti as hata:
+                raise ValueError(
+                    f"{no} iade alacağı başka bir işlemde kullanılmış veya yetersiz. "
+                    f"Listeyi yenileyip tekrar seçin. ({hata})"
+                ) from hata
+            uyg = _kurus(sonuc.get("kapanan") or 0)
+            if uyg + TOLERANS < uygulanacak:
+                raise ValueError(f"{no} iade mahsubu eksik yazıldı; işlem geri alındı.")
+            kapsanacak = _kurus(kapsanacak - uyg)
+            toplam += uyg
+            satirlar.append({"iade_no": no, "tutar": uyg})
+        return {"toplam": _kurus(toplam), "satirlar": satirlar}
+
+    @staticmethod
+    def iade_alacaklari(cari_id: int) -> list[dict[str, Any]]:
+        """Seçilen müşterinin kullanılabilir (kalanı > 0) onaylı satış iadeleri.
+
+        Ortak cariler dahil otomatik seçim yoktur; kullanıcı belgeyi kendisi seçer.
+        Alanlar: iade_no, tarih, saat, urunler, kaynak_fatura, toplam, kullanilan, kalan, musteri.
+        """
+        from sqlalchemy import select as _select
+
+        from database import fatura_mahsup_service as fm
+        from database.models.satis_iade_faturasi import SatisIadeFaturasi
+
+        ham = fm.karsi_belgeler(int(cari_id), "", "SATIS", para_birimi="TRY")
+        iadeler = [h for h in ham if h.get("belge_tur_kod") == "SATIS_IADE"]
+        if not iadeler:
+            return []
+        sonuc: list[dict[str, Any]] = []
+        with get_session() as session:
+            for h in iadeler:
+                no = h.get("belge_no") or ""
+                si = session.scalar(
+                    _select(SatisIadeFaturasi).where(
+                        SatisIadeFaturasi.iade_no == no,
+                        SatisIadeFaturasi.cari_id == int(cari_id),
+                    )
+                )
+                urunler = ""
+                saat = ""
+                if si is not None:
+                    adlar = [
+                        f"{(s.urun_adi or s.urun_kodu or '').strip()} x{s.miktar:g}"
+                        for s in (si.satirlar or [])
+                    ]
+                    urunler = ", ".join(a for a in adlar if a.strip())[:120]
+                    saat = (getattr(si, "islem_saati", None) or "") or ""
+                toplam = _kurus(h.get("toplam") or 0)
+                kalan = _kurus(h.get("acik") or 0)
+                sonuc.append(
+                    {
+                        "iade_no": no,
+                        "tarih": h.get("tarih"),
+                        "saat": saat,
+                        "urunler": urunler,
+                        "kaynak_fatura": h.get("kaynak_ref") or "",
+                        "toplam": toplam,
+                        "kullanilan": _kurus(max(Decimal("0"), toplam - kalan)),
+                        "kalan": kalan,
+                        "musteri": h.get("cari_unvan") or "",
+                        "hareket_id": h.get("hareket_id"),
+                    }
+                )
+        return sonuc
 
     @staticmethod
     def hesap_adlari(odeme_sekli: str) -> list[str]:
@@ -549,12 +696,22 @@ class HizliSatisService:
         aciklama: str | None = None,
         musteri_bakiye=None,
         risk_limiti=None,
+        iade_mahsuplari: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Sepeti onaylı satış faturasına çevirir (tek DB transaction).
+
+        ``iade_mahsuplari``: kullanıcının seçtiği kaynak satış iadeleri
+        ``[{"iade_no": "IAD-…", "tutar": Decimal}]`` (``tahsilatlar`` içinde ``iade_no`` anahtarlı
+        satır olarak da gelebilir). Mahsup aynı işlemde yazılır; gerçek tahsilat oluşmaz. İade
+        tutarı satışın tahsilat sonrası kalanını aşarsa yalnız kalan kadar uygulanır (fazlası iade
+        alacağı olarak kalır); iade kalanı yetersizse işlem geri alınır.
 
         Dönüş: {fatura_id, fatura_no, genel_toplam, tahsilat_tutari, kalan, onaylandi, durum}
         """
         yazma_zorunlu("satis_duzenleme", "yeni_kayit")
+        tahsilatlar, iade_istekleri = HizliSatisService._iade_satirlarini_ayir(
+            tahsilatlar, iade_mahsuplari
+        )
         HizliSatisService._token_rezerve_et(idempotency_token)
 
         try:
@@ -589,7 +746,13 @@ class HizliSatisService:
             th_listesi, tahsilat_toplam = HizliSatisService._tahsilatlari_normalize(
                 tahsilatlar, genel_toplam=odenecek, tarih=tarih
             )
-            kalan = _kurus(odenecek - tahsilat_toplam)
+            iade_planlanan = _kurus(
+                min(
+                    sum((i["tutar"] for i in iade_istekleri), Decimal("0")),
+                    max(Decimal("0"), odenecek - tahsilat_toplam),
+                )
+            )
+            kalan = _kurus(odenecek - tahsilat_toplam - iade_planlanan)
             HizliSatisService._acik_hesap_enforce(
                 kalan=kalan,
                 bakiye=musteri_bakiye or 0,
@@ -608,8 +771,9 @@ class HizliSatisService:
                 **HizliSatisService._brut_net_alanlari(satir_verileri, genel),
             }
 
+            mahsup_bilgi: dict[str, Any] = {}
             fatura_id = HizliSatisService._kaydet_ve_onayla_tek_session(
-                veriler, satir_verileri, th_listesi
+                veriler, satir_verileri, th_listesi, iade_istekleri, mahsup_bilgi
             )
         except Exception:
             HizliSatisService._token_serbest_birak(idempotency_token)
@@ -618,6 +782,7 @@ class HizliSatisService:
         fatura = SatisFaturasiService.getir(fatura_id)
         toplam = SatisFaturasiService.toplam(fatura.satirlar)
         th = _kurus(getattr(fatura, "tahsilat_tutari", 0) or 0)
+        iade_m = _kurus(mahsup_bilgi.get("toplam") or 0)
         genel_t = toplam["genel_toplam"]
         ek_t, ek_kdv_t = SatisFaturasiService.ek_fon_bedeli(fatura)
         odenecek_t = _kurus(genel_t + ek_t + ek_kdv_t)
@@ -629,7 +794,9 @@ class HizliSatisService:
             "fon_ek_bedel_kdv": _kurus(ek_kdv_t),
             "odenecek_toplam": odenecek_t,
             "tahsilat_tutari": th,
-            "kalan": _kurus(odenecek_t - th),
+            "iade_mahsup_tutari": iade_m,
+            "iade_mahsuplari": list(mahsup_bilgi.get("satirlar") or []),
+            "kalan": _kurus(odenecek_t - th - iade_m),
             "onaylandi": bool(getattr(fatura, "onaylandi", False)),
             "durum": fatura.durum,
             "fatura": fatura,
@@ -656,6 +823,8 @@ class HizliSatisService:
         veriler: dict,
         satir_verileri: list[dict],
         tahsilat_verileri: list[dict],
+        iade_istekleri: list[dict] | None = None,
+        mahsup_bilgi: dict[str, Any] | None = None,
     ) -> int:
         """Taslak kaydet + onayla tek commit (iç içe get_session yok)."""
         from database.user_audit import (
@@ -824,6 +993,18 @@ class HizliSatisService:
             fatura.onaylandi = True
             stamp_approve(fatura)
             SatisFaturasiService._durumlari_guncelle(session, fatura)
+            if iade_istekleri:
+                # Kullanıcının seçtiği iade alacağı bu satışın açık kalemine aynı işlemde mahsup edilir
+                session.flush()
+                bilgi = HizliSatisService._iade_mahsuplarini_uygula(
+                    session,
+                    fatura=fatura,
+                    hareket=hareket,
+                    iade_istekleri=iade_istekleri,
+                    tarih=tarih,
+                )
+                if mahsup_bilgi is not None:
+                    mahsup_bilgi.update(bilgi)
             from database.acik_kalem_service import AcikKalemService
 
             AcikKalemService.avanslari_uygula(session, fatura.cari_id)
@@ -2498,6 +2679,25 @@ class HizliSatisService:
                 ).all():
                     acik_map[(int(cid), bno)] = Decimal(str(kalan or 0))
 
+            # İade mahsubu (nakit değil): FATURA_MAHSUP kapatmaları, kaynak = satış iadesi
+            mahsup_map: dict[str, Decimal] = {}
+            if onayli_nolar:
+                from database.models.cari import CariKapatma
+                from database.models.satis_iade_faturasi import SatisIadeFaturasi as _SIF
+
+                for i in range(0, len(onayli_nolar), 500):
+                    for hno, tut in session.execute(
+                        select(CariKapatma.hedef_belge_no, func.sum(CariKapatma.tutar))
+                        .where(
+                            CariKapatma.hedef_belge_no.in_(onayli_nolar[i : i + 500]),
+                            CariKapatma.kaynak_tur == "FATURA_MAHSUP",
+                            CariKapatma.iptal.is_(False),
+                            CariKapatma.kaynak_belge_no.in_(select(_SIF.iade_no)),
+                        )
+                        .group_by(CariKapatma.hedef_belge_no)
+                    ).all():
+                        mahsup_map[str(hno)] = _kurus(tut or 0)
+
             faturalar: list[dict[str, Any]] = []
             aktif_ozet: list[dict[str, Any]] = []
             iptal_ozet: list[dict[str, Any]] = []
@@ -2523,6 +2723,7 @@ class HizliSatisService:
                     acik = max(Decimal("0"), genel - th)
                 kapanan = max(Decimal("0"), genel - acik) if not iptal else Decimal("0")
                 odeme_dur = "" if iptal or not f.onaylandi else _odeme_durumu(genel, kapanan)
+                iade_mahsup = Decimal("0") if iptal else mahsup_map.get(f.fatura_no or "", Decimal("0"))
                 kapanma = kapanma_sekli_metni(
                     genel=genel,
                     kapanan=kapanan,
@@ -2531,6 +2732,7 @@ class HizliSatisService:
                     tahsilat_sekli=f.tahsilat_sekli,
                     iptal=iptal,
                     ayrintili=True,
+                    iade_mahsup=iade_mahsup,
                 )
                 # Geriye uyum: eski "odeme" metni = kapanma şekli
                 odeme = kapanma
@@ -2549,6 +2751,7 @@ class HizliSatisService:
                     "iskonto": _kurus(toplam["iskonto"]),
                     "kdv": _kurus(toplam["kdv"] + ek_kdv),
                     "tahsilat_tutari": th,
+                    "iade_mahsup_tutari": iade_mahsup,
                     "kapanan_tutar": kapanan,
                     "acik_tutar": acik,
                     "tahsilat_sekli": f.tahsilat_sekli,
@@ -2573,6 +2776,7 @@ class HizliSatisService:
                             "iskonto": satir["iskonto"],
                             "kdv": satir["kdv"],
                             "tahsilat_tutari": satir["tahsilat_tutari"],
+                            "iade_mahsup_tutari": iade_mahsup,
                             "tahsilat_sekli": f.tahsilat_sekli,
                             "tahsilatlar": [
                                 {"odeme_sekli": t.odeme_sekli, "tutar": _kurus(t.tutar or 0)}

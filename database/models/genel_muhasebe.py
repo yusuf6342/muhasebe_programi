@@ -60,6 +60,9 @@ ESLEME_ANAHTARLARI = (
     ("indirilecek_kdv", "İndirilecek KDV"),
     ("verilen_siparis_avanslari", "Verilen sipariş avansları (159) — tedarikçiye verilen gerçek avans"),
     ("giderler", "Gider hesapları (genel)"),
+    # Stok sayım farkları (geçici hesaplar; kasa/banka/cari KULLANILMAZ)
+    ("sayim_fazlasi_397", "Sayım ve tesellüm fazlaları (397)"),
+    ("sayim_noksani_197", "Sayım ve tesellüm noksanları (197)"),
     # Banka kredileri
     ("kredi_kisa_vadeli", "Kısa vadeli banka kredileri (300)"),
     ("kredi_uzun_vadeli", "Uzun vadeli banka kredileri (400)"),

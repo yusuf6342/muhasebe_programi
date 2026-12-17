@@ -60,7 +60,7 @@ class SolMenuSatislarTest(unittest.TestCase):
         grup = self.app.menu_gruplari["satislar"]
         alttaki = self.app.menu_dugmeleri["satin_alma"]
         kapali_y = alttaki.winfo_y()
-        for tiklanan in (grup.lbl_text, grup.inner, grup.lbl_simge, grup.lbl_ok):
+        for tiklanan in (grup.lbl_text, grup.inner, grup.lbl_simge):
             tiklanan.event_generate("<Button-1>")
             self._pompala(0.3)
             self.assertTrue(grup.acik)
@@ -72,13 +72,27 @@ class SolMenuSatislarTest(unittest.TestCase):
             self.assertEqual(ys, sorted(ys), "alt alta, belirtilen sırayla")
             self.assertGreater(alttaki.winfo_y(), kapali_y)
             self.assertEqual(self.app._ekran_yoneticisi.aktif_anahtar(), "satislar")
+            self.assertTrue(self.app._ekran_yoneticisi.aktif.kokte)
 
             tiklanan.event_generate("<Button-1>")
+            self._pompala(0.3)
+            self.assertTrue(grup.acik, "aynı başlığa tekrar tıklamak grubu kapatmaz")
+            self.assertEqual(self.app._ekran_yoneticisi.aktif_anahtar(), "satislar")
+            self.assertTrue(self.app._ekran_yoneticisi.aktif.kokte)
+
+            grup.lbl_ok.event_generate("<Button-1>")
             self._pompala(0.3)
             self.assertFalse(grup.acik)
             self.assertEqual(grup.lbl_ok.cget("text"), "▸")
             self.assertFalse(any(d.winfo_ismapped() for d in grup.alt_dugmeler.values()))
             self.assertEqual(alttaki.winfo_y(), kapali_y, "kapanınca boşluk kalmamalı")
+
+            grup.lbl_ok.event_generate("<Button-1>")
+            self._pompala(0.2)
+            self.assertTrue(grup.acik)
+            grup.lbl_ok.event_generate("<Button-1>")
+            self._pompala(0.2)
+            self.assertFalse(grup.acik)
 
     def test_satislar_ekrani_sol_menuyu_kendiliginden_acmaz(self):
         grup = self.app.menu_gruplari["satislar"]
@@ -246,7 +260,7 @@ class SolMenuSatislarTest(unittest.TestCase):
         self._pompala(0.3)
         self.assertTrue(satis.acik and alis.acik)
         self.assertLessEqual(abs(alis.winfo_y() - (satis.alt_cerceve.winfo_y() + satis.alt_cerceve.winfo_height())), 3)
-        satis.lbl_text.event_generate("<Button-1>")
+        satis.lbl_ok.event_generate("<Button-1>")
         self._pompala(0.3)
         self.assertFalse(satis.acik)
         self.assertTrue(alis.acik)

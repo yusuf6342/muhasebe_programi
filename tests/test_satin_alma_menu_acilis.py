@@ -35,6 +35,8 @@ class SatinAlmaMenuAcilisTest(unittest.TestCase):
     _gider = md.MasrafDagitimTest._gider
 
     def setUp(self):
+        import database.models.kart_turu  # noqa: F401 — stok FK hedefi metadata'da olsun
+
         md.MasrafDagitimTest.setUp(self)
         from database.satin_alma_talep_service import SatinAlmaTalepService
 

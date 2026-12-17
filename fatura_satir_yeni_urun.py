@@ -238,7 +238,15 @@ def _stok_kartini_satira_yaz(
 def yeni_urun_arti_butonlarini_ciz(dialog) -> None:
     """Ürün Adı hücresinin sağında «+» — ürün listesi (ipucu: Ürün seç / değiştir)."""
     tablo = getattr(dialog, "satir_tablosu", None)
-    if tablo is None:
+    if tablo is None or getattr(dialog, "_arti_kapaniyor", False):
+        return
+    # Pencere yok edilirken (veya tablo gittiyse) yeni yerel düğme oluşturma:
+    # yarım yıkılan pencerede açılan tk.Button Windows'ta "ButtonProc called on an
+    # invalid HWND" ile süreci düşürür.
+    try:
+        if not dialog.winfo_exists() or not tablo.winfo_exists():
+            return
+    except tk.TclError:
         return
     for w in getattr(dialog, "_yeni_urun_btnler", []) or []:
         try:
@@ -334,10 +342,47 @@ def yeni_urun_arti_butonlarini_ciz(dialog) -> None:
         _btn_olustur(x=x, y=y, w=w, h=h, idx=idx)
 
 
+def _arti_idle_calis(dialog) -> None:
+    dialog._arti_idle_id = None
+    yeni_urun_arti_butonlarini_ciz(dialog)
+
+
+def arti_butonlarini_kapat(dialog) -> None:
+    """Pencere kapanmadan ÖNCE çağrılır: bekleyen «+» çizimini iptal eder, düğmeleri kaldırır.
+
+    Kapanış sırasında idle'da çalışan çizim, yok edilmekte olan Treeview üzerine yeni bir
+    tk.Button yerleştirirse Windows Tk'si "ButtonProc called on an invalid HWND" ile süreci düşürür.
+    """
+    dialog._arti_kapaniyor = True
+    idle = getattr(dialog, "_arti_idle_id", None)
+    if idle:
+        try:
+            dialog.after_cancel(idle)
+        except Exception:
+            pass
+        dialog._arti_idle_id = None
+    for w in getattr(dialog, "_yeni_urun_btnler", []) or []:
+        try:
+            w.place_forget()
+            w.destroy()
+        except tk.TclError:
+            pass
+    dialog._yeni_urun_btnler = []
+
+
 def arti_butonlarini_yenile(dialog) -> None:
     """Tablo yenilemesinden sonra «+» düğmelerini yeniden çiz (alış/satış)."""
+    if getattr(dialog, "_arti_kapaniyor", False):
+        return
     try:
-        dialog.after_idle(lambda: yeni_urun_arti_butonlarini_ciz(dialog))
+        # Bekleyen çizim tekrar tekrar kuyruklanmasın; kapanışta iptal edilebilsin.
+        onceki = getattr(dialog, "_arti_idle_id", None)
+        if onceki:
+            try:
+                dialog.after_cancel(onceki)
+            except Exception:
+                pass
+        dialog._arti_idle_id = dialog.after_idle(lambda: _arti_idle_calis(dialog))
     except Exception:
         try:
             yeni_urun_arti_butonlarini_ciz(dialog)

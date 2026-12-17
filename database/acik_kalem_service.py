@@ -376,9 +376,34 @@ class AcikKalemService:
                     f"({_kurus(tutar)} → {guncel})."
                 )
 
+    @staticmethod
+    def ortak_pesin_perakende_cari_mi(session, cari_id: int) -> bool:
+        """PEŞİN PERAKENDE gibi ortak kart: otomatik çapraz avans yasak."""
+        from database.models.cari import Cari
+
+        c = session.get(Cari, int(cari_id))
+        if c is None:
+            return False
+        u = c.unvan or ""
+        for a, b in (
+            ("\u0130", "I"),  # İ
+            ("\u0131", "I"),  # ı
+            ("i", "I"),
+            ("\u015e", "S"),  # Ş
+            ("\u015f", "S"),  # ş
+        ):
+            u = u.replace(a, b)
+        return "PESIN PERAKENDE" in u.upper()
+
     # --- Belge senkronu (fatura tahsil/ödeme tutarı) ---
     @staticmethod
-    def belge_senkron(session, hareket: SatisHareketi, delta: Decimal) -> None:
+    def belge_senkron(
+        session,
+        hareket: SatisHareketi,
+        delta: Decimal,
+        *,
+        kaynak_tur: str | None = None,
+    ) -> None:
         """delta>0: kalemden kapandı; <0: yeniden açıldı. Satış faturası evrak durumu AÇIK kalır."""
         if delta == 0 or not hareket.belge_no:
             return
@@ -393,7 +418,20 @@ class AcikKalemService:
         if fatura is not None:
             if (fatura.durum or "") == "İPTAL":
                 return
-            fatura.tahsilat_tutari = max(Decimal("0"), _d(fatura.tahsilat_tutari) + delta)
+            # Avans/mahsup kapatması fatura içi tahsilat değildir. tahsilat_tutari'ye
+            # yazılınca UI boş odeme_sekli ile NAKİT satırı uyduruyordu (RAY-01207).
+            tur = (kaynak_tur or "").upper()
+            if tur not in (
+                "AVANS",
+                "VIRMAN",
+                "IADE",
+                "DEVIR",
+                "FATURA_MAHSUP",
+                "GELIR_KAPAMA",
+                "GIDER",
+                "KK_CEKIMI",
+            ):
+                fatura.tahsilat_tutari = max(Decimal("0"), _d(fatura.tahsilat_tutari) + delta)
             if fatura.onaylandi and (fatura.durum or "") == "KAPALI":
                 fatura.durum = "AÇIK"
             return
@@ -406,11 +444,14 @@ class AcikKalemService:
             )
         )
         if alis is not None and (alis.durum or "") != "İPTAL":
-            alis.odeme_tutari = max(Decimal("0"), _d(alis.odeme_tutari) + delta)
-            from database.alis_faturasi_service import AlisFaturasiService
-
-            toplam = AlisFaturasiService.toplam(alis.satirlar)["genel_toplam"]
-            alis.durum = "KAPALI" if alis.odeme_tutari >= toplam else "AÇIK"
+            # odeme_tutari yalnız fatura içi peşin ödemedir (hesaplı).
+            # Avans/makbuz kapatması buraya yazılınca UI sahte "KASA ÖDEME" satırı
+            # üretiyor ve sonraki kaydet "Kasa/banka hesabı seçin" hatasına düşüyordu.
+            kalan = abs(_d(getattr(hareket, "kalan_acik_tutar", 0)))
+            if kalan <= Decimal("0.01"):
+                alis.durum = "KAPALI"
+            elif (alis.durum or "") == "KAPALI":
+                alis.durum = "AÇIK"
 
     # --- Kapatma ---
     @staticmethod
@@ -510,7 +551,7 @@ class AcikKalemService:
             secim_yontem = "MANUEL"
 
         def _kaydet(h: SatisHareketi, miktar: Decimal, yontem: str) -> None:
-            AcikKalemService.belge_senkron(session, h, miktar)
+            AcikKalemService.belge_senkron(session, h, miktar, kaynak_tur=kaynak_tur)
             if not kayit_yaz or not belge_no:
                 return
             kayit = CariKapatma(
@@ -552,6 +593,16 @@ class AcikKalemService:
                     kalan -= dusulen
                     _kaydet(h, dusulen, secim_yontem)
                 haric.add(hid)
+        # Ortak (PEŞİN PERAKENDE) kartta açık kredi/avans, başka müşterinin satışına otomatik
+        # FIFO uygulanmaz; yalnız açıkça seçilmiş (dagitim) veya kaynaklı mahsup yazılır.
+        if (
+            fifo
+            and kalan > 0
+            and (kaynak_tur or "").upper() == "AVANS"
+            and not dagitim
+            and AcikKalemService.ortak_pesin_perakende_cari_mi(session, cari_id)
+        ):
+            fifo = False
         if fifo and kalan > 0:
             for h in AcikKalemService.acik_kalemler(
                 session, cari_id, yon="BORC", para_birimi=pb, haric_ids=haric
@@ -653,8 +704,11 @@ class AcikKalemService:
         """Açık krediyi (avans) açık belge kalemlerine FIFO ile uygular; uygulanan toplamı döner.
 
         Satış siparişi rezerv avansı atlanır — yalnız ilgili faturaya BAGLI/SIPARIS ile taşınır.
+        PEŞİN PERAKENDE ortak kartında otomatik çapraz avans yok (manuel/sipariş bağları ayrı).
         """
         session.flush()
+        if AcikKalemService.ortak_pesin_perakende_cari_mi(session, cari_id):
+            return Decimal("0")
         toplam = Decimal("0")
         birimler = (
             [para_birimi.upper()]
@@ -859,7 +913,9 @@ class AcikKalemService:
                 hedef = session.get(SatisHareketi, int(kayit.hedef_hareket_id))
                 if hedef is not None:
                     AcikKalemService._acikligi_geri_yukle(session, hedef, miktar)
-                    AcikKalemService.belge_senkron(session, hedef, -miktar)
+                    AcikKalemService.belge_senkron(
+                        session, hedef, -miktar, kaynak_tur=kayit.kaynak_tur
+                    )
                 if kayit.kaynak_hareket_id:
                     kaynak = session.get(SatisHareketi, int(kayit.kaynak_hareket_id))
                     if kaynak is not None:
@@ -1227,10 +1283,12 @@ class AcikKalemService:
                     para_birimi=kayit.para_birimi,
                 )
             AcikKalemService._kaydi_iptal_et(kayit, neden, kimlik)
+            AcikKalemService.belge_senkron(
+                session, hareket, -miktar, kaynak_tur=kayit.kaynak_tur
+            )
             toplam += miktar
         if toplam > 0:
             AcikKalemService._acikligi_geri_yukle(session, hareket, toplam)
-            AcikKalemService.belge_senkron(session, hareket, -toplam)
         session.flush()
         return _kurus(toplam)
 
@@ -1256,7 +1314,9 @@ class AcikKalemService:
         for cid in cariler:
             AcikKalemService.belge_geri_al(session, cid, belge_no, neden=neden)
         for h in session.scalars(sorgu).all():
-            if _d(h.satis_tutari) > 0:
+            # Alış/gider kalemi negatiftir: ona yapılan avans tahsisleri de kaynağına iade edilmeli
+            # (yalnız > 0 iken tedarikçi faturası silinince avans harcanmış görünüp kapatma izi sarkıyordu).
+            if _d(h.satis_tutari) != 0:
                 AcikKalemService.kalem_kaldir(session, h, neden=neden)
             session.delete(h)
         session.flush()

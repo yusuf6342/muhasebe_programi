@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -43,6 +44,16 @@ _kilit = threading.Lock()
 
 class FaturaKaliciSilHatasi(ValueError):
     """Silme engeli / iş kuralı."""
+
+
+@contextmanager
+def _oturum_ya_da_mevcut(session=None):
+    """Verilen oturumu kullanır (çağıran commit/rollback eder); yoksa kendi işlemini açar."""
+    if session is not None:
+        yield session
+        return
+    with get_session() as yeni:
+        yield yeni
 
 
 def _kurus(v) -> Decimal:
@@ -379,8 +390,14 @@ def kalici_sil(
     *,
     neden: str,
     istek_kimligi: str | None = None,
+    session=None,
+    denetim: bool = True,
 ) -> dict[str, Any]:
-    """Kalıcı sil. ``istek_kimligi`` ile çift tıklama mükerrerini engeller."""
+    """Kalıcı sil. ``istek_kimligi`` ile çift tıklama mükerrerini engeller.
+
+    ``session`` verilirse (yalnız SATIS / ALIS) silme çağıranın işleminde yapılır; commit/rollback
+    çağırana aittir (dönüşüm gibi atomik akışlar için). ``denetim=False`` ayrı oturumda silinen-kayıt
+    anlık görüntüsü yazmaz (çağıran kendi arşivini aynı işlemde tutar)."""
     tur = normal_tur(tur)
     neden = (neden or "").strip()
     if not neden:
@@ -392,12 +409,14 @@ def kalici_sil(
             raise FaturaKaliciSilHatasi("Silme zaten sürüyor; bekleyin.")
         _aktif_istekler.add(kimlik)
     try:
+        if session is not None and tur not in (TUR_SATIS, TUR_ALIS):
+            raise FaturaKaliciSilHatasi("Harici oturumla silme yalnız satış/alış faturaları için desteklenir.")
         if tur == TUR_SATIS:
-            return _sil_satis(int(fatura_id), neden, kimlik)
+            return _sil_satis(int(fatura_id), neden, kimlik, session=session, denetim=denetim)
         if tur == TUR_SATIS_IADE:
             return _sil_satis_iade(int(fatura_id), neden, kimlik)
         if tur == TUR_ALIS:
-            return _sil_alis(int(fatura_id), neden, kimlik)
+            return _sil_alis(int(fatura_id), neden, kimlik, session=session, denetim=denetim)
         if tur == TUR_ALIS_IADE:
             return _sil_alis_iade(int(fatura_id), neden, kimlik)
         if tur == TUR_HIZMET:
@@ -430,7 +449,7 @@ def _snapshot_log(entity, fid, *, no, title, amount, note, snapshot):
         log.exception("silme anlık görüntü yazılamadı %s %s", entity, no)
 
 
-def _sil_satis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
+def _sil_satis(fid: int, neden: str, kimlik: str, *, session=None, denetim: bool = True) -> dict[str, Any]:
     yazma_zorunlu("satis_duzenleme", "iptal")
     from database.acik_kalem_service import AcikKalemService
     from database.deleted_record_service import ENTITY_SATIS_FATURA
@@ -440,7 +459,7 @@ def _sil_satis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
     from database.satis_faturasi_service import SatisFaturasiService
     from database.stok_service import StokService
 
-    with get_session() as session:
+    with _oturum_ya_da_mevcut(session) as session:
         f = session.scalar(
             select(SatisFaturasi)
             .options(selectinload(SatisFaturasi.satirlar))
@@ -461,15 +480,16 @@ def _sil_satis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
             "istek_kimligi": kimlik,
             "neden": neden[:300],
         }
-        _snapshot_log(
-            ENTITY_SATIS_FATURA,
-            fid,
-            no=no,
-            title=f"Satış faturası {no}",
-            amount=toplam,
-            note=f"Kalıcı silindi {no}",
-            snapshot=snap,
-        )
+        if denetim:
+            _snapshot_log(
+                ENTITY_SATIS_FATURA,
+                fid,
+                no=no,
+                title=f"Satış faturası {no}",
+                amount=toplam,
+                note=f"Kalıcı silindi {no}",
+                snapshot=snap,
+            )
         onayli = bool(getattr(f, "onaylandi", False))
         cari_var = (
             session.scalar(select(SatisHareketi.id).where(SatisHareketi.belge_no == no))
@@ -592,7 +612,7 @@ def _sil_satis_iade(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
     return {"tur": TUR_SATIS_IADE, "fatura_id": fid, "belge_no": no, "kalici": True, "neden": neden[:300]}
 
 
-def _sil_alis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
+def _sil_alis(fid: int, neden: str, kimlik: str, *, session=None, denetim: bool = True) -> dict[str, Any]:
     yazma_zorunlu("alis_fatura_duzenleme", "alis_duzenleme", "iptal")
     from database.acik_kalem_service import AcikKalemService
     from database.alis_faturasi_service import AlisFaturasiService
@@ -604,7 +624,7 @@ def _sil_alis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
     from database.stok_service import StokService
 
     MasrafDagitimService.kilit_kontrol(alis_fatura_id=int(fid))
-    with get_session() as session:
+    with _oturum_ya_da_mevcut(session) as session:
         f = session.scalar(
             select(AlisFaturasi)
             .options(selectinload(AlisFaturasi.satirlar))
@@ -619,22 +639,23 @@ def _sil_alis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
                 StokService.bagli_alis_mesaji(no, bagli, "kalıcı silinemez")
             )
         toplam = AlisFaturasiService.toplam(f.satirlar)["genel_toplam"]
-        _snapshot_log(
-            ENTITY_ALIS_FATURA,
-            fid,
-            no=no,
-            title=f"Alış faturası {no}",
-            amount=toplam,
-            note=f"Kalıcı silindi {no}",
-            snapshot={
-                "fatura_no": no,
-                "durum": f.durum,
-                "cari_id": int(f.cari_id),
-                "toplam": str(toplam),
-                "istek_kimligi": kimlik,
-                "neden": neden[:300],
-            },
-        )
+        if denetim:
+            _snapshot_log(
+                ENTITY_ALIS_FATURA,
+                fid,
+                no=no,
+                title=f"Alış faturası {no}",
+                amount=toplam,
+                note=f"Kalıcı silindi {no}",
+                snapshot={
+                    "fatura_no": no,
+                    "durum": f.durum,
+                    "cari_id": int(f.cari_id),
+                    "toplam": str(toplam),
+                    "istek_kimligi": kimlik,
+                    "neden": neden[:300],
+                },
+            )
         if (f.durum or "") != "İPTAL":
             AlisFaturasiService._baglantilari_geri_al(session, f.satirlar)
             StokService.fatura_girislerini_geri_al(session, no)
@@ -662,6 +683,13 @@ def _sil_alis(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
         ]
         session.delete(f)
         session.flush()
+        try:
+            from database.gider_kart_odeme_service import _belge_no_rezerve_et
+
+            _belge_no_rezerve_et(session, no, evrak_turu="ALS", neden=neden)
+            session.flush()
+        except Exception:
+            log.exception("alış belge no rezerve edilemedi %s", no)
         try:
             from database.alis_stok_fiyat_service import stok_alis_fiyatini_yeniden_belirle
 

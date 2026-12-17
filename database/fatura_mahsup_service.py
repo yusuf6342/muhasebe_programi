@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -257,8 +258,18 @@ def _belge_meta(session, belge_no: str, cari_id: int) -> dict[str, Any]:
     return meta
 
 
-def _avans_hareket(session, cari_id: int, belge_no: str) -> SatisHareketi | None:
-    return session.scalar(
+@contextmanager
+def _oturum_ya_da_mevcut(session=None):
+    """Verilen oturumu kullanır (çağıran commit eder); yoksa kendi işlemini açar."""
+    if session is not None:
+        yield session
+        return
+    with get_session() as yeni:
+        yield yeni
+
+
+def _avans_hareket(session, cari_id: int, belge_no: str, *, kilitle: bool = False) -> SatisHareketi | None:
+    sorgu = (
         select(SatisHareketi)
         .where(
             SatisHareketi.cari_id == int(cari_id),
@@ -268,6 +279,10 @@ def _avans_hareket(session, cari_id: int, belge_no: str) -> SatisHareketi | None
         )
         .order_by(SatisHareketi.id.desc())
     )
+    if kilitle:
+        # İki terminal aynı iade alacağını aynı anda kullanamasın (PostgreSQL satır kilidi)
+        sorgu = sorgu.with_for_update()
+    return session.scalar(sorgu)
 
 
 def _borc_hareket(session, cari_id: int, belge_no: str) -> SatisHareketi | None:
@@ -505,10 +520,13 @@ def uygula(
     tarih: date | None = None,
     aciklama: str | None = None,
     islem_kimligi: str | None = None,
+    session=None,
 ) -> dict[str, Any]:
     """Mahsup uygular. ``dagitim``: [{hareket_id|belge_no, tutar}, ...] veya (id, tutar).
 
     Aynı cari + PB zorunlu. Çift tıklamada aynı ``islem_kimligi`` mükerrer yazmaz.
+    ``session`` verilirse (ör. hızlı satış kaydı) mahsup o işlemin içinde yazılır ve
+    commit/rollback çağırana aittir; böylece satış ile mahsup birlikte kesinleşir.
     """
     kaynak_no = (kaynak_belge_no or "").strip()
     if not kaynak_no:
@@ -538,7 +556,7 @@ def uygula(
 
     toplam = _kurus(sum((t for _, _, t in satirlar), Decimal("0")))
 
-    with get_session() as session:
+    with _oturum_ya_da_mevcut(session) as session:
         AcikKalemService.schema_hazirla(session.get_bind())
 
         # Mükerrer: aynı kimlik zaten yazılmışsa sessizce mevcut sonucu dön
@@ -573,7 +591,7 @@ def uygula(
 
         if yon == "ALACAK":
             # Kaynak = alacak/avans; karşı = borç hareketleri
-            avans = _avans_hareket(session, cari_id, kaynak_no)
+            avans = _avans_hareket(session, cari_id, kaynak_no, kilitle=True)
             if avans is None or _kalem_acik(avans) + TOLERANS < toplam:
                 raise AcikKalemDegisti(
                     "Kaynak alacak tutarı değişti veya yetersiz; listeyi yenileyin."

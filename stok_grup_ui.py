@@ -11,6 +11,7 @@ from database.stok_grup_service import (
     SEVIYE_TALI,
     SEVIYE_ADLARI,
     StokGrupService,
+    numara_goster,
 )
 from satis_tema import (
     ACIK_BG,
@@ -27,7 +28,7 @@ from satis_tema import (
 
 
 def _etiket(g: dict) -> str:
-    return g.get("etiket") or f"{g.get('kod', '')} — {g.get('ad', '')}"
+    return g.get("etiket") or f"{numara_goster(g.get('kod', ''))} — {g.get('ad', '')}"
 
 
 class StokGrupDialog(tk.Toplevel):
@@ -69,7 +70,9 @@ class StokGrupDialog(tk.Toplevel):
         )
         self.seviye_cb.grid(row=0, column=1, sticky="ew", pady=4)
         if not duzenle:
-            self.seviye_cb.bind("<<ComboboxSelected>>", lambda _e: self._seviye_degisti())
+            self.seviye_cb.bind(
+                "<<ComboboxSelected>>", lambda _e: (self._seviye_degisti(), self._oneri_yenile())
+            )
 
         ttk.Label(fr, text="Grup Kodu *").grid(row=1, column=0, sticky="w", pady=4)
         self.kod = ttk.Entry(fr, width=30)
@@ -90,8 +93,11 @@ class StokGrupDialog(tk.Toplevel):
 
         ttk.Label(fr, text="Sıra No").grid(row=5, column=0, sticky="w", pady=4)
         self.sira = ttk.Entry(fr, width=10)
-        self.sira.insert(0, "0")
         self.sira.grid(row=5, column=1, sticky="w", pady=4)
+        self._kod_oneri = ""
+        self._sira_oneri = ""
+        self.numara_notu = ttk.Label(fr, text="", foreground="#8a5a00")
+        self.numara_notu.grid(row=8, column=0, columnspan=2, sticky="w")
 
         self.aktif = tk.BooleanVar(value=True)
         ttk.Checkbutton(fr, text="Aktif", variable=self.aktif).grid(
@@ -109,7 +115,7 @@ class StokGrupDialog(tk.Toplevel):
             self.ad.insert(0, duzenle.get("ad") or "")
             self.aciklama.insert("1.0", duzenle.get("aciklama") or "")
             self.sira.delete(0, "end")
-            self.sira.insert(0, str(duzenle.get("sira_no") or 0))
+            self.sira.insert(0, numara_goster(int(duzenle.get("sira_no") or 0)))
             self.aktif.set(bool(duzenle.get("aktif", True)))
             self.seviye_cb.configure(state="disabled")
             self.ust_cb.configure(state="disabled")
@@ -122,9 +128,43 @@ class StokGrupDialog(tk.Toplevel):
                 self.seviye_cb.configure(state="disabled")
                 self.ust_cb.configure(state="disabled")
 
+        if not duzenle:
+            self.ust_cb.bind("<<ComboboxSelected>>", lambda _e: self._oneri_yenile(), add="+")
+            self._oneri_yenile()
         self.kod.focus_set()
         self.bind("<Return>", lambda _e: self._kaydet())
         self.bind("<Escape>", lambda _e: self.destroy())
+
+    def _secili_ust_id(self) -> int | None:
+        return self._ust_map.get(self.ust_cb.get().strip())
+
+    def _oneri_yenile(self) -> None:
+        """Seviye / üst grup kapsamının bir sonraki Grup Kodu ve Sıra No önerisini getirir.
+
+        Kullanıcının elle yazdığı değer ezilmez; yalnız önceki öneriyle aynı kalan alanlar yenilenir.
+        """
+        seviye = self._seviye_no()
+        parent_id = None if seviye == SEVIYE_ANA else self._secili_ust_id()
+        try:
+            oneri = StokGrupService.oneri(seviye, parent_id)
+        except ValueError as hata:
+            self.numara_notu.configure(text=str(hata))
+            self._oneri_alanlari_yaz("", "")
+            return
+        except Exception as hata:  # noqa: BLE001
+            self.numara_notu.configure(text=f"Numara önerisi alınamadı: {hata}")
+            return
+        self.numara_notu.configure(text="")
+        self._oneri_alanlari_yaz(oneri["kod"], oneri["sira_gosterim"])
+
+    def _oneri_alanlari_yaz(self, kod: str, sira: str) -> None:
+        for alan, yeni, onceki_ad in ((self.kod, kod, "_kod_oneri"), (self.sira, sira, "_sira_oneri")):
+            simdiki = alan.get().strip()
+            if simdiki and simdiki != getattr(self, onceki_ad):
+                continue  # elle yazılmış: ezme
+            alan.delete(0, "end")
+            alan.insert(0, yeni)
+            setattr(self, onceki_ad, yeni)
 
     def _seviye_no(self) -> int:
         ad = self.seviye_var.get()
@@ -183,15 +223,30 @@ class StokGrupDialog(tk.Toplevel):
                     parent_id = self._ust_map.get(et)
                     if not parent_id:
                         raise ValueError("Üst grup seçimi zorunludur.")
+                kod_metin = self.kod.get().strip()
+                sira_metin = self.sira.get().strip()
+                kod_otomatik = (not kod_metin) or kod_metin == self._kod_oneri
+                sira_otomatik = (not sira_metin) or sira_metin == self._sira_oneri
                 self.result = StokGrupService.ekle(
                     seviye=seviye,
-                    kod=self.kod.get(),
+                    kod=None if kod_otomatik else kod_metin,
                     ad=self.ad.get(),
                     parent_id=parent_id,
                     aciklama=self.aciklama.get("1.0", "end").strip(),
-                    sira_no=int(self.sira.get().strip() or 0),
+                    sira_no=None if sira_otomatik else int(sira_metin),
                     aktif=bool(self.aktif.get()),
                 )
+                verilen_kod = numara_goster(self.result.get("kod"))
+                if (kod_otomatik and self._kod_oneri and verilen_kod != self._kod_oneri) or (
+                    sira_otomatik and self._sira_oneri
+                    and self.result.get("sira_gosterim") != self._sira_oneri
+                ):
+                    messagebox.showinfo(
+                        "Grup",
+                        "Önerilen numara bu sırada başka bir kayıtta kullanıldı; "
+                        f"gruba {verilen_kod} / {self.result.get('sira_gosterim')} verildi.",
+                        parent=self,
+                    )
             self.destroy()
         except Exception as exc:
             messagebox.showerror("Grup", str(exc), parent=self)
@@ -441,7 +496,7 @@ def stok_grup_yonetimi_icerik(app, parent) -> None:
                     iid=iid,
                     text=f"{girinti}{n.get('ad') or ''}",
                     values=(
-                        n.get("kod") or "",
+                        n.get("kod_gosterim") or n.get("kod") or "",
                         "Aktif" if n.get("aktif") else "Pasif",
                         n.get("stok_adet") if n.get("stok_adet") is not None else "",
                     ),
@@ -470,7 +525,7 @@ def stok_grup_yonetimi_icerik(app, parent) -> None:
             return
         ust = d.get("ust_grup")
         metin = (
-            f"Kod: {d.get('kod')}\n"
+            f"Kod: {numara_goster(d.get('kod'))}\n"
             f"Ad: {d.get('ad')}\n"
             f"Seviye: {d.get('seviye_adi')}\n"
             f"Üst: {(ust or {}).get('ad') if ust else '—'}\n"
@@ -479,7 +534,7 @@ def stok_grup_yonetimi_icerik(app, parent) -> None:
             f"Aktif: {'Evet' if d.get('aktif') else 'Hayır'}\n"
             f"Alt grup sayısı: {d.get('cocuk_adet')}\n"
             f"Bağlı stok: {d.get('stok_adet')}\n"
-            f"Sıra: {d.get('sira_no')}"
+            f"Sıra: {numara_goster(int(d.get('sira_no') or 0))}"
         )
         detay.configure(text=metin)
 

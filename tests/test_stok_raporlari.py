@@ -332,7 +332,7 @@ class SayimTransferTest(_Taban):
         self.assertEqual(x["eksik_fazla"], "Eksik")
         self.assertEqual(x["maliyet_farki"], D("-200.00"))
         self.assertIn(x["fis_no"], x["bagli_evrak"])
-        self.assertEqual(x["onaylayan"], "Kayıtlı değil")
+        self.assertTrue(x["onaylayan"])                                     # uygulayan kullanıcı artık fişe yazılır
         self.assertIn("1 hareket", x["sonraki"])
         self.assertEqual(r["eksik_tutar"], D("-200.00"))
         self.assertEqual(self.hareket_sayisi(), once)

@@ -268,6 +268,19 @@ class StokDetayliCariEkstreDialog(tk.Toplevel):
         yatay.grid(row=1, column=0, sticky="ew")
         tablo_cerceve.rowconfigure(0, weight=1)
         tablo_cerceve.columnconfigure(0, weight=1)
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.tablo.after_idle(
+                lambda: tabloya_izgara_bagla(
+                    self,
+                    self.tablo,
+                    style_name="StokEkstre.Treeview",
+                    bag_adi="cari_ekstre",
+                )
+            )
+        except Exception:
+            pass
 
         alt = ttk.Frame(self, padding=(12, 0, 12, 12))
         alt.pack(fill="x")

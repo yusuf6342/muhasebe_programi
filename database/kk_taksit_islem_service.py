@@ -33,8 +33,9 @@ DURUM_ODENDI = "ODENDI"
 HAREKET_KK = "KK ÖDEME"
 HAREKET_TAKSIT_DETAY = "KK TAKSİT"
 # Bu kaynaklarda taksit hareketi bakiyeyi artırmaz (açılış/devir/gider zaten yazılmış)
-KAYNAK_DETAY = frozenset({"EVO", "EVO_DEVIR", "GIDER", "NAKIT_AVANS"})
-KAYNAK_ISLENIR = frozenset({"CARI", "EVO", "EVO_DEVIR", "GIDER", "NAKIT_AVANS"})
+# FATURA: kredi kartıyla ödenen hizmet/alış faturası — borç ``FATURA ÖDEMESİ`` olarak yazılı.
+KAYNAK_DETAY = frozenset({"EVO", "EVO_DEVIR", "GIDER", "NAKIT_AVANS", "FATURA"})
+KAYNAK_ISLENIR = frozenset({"CARI", "EVO", "EVO_DEVIR", "GIDER", "NAKIT_AVANS", "FATURA"})
 
 
 def _d(val) -> Decimal:

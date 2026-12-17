@@ -2010,7 +2010,9 @@ class AlisFaturasiDialog(tk.Toplevel):
         self._fatura_form_kirli = False
         self.after(80, self._tedarikci_haritasini_doldur)
         try:
-            self.after_idle(lambda: self._alis_acilis_sonrasi() if self.winfo_exists() else None)
+            # Kimliği sakla: pencere kapanırken bekleyen iş iptal edilir (destroy ortasında
+            # state/footer kurulumu çalışırsa Tk "ButtonProc called on an invalid HWND" ile düşer).
+            self._acilis_idle_id = self.after_idle(self._alis_acilis_sonrasi)
         except tk.TclError:
             pass
 
@@ -2138,6 +2140,14 @@ class AlisFaturasiDialog(tk.Toplevel):
 
     def _alis_acilis_sonrasi(self) -> None:
         """Zoom sonrası sticky band ve ürün alanı yüksekliğini yenile."""
+        self._acilis_idle_id = None
+        if getattr(self, "_alis_kapaniyor", False):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
         try:
             self.state("zoomed")
         except tk.TclError:
@@ -2287,6 +2297,11 @@ class AlisFaturasiDialog(tk.Toplevel):
                 satirlar.append(veri)
             odeme_tutari = sum((decimal(o["tutar"], "Ödeme") for o in self.odemeler), Decimal("0"))
             ilk_odeme = self.odemeler[0] if self.odemeler else {}
+            if odeme_tutari > 0 and not (ilk_odeme.get("hesap") or "").strip():
+                raise ValueError(
+                    "Ödeme satırında kasa/banka hesabı seçin. "
+                    "Ödeme eklemediyseniz satırı silip yeniden kaydedin."
+                )
             siparis_id = self.kaynak_siparis.id if self.kaynak_siparis else (
                 self.fatura.siparis_id if self.fatura else None
             )
@@ -2461,6 +2476,23 @@ class AlisFaturasiDialog(tk.Toplevel):
         try:
             self.unbind_all("<F1>")
         except tk.TclError:
+            pass
+        # Kapanış başladı: bu pencerenin bekleyen açılış işini iptal et (yıkım ortasında
+        # çalışırsa Tk ButtonProc çökmesi). Yalnız bu pencerenin kendi işi iptal edilir.
+        self._alis_kapaniyor = True
+        bekleyen = getattr(self, "_acilis_idle_id", None)
+        if bekleyen:
+            try:
+                self.after_cancel(bekleyen)
+            except Exception:
+                pass
+            self._acilis_idle_id = None
+        # Bekleyen «+» düğmesi çizimi yıkım sırasında çalışmasın.
+        try:
+            from fatura_satir_yeni_urun import arti_butonlarini_kapat
+
+            arti_butonlarini_kapat(self)
+        except Exception:
             pass
         grab_guvenli_birak(self)
         super().destroy()
@@ -5127,12 +5159,16 @@ class AlisFaturasiDialog(tk.Toplevel):
                     "faturalanan_miktar": satir.miktar,
                 })
             self.odemeler.clear()
-            if fatura.odeme_tutari:
+            # Yalnız gerçek fatura-içi peşin ödeme (hesap seçilmiş). Avans/makbuz
+            # kapatmalarının odeme_tutari'ye sızması sahte KASA ÖDEME satırı üretmesin.
+            odeme_tutar = Decimal(str(getattr(fatura, "odeme_tutari", 0) or 0))
+            odeme_hesap = (getattr(fatura, "odeme_hesabi", None) or "").strip()
+            if odeme_tutar > 0 and odeme_hesap:
                 self.odemeler.append({
                     "odeme_tarihi": fatura.fatura_tarihi,
-                    "tutar": fatura.odeme_tutari,
+                    "tutar": odeme_tutar,
                     "odeme_sekli": fatura.odeme_sekli or ODEME_SEKILLERI[0],
-                    "hesap": fatura.odeme_hesabi or "",
+                    "hesap": odeme_hesap,
                     "aciklama": "Fatura ödemesi",
                 })
             self._bakiye_guncelle()

@@ -130,6 +130,20 @@ class DonenSermayePaneli(ttk.Frame):
         self.sonuc_lbl = tk.Label(sonuc, text="", bg="#0F2A4A", fg="#FFD25A", font=("Segoe UI", 13, "bold"))
         self.sonuc_lbl.pack(side="right", padx=12, pady=8)
 
+        # Stok sayım farkı: bilgi amaçlı, toplamlara DAHİL DEĞİL; tıklayınca Biriken Sayım Farkları Özeti açılır
+        self.sayim_panel = tk.Frame(self, bg="#F3F6FA", highlightbackground="#C9D3E0", highlightthickness=1,
+                                    cursor="hand2")
+        self.sayim_panel.pack(side="bottom", fill="x", pady=(6, 0))
+        self.sayim_baslik_lbl = tk.Label(self.sayim_panel, text="Net Stok Sayım Farkı (TL): —", bg="#F3F6FA",
+                                         fg="#0F2A4A", font=("Segoe UI", 10, "bold"), anchor="w", cursor="hand2")
+        self.sayim_baslik_lbl.pack(side="top", anchor="w", padx=10, pady=(5, 0))
+        self.sayim_ayrinti_lbl = tk.Label(self.sayim_panel, text="", bg="#F3F6FA", fg="#344054",
+                                          font=("Segoe UI", 9), anchor="w", cursor="hand2",
+                                          wraplength=1100, justify="left")
+        self.sayim_ayrinti_lbl.pack(side="top", anchor="w", fill="x", padx=10, pady=(0, 5))
+        for w in (self.sayim_panel, self.sayim_baslik_lbl, self.sayim_ayrinti_lbl):
+            w.bind("<Button-1>", lambda _e: self._sayim_ozeti_ac())
+
         not_f = ttk.Frame(self)
         not_f.pack(side="bottom", fill="x", pady=(6, 0))
         self.notlar = tk.Text(not_f, height=8, wrap="word", font=("Segoe UI", 9), relief="flat", bg="#F7F9FB")
@@ -280,6 +294,7 @@ class DonenSermayePaneli(ttk.Frame):
                                        f"Pasif Genel Toplamı: {ds.tutar_metni(p)} TL")
         self.sonuc_lbl.configure(text=f"Dönen Sermaye: {ds.tutar_metni(a)} + ({ds.tutar_metni(p)}) = "
                                       f"{ds.tutar_metni(s)} TL")
+        self._sayim_panel_ciz(sonuc.get("sayim_farki"))
         self.notlar.configure(state="normal")
         self.notlar.delete("1.0", "end")
         if sonuc["eksikler"]:
@@ -290,6 +305,45 @@ class DonenSermayePaneli(ttk.Frame):
         for m in sonuc["notlar"]:
             self.notlar.insert("end", f"• {m}\n", "not")
         self.notlar.configure(state="disabled")
+
+    def _sayim_panel_ciz(self, o):
+        if not o:
+            self.sayim_baslik_lbl.configure(text="Net Stok Sayım Farkı (TL): hesaplanamadı", fg=NEGATIF_RENK)
+            self.sayim_ayrinti_lbl.configure(text="(bilgi amaçlı; toplamlara dahil değil)")
+            return
+        net = o["net_fark"]
+        isaret = "+" if net > 0 else ""
+        self.sayim_baslik_lbl.configure(
+            text=f"Net Sayım Farkı (TL): {isaret}{ds.tutar_metni(net)}",
+            fg=NEGATIF_RENK if net < 0 else "#0F2A4A")
+        m = o.get("muhasebe")
+        if m:
+            sonuc_net = m["sonuclanan_net"]
+            metin = (f"Sayım Fazlalıkları (+): {ds.tutar_metni(o['toplam_giris'])} · "
+                     f"Sayım Noksanlıkları (−): {ds.tutar_metni(o['toplam_cikis'])} · "
+                     f"Muhasebe Kaydı Bekleyen: {ds.tutar_metni(m['bekleyen_net'], arti=True)} ({m['bekleyen_fis']} fiş) · "
+                     f"Gelir/Gider Olarak Sonuçlandırılan: {ds.tutar_metni(sonuc_net, arti=True)} · "
+                     f"{m['aciklama']} (ayrıntı için tıklayın)")
+        else:
+            metin = (f"Sayım Fazlalıkları (+): {ds.tutar_metni(o['toplam_giris'])} · "
+                     f"Sayım Noksanlıkları (−): {ds.tutar_metni(o['toplam_cikis'])} · "
+                     f"Muhasebe Kaydı Bekleyen: {ds.tutar_metni(o['bekleyen_net'], arti=True)} ({o['bekleyen_fis']} fiş) · "
+                     "Net fark bilgi amaçlıdır; stok etkisi stok değerinde yer alır, bu kutu bilanço toplamına ayrıca "
+                     "eklenmez. (ayrıntı için tıklayın)")
+        if not o.get("tam", True):
+            metin = f"⚠ {o['maliyet_eksik_fis']} fişte maliyet eksik · " + metin
+        if o.get("uyarilar"):
+            metin = f"⚠ {len(o['uyarilar'])} manuel işlenmiş fiş iptal edildi · " + metin
+        self.sayim_ayrinti_lbl.configure(text=metin)
+
+    def _sayim_ozeti_ac(self):
+        try:
+            d = min(tarih_oku(self.tarih_e.get()), date.today())
+        except ValueError:
+            d = date.today()
+        from stok_raporlari_ui import sayim_ozeti_goster
+
+        sayim_ozeti_goster(self.app, bas=date(2000, 1, 1), bit=d)
 
     def _ayrinti(self, tablo):
         sec = tablo.selection()

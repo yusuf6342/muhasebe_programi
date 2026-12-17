@@ -30,6 +30,7 @@ KAYNAK_ETIKET = {
     "KASADAN_BANKAYA": "Kasadan yatırma",
     "VIRMAN": "Banka virmanı",
     "BANKAMATIK": "Bankamatikten nakit",
+    "SERBEST": "Serbest / karta ödeme",
 }
 
 
@@ -142,12 +143,12 @@ def _varsayilan_hesap(kredi_karti_id, hesaplar: list) -> int | None:
 
 
 class EkstreSecici(ttk.Frame):
-    """Kasa / banka → kredi kartı hesabı: ödenecek ekstre seçimi (ödeme ekstre ödemesi olarak yazılır)."""
+    """Kasa / banka → kredi kartı hesabı: ödenecek ekstre (isteğe bağlı; FIFO serbest ödeme)."""
 
     def __init__(self, parent):
         super().__init__(parent)
         self._ekstreler: list[dict] = []
-        ttk.Label(self, text="Ödenecek ekstre *").pack(side="left")
+        ttk.Label(self, text="Ödenecek ekstre (isteğe bağlı)").pack(side="left")
         self.cb = ttk.Combobox(self, state="readonly", width=62)
         self.cb.pack(side="left", padx=6)
         self.bilgi = ttk.Label(self, foreground="#8a5a00")
@@ -167,17 +168,27 @@ class EkstreSecici(ttk.Frame):
                 KrediKartiTanimi.aktif.is_(True))).all()] if fh else []
         for kid in kart_ids:
             self._ekstreler += E.acik_ekstreler(kid)
-        self.cb.configure(values=[
+        degerler = ["— Serbest ödeme (FIFO, ekstre seçilmez) —"] + [
             f"{e['kart_adi']} · kesim {_tarih(e['kesim_tarihi'])} · son ödeme "
-            f"{_tarih(e['son_odeme_tarihi']) or 'tanımsız'} · kalan {_para(e['kalan'])}" for e in self._ekstreler])
-        self.cb.set("")
+            f"{_tarih(e['son_odeme_tarihi']) or 'tanımsız'} · kalan {_para(e['kalan'])}"
+            for e in self._ekstreler
+        ]
+        self.cb.configure(values=degerler)
+        self.cb.current(0)
         if self._ekstreler:
-            self.cb.current(0)
-        self.bilgi.configure(text="" if self._ekstreler else "Ödenecek ekstre yok.")
+            self.bilgi.configure(text="Ekstre seçilmezse ödeme FIFO ile dağıtılır.")
+        else:
+            self.bilgi.configure(
+                text="Açık ekstre yok — yine de serbest ödeme kaydedilebilir (tahsissiz kredi)."
+            )
 
     def secili_ekstre_id(self) -> int | None:
         i = self.cb.current()
-        return int(self._ekstreler[i]["ekstre_id"]) if 0 <= i < len(self._ekstreler) else None
+        # 0 = serbest (ekstre yok); 1..n = ekstre listesi
+        if i <= 0:
+            return None
+        j = i - 1
+        return int(self._ekstreler[j]["ekstre_id"]) if 0 <= j < len(self._ekstreler) else None
 
 
 class KkEkstreDetayDialog(tk.Toplevel):
@@ -263,6 +274,14 @@ class KkEkstreDetayDialog(tk.Toplevel):
                 anchor="w" if k in ("aciklama", "kaynak", "cari_adi", "belge") else "center",
             )
         self.tv.pack(fill="both", expand=True, padx=10, pady=6)
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.tv.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.tv, bag_adi="kk_ekstre_detay")
+            )
+        except Exception:
+            pass
         self._detay_filtre: dict = {}
         self._detay_ham: list = []
         from liste_filtre_ui import treeview_filtre_bagla
@@ -297,6 +316,14 @@ class KkEkstreDetayDialog(tk.Toplevel):
             self.tv_odeme.heading(k, text=b)
             self.tv_odeme.column(k, width=w, anchor="w" if k in ("hesap", "durum") else "center")
         self.tv_odeme.pack(fill="x", padx=10, pady=(2, 8))
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.tv_odeme.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.tv_odeme, bag_adi="kk_ekstre_odeme")
+            )
+        except Exception:
+            pass
         self._odeme_filtre: dict = {}
         self._odeme_ham: list = []
         self._odeme_filtre_bag = treeview_filtre_bagla(
@@ -315,7 +342,7 @@ class KkEkstreDetayDialog(tk.Toplevel):
         d = self.detay
         son = _tarih(d.get("son_odeme_tarihi")) or "tanımsız"
         self.lbl_donem.configure(text=(
-            f"Son ödeme: {son}  ·  Kesim: {_tarih(d.get('kesim_tarihi'))}  ·  "
+            f"Son ödeme: {son}  ·  Kesim: {_tarih(d.get('banka_kesim_tarihi') or d.get('kesim_tarihi'))}  ·  "
             f"Dönem: {_tarih(d.get('donem_baslangic'))}–{_tarih(d.get('donem_bitis'))}"))
         durum_metin = DURUM_ETIKET.get(d.get("ekstre_durum"), d.get("ekstre_durum") or d.get("durum") or "")
         bekleyen = Decimal(str(d.get("eslesme_bekleyen") or 0))
@@ -802,22 +829,42 @@ class KkEkstreOdemeDialog(tk.Toplevel):
             return
         yontem = self._yontem.get()
         try:
-            sonuc = KrediKartiEkstreService.odeme_yap(
-                ekstre_id=int(self.detay["ekstre_id"]),
-                tutar=tutar,
-                finans_hesap_id=self._hesaplar[secili][0],
-                tarih=tarih,
-                dekont_no=self.dekont.get(),
-                aciklama=self.aciklama.get(),
-                tamami=False,
-                istek_anahtari=self.istek_anahtari,
-                odeme_yontemi=yontem,
-                kaynak="BANKAMATIK" if yontem == "BANKAMATIK" else "EKSTRE",
-                atm_bankasi=self.atm_bankasi.get() if yontem == "BANKAMATIK" else None,
-                atm_referans=self.dekont.get() if yontem == "BANKAMATIK" else None,
+            kid = self.detay.get("kredi_karti_id") or (self.detay.get("kart_ozeti") or {}).get(
+                "kredi_karti_id"
             )
+            if kid:
+                sonuc = KrediKartiEkstreService.serbest_odeme_yap(
+                    kredi_karti_id=int(kid),
+                    tutar=tutar,
+                    finans_hesap_id=self._hesaplar[secili][0],
+                    tarih=tarih,
+                    dekont_no=self.dekont.get(),
+                    aciklama=self.aciklama.get(),
+                    istek_anahtari=self.istek_anahtari,
+                    odeme_yontemi=yontem,
+                    atm_bankasi=self.atm_bankasi.get() if yontem == "BANKAMATIK" else None,
+                    atm_referans=self.dekont.get() if yontem == "BANKAMATIK" else None,
+                )
+            else:
+                sonuc = KrediKartiEkstreService.odeme_yap(
+                    ekstre_id=int(self.detay["ekstre_id"]),
+                    tutar=tutar,
+                    finans_hesap_id=self._hesaplar[secili][0],
+                    tarih=tarih,
+                    dekont_no=self.dekont.get(),
+                    aciklama=self.aciklama.get(),
+                    tamami=False,
+                    istek_anahtari=self.istek_anahtari,
+                    odeme_yontemi=yontem,
+                    kaynak="BANKAMATIK" if yontem == "BANKAMATIK" else "EKSTRE",
+                    atm_bankasi=self.atm_bankasi.get() if yontem == "BANKAMATIK" else None,
+                    atm_referans=self.dekont.get() if yontem == "BANKAMATIK" else None,
+                )
             fazla = sonuc.get("fazla_odeme") or Decimal("0")
             ekstra = f"\nFazla / kart alacağı: {_para(fazla)}" if Decimal(str(fazla)) > 0 else ""
+            dilimler = sonuc.get("dilimler") or []
+            if len(dilimler) > 1:
+                ekstra += f"\nFIFO dilim: {len(dilimler)} dönem"
             messagebox.showinfo(
                 "Ödeme",
                 ("Bu ödeme zaten kaydedilmişti: " if sonuc.get("mevcut") else "Ödeme muhasebeleştirildi: ")
@@ -830,6 +877,228 @@ class KkEkstreOdemeDialog(tk.Toplevel):
             self.destroy()
         except Exception as exc:
             messagebox.showerror("Ödeme", str(exc), parent=self)
+
+
+class KkSerbestOdemeDialog(tk.Toplevel):
+    """Karta Ödeme / Serbest Ödeme — açık ekstre zorunlu değil; FIFO dağıtım önizlemeli."""
+
+    def __init__(
+        self,
+        parent,
+        kredi_karti_id: int,
+        *,
+        kart_adi: str | None = None,
+        yenile_cb=None,
+        finans_hesap_id=None,
+    ):
+        super().__init__(parent)
+        import uuid
+
+        self.kredi_karti_id = int(kredi_karti_id)
+        self.kart_adi = kart_adi or f"Kart #{self.kredi_karti_id}"
+        self.yenile_cb = yenile_cb
+        self._finans_hesap_id = int(finans_hesap_id) if finans_hesap_id else None
+        self.istek_anahtari = uuid.uuid4().hex
+        self.title("Karta Ödeme / Serbest Ödeme")
+        self.geometry("620x720")
+        self.transient(parent)
+        try:
+            self.grab_set()
+            from ui_pencere import pencere_os_krom_ac
+
+            pencere_os_krom_ac(self)
+        except tk.TclError:
+            pass
+
+        ttk.Label(
+            self,
+            text=self.kart_adi,
+            font=("Segoe UI", 11, "bold"),
+            wraplength=580,
+        ).pack(anchor="w", padx=12, pady=(10, 2))
+        ttk.Label(
+            self,
+            text="Açık ekstre gerekmez. Tutar FIFO ile en eski uygun borçlara dağıtılır; "
+            "fazlası tahsissiz kart kredisi olarak bekler.",
+            wraplength=580,
+            foreground="#555",
+        ).pack(anchor="w", padx=12, pady=(0, 6))
+
+        yontem_fr = ttk.LabelFrame(self, text="Ödeme yöntemi", padding=8)
+        yontem_fr.pack(fill="x", padx=12, pady=(4, 4))
+        self._yontem = tk.StringVar(value="BANKA")
+        ttk.Radiobutton(
+            yontem_fr, text="Banka Hesabından Ödeme", variable=self._yontem,
+            value="BANKA", command=self._yontem_degisti,
+        ).pack(anchor="w")
+        ttk.Radiobutton(
+            yontem_fr, text="Bankamatikten Nakit Yatırma", variable=self._yontem,
+            value="BANKAMATIK", command=self._yontem_degisti,
+        ).pack(anchor="w")
+
+        frm = ttk.Frame(self, padding=8)
+        frm.pack(fill="x", padx=4)
+        ttk.Label(frm, text="Ödeme tarihi", font=("Segoe UI", 10, "bold")).grid(
+            row=0, column=0, sticky="w", pady=4
+        )
+        self.tarih = ttk.Entry(frm, width=14)
+        self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
+        self.tarih.grid(row=0, column=1, sticky="w", padx=8, pady=4)
+        ttk.Label(frm, text="Ödeme tutarı", font=("Segoe UI", 10, "bold")).grid(
+            row=1, column=0, sticky="w", pady=4
+        )
+        self.tutar = ttk.Entry(frm, width=18)
+        self.tutar.grid(row=1, column=1, sticky="w", padx=8, pady=4)
+        self.tutar.bind("<KeyRelease>", lambda _e: self._onizleme_yenile())
+        self.tarih.bind("<KeyRelease>", lambda _e: self._onizleme_yenile())
+        self._kaynak_etiket = ttk.Label(frm, text="Ödemenin çıkacağı hesap", font=("Segoe UI", 10, "bold"))
+        self._kaynak_etiket.grid(row=2, column=0, sticky="w", pady=4)
+        self.hesap = ttk.Combobox(frm, state="readonly", width=48)
+        self.hesap.grid(row=2, column=1, sticky="we", padx=8, pady=4)
+        ttk.Label(frm, text="Dekont / referans").grid(row=3, column=0, sticky="w", pady=4)
+        self.dekont = ttk.Entry(frm, width=28)
+        self.dekont.grid(row=3, column=1, sticky="w", padx=8, pady=4)
+        ttk.Label(frm, text="Açıklama").grid(row=4, column=0, sticky="w", pady=4)
+        self.aciklama = ttk.Entry(frm, width=48)
+        self.aciklama.grid(row=4, column=1, sticky="we", padx=8, pady=4)
+        self.atm_bankasi = ttk.Entry(frm, width=28)
+        ttk.Label(frm, text="ATM bankası").grid(row=5, column=0, sticky="w", pady=4)
+        self.atm_bankasi.grid(row=5, column=1, sticky="w", padx=8, pady=4)
+
+        oniz = ttk.LabelFrame(self, text="FIFO dağılım önizlemesi", padding=8)
+        oniz.pack(fill="both", expand=True, padx=12, pady=6)
+        self._onizleme = ttk.Label(oniz, text="Tutar girince dağılım görünür.", wraplength=560, justify="left")
+        self._onizleme.pack(anchor="w")
+        cols = ("kesim", "son", "uygulanan", "fazla")
+        self.tv = ttk.Treeview(oniz, columns=cols, show="headings", height=6)
+        for k, b, w in (
+            ("kesim", "Kesim", 100),
+            ("son", "Son ödeme", 100),
+            ("uygulanan", "Bağlanan", 110),
+            ("fazla", "Tahsissiz", 110),
+        ):
+            self.tv.heading(k, text=b)
+            self.tv.column(k, width=w, anchor="e" if k in ("uygulanan", "fazla") else "w")
+        self.tv.pack(fill="both", expand=True, pady=(6, 0))
+
+        btn = ttk.Frame(self, padding=10)
+        btn.pack(fill="x")
+        ttk.Button(btn, text="İptal", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(btn, text="Kaydet", command=self._kaydet).pack(side="right", padx=4)
+        ttk.Button(btn, text="Önizlemeyi Yenile", command=self._onizleme_yenile).pack(side="left", padx=4)
+
+        self._hesaplar: list = []
+        self._yontem_degisti()
+        self.tutar.focus_set()
+
+    def _yontem_degisti(self):
+        y = self._yontem.get()
+        self._hesaplar = _odeme_hesaplari(yontem=y)
+        self.hesap.configure(values=[h[1] for h in self._hesaplar])
+        self.hesap.set("")
+        if self._finans_hesap_id:
+            for i, row in enumerate(self._hesaplar):
+                if row[0] == self._finans_hesap_id:
+                    self.hesap.current(i)
+                    break
+        if not self.hesap.get() and self._hesaplar:
+            idx = _varsayilan_hesap(self.kredi_karti_id, self._hesaplar)
+            self.hesap.current(idx if idx is not None else 0)
+        if y == "BANKAMATIK":
+            self._kaynak_etiket.configure(text="Ödemenin çıkacağı kasa")
+        else:
+            self._kaynak_etiket.configure(text="Ödemenin çıkacağı banka hesabı")
+
+    def _tarih_coz(self):
+        t_raw = self.tarih.get().strip()
+        gun, ay, yil = t_raw.replace("/", ".").split(".")
+        return date(int(yil), int(ay), int(gun))
+
+    def _onizleme_yenile(self):
+        from database.kredi_karti_ekstre_service import KrediKartiEkstreService
+
+        for i in self.tv.get_children():
+            self.tv.delete(i)
+        try:
+            tutar = tutar_coz(self.tutar.get()) if self.tutar.get().strip() else None
+            tarih = self._tarih_coz()
+        except Exception:
+            self._onizleme.configure(text="Tarih GG.AA.YYYY ve tutar girin.")
+            return
+        if tutar is None:
+            self._onizleme.configure(text="Tutar girince dağılım görünür.")
+            return
+        try:
+            oz = KrediKartiEkstreService.serbest_odeme_onizle(
+                kredi_karti_id=self.kredi_karti_id, tutar=tutar, tarih=tarih
+            )
+        except Exception as exc:
+            self._onizleme.configure(text=str(exc))
+            return
+        self._onizleme.configure(
+            text=(
+                f"Toplam {_para(oz['tutar'])} · bağlanan {_para(oz['baglanan'])} · "
+                f"tahsissiz {_para(oz['tahsissiz'])}"
+            )
+        )
+        for d in oz.get("dilimler") or []:
+            self.tv.insert(
+                "",
+                "end",
+                values=(
+                    _tarih(d.get("kesim_tarihi")),
+                    _tarih(d.get("son_odeme_tarihi")),
+                    _para(d.get("uygulanan")),
+                    _para(d.get("fazla")),
+                ),
+            )
+
+    def _kaydet(self):
+        from database.kredi_karti_ekstre_service import KrediKartiEkstreService
+
+        try:
+            tarih = self._tarih_coz()
+        except Exception:
+            messagebox.showerror("Tarih", "Tarih GG.AA.YYYY formatında olmalıdır.", parent=self)
+            return
+        try:
+            tutar = tutar_coz(self.tutar.get())
+        except ValueError as exc:
+            messagebox.showerror("Tutar", str(exc), parent=self)
+            return
+        secili = self.hesap.current()
+        if secili < 0 or not self._hesaplar:
+            messagebox.showerror("Kaynak", "Ödemenin çıkacağı hesabı / kasayı seçin.", parent=self)
+            return
+        yontem = self._yontem.get()
+        try:
+            sonuc = KrediKartiEkstreService.serbest_odeme_yap(
+                kredi_karti_id=self.kredi_karti_id,
+                tutar=tutar,
+                finans_hesap_id=self._hesaplar[secili][0],
+                tarih=tarih,
+                dekont_no=self.dekont.get(),
+                aciklama=self.aciklama.get() or f"{self.kart_adi} serbest ödeme",
+                istek_anahtari=self.istek_anahtari,
+                odeme_yontemi=yontem,
+                atm_bankasi=self.atm_bankasi.get() if yontem == "BANKAMATIK" else None,
+                atm_referans=self.dekont.get() if yontem == "BANKAMATIK" else None,
+            )
+            fazla = sonuc.get("fazla_odeme") or Decimal("0")
+            dilim_n = len(sonuc.get("dilimler") or [])
+            messagebox.showinfo(
+                "Serbest Ödeme",
+                ("Bu ödeme zaten kaydedilmişti: " if sonuc.get("mevcut") else "Ödeme kaydedildi: ")
+                + f"{sonuc['belge_no']}\nTutar: {_para(sonuc['tutar'])}"
+                + (f"\nTahsissiz kredi: {_para(fazla)}" if Decimal(str(fazla)) > 0 else "")
+                + (f"\nFIFO dilim sayısı: {dilim_n}" if dilim_n else ""),
+                parent=self,
+            )
+            if self.yenile_cb:
+                self.yenile_cb()
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror("Serbest Ödeme", str(exc), parent=self)
 
 
 class KkDonemBorcuRaporDialog(tk.Toplevel):
@@ -1429,6 +1698,14 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
         self._hareketleri_doldur(r)
         self._odemeleri_doldur(r)
         self._dagilimi_doldur(r)
+        # Dönem içinde yapılmış ama başka ekstreye mahsup edilen ödeme varsa
+        # ayrıntı paneli kapalı kalıp ödemeyi gizlemesin.
+        try:
+            if r.get("diger_ekstreye_mahsup_odemeler") and not self._odeme_acik.get():
+                self._odeme_acik.set(True)
+                self._odeme_panel_toggle()
+        except Exception:
+            pass
 
     def _baslik_ozet_doldur(self, r: dict) -> None:
         tarih_modu = r.get("mod") == self.MOD_TARIH
@@ -1573,7 +1850,7 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
             asil = g.get("asıl_odeme_belgesi") or g.get("belge_no") or ""
             self._odeme_belge[parent] = asil
             ana = getattr(self, "_odeme_ana_etiket", None) or "Bu ekstreye ödeme"
-            etiket = ana if not onceki_mi else "Önceki borç mahsubu"
+            etiket = ana if not onceki_mi else (g.get("durum") or "Önceki borç mahsubu")
             aciklama = (g.get("aciklama") or "")
             kullanilmayan = g.get("kullanilmayan") or Decimal("0")
             if kullanilmayan > 0:
@@ -1632,7 +1909,8 @@ class KkDonemBorcuRaporDialog(tk.Toplevel):
                 "end",
                 iid=ayir,
                 text="",
-                values=("", "— Önceki dönem mahsupları (bu ekstrenin ödenenine dahil değil) —",
+                values=("", "— Önceki dönem / diğer ekstreye mahsup edilen ödemeler "
+                        "(bu ekstrenin ödenenine dahil değil) —",
                         "", "", "", "", "", "", ""),
             )
             for g in onceki:

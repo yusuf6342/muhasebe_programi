@@ -216,6 +216,10 @@ class MuhasebeService:
                         h.hesap_seviyesi = seviye
                     if not h.hesap_adi:
                         h.hesap_adi = ad
+                    if kod == "197" and h.hesap_adi == "İş Avansları":
+                        # Eski şablon 197'yi yanlış adlandırmıştı (resmî TDHP: 195 İş Avansları,
+                        # 197 Sayım ve Tesellüm Noksanları); yalnız ana hesap adı düzeltilir.
+                        h.hesap_adi = ad
                     if h.hesap_turu != tur:
                         h.hesap_turu = tur
                     continue

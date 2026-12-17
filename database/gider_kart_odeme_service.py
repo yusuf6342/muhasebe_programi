@@ -474,12 +474,14 @@ def plan_dogrula(kart, islem_tarihi: date, plan: list[dict]) -> list[dict]:
     return sonuc
 
 
-def _limit_kontrol(session, kart: KrediKartiTanimi, ek: Decimal) -> None:
+def _limit_kontrol(
+    session, kart: KrediKartiTanimi, ek: Decimal, *, islem_tarihi=None
+) -> None:
     """Ortak limit kuralı: kullanılan = toplam kart borcu (ödenen ekstreler düşülmüş); limit tanımsızsa kontrol yok."""
     from database.kredi_karti_ekstre_service import KrediKartiEkstreService as E
 
     try:
-        E.limit_kontrol(session, kart, ek)
+        E.limit_kontrol(session, kart, ek, islem_tarihi=islem_tarihi)
     except ValueError as hata:
         raise ValueError(f"{kart.kart_adi}: {hata}") from hata
 
@@ -970,7 +972,7 @@ def kart_ile_ode(*, istek_anahtari: str, kredi_karti_id: int, islem_tarihi: date
                 kalan = sg.donem_ozeti(s, donem, date.max)["kalan"]
                 if gider_tutari > kalan:
                     raise ValueError(f"Ödenen gider tutarı ({gider_tutari} TL) giderin kalanını ({kalan} TL) aşıyor.")
-            _limit_kontrol(s, kart, kart_toplami)
+            _limit_kontrol(s, kart, kart_toplami, islem_tarihi=islem_tarihi)
 
             mevcut_fis_id = kaynak.get("gider_fisi_id")
             if mevcut_fis_id:
@@ -1587,6 +1589,11 @@ def kk_odeme_kalici_sil(
                     f"{ko.belge_no} taksiti ekstrede ödendi; kalıcı silinemez. "
                     "Bankanın iptal / iadesini kaydedin."
                 )
+        from database.kredi_karti_ekstre_service import KrediKartiEkstreService as E
+
+        engel = E.taksit_mahsup_engeli(s, [int(t.id) for t in (ko.taksitler or []) if t.id])
+        if engel:
+            raise ValueError(engel)
         gko_id = int(ko.gider_kart_odeme_id) if ko.gider_kart_odeme_id else None
         g = s.get(GiderKartOdeme, gko_id) if gko_id else None
         fis_id = int(g.gider_fisi_id) if g else None
@@ -1722,7 +1729,11 @@ def kk_odeme_guncelle(
         s.flush()
 
         from database.kk_taksit_islem_service import odeme_taksit_hareketlerini_sil
+        from database.kredi_karti_ekstre_service import KrediKartiEkstreService as E
 
+        engel = E.taksit_mahsup_engeli(s, [int(t.id) for t in (ko.taksitler or []) if t.id])
+        if engel:
+            raise ValueError(engel)
         odeme_taksit_hareketlerini_sil(s, ko)
         FinansService._finans_hareketlerini_sil(s, bn)
         ko.taksitler.clear()  # delete-orphan

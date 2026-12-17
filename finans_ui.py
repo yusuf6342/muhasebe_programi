@@ -138,6 +138,8 @@ def _hareket_tablo_stil(tablo: ttk.Treeview):
         foreground=_HAREKET_NOTR,
         rowheight=30,
         fieldbackground=_HAREKET_TEK_BG,
+        borderwidth=0,
+        relief="flat",
     )
     stil.configure("Hareket.Treeview.Heading", font=_HAREKET_BASLIK_FONT)
     stil.map(
@@ -152,12 +154,43 @@ def _hareket_tablo_stil(tablo: ttk.Treeview):
     tablo.tag_configure("cikis", foreground=_HAREKET_CIKIS, font=_HAREKET_FONT)
     tablo.tag_configure("notr", foreground=_HAREKET_NOTR, font=_HAREKET_FONT)
     tablo.tag_configure("planli", foreground="#5a4a00", font=_HAREKET_FONT)
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        def _izgara():
+            tabloya_izgara_bagla(
+                None,
+                tablo,
+                style_name="Hareket.Treeview",
+                bag_adi=f"hareket_{abs(id(tablo)) % 10_000_000}",
+            )
+
+        tablo.after_idle(_izgara)
+    except Exception:
+        pass
 
 
 _HAREKET_SAYISAL_KOLON = frozenset({"giris", "cikis", "bakiye", "kur", "tl", "tutar"})
 _HAREKET_TARIH_KOLON = frozenset(
     {"tarih", "islem_tarihi", "kesim", "son_odeme", "vade", "valor"}
 )
+
+
+def _tablo_izgara(host, tablo: ttk.Treeview, *, bag_adi: str | None = None) -> None:
+    """Finans kart/liste/hareket tablolarına ortak ince ızgara."""
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        def _bagla():
+            tabloya_izgara_bagla(
+                host,
+                tablo,
+                bag_adi=bag_adi or f"fin_{abs(id(tablo)) % 10_000_000}",
+            )
+
+        tablo.after_idle(_bagla)
+    except Exception:
+        pass
 
 
 def _hareket_kolonlari_ayarla(tablo: ttk.Treeview, kolonlar):
@@ -298,6 +331,9 @@ def finans_menusu_goster(app):
     ogeler = (
         ("KASALAR", lambda: kasalar_sayfasi_goster(app)),
         ("BANKALAR", lambda: bankalar_sayfasi_goster(app)),
+        ("BANKA HAREKETLERİ", lambda: __import__(
+            "banka_hareketleri_ui", fromlist=["banka_hareketleri_sayfasi_goster"]
+        ).banka_hareketleri_sayfasi_goster(app)),
         ("MEVDUAT/KMH HESAPLARI", lambda: mevduat_kmh_hesaplari_sayfasi_goster(app)),
         ("POS İŞLEMLERİ", lambda: _pos_islemleri(app)),
         ("FİRMA KREDİ KARTLARI", lambda: firma_kredi_kartlari_sayfasi_goster(app)),
@@ -984,6 +1020,22 @@ def _mevduat_araclar_dugmeleri(dlg, ust2) -> None:
         temizle_cb=lambda: dlg._hareket_ctrl["temizle_hepsi"](),
     )
     ttk.Button(ust2, text="Sütunlar", command=lambda: _mevduat_sutunlar_ac(dlg)).pack(
+        side="left", padx=(0, 6)
+    )
+    def _kmh_ode():
+        hesap = dlg._hareket_hesap_getter()
+        if not hesap:
+            return
+        from database.kmh_ay_sonu_plan_service import kmh_nitelikli
+        from kmh_odeme_ui import kmh_odeme_ac
+
+        if not kmh_nitelikli(hesap, getattr(hesap, "banka_karti", None)):
+            messagebox.showinfo("KMH", "Bu hesap KMH niteliğinde değil.", parent=dlg)
+            return
+        yenile = getattr(dlg, "listeyi_yenile", None)
+        kmh_odeme_ac(dlg, int(hesap.id), yenile_cb=yenile)
+
+    ttk.Button(ust2, text="Ödeme Yap / Borç Kapat", command=_kmh_ode).pack(
         side="left", padx=(0, 6)
     )
 
@@ -4916,8 +4968,11 @@ class AltHesapIslemDialog(tk.Toplevel):
             text=f"{hesap.hesap_adi}  ·  Bakiye: {_para_bakiye(bak)}",
             fg=_bakiye_renk(bak),
         )
+        evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
         for sira, har in enumerate(FinansService.hareketler(hesap_id=hesap.id, limit=400)):
-            isaret = FinansService.defter_isareti(har.hareket_turu, hesap.id)
+            isaret = FinansService.defter_isareti(
+                har.hareket_turu, hesap.id, evo_yonlu=evo_yonlu
+            )
             self.tablo.insert(
                 "",
                 "end",
@@ -5780,13 +5835,11 @@ class MevduatIslemleriDialog(tk.Toplevel):
         self.listeyi_yenile()
 
     def _kk_odeme_ac(self):
-        """Seçili mevduat/KMH'den KK ekstre ödemesi — KkEkstreOdemeDialog + hesap önseçimi."""
+        """Seçili mevduat/KMH'den karta serbest ödeme — FIFO; açık ekstre zorunlu değil."""
         kart, hesap = self._mevduat_hesap()
         if not hesap:
             messagebox.showwarning("Hesap", "Önce mevduat/KMH hesabı seçin.", parent=self)
             return
-        from kk_ekstre_ui import KkEkstreOdemeDialog
-        from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
         ayni = list(FinansService.kredi_kartlari(banka_karti_id=self.kart_id))
         tum = list(FinansService.kredi_kartlari(aktif_only=True))
@@ -5872,39 +5925,18 @@ class MevduatIslemleriDialog(tk.Toplevel):
         if kk_id is None:
             return
 
-        acik = KrediKartiEkstreService.acik_ekstreler(int(kk_id))
-        if not acik:
-            messagebox.showinfo(
-                "Kredi Kartı Ödemesi",
-                "Bu kartta ödenecek açık ekstre yok. Dönem borcu oluşunca veya "
-                "ekstre aktarımından sonra tekrar deneyin.",
-                parent=self,
-            )
-            return
-        if len(acik) == 1:
-            ekstre_id = int(acik[0]["ekstre_id"])
-        else:
-            ek_etiket = {}
-            for e in acik:
-                eid = int(e["ekstre_id"])
-                kesim = e.get("kesim_tarihi") or e.get("donem") or "—"
-                if hasattr(kesim, "strftime"):
-                    kesim = kesim.strftime("%d.%m.%Y")
-                kalan = e.get("kalan")
-                ek_etiket[f"Kesim {kesim} · kalan {_para(kalan)} (#{eid})"] = eid
-            ekstre_id = self._mevduat_liste_sec(
-                baslik="Ekstre seçin",
-                aciklama="Ödenecek açık ekstreyi seçin (önerilen: en eski).",
-                etiketler=ek_etiket,
-                varsayilan=next(iter(ek_etiket)) if ek_etiket else None,
-            )
-            if ekstre_id is None:
-                return
+        from kk_ekstre_ui import KkSerbestOdemeDialog
+
+        kart_adi = ""
+        for k in kartlar:
+            if int(k.id) == int(kk_id):
+                kart_adi = k.kart_adi or f"Kart #{kk_id}"
+                break
         try:
-            detay = KrediKartiEkstreService.ekstre_detay(int(ekstre_id))
-            dlg = KkEkstreOdemeDialog(
+            dlg = KkSerbestOdemeDialog(
                 self,
-                detay,
+                int(kk_id),
+                kart_adi=kart_adi,
                 yenile_cb=self.listeyi_yenile,
                 finans_hesap_id=int(hesap.id),
             )
@@ -6017,6 +6049,7 @@ class PosIslemleriDialog(tk.Toplevel):
             self.valor_tablo.column(k, width=w, anchor="w")
         self.valor_tablo.pack(fill="x")
         self.valor_tablo.bind("<Double-1>", lambda _e: self._valor_fisi_ac())
+        _tablo_izgara(self, self.valor_tablo, bag_adi="pos_valor")
 
         orta = ttk.LabelFrame(self, text="POS hesabı hareketleri", padding=8)
         orta.pack(fill="both", expand=True, padx=10, pady=6)
@@ -6461,6 +6494,7 @@ class YatirimHesaplariDialog(tk.Toplevel):
         self.tablo.pack(side="left", fill="both", expand=True)
         kaydir.pack(side="right", fill="y")
         self.tablo.bind("<Double-1>", lambda _e: self._hareket_ac())
+        _tablo_izgara(self, self.tablo, bag_adi="yatirim_liste")
 
         orta = ttk.LabelFrame(self, text="Seçili hesap hareketleri", padding=8)
         orta.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -6677,6 +6711,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         self.kart_tablo.pack(fill="x")
         self.kart_tablo.bind("<<TreeviewSelect>>", self._kart_secildi)
         self.kart_tablo.bind("<Double-1>", lambda _e: self._kart_duzenle_secili())
+        _tablo_izgara(self, self.kart_tablo, bag_adi="kk_kart_liste")
 
         filtre = ttk.Frame(self, padding=(10, 0))
         filtre.pack(fill="x")
@@ -7143,9 +7178,12 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         for har in hareketler:
             if no != self._yenile_no:
                 return
-            if har["isaret"] > 0:
+            # Ekranda gösterilen yön = kart borcuna etki (ledger işaretinden ayrı):
+            # harcama Borç, ödeme/iade Alacak.
+            _by = har.get("borc_yonu", har["isaret"])
+            if _by > 0:
                 yon = "Borç"
-            elif har["isaret"] < 0:
+            elif _by < 0:
                 yon = "Alacak"
             else:
                 yon = (
@@ -7154,7 +7192,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
                     else "—"
                 )
             planli = bool(har.get("planli"))
-            iid = har.get("virtual_id") if planli else f"h{har['id']}"
+            iid = har.get("virtual_id") or f"h{har['id']}"
             self._hareket_belge[iid] = har.get("belge_no") or ""
             self._hareket_tur[iid] = (har.get("hareket_turu") or "").strip()
             self._hareket_planli[iid] = planli
@@ -7503,9 +7541,8 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             self.listeyi_yenile()
 
     def _odeme_ac(self):
-        """Kredi Kartı Ekstre Ödeme Evrakı (V6) — taksitli harcama değil."""
-        from kk_ekstre_ui import KkEkstreOdemeDialog
-        from database.kredi_karti_ekstre_service import KrediKartiEkstreService
+        """Karta Ödeme / Serbest Ödeme — açık ekstre zorunlu değil; FIFO."""
+        from kk_ekstre_ui import KkSerbestOdemeDialog
 
         kartlar = FinansService.kredi_kartlari(banka_karti_id=self.kart_id)
         if not kartlar:
@@ -7518,29 +7555,25 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         kk_id = self._kk_sec_zorunlu(
             kartlar,
             baslik="Kart seçin",
-            aciklama="Ekstre ödemesi için işlem yapılacak kredi kartını seçin.",
+            aciklama="Serbest ödeme için işlem yapılacak kredi kartını seçin.",
         )
         if kk_id is None:
             return
         if not any(int(k.id) == int(kk_id) for k in kartlar):
             messagebox.showerror("Kart", "Seçilen kart bu bankaya ait değil.", parent=self)
             return
-        acik = KrediKartiEkstreService.acik_ekstreler(int(kk_id))
-        if not acik:
-            messagebox.showinfo(
-                "Ekstre Ödeme Evrakı",
-                "Bu kartta ödenecek açık ekstre yok. Dönem borcu oluşunca veya "
-                "ekstre aktarımından sonra tekrar deneyin.",
-                parent=self,
-            )
-            return
-        # Birden fazla açıksa kullanıcıya en eski (ilk) önerilir; detayda değiştirilebilir
+        kart_adi = next(
+            (k.kart_adi for k in kartlar if int(k.id) == int(kk_id)),
+            f"Kart #{kk_id}",
+        )
         try:
-            detay = KrediKartiEkstreService.ekstre_detay(int(acik[0]["ekstre_id"]))
-            dlg = KkEkstreOdemeDialog(self, detay, yenile_cb=self.listeyi_yenile)
+            dlg = KkSerbestOdemeDialog(
+                self, int(kk_id), kart_adi=kart_adi or f"Kart #{kk_id}",
+                yenile_cb=self.listeyi_yenile,
+            )
             self.wait_window(dlg)
         except Exception as exc:
-            messagebox.showerror("Ekstre Ödeme Evrakı", str(exc), parent=self)
+            messagebox.showerror("Karta Ödeme", str(exc), parent=self)
         self.listeyi_yenile()
 
     def _nakit_avans_ac(self):
@@ -8428,20 +8461,16 @@ class KrediKartiTanimDialog(tk.Toplevel):
     def _karta_odeme(self):
         if not self._kayit_gerekli("Karta Ödeme"):
             return
-        from kk_ekstre_ui import KkEkstreOdemeDialog
-        from database.kredi_karti_ekstre_service import KrediKartiEkstreService
+        from kk_ekstre_ui import KkSerbestOdemeDialog
 
-        acik = KrediKartiEkstreService.acik_ekstreler(int(self.kart_id))
-        if not acik:
-            messagebox.showinfo(
-                "Karta Ödeme",
-                "Ödenecek açık ekstre yok. Önce dönem borcu oluşmalı.",
-                parent=self,
-            )
-            return
         try:
-            detay = KrediKartiEkstreService.ekstre_detay(int(acik[0]["ekstre_id"]))
-            dlg = KkEkstreOdemeDialog(self, detay, yenile_cb=self._ozet_yenile)
+            adi = (self.kart_adi.get() or "").strip() or f"Kart #{self.kart_id}"
+            dlg = KkSerbestOdemeDialog(
+                self,
+                int(self.kart_id),
+                kart_adi=adi,
+                yenile_cb=self._ozet_yenile,
+            )
             self.wait_window(dlg)
         except Exception as exc:
             messagebox.showerror("Karta Ödeme", str(exc), parent=self)
@@ -8823,6 +8852,8 @@ class KrediKartiOdemeDialog(tk.Toplevel):
     ):
         super().__init__(parent)
         self._odeme_belge_no = (odeme_belge_no or "").strip() or None
+        self._ithal_tek = False
+        self._ithal_plan = []
         self._kaynak_turu_mevcut = "CARI"
         # Taksit satırı / yalnız belge no ile açılışta kart/banka kayıttan çözülür
         if self._odeme_belge_no and (banka_karti_id is None or kredi_karti_id is None):
@@ -8926,7 +8957,8 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         self.taksit.bind("<<ComboboxSelected>>", lambda _e: self._vade_ve_plan_guncelle())
 
         row = 5
-        ttk.Label(self, text="Ödeme tutarı *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+        self._tutar_etiket = ttk.Label(self, text="Ödeme tutarı *")
+        self._tutar_etiket.grid(row=row, column=0, padx=12, pady=6, sticky="w")
         self.tutar = ttk.Entry(self, width=18)
         self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
         if tutar not in (None, ""):
@@ -9192,6 +9224,21 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         if o.get("aciklama"):
             self.aciklama.delete(0, "end")
             self.aciklama.insert(0, o["aciklama"])
+        self._ithal_tek = bool(o.get("ithal_tek_taksit"))
+        self._ithal_plan = list(o.get("taksitler") or [])
+        if self._ithal_tek:
+            self._tutar_etiket.configure(text="Taksit tutarı *")
+            satir = (self._ithal_plan or [{}])[0]
+            if satir.get("vade_tarihi"):
+                self.tarih.delete(0, "end")
+                self.tarih.insert(0, satir["vade_tarihi"].strftime("%d.%m.%Y"))
+            self.limit_lbl.configure(
+                text=(
+                    f"İthal taksit {satir.get('taksit_no')}/{o.get('taksit_sayisi')}. "
+                    "Bu tutar aylık taksittir; işlem toplamı yeniden bölünmez. "
+                    f"Kaynak işlem tarihi {_tarih(o.get('tarih'))}."
+                )
+            )
         if o.get("cari_id") and int(o.get("cari_id") or 0) > 0:
             try:
                 from database.cari_service import CariService
@@ -9536,6 +9583,28 @@ class KrediKartiOdemeDialog(tk.Toplevel):
             tutar = Decimal("0")
         if tutar <= 0:
             return
+        if getattr(self, "_ithal_tek", False) and self._odeme_belge_no:
+            plan = FinansService.kk_ithal_plan_satirlari(self._odeme_belge_no)
+            for satir in plan:
+                ayni = (satir.get("belge_no") or "") == self._odeme_belge_no
+                yansima = tarih if ayni else (satir.get("yansima_tarihi") or satir["vade_tarihi"])
+                goster_vade = tarih if ayni else satir["vade_tarihi"]
+                self.plan_tablo.insert(
+                    "",
+                    "end",
+                    values=(
+                        f"{satir['taksit_no']}/{satir.get('taksit_sayisi') or n}",
+                        _tarih(yansima),
+                        _tarih(goster_vade),
+                        "—",
+                        _tarih(satir["ekstre_kesim_tarihi"]) if satir.get("ekstre_kesim_tarihi") else "—",
+                        _tarih(satir["banka_vade_tarihi"]) if satir.get("banka_vade_tarihi") else "—",
+                        _para(satir.get("anapara") or satir["tutar"]),
+                        _para(satir.get("faiz_ucret") or 0),
+                        _para(satir["tutar"]),
+                    ),
+                )
+            return
         try:
             plan = FinansService.kk_taksit_plani(
                 tarih, n, tutar, ilk_taksit_tarihi=ilk, kart=self._secili_kart()
@@ -9570,6 +9639,23 @@ class KrediKartiOdemeDialog(tk.Toplevel):
             tutar = Decimal(str(self.tutar.get() or "0").replace(",", "."))
             if tutar <= 0:
                 raise ValueError("Ödeme tutarı sıfırdan büyük olmalıdır.")
+            if getattr(self, "_ithal_tek", False) and self._odeme_belge_no:
+                satir = (getattr(self, "_ithal_plan", None) or [{}])[0]
+                self.result = FinansService.kk_ithal_taksit_tarih_kaydet(
+                    self._odeme_belge_no,
+                    tutar=tutar,
+                    taksit_sayisi=n,
+                    yansima=tarih,
+                    kesim=satir.get("ekstre_kesim_tarihi"),
+                    son_odeme=satir.get("banka_vade_tarihi"),
+                )
+                messagebox.showinfo(
+                    "Kaydedildi",
+                    f"{self.result.get('belge_no')} taksit tutarı {_para(self.result.get('tutar'))} korundu.",
+                    parent=self,
+                )
+                self.destroy()
+                return
             giderli = self._gider_modu in ("OLUSTUR", "MEVCUT")
             cari_id = self._secili_cari_id
             if not giderli and cari_id is None:
@@ -9924,6 +10010,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
         self.kredi_tablo.pack(fill="x")
         self.kredi_tablo.bind("<<TreeviewSelect>>", self._kredi_secildi)
         self.kredi_tablo.bind("<Double-1>", self._kredi_belge_ac)
+        _tablo_izgara(self, self.kredi_tablo, bag_adi="kredi_liste")
 
         taksit_f = ttk.LabelFrame(
             self, text="Seçili kredinin taksitleri (çift tık = öde)", padding=8
@@ -9950,6 +10037,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
             self.taksit_tablo.column(k, width=w, anchor="w")
         self.taksit_tablo.pack(fill="x")
         self.taksit_tablo.bind("<Double-1>", lambda _e: self._taksit_ode())
+        _tablo_izgara(self, self.taksit_tablo, bag_adi="kredi_taksit")
 
         filtre = ttk.Frame(self, padding=(10, 0))
         filtre.pack(fill="x")
@@ -12909,6 +12997,18 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
     tablo.configure(yscrollcommand=kaydirma.set)
     tablo.pack(side="left", fill="both", expand=True)
     kaydirma.pack(side="right", fill="y")
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        tablo.after_idle(
+            lambda: tabloya_izgara_bagla(
+                app,
+                tablo,
+                bag_adi=f"hesap_liste_{hesap_turu.lower()}",
+            )
+        )
+    except Exception:
+        pass
 
     hareket_cerceve = ttk.LabelFrame(app.icerik, text="Hesap hareketleri", padding=6)
     # Kasa: işlem çubukları önce alta ayrılır; liste kalan yüksekliği alır.
@@ -13293,8 +13393,11 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 hareket_kapsam["hata"] = f"Hareketler yüklenemedi: {hata}"
                 _hareket_ekrani_doldur()
                 return
+        evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
         for sira, har in enumerate(hareket_listesi):
-            isaret = FinansService.defter_isareti(har.hareket_turu, hesap.id)
+            isaret = FinansService.defter_isareti(
+                har.hareket_turu, hesap.id, evo_yonlu=evo_yonlu
+            )
             har_pb = (getattr(har, "para_birimi", None) or pb).upper()
             if hesap_turu == "KASA":
                 tl = getattr(har, "tl_karsiligi", None)
@@ -13710,6 +13813,7 @@ def mevduat_kmh_hesaplari_sayfasi_goster(app):
     tablo.configure(yscrollcommand=kaydir.set)
     tablo.pack(side="left", fill="both", expand=True)
     kaydir.pack(side="right", fill="y")
+    _tablo_izgara(app, tablo, bag_adi="mevduat_kmh_liste")
     ozet = ttk.Label(app.icerik, text="")
     ozet.pack(anchor="w", pady=4)
 
@@ -14023,6 +14127,7 @@ def firma_kredi_kartlari_sayfasi_goster(app):
     tablo.configure(yscrollcommand=kaydir.set)
     tablo.pack(side="left", fill="both", expand=True)
     kaydir.pack(side="right", fill="y")
+    _tablo_izgara(app, tablo, bag_adi="firma_kk_liste")
     ozet = ttk.Label(app.icerik, text="")
     ozet.pack(anchor="w", pady=4)
 
@@ -14720,16 +14825,16 @@ def bankalar_sayfasi_goster(app):
     tablo.bind("<Motion>", _ipucu_goster, add="+")
     tablo.bind("<Leave>", _ipucu_kapat, add="+")
 
-    from treeview_excel_cizgi import excel_cizgi_bagla
+    from treeview_excel_cizgi import CIZGI_RENK, tabloya_izgara_bagla
 
-    cizgi = excel_cizgi_bagla(app, tablo, style_name="Bankalar.Treeview", bag_adi="bankalar")
-    cizgi.renk = "#D0D0D0"
-    cizgi.baslik_var = False
-    toplam_cizgi = excel_cizgi_bagla(
-        app, toplam, style_name="BankalarToplam.Treeview", bag_adi="bankalar_toplam"
+    cizgi = tabloya_izgara_bagla(
+        app, tablo, style_name="Bankalar.Treeview", bag_adi="bankalar",
+        renk=CIZGI_RENK, baslik_var=False,
     )
-    toplam_cizgi.renk = "#D0D0D0"
-    toplam_cizgi.baslik_var = False
+    toplam_cizgi = tabloya_izgara_bagla(
+        app, toplam, style_name="BankalarToplam.Treeview", bag_adi="bankalar_toplam",
+        renk=CIZGI_RENK, baslik_var=False,
+    )
 
     alt = ttk.Frame(app.icerik)
     alt.pack(fill="x", pady=8)

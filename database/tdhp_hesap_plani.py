@@ -84,8 +84,9 @@ TDHP_ANA_HESAPLAR: tuple[tuple[str, str, str], ...] = (
     ("191", "İndirilecek KDV", "Aktif"),
     ("192", "Diğer KDV", "Aktif"),
     ("193", "Peşin Ödenen Vergiler ve Fonlar", "Aktif"),
+    ("195", "İş Avansları", "Aktif"),
     ("196", "Personel Avansları", "Aktif"),
-    ("197", "İş Avansları", "Aktif"),
+    ("197", "Sayım ve Tesellüm Noksanları", "Aktif"),
     ("198", "Diğer Çeşitli Dönen Varlıklar", "Aktif"),
     ("199", "Diğer Dönen Varlıklar Karşılığı (-)", "Aktif"),
     # ----- 2 DURAN VARLIKLAR -----

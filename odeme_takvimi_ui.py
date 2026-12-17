@@ -95,8 +95,10 @@ class OdemeTakvimiSayfasi(tk.Frame):
 
         bar = tk.Frame(self, bg=ACIK_BG)
         bar.pack(fill="x", padx=12, pady=(2, 4))
-        self.btn_odeme = _buton(bar, "Ödeme evrakını aç", self.odeme_ac, vurgu=True)
+        self.btn_odeme = _buton(bar, "Ödeme Yap / evrak aç", self.odeme_ac, vurgu=True)
         self.btn_odeme.pack(side="left")
+        self.btn_hareket = _buton(bar, "Hesap hareketini aç", self.hareket_ac)
+        self.btn_hareket.pack(side="left", padx=(8, 0))
         tk.Label(bar, text="Satıra çift tıklayarak da açılır. Evrakı açmak veya vazgeçmek borcu değiştirmez.",
                  bg=ACIK_BG, fg=PASIF, font=FONT_KUCUK).pack(side="left", padx=10)
 
@@ -199,6 +201,16 @@ class OdemeTakvimiSayfasi(tk.Frame):
         for a in v["aylar"]:
             self._kutu(self.ozet, a["ad"], a["toplam"],
                        ("Tahmini ekstre dahil" if a["tahmini_var"] else f"{len(a['kalemler'])} ödeme") + eksik)
+        bu_ay = v["aylar"][0] if v.get("aylar") else None
+        kmh_ay = sum(
+            (k["kalan"] for k in (bu_ay or {}).get("kalemler") or [] if k.get("kaynak") == ots.KAYNAK_KMH),
+            __import__("decimal").Decimal("0"),
+        )
+        if bu_ay is not None:
+            self._kutu(
+                self.ozet, "Bu ay ödenecek (takvim)", bu_ay["toplam"],
+                f"İçinde KMH: {para_tr(kmh_ay)}" + eksik, vurgu=True,
+            )
         self._kutu(self.ozet, "4 aylık genel toplam", v["genel_toplam"],
                    ("Tahmini ekstreler dahil" if any(a["tahmini_var"] for a in v["aylar"]) else "") + eksik,
                    vurgu=True)
@@ -285,10 +297,39 @@ class OdemeTakvimiSayfasi(tk.Frame):
         except (ValueError, PermissionError) as hata:
             messagebox.showwarning("Ödeme Takvimi", str(hata), parent=self)
 
+    def hareket_ac(self) -> None:
+        k = self.secili_kalem()
+        if k is None:
+            messagebox.showinfo("Ödeme Takvimi", "Önce tek bir borç satırı seçin.", parent=self)
+            return
+        if k.get("kaynak") != ots.KAYNAK_KMH or not k.get("hesap_id"):
+            messagebox.showinfo(
+                "Ödeme Takvimi",
+                "Hesap hareketi yalnız KMH ay sonu plan satırından açılır.",
+                parent=self,
+            )
+            return
+        from banka_hareket_araclar_ui import hesap_ekstresi_dialog
+
+        hesap_ekstresi_dialog(
+            self.winfo_toplevel(),
+            hesap_id=int(k["hesap_id"]),
+            hesap_turu="MEVDUAT_KMH",
+            bitis=k.get("rapor_tarihi"),
+        )
+
 
 def detay_metni(k: dict) -> str:
     satirlar = [f"{k['tur']} · {k['aciklama']}", f"Takvim tarihi: {_tarih(k['tarih'])} {k['gun']}",
                 f"Kalan ödeme: {para_tr(k['kalan'])}"]
+    if k["kaynak"] == ots.KAYNAK_KMH:
+        satirlar += [
+            f"Rapor bakiyesi: {para_tr(k.get('bakiye'))}",
+            f"Plan tarihi: {_tarih(k['tarih'])} (ay sonu; banka vadesi değil)",
+            f"Durum: {k.get('plan_durum') or 'Planlandı'}",
+            f"Son gerçek hareket: {_tarih(k.get('son_hareket'))}",
+        ]
+        return "\n".join(satirlar)
     if k["kaynak"] == ots.KAYNAK_KART:
         satirlar += [f"Ekstre dönemi: {_tarih(k['donem_baslangic'])} – {_tarih(k['kesim'])}",
                      f"Hesap kesimi: {_tarih(k['kesim'])}",
@@ -330,6 +371,10 @@ def detay_metni(k: dict) -> str:
 
 def odeme_evraki_ac(parent, k: dict, yenile_cb) -> None:
     """Kaynağa uygun mevcut ödeme evrakı; kaynak, hesap ve kalan tutar hazır gelir."""
+    if k["kaynak"] == ots.KAYNAK_KMH:
+        from kmh_odeme_ui import kmh_odeme_ac
+
+        return kmh_odeme_ac(parent, int(k["hesap_id"]), yenile_cb, oneri_tutar=k.get("kalan"))
     if k["kaynak"] == ots.KAYNAK_KART:
         from database.kredi_karti_ekstre_service import KrediKartiEkstreService
         from kk_ekstre_ui import KkEkstreOdemeDialog

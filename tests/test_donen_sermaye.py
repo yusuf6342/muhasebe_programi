@@ -340,6 +340,42 @@ class DonenSermayeVeritabaniTest(unittest.TestCase):
                          "ara ödeme en son vadeden düşer: 40.000 uzun vade + 10.000 ikinci taksitten")
         self.assertTrue(any("Merkez Kasa" in n and "eksi bakiyede" in n for n in r["notlar"]))
 
+    def test_evo_kart_ayagi_ekstre_odemesi_borcu_azaltir_finans_ekraniyla_ayni(self):
+        """RSÇ World (hesap 106) biçimi: Evo eksi açılış; KK EKSTRE ÖDEME borcu azaltır.
+
+        Dönen Sermaye, Finans kart ekranı (FinansService.bakiye) ile aynı işaret kuralını kullanır.
+        Rapor günü: açılış -17.665 + 2×banka girişi 7.000 + 2×ekstre ödemesi 7.000 = -3.665 (taksit nötr);
+        rapor tarihinden sonraki ekstre ödemesi rapora girmez.
+        """
+        from database.finans_service import FinansService
+        from database.models.finans import FinansHareketi, FinansHesabi
+
+        with get_session() as s:
+            bk = s.query(FinansHesabi).first().banka_karti_id
+            s.add(FinansHesabi(id=106, hesap_adi="RSÇ Test Kartı", hesap_turu="BANKA", alt_hesap_turu="KREDI_KARTI",
+                               acilis_bakiyesi=D("-17665.00"), banka_karti_id=bk))
+            s.flush()
+            for tur, tutar, tarih in (("BANKA GİRİŞ", "3500", date(2026, 9, 10)), ("BANKA GİRİŞ", "3500", date(2026, 10, 8)),
+                                      ("KK EKSTRE ÖDEME", "3500", date(2026, 10, 5)),
+                                      ("KK EKSTRE ÖDEME", "3500", GUN),
+                                      ("KK TAKSİT", "3518.33", date(2026, 10, 6)),
+                                      ("KK TAKSİT", "3518.36", date(2026, 12, 5)),
+                                      ("KK EKSTRE ÖDEME", "3500", date(2026, 11, 10))):
+                s.add(FinansHareketi(hesap_id=106, tarih=tarih, hareket_turu=tur, tutar=D(tutar),
+                                     belge_no=f"T-{tur[:3]}-{tarih}-{tutar}"))
+        p = _kalemler(self._hesapla(), ds.PASIF)
+        self.assertEqual(p["Kredi Kartı — RSÇ Test Kartı"], D("-3665.00"))
+        # tüm tarihler (rapor günü ekran gibi) → Finans ekranı ile aynı işaret kuralı: -165
+        self.assertEqual(
+            _kalemler(ds.hesapla(date(2026, 12, 31), bugun=GUN), ds.PASIF)["Kredi Kartı — RSÇ Test Kartı"],
+            D("-165.00"))
+        with get_session() as s:
+            h = s.get(FinansHesabi, 106)
+            _ = h.hareketler
+            self.assertEqual(FinansService.isletme_bakiyesi(h), D("-165.00"))
+        # tekrar çalıştırma aynı sonucu verir
+        self.assertEqual(_kalemler(self._hesapla(), ds.PASIF)["Kredi Kartı — RSÇ Test Kartı"], D("-3665.00"))
+
     def test_rapor_tarihi_ve_cek_durum_gecmisi(self):
         """Kontrol 10: tarih sonu bakiyesi; sonradan ödenen çek rapor tarihinde açık sayılır."""
         from database.models.cek_senet import CekSenetEvrak, CekSenetHareket

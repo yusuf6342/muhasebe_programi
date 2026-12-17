@@ -1199,12 +1199,12 @@ class CariDialog(tk.Toplevel):
             "Müşteri satış / kârlılık analizi (salt okunur). Yeni kaydedilmemiş kartta pasif.",
         )
         self._acilis_bakiye_btn = tk_buton(
-            btn_satir, "Açılış Bakiyesi", self.acilis_bakiyesi_ac, rol="vurgu"
+            btn_satir, "Hedef Bakiye", self.acilis_bakiyesi_ac, rol="vurgu"
         )
         self._acilis_bakiye_btn.pack(side="left", padx=3)
         ToolTip(
             self._acilis_bakiye_btn,
-            "Hedef açılış bakiyesi / fark kaydı (kasa-banka veya gelir-gider üretmez)",
+            "Açılış / tarihli gün sonu / güncel hedef bakiye farkı (kasa-banka veya gelir-gider üretmez)",
         )
         if getattr(self, "tedarikci_modu", False):
             self._haftalik_odeme_btn = tk_buton(
@@ -3014,6 +3014,19 @@ class CariDialog(tk.Toplevel):
         donem.grid_remove()
         tablo_cercevesi.bind("<Configure>", self._hareket_yukseklik_ayarla, add="+")
         tablo_cercevesi.bind("<Configure>", self._hareket_sutunlari_sigdir, add="+")
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            tablo.after_idle(
+                lambda: tabloya_izgara_bagla(
+                    self,
+                    tablo,
+                    style_name="CariKartHareket.Treeview",
+                    bag_adi="cari_kart_hareket",
+                )
+            )
+        except Exception:
+            pass
         self._hareket_gorunum_uygula()
         self.after(120, self._hareket_yukseklik_ayarla)
         self.after(140, self._hareket_sutunlari_sigdir)
@@ -5844,10 +5857,10 @@ class CariDialog(tk.Toplevel):
             self.yenile()
 
     def acilis_bakiyesi_ac(self):
-        """Tüm cari türleri — hedef açılış / fark kaydı."""
+        """Tüm cari türleri — açılış / tarihli / güncel hedef bakiye farkı."""
         if not self.cari or not getattr(self.cari, "id", None):
             messagebox.showinfo(
-                "Açılış Bakiyesi",
+                "Hedef Bakiye",
                 "Önce cari kartını kaydedin.",
                 parent=self,
             )

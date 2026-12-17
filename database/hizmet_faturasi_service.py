@@ -561,7 +561,12 @@ class HizmetFaturasiService:
                         raise ValueError(
                             "Ödeme bu faturaya bağlanamadı. Kayıt yapılmadı."
                         )
-                    fatura.odeme_tutari = min(toplam_q, kapanan_abs)
+                    # odeme_tutari yalnız hesaplı peşin ödemedir; avans/makbuz
+                    # kapananı buraya yazma (alışta sahte KASA ÖDEME satırı üretiyordu).
+                    if odeme_q > 0 and (getattr(fatura, "odeme_hesabi", None) or "").strip():
+                        fatura.odeme_tutari = min(toplam_q, odeme_q)
+                    elif odeme_q <= 0:
+                        fatura.odeme_tutari = Decimal("0")
                     fatura.durum = "KAPALI" if kalan_abs <= Decimal("0.01") else "AÇIK"
             try:
                 session.flush()
@@ -744,6 +749,9 @@ class HizmetFaturasiService:
             plan = {"dagitim": {int(sh.id): tutar}, "fazla": "AVANS"}
             FinansService.hareket_ekle(
                 session, belge, tarih, tutar, "FATURA ÖDEMESİ", hesap, sekil
+            )
+            FinansService.fatura_kart_odemesini_plana_bagla(
+                session, belge, cari_id=int(fatura.cari_id)
             )
             FinansService._cari_odeme_satiri(
                 session,

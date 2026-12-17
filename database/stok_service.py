@@ -2379,6 +2379,32 @@ class StokService:
             .subquery()
         )
 
+        from database.search_service import SearchService, tokenize_query
+
+        # Arama kendi kısa oturumunu kapatır; liste sorgusu ikinci bağlantıyı
+        # açık arama oturumu varken istemez.
+        hit_ids = None
+        birlesik_parca = []
+        if hizli:
+            birlesik_parca.append(hizli)
+        if temiz and yontem == "and":
+            birlesik_parca.extend(temiz)
+        birlesik = " ".join(birlesik_parca).strip()
+        if birlesik and tokenize_query(birlesik):
+            hit_ids = [
+                int(s.id)
+                for s in (
+                    SearchService.search_stocks(
+                        birlesik,
+                        limit=400,
+                        sadece_aktif=(aktiflik == "aktif"),
+                    ).get("urunler")
+                    or []
+                )
+            ]
+        elif birlesik:
+            hit_ids = []
+
         with get_session() as session:
             q = (
                 select(
@@ -2402,33 +2428,11 @@ class StokService:
             elif aktiflik == "pasif":
                 q = q.where(StokKarti.aktif.is_(False))
 
-            from database.search_service import SearchService, tokenize_query
-
-            # Hızlı + kelime kutuları: AND ise ortak SearchService
-            birlesik_parca = []
-            if hizli:
-                birlesik_parca.append(hizli)
-            if temiz and yontem == "and":
-                birlesik_parca.extend(temiz)
-            birlesik = " ".join(birlesik_parca).strip()
-            if birlesik and tokenize_query(birlesik):
-                hit_ids = [
-                    int(s.id)
-                    for s in (
-                        SearchService.search_stocks(
-                            birlesik,
-                            limit=400,
-                            sadece_aktif=(aktiflik == "aktif"),
-                        ).get("urunler")
-                        or []
-                    )
-                ]
+            if hit_ids is not None:
                 if not hit_ids:
                     q = q.where(StokKarti.id == -1)
                 else:
                     q = q.where(StokKarti.id.in_(hit_ids))
-            elif birlesik:
-                q = q.where(StokKarti.id == -1)
             elif temiz:
                 # OR yolu (veya AND olmadan kalan kelimeler)
                 kelime_kosullari = [
@@ -2519,138 +2523,135 @@ class StokService:
             # Sayım: sayfalama öncesi toplam
             adaylar = list(session.execute(q).all())
 
-        if temiz:
-            n_kelimeler = [turkce_normalize(k) for k in temiz]
-            filtrelenmis = []
-            for stok, miktar, alis_t, satis_t in adaylar:
-                n_ad = turkce_normalize(stok.stok_adi or "")
-                if yontem == "or":
-                    eslesti = any(nk in n_ad for nk in n_kelimeler if nk)
-                else:
-                    eslesti = all(nk in n_ad for nk in n_kelimeler if nk)
-                if eslesti:
-                    filtrelenmis.append((stok, miktar, alis_t, satis_t))
-            adaylar = filtrelenmis
+            if temiz:
+                n_kelimeler = [turkce_normalize(k) for k in temiz]
+                filtrelenmis = []
+                for stok, miktar, alis_t, satis_t in adaylar:
+                    n_ad = turkce_normalize(stok.stok_adi or "")
+                    if yontem == "or":
+                        eslesti = any(nk in n_ad for nk in n_kelimeler if nk)
+                    else:
+                        eslesti = all(nk in n_ad for nk in n_kelimeler if nk)
+                    if eslesti:
+                        filtrelenmis.append((stok, miktar, alis_t, satis_t))
+                adaylar = filtrelenmis
 
-        # Sıralama
-        siralama_map = {
-            "kod": lambda r: (r[0].stok_kodu or "").casefold(),
-            "ad": lambda r: (r[0].stok_adi or "").casefold(),
-            "barkod": lambda r: (r[0].barkod or "").casefold(),
-            "birim": lambda r: (r[0].birim or "").casefold(),
-            "kdv": lambda r: Decimal(str(r[0].kdv_orani or 0)),
-            "alis": lambda r: Decimal(str(r[2])) if r[2] is not None else Decimal("-1"),
-            "satis1": lambda r: Decimal(str(r[3])) if r[3] is not None else Decimal("-1"),
-            "miktar": lambda r: Decimal(str(r[1] or 0)),
-            "tur": lambda r: (r[0].kart_turu or "").casefold(),
-            "grup": lambda r: (r[0].rapor_grubu or "").casefold(),
-            "aktif": lambda r: 0 if r[0].aktif else 1,
-        }
-
-        def _fiyat_map(stok):
-            mp = {}
-            for f in stok.fiyatlar or []:
-                ad = (f.fiyat_adi or "").strip().upper()
-                if ad:
-                    mp[ad] = f.tutar
-            return mp
-
-        if siralama in ("satis2", "satis3", "satis4"):
-            idx = {"satis2": "SATIŞ FİYATI 2", "satis3": "SATIŞ FİYATI 3", "satis4": "SATIŞ FİYATI 4"}[
-                siralama
-            ]
-
-            def _key(r, ad=idx):
-                v = _fiyat_map(r[0]).get(ad)
-                return Decimal(str(v)) if v is not None else Decimal("-1")
-
-            adaylar.sort(key=_key, reverse=bool(siralama_desc))
-        elif siralama in siralama_map:
-            adaylar.sort(key=siralama_map[siralama], reverse=bool(siralama_desc))
-        else:
-            adaylar.sort(key=lambda r: (r[0].stok_adi or "").casefold())
-
-        toplam = len(adaylar)
-        sayfa = adaylar[offset : offset + limit]
-
-        from stok_liste_ui import miktar_goster, para_goster_bos
-
-        satirlar = []
-        for stok, miktar, alis_t, satis_t in sayfa:
-            fmap = _fiyat_map(stok)
-            # SQL'den gelen alış/satış1 tercih; yoksa fiyat map
-            alis = alis_t if alis_t is not None else fmap.get("ALIŞ FİYATI")
-            s1 = satis_t if satis_t is not None else fmap.get("SATIŞ FİYATI 1")
-            s2 = fmap.get("SATIŞ FİYATI 2")
-            s3 = fmap.get("SATIŞ FİYATI 3")
-            s4 = fmap.get("SATIŞ FİYATI 4")
-            if "ALIŞ FİYATI" not in fmap and alis_t is None:
-                alis = None
-            if "SATIŞ FİYATI 1" not in fmap and satis_t is None:
-                s1 = None
-
-            kdv = getattr(stok, "kdv_orani", None)
-            from database.fatura_kdv_service import satir_kdv_metin_sayisal
-
-            kdv_metin = satir_kdv_metin_sayisal(kdv if kdv is not None else 20)
-            barkod = stok.barkod or ""
-            if not barkod and stok.barkodlar:
-                barkod = stok.barkodlar[0].barkod or ""
-
-            miktar_d = Decimal(str(miktar or 0))
-            values = {
-                "kod": stok.stok_kodu or "",
-                "ad": stok.stok_adi or "",
-                "barkod": barkod,
-                "birim": stok.birim or "",
-                "kdv": kdv_metin,
-                "alis": para_goster_bos(alis) if alis_goster else "—",
-                "satis1": para_goster_bos(s1),
-                "satis2": para_goster_bos(s2),
-                "satis3": para_goster_bos(s3),
-                "satis4": para_goster_bos(s4),
-                "miktar": miktar_goster(miktar_d),
-                "tur": getattr(stok, "kart_turu", "") or "",
-                "grup": getattr(stok, "rapor_grubu", "") or "",
-                "ana_grup": "",
-                "tali_grup": "",
-                "alt_grup": "",
-                "aktif": "Aktif" if stok.aktif else "Pasif",
+            # Sıralama
+            siralama_map = {
+                "kod": lambda r: (r[0].stok_kodu or "").casefold(),
+                "ad": lambda r: (r[0].stok_adi or "").casefold(),
+                "barkod": lambda r: (r[0].barkod or "").casefold(),
+                "birim": lambda r: (r[0].birim or "").casefold(),
+                "kdv": lambda r: Decimal(str(r[0].kdv_orani or 0)),
+                "alis": lambda r: Decimal(str(r[2])) if r[2] is not None else Decimal("-1"),
+                "satis1": lambda r: Decimal(str(r[3])) if r[3] is not None else Decimal("-1"),
+                "miktar": lambda r: Decimal(str(r[1] or 0)),
+                "tur": lambda r: (r[0].kart_turu or "").casefold(),
+                "grup": lambda r: (r[0].rapor_grubu or "").casefold(),
+                "aktif": lambda r: 0 if r[0].aktif else 1,
             }
-            try:
-                from database.models.stok import StokGrubu as _SG
 
-                if stok.ana_grup_id:
-                    ana = session.get(_SG, stok.ana_grup_id)
-                    values["ana_grup"] = (ana.ad if ana else "") or ""
-                if stok.tali_grup_id:
-                    tali = session.get(_SG, stok.tali_grup_id)
-                    values["tali_grup"] = (tali.ad if tali else "") or ""
-                if stok.alt_grup_id:
-                    alt = session.get(_SG, stok.alt_grup_id)
-                    values["alt_grup"] = (alt.ad if alt else "") or ""
-            except Exception:
-                pass
-            sort = {
-                "kod": stok.stok_kodu or "",
-                "ad": stok.stok_adi or "",
-                "barkod": barkod,
-                "birim": stok.birim or "",
-                "kdv": Decimal(kdv_metin.replace(",", ".")),
-                "alis": Decimal(str(alis)) if alis is not None and alis_goster else None,
-                "satis1": Decimal(str(s1)) if s1 is not None else None,
-                "satis2": Decimal(str(s2)) if s2 is not None else None,
-                "satis3": Decimal(str(s3)) if s3 is not None else None,
-                "satis4": Decimal(str(s4)) if s4 is not None else None,
-                "miktar": miktar_d,
-                "tur": values["tur"],
-                "grup": values["grup"],
-                "aktif": values["aktif"],
-            }
-            if not alis_goster:
-                values["alis"] = "—"
-                sort["alis"] = None
-            satirlar.append({"id": stok.id, "values": values, "sort": sort})
+            def _fiyat_map(stok):
+                mp = {}
+                for f in stok.fiyatlar or []:
+                    ad = (f.fiyat_adi or "").strip().upper()
+                    if ad:
+                        mp[ad] = f.tutar
+                return mp
+
+            if siralama in ("satis2", "satis3", "satis4"):
+                idx = {"satis2": "SATIŞ FİYATI 2", "satis3": "SATIŞ FİYATI 3", "satis4": "SATIŞ FİYATI 4"}[
+                    siralama
+                ]
+
+                def _key(r, ad=idx):
+                    v = _fiyat_map(r[0]).get(ad)
+                    return Decimal(str(v)) if v is not None else Decimal("-1")
+
+                adaylar.sort(key=_key, reverse=bool(siralama_desc))
+            elif siralama in siralama_map:
+                adaylar.sort(key=siralama_map[siralama], reverse=bool(siralama_desc))
+            else:
+                adaylar.sort(key=lambda r: (r[0].stok_adi or "").casefold())
+
+            toplam = len(adaylar)
+            sayfa = adaylar[offset : offset + limit]
+
+            from database.models.stok import StokGrubu
+            from stok_liste_ui import miktar_goster, para_goster_bos
+
+            grup_idler = set()
+            for stok, _miktar, _alis_t, _satis_t in sayfa:
+                for gid in (stok.ana_grup_id, stok.tali_grup_id, stok.alt_grup_id):
+                    if gid:
+                        grup_idler.add(int(gid))
+            grup_adlari = {}
+            if grup_idler:
+                for grup in session.scalars(select(StokGrubu).where(StokGrubu.id.in_(grup_idler))).all():
+                    grup_adlari[int(grup.id)] = grup.ad or ""
+
+            satirlar = []
+            for stok, miktar, alis_t, satis_t in sayfa:
+                fmap = _fiyat_map(stok)
+                # SQL'den gelen alış/satış1 tercih; yoksa fiyat map
+                alis = alis_t if alis_t is not None else fmap.get("ALIŞ FİYATI")
+                s1 = satis_t if satis_t is not None else fmap.get("SATIŞ FİYATI 1")
+                s2 = fmap.get("SATIŞ FİYATI 2")
+                s3 = fmap.get("SATIŞ FİYATI 3")
+                s4 = fmap.get("SATIŞ FİYATI 4")
+                if "ALIŞ FİYATI" not in fmap and alis_t is None:
+                    alis = None
+                if "SATIŞ FİYATI 1" not in fmap and satis_t is None:
+                    s1 = None
+
+                kdv = getattr(stok, "kdv_orani", None)
+                from database.fatura_kdv_service import satir_kdv_metin_sayisal
+
+                kdv_metin = satir_kdv_metin_sayisal(kdv if kdv is not None else 20)
+                barkod = stok.barkod or ""
+                if not barkod and stok.barkodlar:
+                    barkod = stok.barkodlar[0].barkod or ""
+
+                miktar_d = Decimal(str(miktar or 0))
+                values = {
+                    "kod": stok.stok_kodu or "",
+                    "ad": stok.stok_adi or "",
+                    "barkod": barkod,
+                    "birim": stok.birim or "",
+                    "kdv": kdv_metin,
+                    "alis": para_goster_bos(alis) if alis_goster else "—",
+                    "satis1": para_goster_bos(s1),
+                    "satis2": para_goster_bos(s2),
+                    "satis3": para_goster_bos(s3),
+                    "satis4": para_goster_bos(s4),
+                    "miktar": miktar_goster(miktar_d),
+                    "tur": getattr(stok, "kart_turu", "") or "",
+                    "grup": getattr(stok, "rapor_grubu", "") or "",
+                    "ana_grup": grup_adlari.get(int(stok.ana_grup_id), "") if stok.ana_grup_id else "",
+                    "tali_grup": grup_adlari.get(int(stok.tali_grup_id), "") if stok.tali_grup_id else "",
+                    "alt_grup": grup_adlari.get(int(stok.alt_grup_id), "") if stok.alt_grup_id else "",
+                    "aktif": "Aktif" if stok.aktif else "Pasif",
+                }
+                sort = {
+                    "kod": stok.stok_kodu or "",
+                    "ad": stok.stok_adi or "",
+                    "barkod": barkod,
+                    "birim": stok.birim or "",
+                    "kdv": Decimal(kdv_metin.replace(",", ".")),
+                    "alis": Decimal(str(alis)) if alis is not None and alis_goster else None,
+                    "satis1": Decimal(str(s1)) if s1 is not None else None,
+                    "satis2": Decimal(str(s2)) if s2 is not None else None,
+                    "satis3": Decimal(str(s3)) if s3 is not None else None,
+                    "satis4": Decimal(str(s4)) if s4 is not None else None,
+                    "miktar": miktar_d,
+                    "tur": values["tur"],
+                    "grup": values["grup"],
+                    "aktif": values["aktif"],
+                }
+                if not alis_goster:
+                    values["alis"] = "—"
+                    sort["alis"] = None
+                satirlar.append({"id": stok.id, "values": values, "sort": sort})
 
         return {"satirlar": satirlar, "toplam": toplam, "gosterilen": len(satirlar)}
 
@@ -3183,6 +3184,12 @@ class StokService:
                     return ("satis_iade", iade.id)
             elif hareket_turu == "GİRİŞ":
                 return ("stok_giris", belge_no)
+            elif hareket_turu in ("SAYIM GİRİŞ", "SAYIM ÇIKIŞ"):
+                from database.models.stok_sayim import StokSayimFisi
+
+                fis_id = session.scalar(select(StokSayimFisi.id).where(StokSayimFisi.fis_no == belge_no))
+                if fis_id:
+                    return ("stok_sayim", fis_id)
         return None
 
     @staticmethod

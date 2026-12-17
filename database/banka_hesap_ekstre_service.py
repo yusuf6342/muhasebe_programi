@@ -221,10 +221,16 @@ SUTUNLAR = (
 def excel_kaydet(rapor: dict, yol: str | Path) -> Path:
     """Gerçek xlsx: tarihler tarih hücresi, tutarlar sayısal."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     yol = Path(yol)
+    kenar = Border(
+        left=Side(style="thin", color="C6CCD3"),
+        right=Side(style="thin", color="C6CCD3"),
+        top=Side(style="thin", color="C6CCD3"),
+        bottom=Side(style="thin", color="C6CCD3"),
+    )
     wb = Workbook()
     ws = wb.active
     ws.title = "Hesap Ekstresi"
@@ -268,8 +274,8 @@ def excel_kaydet(rapor: dict, yol: str | Path) -> Path:
         ws.cell(row=ws.max_row, column=2).number_format = TUTAR_FORMAT
 
     ws.append([])
-    baslik_satiri = ws.max_row + 1
     ws.append(list(SUTUNLAR))
+    baslik_satiri = ws.max_row
     dolgu = PatternFill("solid", fgColor="DDE6F2")
     for col in range(1, len(SUTUNLAR) + 1):
         c = ws.cell(row=baslik_satiri, column=col)
@@ -317,6 +323,9 @@ def excel_kaydet(rapor: dict, yol: str | Path) -> Path:
     )
     for col in range(1, len(SUTUNLAR) + 1):
         ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
+    for r in range(baslik_satiri, ws.max_row + 1):
+        for col in range(1, len(SUTUNLAR) + 1):
+            ws.cell(row=r, column=col).border = kenar
 
     ws.freeze_panes = ws.cell(row=baslik_satiri + 1, column=1)
     for col, w in enumerate((14, 24, 18, 28, 16, 16, 16, 40), start=1):

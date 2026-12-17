@@ -160,6 +160,14 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
         self.harcama_tv.pack(side="left", fill="both", expand=True)
         sy.pack(side="right", fill="y")
         self.harcama_tv.bind("<<TreeviewSelect>>", self._harcama_secildi)
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.harcama_tv.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.harcama_tv, bag_adi="kk_calisma_harcama")
+            )
+        except Exception:
+            pass
         self._odeme_map: dict[str, int] = {}
         self._harcama_ham: list = []
         self._harcama_filtre: dict = {}
@@ -221,6 +229,14 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
         self.odeme_tv.configure(yscrollcommand=sy.set)
         self.odeme_tv.pack(side="left", fill="both", expand=True)
         sy.pack(side="right", fill="y")
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.odeme_tv.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.odeme_tv, bag_adi="kk_calisma_odeme")
+            )
+        except Exception:
+            pass
 
     def _ekstre_kur(self):
         ust = ttk.Frame(self.tab_ekstre)
@@ -263,6 +279,14 @@ class FirmaKrediKartiCalismaDialog(tk.Toplevel):
         sy.pack(side="right", fill="y")
         self.ekstre_tv.bind("<<TreeviewSelect>>", self._ekstre_secildi)
         self._ekstre_map: dict[str, int | None] = {}
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.ekstre_tv.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.ekstre_tv, bag_adi="kk_calisma_ekstre")
+            )
+        except Exception:
+            pass
 
     def _ayar_kur(self):
         f = self.tab_ayar

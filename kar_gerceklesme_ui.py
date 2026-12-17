@@ -815,12 +815,13 @@ def kar_gerceklesme_raporu_goster(app):
     ara.bind("<KeyRelease>", _ara_planla)
     baslik_serit.bind("<Configure>", _hizala)
 
-    from treeview_excel_cizgi import excel_cizgi_bagla
+    from treeview_excel_cizgi import tabloya_izgara_bagla
 
     _hucre_kur()
     _genislikleri_uygula()
-    ov = excel_cizgi_bagla(app, tablo, style_name="KarRapor.Treeview", bag_adi="kar_rapor")
-    ov.baslik_var = False
+    ov = tabloya_izgara_bagla(app, tablo, style_name="KarRapor.Treeview", bag_adi="kar_rapor")
+    if ov is not None:
+        ov.baslik_var = False
     _cizgi_uygula()
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: kar_gerceklesme_raporu_goster(app))

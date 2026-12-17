@@ -188,9 +188,10 @@ class OdemeKopruFifoTest(unittest.TestCase):
                 finans_belge_no="EVB-BN-9002",
             )
             self.assertEqual(r2, "zaten_var")
-            donem = KrediKartiEkstreService.donem_borclari(s, kart_ids=[self.kart_id])[
-                self.kart_id
-            ]
+            # Açık yazma oturumunda schema_hazirla ikinci bağlantı kilidi üretir
+            donem = KrediKartiEkstreService.donem_borclari(
+                s, kart_ids=[self.kart_id], sema_hazirla=False
+            )[self.kart_id]
             g = donem["donemler"][date(2026, 9, 10)]
             self.assertEqual(g["kalan"], Decimal("0.00"))
 

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Sequence
@@ -38,6 +39,12 @@ def satir_stok_karti_ac(dialog, idx: int) -> bool:
     satirlar = getattr(dialog, "satirlar", None) or []
     if not (0 <= idx < len(satirlar)):
         return False
+    # Aynı çift tık olayı birden çok bağdan (tablo + hücre düzenleyici + etiket) gelirse
+    # ikinci kart penceresi açılmasın.
+    simdi = time.monotonic()
+    onceki = getattr(dialog, "_stok_karti_son_acilis", None)
+    if onceki is not None and onceki[0] == idx and simdi - onceki[1] < 0.8:
+        return True
     satir = satirlar[idx]
     if satir.get("is_manual_item") or satir.get("manuel"):
         messagebox.showinfo("Stok", "Bu satır bir stok kartına bağlı değil.", parent=dialog)
@@ -71,6 +78,10 @@ def satir_stok_karti_ac(dialog, idx: int) -> bool:
             messagebox.showinfo("Stok", "Stok kartı bulunamadı.", parent=dialog)
             return False
         # Onaylı faturada satır güncelleme geri çağrısı verilmez — yalnızca görüntüleme/kart
+        try:
+            dialog._stok_karti_son_acilis = (idx, time.monotonic())
+        except Exception:
+            pass
         StokKartiDialog(dialog, stok)
         return True
     except Exception as exc:

@@ -70,6 +70,24 @@ class StokGrubu(Base):
     )
 
 
+class StokGrubuSayaci(Base):
+    """Grup Kodu / Sıra No otomatik numaralama: kapsam (seviye + üst grup) başına son kullanılan değerler.
+
+    Kayıt silinse/pasife alınsa bile geri sarılmaz; yalnız başarıyla kaydedilen grup ilerletir
+    (ekle ile aynı işlemde güncellenir). ``kapsam_id`` = üst grup kimliği, ana grupta 0.
+    """
+
+    __tablename__ = "stok_grup_sayaclari"
+    __table_args__ = (UniqueConstraint("seviye", "kapsam_id", name="uq_stok_grup_sayac_kapsam"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    seviye: Mapped[int] = mapped_column(Integer, nullable=False)
+    kapsam_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    son_kod: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    son_sira: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    guncelleme_tarihi: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class StokKarti(Base):
     __tablename__ = "stok_kartlari"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

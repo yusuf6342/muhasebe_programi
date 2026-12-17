@@ -2167,6 +2167,9 @@ class TeklifDialog(tk.Toplevel):
         if sonuc.get("degisti"):
             for v in self.satirlar:
                 self._uzlasilan_satir_fiyat_senkron(v)
+            from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+            _uzlasma_sifirla(self)  # programın kendi fiyat dağıtımı kullanıcı değişikliği sayılmaz
             self._satir_tablo_yenile()
         self._toplam_guncelle()
 
@@ -2259,6 +2262,9 @@ class TeklifDialog(tk.Toplevel):
             veri["is_manual_price"] = eski.get("is_manual_price", False)
         self._uzlasilan_fiyat_snapshot = None
         self._uzlasilan_snapshot_brut = None
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)
         self._satir_tablo_yenile()
         self._toplam_guncelle()
         return "break"
@@ -2742,6 +2748,9 @@ class TeklifDialog(tk.Toplevel):
             self._teklif_yukleniyor = False
 
     def _doldur_govde(self, t):
+        from uzlasma_gecersizlik import sifirla as _uzlasma_sifirla
+
+        _uzlasma_sifirla(self)  # yüklenen kayıt kendi satırlarıyla geçerli uzlaşmayı kabul eder
         for alan, deger in (
             ("teklif_no", QuoteService.gosterim_no(t)),
             ("teklif_tarihi", _tarih(t.teklif_tarihi)),
@@ -4306,6 +4315,10 @@ class TeklifDialog(tk.Toplevel):
 
     def _toplam_guncelle(self):
         from database.fatura_genel_toplam_service import kurus
+        from uzlasma_gecersizlik import kontrol as _uzlasma_kontrol
+
+        # Uzlaşmadan sonra satırlar değiştiyse eski hedef tutar kaldırılır.
+        _uzlasma_kontrol(self)
 
         tot = QuotePricingService.satir_toplamlari(self.satirlar)
         satir_brut = kurus(tot["genel_toplam"])  # KDV dahil satır toplamı = Brüt ölçümü

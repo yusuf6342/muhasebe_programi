@@ -441,21 +441,27 @@ def stok_grup_toplu_eslestirme_goster(app) -> None:
         h_alt.set("")
         _hedef_yol_guncelle()
 
-    def _yukle_filtre_ana():
+    def _yukle_filtre_ana(ana_id=None, tali_id=None, alt_id=None):
+        """Kaynak Ana filtresi: aktif gruplar + ürünü kalan pasif gruplar (hedef listelerine yayılmaz)."""
         state["f_ana_map"].clear()
         try:
-            liste = StokGrupService.listele(seviye=SEVIYE_ANA, aktif_only=True)
+            liste = StokGrupService.kaynak_grup_listele(seviye=SEVIYE_ANA)
         except Exception:
             liste = []
         vals = ["(Tümü)"]
+        secilecek = "(Tümü)"
         for g in liste:
             et = _etiket(g)
             vals.append(et)
             state["f_ana_map"][et] = g["id"]
+            if ana_id and g["id"] == ana_id:
+                secilecek = et
         f_ana.configure(values=vals)
-        f_ana.set("(Tümü)")
+        f_ana.set(secilecek)
         f_tali.configure(values=[], state="disabled")
         f_alt.configure(values=[], state="disabled")
+        if secilecek != "(Tümü)":
+            _filtre_ana_ch(tali_id=tali_id, alt_id=alt_id)
 
     def _hedef_ana_ch(_e=None):
         state["h_tali_map"].clear()
@@ -508,7 +514,7 @@ def stok_grup_toplu_eslestirme_goster(app) -> None:
         )
         _onizleme_gecersiz()
 
-    def _filtre_ana_ch(_e=None):
+    def _filtre_ana_ch(_e=None, tali_id=None, alt_id=None):
         state["f_tali_map"].clear()
         state["f_alt_map"].clear()
         f_tali.set("")
@@ -518,31 +524,47 @@ def stok_grup_toplu_eslestirme_goster(app) -> None:
             f_tali.configure(values=[], state="disabled")
             f_alt.configure(values=[], state="disabled")
             return
-        liste = StokGrupService.listele(seviye=SEVIYE_TALI, parent_id=aid, aktif_only=True)
+        liste = StokGrupService.kaynak_grup_listele(seviye=SEVIYE_TALI, parent_id=aid)
         vals = ["(Tümü)"]
+        secilecek = "(Tümü)"
         for g in liste:
             et = _etiket(g)
             vals.append(et)
             state["f_tali_map"][et] = g["id"]
+            if tali_id and g["id"] == tali_id:
+                secilecek = et
         f_tali.configure(values=vals, state="readonly")
-        f_tali.set("(Tümü)")
+        f_tali.set(secilecek)
         f_alt.configure(values=[], state="disabled")
+        if secilecek != "(Tümü)":
+            _filtre_tali_ch(alt_id=alt_id)
 
-    def _filtre_tali_ch(_e=None):
+    def _filtre_tali_ch(_e=None, alt_id=None):
         state["f_alt_map"].clear()
         f_alt.set("")
         tid = state["f_tali_map"].get(f_tali.get())
         if not tid:
             f_alt.configure(values=[], state="disabled")
             return
-        liste = StokGrupService.listele(seviye=SEVIYE_ALT, parent_id=tid, aktif_only=True)
+        liste = StokGrupService.kaynak_grup_listele(seviye=SEVIYE_ALT, parent_id=tid)
         vals = ["(Tümü)"]
+        secilecek = "(Tümü)"
         for g in liste:
             et = _etiket(g)
             vals.append(et)
             state["f_alt_map"][et] = g["id"]
+            if alt_id and g["id"] == alt_id:
+                secilecek = et
         f_alt.configure(values=vals, state="readonly")
-        f_alt.set("(Tümü)")
+        f_alt.set(secilecek)
+
+    def _filtre_gruplarini_yenile():
+        """Aktarım/geri alma sonrası: adetleri yeniden hesapla, boşalan pasif grubu kaldır, seçimi geçerli kalana indir."""
+        _yukle_filtre_ana(
+            ana_id=state["f_ana_map"].get(f_ana.get()),
+            tali_id=state["f_tali_map"].get(f_tali.get()),
+            alt_id=state["f_alt_map"].get(f_alt.get()),
+        )
 
     def _filtre_kwargs():
         aktif_map = {"Aktif": "aktif", "Pasif": "pasif", "Tümü": "tumu"}
@@ -881,6 +903,7 @@ def stok_grup_toplu_eslestirme_goster(app) -> None:
             )
             state["secili"].clear()
             _onizleme_gecersiz()
+            _filtre_gruplarini_yenile()
             _listele()
             _gecmis_yenile()
             messagebox.showinfo(
@@ -940,6 +963,7 @@ def stok_grup_toplu_eslestirme_goster(app) -> None:
                     msg += f"\n- {c.get('stok_kodu')}: {c.get('neden')}"
             messagebox.showinfo("Geri Al", msg, parent=app)
             _onizleme_gecersiz()
+            _filtre_gruplarini_yenile()
             _listele()
             _gecmis_yenile()
         except Exception as exc:

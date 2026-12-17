@@ -192,6 +192,12 @@ def kredi_hareketleri_sayfasi_goster(app):
         tablo.heading(k, text=b)
         tablo.column(k, width=w, anchor="e" if k in ("ana", "kalan", "aylik") else "w")
     tablo.pack(fill="both", expand=True)
+    try:
+        from treeview_excel_cizgi import tabloya_izgara_bagla
+
+        tablo.after_idle(lambda: tabloya_izgara_bagla(app, tablo, bag_adi="banka_kredi_liste"))
+    except Exception:
+        pass
 
     def yenile():
         tablo.delete(*tablo.get_children())
@@ -390,6 +396,14 @@ class KrediDetayPenceresi(tk.Toplevel):
         for kod, renk in _DURUM_RENK.items():
             self.tablo.tag_configure(kod, foreground=renk)
         self.tablo.pack(fill="both", expand=True, padx=8, pady=4)
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.tablo.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.tablo, bag_adi="banka_kredi_plan")
+            )
+        except Exception:
+            pass
         for t in detay.get("taksitler") or []:
             bilesen = t if "toplam" in t else t
             toplam = bilesen.get("toplam")
@@ -1133,6 +1147,14 @@ class KrediPlaniDuzenleDialog(tk.Toplevel):
         self.tablo.tag_configure("YENI", foreground="#1a5276")
         self.tablo.tag_configure("DEGISTI", background="#fff6d5")
         self.tablo.bind("<Double-1>", lambda _e: self._duzenle())
+        try:
+            from treeview_excel_cizgi import tabloya_izgara_bagla
+
+            self.tablo.after_idle(
+                lambda: tabloya_izgara_bagla(self, self.tablo, bag_adi="banka_kredi_taksit")
+            )
+        except Exception:
+            pass
 
     def _yukle(self):
         detay = BankaKrediService.kredi_detay(self.kredi_id)
