@@ -366,6 +366,14 @@ def firma_db_ac(company_id: int, db_path: str | Path) -> None:
             import logging
 
             logging.getLogger(__name__).exception("alis_siparis schema (firma_db_ac pg)")
+        try:
+            from database.fatura_kart_odeme_service import schema_hazirla as _kk_fatura_sema
+
+            _kk_fatura_sema(engine)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("kredi karti fatura odeme schema (firma_db_ac pg)")
         return
 
     yol = Path(db_path).resolve()
@@ -416,6 +424,14 @@ def firma_db_ac(company_id: int, db_path: str | Path) -> None:
             import logging
 
             logging.getLogger(__name__).exception("alis_siparis/irsaliye schema (firma_db_ac aynı yol)")
+        try:
+            from database.fatura_kart_odeme_service import schema_hazirla as _kk_fatura_sema
+
+            _kk_fatura_sema(engine)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("kredi karti fatura odeme schema (firma_db_ac aynı yol)")
         return
 
     yeni = company_db.open(company_id, yol)
@@ -462,6 +478,14 @@ def firma_db_ac(company_id: int, db_path: str | Path) -> None:
             import logging
 
             logging.getLogger(__name__).exception("alis_siparis/irsaliye schema (firma_db_ac)")
+        try:
+            from database.fatura_kart_odeme_service import schema_hazirla as _kk_fatura_sema
+
+            _kk_fatura_sema(engine)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("kredi karti fatura odeme schema (firma_db_ac)")
 
 
 def firma_db_kapat() -> None:
@@ -1058,6 +1082,14 @@ def cari_kart_schemasini_guncelle() -> None:
                 )
 
     kasa_makbuz_schemasini_guncelle(engine)
+    try:
+        from database.fatura_kart_odeme_service import schema_hazirla as _kk_fatura_sema
+
+        _kk_fatura_sema(engine)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("kredi karti fatura odeme schema")
 
     tablo = "cari_kartlar"
     mevcut_sutunlar = {sutun["name"] for sutun in inspect(engine).get_columns(tablo)}

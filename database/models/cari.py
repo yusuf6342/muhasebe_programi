@@ -307,6 +307,7 @@ class CariIslem(Base):
     doviz_alacak: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     kur: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=1)
     borc_esasi: Mapped[str] = mapped_column(String(20), nullable=False, default="TL_SABIT")
+    istek_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
     cari: Mapped["Cari"] = relationship("Cari", foreign_keys=[cari_id])
 

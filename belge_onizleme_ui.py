@@ -1532,16 +1532,34 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
             logging.getLogger("cin_muhasebe.belge").warning(
                 "KK ödeme çözülemedi: belge=%s tur=%s", belge_no, tur
             )
-            messagebox.showerror(
-                "Belge açılamadı",
-                (
-                    f"Kaynak belge: {belge_no}\n"
-                    f"Hareket türü: {tur or '—'}\n"
-                    f"Beklenen: kredi_karti_odemeleri / taksit planı\n\n"
-                    "Bağlı ödeme kaydı bulunamadı. Sahte evrak üretilmedi."
-                ),
-                parent=parent,
+            from database.fatura_kart_odeme_service import yetim_odeme_kaldir, yetim_odeme_ozeti
+
+            try:
+                ozet = yetim_odeme_ozeti(belge_no)
+            except ValueError:
+                messagebox.showerror(
+                    "Belge açılamadı",
+                    (
+                        f"Kaynak belge: {belge_no}\n"
+                        f"Hareket türü: {tur or '—'}\n"
+                        f"Beklenen: kredi_karti_odemeleri / taksit planı\n\n"
+                        "Bağlı ödeme kaydı bulunamadı. Sahte evrak üretilmedi."
+                    ),
+                    parent=parent,
+                )
+                return True
+            metin = (
+                f"Kaynak belge: {belge_no}\n"
+                f"Hareket türü: {tur or '—'}\n"
+                f"Kart ödeme ana kaydı yok; cari satır {', '.join(str(i) for i in ozet['cari_islem_ids'])}\n"
+                f"Tutar: {ozet['tutar']} · Hesap: {ozet['hesap'] or '—'}\n"
+                f"Kart borcu etkisi: {ozet['kart_borcu']}\n"
+                f"Tahsisler: {', '.join(k['hedef_belge_no'] + ' ' + k['tutar'] for k in ozet['kapatmalar']) or 'yok'}\n\n"
+                "Bu yetim kayıt kaldırılsın mı? Banka çekimi iptal edilmez."
             )
+            if messagebox.askyesno("Yetim ödeme", metin, parent=parent):
+                yetim_odeme_kaldir(belge_no, "Kullanıcı yetim ödeme kaydını kaldırdı")
+                messagebox.showinfo("Kaldırıldı", f"{belge_no} yetim etkisi geri alındı.", parent=parent)
             return True
 
     # Nakit avans: NAV = ana evrak, NAT = karta işlenen taksit hareketi → aynı kaynak form

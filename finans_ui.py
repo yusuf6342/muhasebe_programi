@@ -9629,6 +9629,15 @@ class KrediKartiOdemeDialog(tk.Toplevel):
             )
 
     def kaydet(self):
+        if getattr(self, "_kayit_isleniyor", False):
+            return
+        self._kayit_isleniyor = True
+        try:
+            self._kaydet_govde()
+        finally:
+            self._kayit_isleniyor = False
+
+    def _kaydet_govde(self):
         try:
             tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
             tur = self._cekim_map.get(self.cekim.get(), "TEK_CEKIM")
@@ -9773,6 +9782,9 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                         referans=(self.referans.get() or "").strip() or None,
                     )
                 else:
+                    if not self._istek_anahtari:
+                        self._istek_anahtari = uuid.uuid4().hex
+                    kaynak_tur = (getattr(self, "_kaynak_tur", None) or "").strip().upper() or None
                     self.result = FinansService.kredi_karti_odeme(
                         banka_id,
                         kart_id,
@@ -9785,6 +9797,9 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                         aciklama=acik or None,
                         belge_no=self._odeme_belge_no,
                         ilk_taksit_tarihi=tarih,
+                        kaynak_fatura_turu=kaynak_tur,
+                        kaynak_fatura_id=getattr(self, "_kaynak_id", None),
+                        istek_anahtari=self._istek_anahtari,
                     )
         except ValueError as hata:
             messagebox.showerror("Ödeme", str(hata), parent=self)

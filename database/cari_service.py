@@ -1042,13 +1042,23 @@ class CariService:
         dagitim=None,
         fazla: str = "FIFO",
         beklenen: dict | None = None,
+        istek_anahtari: str | None = None,
     ) -> CariIslem:
         tutar = CariService._tutar(tutar)
         if tutar <= 0:
             raise ValueError("Ödeme tutarı pozitif olmalıdır.")
         if tarih > date.today():
             raise ValueError("Ödeme tarihi gelecek bir tarih olamaz.")
+        anahtar = (istek_anahtari or "").strip() or None
+        if anahtar:
+            from database.fatura_kart_odeme_service import schema_hazirla
+
+            schema_hazirla()
         with get_session() as session:
+            if anahtar:
+                onceki = session.scalar(select(CariIslem).where(CariIslem.istek_anahtari == anahtar))
+                if onceki is not None:
+                    return onceki
             cari = session.get(Cari, cari_id)
             if cari is None:
                 raise ValueError("Cari bulunamadı.")
@@ -1066,6 +1076,7 @@ class CariService:
                 islem = CariIslem(
                     cari_id=cari_id, tarih=tarih, islem_turu="Ödeme", belge_no=belge_no,
                     aciklama=aciklama or odeme_sekli, borc=tutar, alacak=Decimal("0"), hesap_adi=hesap_adi,
+                    istek_anahtari=anahtar,
                 )
             else:
                 from database.acik_kalem_service import AcikKalemService
@@ -1074,6 +1085,7 @@ class CariService:
                 islem = CariIslem(
                     cari_id=cari_id, tarih=tarih, islem_turu="Ödeme", belge_no=belge_no,
                     aciklama=aciklama or odeme_sekli, borc=tutar, alacak=Decimal("0"), hesap_adi=hesap_adi,
+                    istek_anahtari=anahtar,
                 )
             session.add(islem)
             FinansService.hareket_ekle(session, belge_no, tarih, tutar, "CARİ ÖDEME", hesap_adi, odeme_sekli)

@@ -2994,7 +2994,25 @@ class FinansService:
         if (cari.cari_turu or "") == "Tedarikçi":
             # Tedarikçi ödemesi defterde BORÇ (Evo BNC ile aynı): alacak bakiyesini düşürür.
             # Kod ön ekinden (T…) yön çıkarılmaz; cari_turu esas alınır.
-            FinansService._kapatma_plani_uygula(session, cari.id, tutar, belge_no, tarih, "ODEME", plan)
+            if plan and plan.get("fatura_hedef"):
+                hareket_id = plan.get("hareket_id")
+                if hareket_id:
+                    sonuc = AcikKalemService.kapat(
+                        session,
+                        cari.id,
+                        tutar,
+                        belge_no=belge_no,
+                        kaynak_tur="ODEME",
+                        tarih=tarih,
+                        dagitim=[(int(hareket_id), tutar)],
+                        fifo=False,
+                        dagitim_yontem="BAGLI",
+                    )
+                    if sonuc.kalan > Decimal("0.01"):
+                        raise ValueError("Ödeme bu faturanın açık tutarını aşıyor; avans yazılmadı.")
+                # Açık kalem henüz yoksa FIFO yapılmaz; fatura kaydı tahsisi sonra bağlar.
+            else:
+                FinansService._kapatma_plani_uygula(session, cari.id, tutar, belge_no, tarih, "ODEME", plan)
             session.add(
                 CariIslem(
                     cari_id=cari.id,
@@ -8899,6 +8917,9 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         aciklama=None,
         belge_no=None,
         ilk_taksit_tarihi=None,
+        kaynak_fatura_turu=None,
+        kaynak_fatura_id=None,
+        istek_anahtari=None,
     ) -> dict:
         """
         yazma_zorunlu("finans_duzenleme")
@@ -8906,6 +8927,17 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         Tek çekim / taksitli: 1. vade = ilk_taksit_tarihi (yoksa kart ekstre önerisi / çekim günü).
         Taksitlere mümkünse ekstre kesim tarihi yazılır (Aylara Göre Ödeme Durumu ile hizalı).
         """
+        yazma_zorunlu("finans_duzenleme")
+        from database.fatura_kart_odeme_service import (
+            fatura_kalan,
+            istek_ile_odeme,
+            schema_hazirla,
+        )
+
+        schema_hazirla()
+        mevcut_istek = istek_ile_odeme(istek_anahtari)
+        if mevcut_istek is not None:
+            return mevcut_istek
         brut = _decimal(tutar, "Ödeme tutarı", Decimal("0.01"))
         tur = (cekim_turu or "TEK_CEKIM").strip().upper()
         if tur not in {k for k, _ in KK_CEKIM_TURLERI}:
@@ -8926,7 +8958,53 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             raise ValueError("Bu kart ödemesi bir ödeme makbuzuna bağlı; makbuz ekranından düzenleyin.")
 
         with get_session() as session:
+            anahtar = (istek_anahtari or "").strip() or None
+            if anahtar:
+                tekrar = session.scalar(
+                    select(KrediKartiOdeme).where(KrediKartiOdeme.istek_anahtari == anahtar)
+                )
+                if tekrar is not None:
+                    return {
+                        "belge_no": tekrar.belge_no,
+                        "tutar": Decimal(str(tekrar.tutar)),
+                        "odeme_id": int(tekrar.id),
+                        "tekrar": True,
+                    }
+            fatura_plan = None
+            fatura_tur = (kaynak_fatura_turu or "").strip().upper() or None
+            fatura_id = int(kaynak_fatura_id) if kaynak_fatura_id else None
+            if fatura_id and fatura_tur in ("ALIS", "ALIS_FATURA", "HIZMET", "HIZMET_FATURA"):
+                fatura_tur = "HIZMET" if fatura_tur.startswith("HIZMET") else "ALIS"
+                from database.models.alis_faturasi import AlisFaturasi
+
+                kilit = select(AlisFaturasi).where(AlisFaturasi.id == fatura_id)
+                if fatura_tur == "HIZMET":
+                    from database.models.hizmet_faturasi import HizmetFaturasi
+
+                    kilit = select(HizmetFaturasi).where(HizmetFaturasi.id == fatura_id)
+                session.scalar(kilit.with_for_update())
+                bilgi = fatura_kalan(session, fatura_id, cari_id=int(cari_id), tur=fatura_tur)
+                if bilgi["kalan"] <= 0:
+                    raise ValueError(
+                        "Bu fatura kapalı. Yeni ödeme açılmaz; mevcut ödemeler listelenir."
+                    )
+                if brut > bilgi["kalan"]:
+                    raise ValueError(
+                        f"Ödeme, faturanın güncel kalanını aşamaz ({bilgi['kalan']})."
+                    )
+                hareket = bilgi["hareket"]
+                fatura_plan = {
+                    "fatura_hedef": True,
+                    "hareket_id": int(hareket.id) if hareket is not None else None,
+                }
             if belge_no:
+                eski_kaynak = session.scalar(
+                    select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no == belge_no)
+                )
+                if eski_kaynak is not None and not fatura_id and eski_kaynak.kaynak_fatura_id:
+                    fatura_tur = (eski_kaynak.kaynak_fatura_turu or "ALIS").upper()
+                    fatura_id = int(eski_kaynak.kaynak_fatura_id)
+                    anahtar = anahtar or eski_kaynak.istek_anahtari
                 eski = session.scalar(
                     select(KrediKartiOdeme)
                     .where(
@@ -9010,8 +9088,23 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             if referans_no:
                 acik = f"{acik} | Ref: {referans_no}"
 
+            if fatura_id and fatura_plan is None:
+                bilgi = fatura_kalan(session, fatura_id, cari_id=int(cari_id), tur=fatura_tur or "ALIS")
+                if bilgi["kalan"] <= 0:
+                    raise ValueError(
+                        "Bu fatura kapalı. Yeni ödeme açılmaz; mevcut ödemeler listelenir."
+                    )
+                if brut > bilgi["kalan"]:
+                    raise ValueError(
+                        f"Ödeme, faturanın güncel kalanını aşamaz ({bilgi['kalan']})."
+                    )
+                hareket = bilgi["hareket"]
+                fatura_plan = {
+                    "fatura_hedef": True,
+                    "hareket_id": int(hareket.id) if hareket is not None else None,
+                }
             FinansService._cari_odeme_satiri(
-                session, cari_id, tarih, brut, belgeno, kk_hesap.hesap_adi, acik
+                session, cari_id, tarih, brut, belgeno, kk_hesap.hesap_adi, acik, plan=fatura_plan
             )
 
             odeme = KrediKartiOdeme(
@@ -9027,6 +9120,9 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 referans_no=(referans_no or "").strip() or None,
                 aciklama=(aciklama or "").strip() or None,
                 durum="AÇIK",
+                kaynak_fatura_turu=fatura_tur if fatura_id else None,
+                kaynak_fatura_id=fatura_id,
+                istek_anahtari=anahtar,
             )
             session.add(odeme)
             session.flush()
@@ -9072,6 +9168,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 "vade_tarihi": vade,
                 "plan": plan,
                 "odeme_id": odeme.id,
+                "kaynak_fatura_id": fatura_id,
             }
 
     @staticmethod

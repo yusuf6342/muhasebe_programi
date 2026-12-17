@@ -664,8 +664,22 @@ class AcikKalemService:
         """Tahsilat (müşteri) / ödeme (tedarikçi) / iade / alacak dekontu etkisi.
 
         fazla: dağıtım sonrası kalan için "FIFO" (kalan eskiden yeniye kapanır, artanı avans)
-        veya "AVANS" (dağıtım dışı kalan doğrudan avans).
+        veya "AVANS" (dağıtım dışı kalan doğrudan avans) veya "REDDET" (artan varsa işlem geri alınır).
         """
+        if (fazla or "").upper() == "REDDET":
+            if not dagitim:
+                raise ValueError("Fatura ödemesi hedef açık kalem olmadan yazılamaz.")
+            for hareket_id, _pay in dagitim:
+                hedef = session.scalar(
+                    select(SatisHareketi)
+                    .where(SatisHareketi.id == int(hareket_id))
+                    .with_for_update()
+                )
+                if hedef is None or int(hedef.cari_id) != int(cari_id):
+                    raise ValueError("Ödeme bu carinin açık kalemine bağlanamadı.")
+            fifo = False
+        else:
+            fifo = fazla != "AVANS"
         sonuc = AcikKalemService.kapat(
             session,
             cari_id,
@@ -674,10 +688,12 @@ class AcikKalemService:
             kaynak_tur=kaynak_tur,
             tarih=tarih,
             dagitim=dagitim,
-            fifo=(fazla != "AVANS"),
+            fifo=fifo,
             para_birimi=para_birimi,
         )
         avans = sonuc.kalan
+        if avans > 0 and (fazla or "").upper() == "REDDET":
+            raise ValueError("Ödeme faturanın güncel kalanını aşıyor; avans yazılmadı.")
         if avans > 0:
             AcikKalemService.avans_ekle(
                 session, cari_id, avans, belge_no=belge_no, tarih=tarih, para_birimi=para_birimi

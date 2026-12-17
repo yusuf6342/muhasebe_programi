@@ -900,6 +900,9 @@ class AlisFaturasiService:
         hareket.doviz_tutari = (
             Decimal(str(getattr(fatura, "doviz_ara_toplam", 0) or 0)) if pb != "TRY" else Decimal("0")
         )
+        from database.fatura_kart_odeme_service import bekleyenleri_bagla
+
+        bekleyenleri_bagla(session, int(fatura.id), "ALIS")
         if odeme_q > 0 and odeme_hesap:
             FinansService.fatura_odemesi(
                 session,
@@ -1142,6 +1145,9 @@ class AlisFaturasiService:
         hareket.kalan_acik_tutar = -kalan if kalan > 0 else (kalan if kalan < 0 else 0)
         hareket.para_birimi = pb
         hareket.kur = kur if pb != "TRY" else Decimal("1")
+        from database.fatura_kart_odeme_service import bekleyenleri_bagla
+
+        bekleyenleri_bagla(session, int(fatura.id), "ALIS")
 
         from database.alis_stok_fiyat_service import fatura_alis_fiyatlarini_uygula
 
@@ -1273,6 +1279,9 @@ class AlisFaturasiService:
             fatura.onay_tarihi = datetime.now()
             fatura.row_version = mevcut_v + 1
             session.flush()
+            from database.fatura_kart_odeme_service import bekleyenleri_bagla
+
+            bekleyenleri_bagla(session, int(fatura.id), "ALIS")
             fid = int(fatura.id)
             fno = fatura.fatura_no
             urun_kodlari_hook = [

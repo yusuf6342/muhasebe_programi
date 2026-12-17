@@ -609,6 +609,10 @@ class KrediKartiOdeme(Base):
     # Kayıt düzeltmesiyle oluşan kart kaydında düzeltme günlüğü satırı
     duzeltme_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     plan_versiyon: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Faturadan başlatılan ödemenin kalıcı hedefi. Açıklama ilişki anahtarı değildir.
+    kaynak_fatura_turu: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    kaynak_fatura_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    istek_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True)
     kredi_karti: Mapped["KrediKartiTanimi"] = relationship("KrediKartiTanimi", back_populates="odemeler")
     taksitler: Mapped[list["KrediKartiOdemeTaksit"]] = relationship(
         "KrediKartiOdemeTaksit",

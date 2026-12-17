@@ -1376,6 +1376,8 @@ def _kk_odeme_satirini_kalici_sil(session, ko: KrediKartiOdeme, *, neden: str) -
     from database.muhasebe_entegrasyon import muhasebe_hook
 
     belge = ko.belge_no
+    if (ko.kaynak_turu or "CARI") == "CARI":
+        FinansService._havale_cari_geri_al(session, belge)
     from sqlalchemy import or_
 
     odeme_taksit_hareketlerini_sil(session, ko)
