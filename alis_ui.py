@@ -502,16 +502,13 @@ class _AlisSatirGirisi:
 
             if not kart_birimini_hazirla(self, s.get("urun_kodu") or "", birim):
                 return
-            from fiyat_kaynagi_ui import alis_fiyati_coz, birim_degisiminde_yeniden_fiyat, sonucu_satira_yaz
+            from database.stok_service import BirimDonusumHatasi
+            from fatura_satir_birim_service import alis_satir_birim_degistir
 
-            karar = birim_degisiminde_yeniden_fiyat(self, s)
-            if karar is None:
-                return
-            yeni["birim"] = birim
-            if karar:
-                sonuc = alis_fiyati_coz(self, s.get("urun_kodu") or "", birim, s.get("kdv_orani"))
-                yeni[self._fiyat_alani] = sonuc.fiyat if sonuc.fiyat is not None else Decimal("0")
-                sonucu_satira_yaz(yeni, sonuc)
+            try:
+                yeni = alis_satir_birim_degistir(s, birim)
+            except BirimDonusumHatasi as hata:
+                raise ValueError(str(hata)) from hata
         elif kolon == "fiyat":
             from fiyat_kaynagi_ui import elle_isaretle
 
@@ -4420,20 +4417,19 @@ class AlisFaturasiDialog(tk.Toplevel):
 
             if not kart_birimini_hazirla(self, s.get("urun_kodu") or "", birim):
                 return
-            from fiyat_kaynagi_ui import alis_fiyati_coz, birim_degisiminde_yeniden_fiyat, sonucu_satira_yaz
+            from database.stok_service import BirimDonusumHatasi
+            from fatura_satir_birim_service import alis_satir_birim_degistir
 
-            karar = birim_degisiminde_yeniden_fiyat(self, s)
-            if karar is None:
-                return
-            yeni["birim"] = birim
-            if karar:
-                sonuc = alis_fiyati_coz(self, s.get("urun_kodu") or "", birim, decimal(
-                    s.get("kdv_orani") or 0, "KDV", Decimal("0")))
-                fiyat = sonuc.fiyat if sonuc.fiyat is not None else Decimal("0")
-                yeni["birim_fiyat"] = yeni["birim_alis_fiyati"] = f"{fiyat:f}"
-                yeni.pop("birim_fiyat_doviz", None)
-                yeni = doviz_satir_kaydet_oncesi(self, yeni)
-                sonucu_satira_yaz(yeni, sonuc)
+            try:
+                yeni = alis_satir_birim_degistir(s, birim)
+            except BirimDonusumHatasi as hata:
+                raise ValueError(str(hata)) from hata
+            yeni["miktar"] = f"{Decimal(str(yeni.get('miktar') or 0)):f}"
+            fiyat = Decimal(str(yeni.get("birim_fiyat") or yeni.get("birim_alis_fiyati") or 0))
+            yeni["birim_fiyat"] = yeni["birim_alis_fiyati"] = f"{fiyat:f}"
+            if yeni.get("birim_fiyat_doviz") not in (None, ""):
+                yeni["birim_fiyat_doviz"] = f"{Decimal(str(yeni['birim_fiyat_doviz'])):f}"
+            yeni = doviz_satir_kaydet_oncesi(self, yeni)
         elif kolon == "fiyat":
             from fiyat_kaynagi_ui import elle_isaretle
 

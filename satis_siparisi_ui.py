@@ -2219,23 +2219,16 @@ class SatisSiparisiKarti(tk.Toplevel):
 
                 if not kart_birimini_hazirla(self, s.get("urun_kodu") or "", birim):
                     return
-            yeni_fiyat = True
-            if not s.get("is_manual_item") and s.get("fiyat_elle"):
-                from fiyat_kaynagi_ui import birim_degisiminde_yeniden_fiyat
+            if not s.get("is_manual_item"):
+                from database.stok_service import BirimDonusumHatasi
+                from fatura_satir_birim_service import alis_satir_birim_degistir
 
-                yeni_fiyat = birim_degisiminde_yeniden_fiyat(self, {"fiyat_elle": True})
-                if yeni_fiyat is None:
-                    return
-            yeni["birim"] = birim
-            if not s.get("is_manual_item") and yeni_fiyat:
-                fiyat = self._cari_fiyati(s.get("urun_kodu") or "", birim)
-                if fiyat is not None:
-                    from database.fiyat_kaynagi_service import satis_kdv_haric
-
-                    fiyat, _not = satis_kdv_haric(s.get("urun_kodu") or "", fiyat, s.get("kdv_orani"),
-                                                  musteri=self.cari)
-                    yeni["birim_fiyat"] = fiyat
-                    yeni["fiyat_elle"] = False
+                try:
+                    yeni = alis_satir_birim_degistir(s, birim)
+                except BirimDonusumHatasi as hata:
+                    raise ValueError(str(hata)) from hata
+            else:
+                yeni["birim"] = birim
         elif kolon == "fiyat":
             yeni["birim_fiyat"] = decimal(metin or 0, "Birim fiyat", Decimal("0"))
             if yeni["birim_fiyat"] != decimal(s.get("birim_fiyat") or 0, "Birim fiyat", Decimal("0")):

@@ -918,21 +918,8 @@ def birim_hucre_duzenle(dialog, *, idx: int, event=None, on_done=None) -> None:
         if not kart_birimini_hazirla(dialog, kod, yeni_birim):
             _editor_kapat(dialog)
             return "break"
-        manuel = bool(satir.get("manuel_fiyat"))
+        # Birim değişimi fiyat kaynağını değiştirmez; mevcut fiyat yeni birime çevrilir.
         mod = "yeniden"
-        if manuel:
-            cevap = messagebox.askyesnocancel(
-                "Manuel fiyat",
-                "Manuel birim fiyat var.\n\n"
-                "Evet: Yeni birime göre yeniden hesapla\n"
-                "Hayır: Manuel fiyatı koru\n"
-                "İptal: Vazgeç",
-                parent=dialog,
-            )
-            if cevap is None:
-                _editor_kapat(dialog)
-                return "break"
-            mod = "yeniden" if cevap else "koru"
         musteri = None
         if hasattr(dialog, "_secili_musteri"):
             try:

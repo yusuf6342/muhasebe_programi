@@ -915,10 +915,13 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
 
             if not kart_birimini_hazirla(self, s.get("urun_kodu") or "", birim):
                 return
-            yeni["birim"] = birim
-            fiyat = self._cari_fiyati(s.get("urun_kodu") or "", birim)
-            if fiyat is not None:
-                yeni["birim_fiyat"] = fiyat
+            from database.stok_service import BirimDonusumHatasi
+            from fatura_satir_birim_service import alis_satir_birim_degistir
+
+            try:
+                yeni = alis_satir_birim_degistir(s, birim)
+            except BirimDonusumHatasi as hata:
+                raise ValueError(str(hata)) from hata
         elif kolon == "fiyat":
             yeni["birim_fiyat"] = decimal(metin or 0, "Birim fiyat", Decimal("0"))
         elif kolon == "iskonto":

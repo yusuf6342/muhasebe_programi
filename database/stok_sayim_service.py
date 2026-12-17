@@ -28,6 +28,7 @@ from database.models.stok_sayim import (
     StokSayimSatiri,
 )
 from database.satis_siparisi_service import decimal
+from database.stok_service import StokService
 
 MALIYET_FIFO_SON_LOT = "FIFO son lot"
 MALIYET_SON_ALIS = "Son geçerli alış"
@@ -509,12 +510,14 @@ class StokSayimService:
                             select(StokBirim).where(StokBirim.stok_id == stok.id, StokBirim.birim_adi == bk.birim)
                         )
                         if b is not None:
-                            carpan, birim = Decimal(str(b.carpan)), b.birim_adi
+                            bulunan = StokService.birim_carpani_bul(stok, b.birim_adi, stok.birim or "Adet")
+                            carpan, birim = (bulunan if bulunan is not None else Decimal(str(b.carpan))), b.birim_adi
             if stok is None:
                 b = session.scalar(select(StokBirim).where(StokBirim.birim_barkod == aranan))
                 if b is not None:
                     stok = session.get(StokKarti, int(b.stok_id))
-                    carpan, birim = Decimal(str(b.carpan)), b.birim_adi
+                    bulunan = StokService.birim_carpani_bul(stok, b.birim_adi, stok.birim or "Adet")
+                    carpan, birim = (bulunan if bulunan is not None else Decimal(str(b.carpan))), b.birim_adi
             if stok is None or getattr(stok, "is_deleted", False):
                 return None
             sistem = _SIFIR
@@ -641,7 +644,10 @@ class StokSayimService:
             )
             if b is None:
                 raise ValueError(f"{stok.stok_kodu}: «{birim}» birimi tanımlı değil.")
-            sayilan = sayilan * Decimal(str(b.carpan))
+            bulunan = StokService.birim_carpani_bul(stok, birim, stok.birim or "Adet")
+            if bulunan is None:
+                raise ValueError(f"{stok.stok_kodu}: «{birim}» birimi temel birime bağlanamadı.")
+            sayilan = sayilan * bulunan
         return sayilan
 
     # ------------------------------------------------------------------ taslak

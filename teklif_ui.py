@@ -3708,7 +3708,28 @@ class TeklifDialog(tk.Toplevel):
                 if not kart_birimini_hazirla(self, s.get("urun_kodu") or "", metin):
                     return
                 yeni["birim_carpani"] = stok_birim_carpani(s.get("urun_kodu"), metin)
-            yeni["birim"] = metin
+            if metin != (s.get("birim") or "") and not self._teklif_manuel_mi(s):
+                from database.stok_service import BirimDonusumHatasi
+                from fatura_satir_birim_service import alis_satir_birim_degistir
+
+                kaynak = dict(s)
+                if kaynak.get("teklif_fiyati") not in (None, ""):
+                    kaynak["birim_fiyat"] = kaynak.get("teklif_fiyati")
+                try:
+                    yeni = alis_satir_birim_degistir(kaynak, metin)
+                except BirimDonusumHatasi as hata:
+                    raise ValueError(str(hata)) from hata
+                if s.get("teklif_fiyati") not in (None, ""):
+                    fiyat = Decimal(str(yeni.get("birim_fiyat") or 0))
+                    yeni["teklif_fiyati"] = fiyat
+                    yeni["birim_satis_fiyati"] = fiyat
+                    if yeni.get("manual_offer_unit_price") not in (None, ""):
+                        yeni["manual_offer_unit_price"] = fiyat
+                    if yeni.get("final_offer_unit_price") not in (None, ""):
+                        yeni["final_offer_unit_price"] = fiyat
+                    yeni["net_birim_fiyat"] = None
+            else:
+                yeni["birim"] = metin
         elif kolon == "kdv":
             yeni["kdv_orani"] = ondalik(metin)
         elif kolon == "alis":

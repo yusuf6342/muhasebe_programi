@@ -365,8 +365,8 @@ class _SiparisEkranTemel(_EkranTemel, _SiparisTemel):
     def _urun_ekle(self, d, miktar="2", birim="Paket", fiyat=None, iskonto=None):
         d.urun_secildi(("MB001", "Birim Ürün", "Adet", "", "1"))
         idx = len(d.satirlar) - 1
-        d.satir_hucre_uygula(idx, "miktar", miktar)
         d.satir_hucre_uygula(idx, "birim", birim)
+        d.satir_hucre_uygula(idx, "miktar", miktar)
         if fiyat is not None:
             d.satir_hucre_uygula(idx, "fiyat", fiyat)
         if iskonto is not None:

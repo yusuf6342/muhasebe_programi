@@ -1302,6 +1302,9 @@ def cari_kart_schemasini_guncelle() -> None:
             "birim_barkod": "VARCHAR(100)",
             "ondalik": "INTEGER DEFAULT 0 NOT NULL",
             "aktif": "BOOLEAN DEFAULT 1 NOT NULL",
+            "ifade_kaynak": "VARCHAR(30)",
+            "ifade_hedef": "VARCHAR(30)",
+            "ifade_carpan": "NUMERIC(18, 6)",
         }
         with engine.begin() as connection:
             for alan, tip in birim_eklenecekler.items():

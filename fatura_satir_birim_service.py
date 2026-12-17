@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
 
-from database.stok_service import StokService, birim_anahtari
+from database.stok_service import BirimDonusumHatasi, StokService, birim_anahtari
 
 
 def miktar_metninden_barkod_adayi(metin: str) -> str | None:
@@ -105,6 +105,11 @@ def _stok_yukle(urun_kodu: str):
                     SimpleNamespace(
                         birim_adi=b.birim_adi,
                         carpan=b.carpan,
+                        referans_birim=getattr(b, "referans_birim", None),
+                        referans_carpan=getattr(b, "referans_carpan", None),
+                        ifade_kaynak=getattr(b, "ifade_kaynak", None),
+                        ifade_hedef=getattr(b, "ifade_hedef", None),
+                        ifade_carpan=getattr(b, "ifade_carpan", None),
                         aktif=getattr(b, "aktif", True),
                         fiyat_modu=getattr(b, "fiyat_modu", "manuel"),
                         alis_fiyati=getattr(b, "alis_fiyati", None),
@@ -275,7 +280,8 @@ def fiyat_birim_donustur(
     stok = _stok_yukle(urun_kodu)
     eski_c = _kart_carpani(stok, eski_birim)
     yeni_c = _kart_carpani(stok, yeni_birim)
-    return (Decimal(str(eski_fiyat)) * (yeni_c / eski_c)).quantize(Decimal("0.0001"))
+    # Gösterim yuvarlaması hesap kaynağı olmasın; satır tutarı mevcut para kuralıyla kapanır.
+    return Decimal(str(eski_fiyat)) * (yeni_c / eski_c)
 
 
 def miktar_birim_donustur(
@@ -288,8 +294,9 @@ def miktar_birim_donustur(
     stok = _stok_yukle(urun_kodu)
     if stok is None:
         return Decimal(str(eski_miktar or 0)).quantize(Decimal("0.000001"))
-    oniz = StokService.birim_donusum_onizleme(eski_miktar, eski_birim, yeni_birim, stok, stok.birim)
-    return Decimal(str(oniz["hedef_miktar"]))
+    eski_c = _kart_carpani(stok, eski_birim)
+    yeni_c = _kart_carpani(stok, yeni_birim)
+    return Decimal(str(eski_miktar or 0)) * eski_c / yeni_c
 
 
 def _kart_carpani(stok, birim: str) -> Decimal:
@@ -312,11 +319,14 @@ def birim_degistir(
     musteri=None,
     manuel_fiyat_modu: str = "yeniden",  # yeniden | koru | iptal
 ) -> dict[str, Any] | None:
-    """Satır birimini değiştir; miktar/fiyatı tutarlı güncelle.
+    """Satır birimini değiştir; aynı fiziksel miktar ve ticari satır tutarı korunsun.
+
+    Birim değişimi yeni fiyat seçimi değildir. Satırdaki mevcut birim fiyat,
+    kart katsayısıyla yeni birime bir kez çevrilir. Stok kartı veya son alış
+    fiyatı bu adımda üzerine yazılmaz. ``musteri`` yalnız çağıran uyumu içindir.
 
     manuel_fiyat_modu:
-      yeniden — birim fiyatını yeni birime göre hesapla
-      koru — miktarı dönüştür, birim fiyatını olduğu gibi bırak (dikkat: birim etiketli)
+      yeniden / koru — miktar ve birim fiyatı eşdeğer birime çevrilir
       iptal — None döner
     """
     if manuel_fiyat_modu == "iptal":
@@ -332,52 +342,68 @@ def birim_degistir(
     except Exception:
         eski_miktar = Decimal("0")
     try:
-        eski_fiyat = Decimal(str(satir.get("birim_satis_fiyati") or 0))
+        eski_fiyat = Decimal(str(satir.get("birim_satis_fiyati") or satir.get("birim_fiyat") or 0))
     except Exception:
         eski_fiyat = Decimal("0")
 
     yeni_miktar = miktar_birim_donustur(eski_miktar, eski_birim, yeni_birim, kod)
     if yeni_miktar <= 0 and eski_miktar > 0:
-        # Çok küçük dönüşüm — en az bir kuantum
-        yeni_miktar = Decimal("0.000001")
+        raise BirimDonusumHatasi(
+            "Birim dönüşümü miktarı sıfıra indirdi; miktar sessizce yuvarlanmadı.",
+            [kod] if kod else [],
+        )
+    yeni_fiyat = fiyat_birim_donustur(eski_fiyat, eski_birim, yeni_birim, kod)
 
     sonuc = dict(satir)
     sonuc["birim"] = yeni_birim
     sonuc["miktar"] = str(yeni_miktar)
     sonuc["temel_miktar"] = str(temel_miktar(yeni_miktar, yeni_birim, kod))
-
-    manuel = bool(satir.get("manuel_fiyat"))
-    if manuel and manuel_fiyat_modu == "koru":
-        # Fiyat aynı kalır; hangi birime ait olduğu satır birimi ile işaretli
-        sonuc["birim_satis_fiyati"] = str(eski_fiyat)
+    sonuc["birim_satis_fiyati"] = str(yeni_fiyat)
+    if "birim_fiyat" in sonuc:
+        sonuc["birim_fiyat"] = str(yeni_fiyat)
+    if satir.get("manuel_fiyat"):
         sonuc["manuel_fiyat"] = True
         sonuc["manuel_fiyat_birim"] = yeni_birim
-    else:
-        # Önce birime özel fiyat; yoksa dönüştürülmüş fiyat
-        yeni_fiyat = birim_satis_fiyati(kod, yeni_birim, musteri=musteri)
-        if yeni_fiyat is not None:
-            # Satır birim fiyatı TL esaslıdır; kart fiyatı dövizliyse satır kuruyla çevrilir
-            satir_pb = para_birimi_normalle(satir.get("satir_para_birimi") or satir.get("para_birimi"))
-            kurlar = {}
-            if satir_pb != "TRY":
-                try:
-                    kurlar[satir_pb] = Decimal(str(satir.get("kur") or 0).replace(",", "."))
-                except (InvalidOperation, ValueError):
-                    pass
-            try:
-                yeni_fiyat = fiyat_cevir(
-                    yeni_fiyat,
-                    satis_fiyati_para_birimi(kod, musteri=musteri),
-                    "TRY",
-                    kurlar=kurlar,
-                )
-            except ValueError:
-                yeni_fiyat = None
-        if yeni_fiyat is None or (yeni_fiyat <= 0 < eski_fiyat):
-            yeni_fiyat = fiyat_birim_donustur(eski_fiyat, eski_birim, yeni_birim, kod)
-        sonuc["birim_satis_fiyati"] = str(yeni_fiyat)
-        sonuc["manuel_fiyat"] = False
-        sonuc.pop("manuel_fiyat_birim", None)
+    return sonuc
+
+
+def alis_satir_birim_degistir(satir: dict[str, Any], yeni_birim: str) -> dict[str, Any]:
+    """Alış satırında birim değişince miktar ve birim fiyatını eşdeğer tutar.
+
+    ``fiyat_elle`` / ``fiyat_kaynagi`` korunur. Kart veya son alış fiyatı getirilmez.
+    """
+    fiyat = satir.get("birim_fiyat")
+    if fiyat in (None, ""):
+        fiyat = satir.get("birim_alis_fiyati")
+    kaynak = dict(satir)
+    kaynak["birim_satis_fiyati"] = str(fiyat or 0)
+    kaynak["manuel_fiyat"] = bool(satir.get("fiyat_elle") or satir.get("manuel_fiyat"))
+    guncel = birim_degistir(kaynak, yeni_birim, manuel_fiyat_modu="yeniden")
+    if guncel is None:
+        return dict(satir)
+    sonuc = dict(satir)
+    sonuc["birim"] = guncel["birim"]
+    yeni_miktar = Decimal(str(guncel["miktar"]))
+    sonuc["miktar"] = yeni_miktar if isinstance(satir.get("miktar"), Decimal) else str(yeni_miktar)
+    if "temel_miktar" in guncel:
+        sonuc["temel_miktar"] = guncel["temel_miktar"]
+    yeni_fiyat = Decimal(str(guncel.get("birim_satis_fiyati") or 0))
+    if "birim_fiyat" in satir or "birim_alis_fiyati" not in satir:
+        sonuc["birim_fiyat"] = yeni_fiyat if isinstance(satir.get("birim_fiyat"), Decimal) else str(yeni_fiyat)
+    if "birim_alis_fiyati" in satir:
+        sonuc["birim_alis_fiyati"] = (
+            yeni_fiyat if isinstance(satir.get("birim_alis_fiyati"), Decimal) else str(yeni_fiyat)
+        )
+    if satir.get("birim_fiyat_doviz") not in (None, ""):
+        eski_doviz = Decimal(str(satir.get("birim_fiyat_doviz") or 0))
+        eski_birim = (satir.get("birim") or "Adet").strip() or "Adet"
+        sonuc["birim_fiyat_doviz"] = fiyat_birim_donustur(
+            eski_doviz, eski_birim, yeni_birim, (satir.get("urun_kodu") or "").strip()
+        )
+    if "birim_carpani" in satir or "birim_carpani" in sonuc:
+        stok = _stok_yukle((satir.get("urun_kodu") or "").strip())
+        if stok is not None:
+            sonuc["birim_carpani"] = _kart_carpani(stok, yeni_birim)
     return sonuc
 
 

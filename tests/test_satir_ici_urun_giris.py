@@ -432,7 +432,7 @@ class TeklifSatirGirisiTest(_GirisTemel):
         self.assertTrue(d.satirlar[1]["is_manual_price"])
         with self.assertRaises(ValueError):
             d.teklif_hucre_uygula(1, "miktar", "0")
-        self.assertEqual(d.satirlar[1]["miktar"], Decimal("1"))
+        self.assertEqual(d.satirlar[1]["miktar"], Decimal("0.01"))
 
         self.assertEqual(d._teklif_urun_ekle(deg, 0), 0)
         self.assertEqual(len(d.satirlar), 3)
@@ -823,7 +823,7 @@ class SatinAlmaSatirGirisiTest(_GirisTemel):
         self.assertEqual(talep["satir_adet"], 1)
         satir = SatinAlmaTalepService.getir(talep["id"]).satirlar[0]
         self.assertEqual((satir.urun_kodu, satir.birim, satir.aciklama), ("MB001", "Paket", "acil"))
-        self.assertEqual(satir.miktar, Decimal("2"))
+        self.assertEqual(satir.miktar, Decimal("0.02"))
 
     def test_tedarikci_teklifi_tedarikci_zorunlu_alis_fiyati(self):
         from types import SimpleNamespace

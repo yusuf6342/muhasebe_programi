@@ -1180,11 +1180,16 @@ class _SatinAlmaSatirGirisi:
 
                 if not kart_birimini_hazirla(self, s.get("urun_kodu") or "", metin):
                     return
-            if "birim_fiyat" in yeni and metin != (s.get("birim") or ""):
-                fiyat = alis_birim_fiyati(s.get("urun_kodu") or "", metin)
-                if fiyat > 0:
-                    yeni["birim_fiyat"] = fiyat
-            yeni["birim"] = metin
+            if metin != (s.get("birim") or ""):
+                from database.stok_service import BirimDonusumHatasi
+                from fatura_satir_birim_service import alis_satir_birim_degistir
+
+                try:
+                    yeni = alis_satir_birim_degistir(s, metin)
+                except BirimDonusumHatasi as hata:
+                    raise ValueError(str(hata)) from hata
+            else:
+                yeni["birim"] = metin
         elif kolon == "aciklama":
             yeni["aciklama"] = metin
         else:

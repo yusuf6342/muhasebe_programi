@@ -383,7 +383,7 @@ def _secim_miktar_birimli(s: dict[str, Any]) -> tuple[Decimal, str]:
                     f"{s.get('urun_kodu')}: '{kaynak_birim}' → '{hedef_birim}' "
                     "dönüşümü için stok kartı bulunamadı."
                 )
-            ana = getattr(stok, "ana_birim", None) or "Adet"
+            ana = getattr(stok, "birim", None) or "Adet"
             miktar = birim_miktar_cevir(
                 miktar, kaynak_birim, hedef_birim, stok, ana_birim=ana
             )
@@ -391,10 +391,37 @@ def _secim_miktar_birimli(s: dict[str, Any]) -> tuple[Decimal, str]:
     return miktar, kaynak_birim or "Adet"
 
 
+def _secim_fiyatini_cevir(s: dict[str, Any], kaynak_birim: str, hedef_birim: str, alan: str):
+    """Hedef birim değiştiyse satır fiyatını aynı ticari tutar için ters yönde çevirir."""
+    fiyat = s.get(alan)
+    if fiyat in (None, ""):
+        fiyat = s.get("birim_fiyat") if alan != "birim_fiyat" else s.get("birim_satis_fiyati")
+    if fiyat in (None, ""):
+        return 0
+    kaynak = (kaynak_birim or "").strip()
+    hedef = (hedef_birim or kaynak).strip()
+    if not kaynak or not hedef or kaynak.casefold() == hedef.casefold():
+        return fiyat
+    from database.database import get_session
+    from database.stok_service import StokService
+
+    with get_session() as session:
+        stok = StokService._stok_yukle(session, stok_kodu=s.get("urun_kodu"))
+        if stok is None:
+            raise ValueError(
+                f"{s.get('urun_kodu')}: '{kaynak}' → '{hedef}' fiyat dönüşümü için stok kartı bulunamadı."
+            )
+        ana = getattr(stok, "birim", None) or "Adet"
+        kaynak_c = StokService._birim_carpani_zorunlu(stok, kaynak, ana)
+        hedef_c = StokService._birim_carpani_zorunlu(stok, hedef, ana)
+        return Decimal(str(fiyat)) * hedef_c / kaynak_c
+
+
 def secimden_irsaliye_satirlari(secimler: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Seçim diyaloğu çıktısından irsaliye kartı satırları."""
     satirlar: list[dict[str, Any]] = []
     for s in secimler:
+        kaynak_birim = (s.get("birim") or "").strip()
         miktar, birim = _secim_miktar_birimli(s)
         if miktar <= 0:
             continue
@@ -406,7 +433,7 @@ def secimden_irsaliye_satirlari(secimler: list[dict[str, Any]]) -> list[dict[str
                 "aciklama": bos_metin(s.get("aciklama")),
                 "miktar": miktar,
                 "birim": birim,
-                "birim_fiyat": s.get("birim_fiyat") or s.get("birim_satis_fiyati") or 0,
+                "birim_fiyat": _secim_fiyatini_cevir(s, kaynak_birim, birim, "birim_fiyat"),
                 "iskonto_orani": s.get("etkili_iskonto", s.get("iskonto_orani")) or 0,
                 "kdv_orani": s.get("kdv_orani") if s.get("kdv_orani") not in (None, "") else 20,
                 "siparis_miktar": s.get("siparis_miktar"),
@@ -425,9 +452,11 @@ def secimden_fatura_satirlari(
     """Seçim diyaloğu çıktısından fatura kartı satırları. kaynak: siparis|irsaliye"""
     satirlar: list[dict[str, Any]] = []
     for s in secimler:
+        kaynak_birim = (s.get("birim") or "").strip()
         miktar, birim = _secim_miktar_birimli(s)
         if miktar <= 0:
             continue
+        fiyat = _secim_fiyatini_cevir(s, kaynak_birim, birim, "birim_satis_fiyati")
         veri = {
             "urun_kodu": s["urun_kodu"],
             "urun_adi": s["urun_adi"],
@@ -435,7 +464,7 @@ def secimden_fatura_satirlari(
             "aciklama": bos_metin(s.get("aciklama")),
             "miktar": miktar,
             "birim": birim,
-            "birim_satis_fiyati": s.get("birim_satis_fiyati") or s.get("birim_fiyat") or 0,
+            "birim_satis_fiyati": fiyat,
             "iskonto_orani": s.get("iskonto_orani") or 0,
             "iskonto_orani_2": s.get("iskonto_orani_2") or 0,
             "iskonto_orani_3": s.get("iskonto_orani_3") or 0,

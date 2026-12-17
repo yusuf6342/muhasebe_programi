@@ -392,11 +392,16 @@ class StokBirimlerDialog(tk.Toplevel):
         *,
         stok_id=None,
         on_saved=None,
+        urun_kodu="",
+        urun_adi="",
     ):
         super().__init__(parent)
         self.result = None
         self.stok_id = int(stok_id) if stok_id else None
         self.on_saved = on_saved
+        self.urun_kodu = (urun_kodu or "").strip()
+        self.urun_adi = (urun_adi or "").strip()
+        self._duzen_iid = None
         self._kayit_devam = False
         self._f1_kilit = False
         self._kapatiliyor = False
@@ -427,7 +432,9 @@ class StokBirimlerDialog(tk.Toplevel):
         self._alt_cubuk.pack(side="bottom", fill="x")
         alt_ic = tk.Frame(self._alt_cubuk, bg=BEYAZ)
         alt_ic.pack(fill="x", padx=12, pady=10)
-        ttk.Button(alt_ic, text="Pasife Al / Sil", command=self.sil).pack(side="left")
+        ttk.Button(alt_ic, text="Düzenle", command=self.duzenle).pack(side="left")
+        ttk.Button(alt_ic, text="Pasife Al", command=self.pasife_al).pack(side="left", padx=(6, 0))
+        ttk.Button(alt_ic, text="Sil", command=self.sil).pack(side="left", padx=(6, 0))
         tk.Label(
             alt_ic,
             text="F1: Kaydet  ·  Esc: Vazgeç",
@@ -455,11 +462,13 @@ class StokBirimlerDialog(tk.Toplevel):
 
         ust = ttk.Frame(self._icerik, padding=10)
         ust.pack(fill="x")
+        urun = " ".join(x for x in (self.urun_kodu, self.urun_adi) if x) or "Kayıtlı ürün"
         ttk.Label(
             ust,
             text=(
-                f"Temel birim: {self.ana_birim}. Tüm stok hareketleri temel birimde saklanır. "
-                "Her birime bağımsız Alış + Satış 1–10 fiyatı girilebilir (Manuel) veya katsayıdan hesaplanır (Otomatik)."
+                f"Ürün: {urun}\n"
+                f"Temel stok birimi: {self.ana_birim} (salt okunur). Stok hareketleri bu birimde tutulur. "
+                "Görüntüleme, alış ve satış varsayılanları ayrı seçilir."
             ),
             wraplength=920,
         ).pack(anchor="w")
@@ -475,6 +484,8 @@ class StokBirimlerDialog(tk.Toplevel):
         self.v_alis.grid(row=0, column=3, padx=4)
         ttk.Label(varsayilan, text="Satış").grid(row=0, column=4, sticky="w", padx=4)
         self.v_satis.grid(row=0, column=5, padx=4)
+        for cb in (self.v_goruntu, self.v_alis, self.v_satis):
+            cb.bind("<<ComboboxSelected>>", lambda _e: self._varsayilan_sutunu_yenile())
 
         birim_secenekleri = list(
             dict.fromkeys(
@@ -486,7 +497,7 @@ class StokBirimlerDialog(tk.Toplevel):
                 ]
             )
         )
-        form = ttk.LabelFrame(self._icerik, text="Dönüşüm ekle", padding=8)
+        form = ttk.LabelFrame(self._icerik, text="Dönüşüm", padding=8)
         form.pack(fill="x", padx=12, pady=4)
         ttk.Label(form, text="1").grid(row=0, column=0, padx=2)
         self.birim = ttk.Combobox(form, values=birim_secenekleri, width=14)
@@ -497,7 +508,15 @@ class StokBirimlerDialog(tk.Toplevel):
         self.hedef = ttk.Combobox(form, values=birim_secenekleri, width=14)
         self.hedef.set(self.ana_birim)
         self.hedef.grid(row=0, column=4, padx=2)
-        ttk.Button(form, text="Dönüşüm Ekle", command=self.ekle).grid(row=0, column=5, padx=6)
+        ttk.Label(form, text="eder").grid(row=0, column=5, padx=2)
+        ttk.Button(form, text="+ Ekle", command=self.ekle).grid(row=0, column=6, padx=6)
+        self.iliski_onizleme = ttk.Label(form, text="", wraplength=900)
+        self.iliski_onizleme.grid(row=1, column=0, columnspan=7, sticky="w", pady=(6, 0))
+        self.birim.bind("<<ComboboxSelected>>", lambda _e: self._iliski_onizle())
+        self.hedef.bind("<<ComboboxSelected>>", lambda _e: self._iliski_onizle())
+        self.carpan.bind("<KeyRelease>", lambda _e: self._iliski_onizle())
+        self.birim.bind("<KeyRelease>", lambda _e: self._iliski_onizle())
+        self.hedef.bind("<KeyRelease>", lambda _e: self._iliski_onizle())
 
         orta = ttk.Panedwindow(self._icerik, orient="horizontal")
         orta.pack(fill="both", expand=True, padx=12, pady=6)
@@ -509,18 +528,18 @@ class StokBirimlerDialog(tk.Toplevel):
 
         self.tablo = ttk.Treeview(
             sol,
-            columns=("birim", "carpan", "hedef", "ana", "modu", "aktif"),
+            columns=("birim", "esitlik", "carpan_birim", "durum", "varsayilan", "aktif"),
             show="headings",
             selectmode="browse",
             height=14,
         )
         for kolon, baslik, w in (
-            ("birim", "Birim", 110),
-            ("carpan", "Katsayı", 70),
-            ("hedef", "Referans", 100),
-            ("ana", f"= {self.ana_birim}", 100),
-            ("modu", "Fiyat modu", 80),
-            ("aktif", "Aktif", 50),
+            ("birim", "Birim", 90),
+            ("esitlik", "Eşitlik", 210),
+            ("carpan_birim", "Çarpan birimi", 110),
+            ("durum", "Durum", 80),
+            ("varsayilan", "Varsayılan", 140),
+            ("aktif", "Aktif/Pasif", 80),
         ):
             self.tablo.heading(kolon, text=baslik)
             self.tablo.column(kolon, width=w)
@@ -529,6 +548,7 @@ class StokBirimlerDialog(tk.Toplevel):
         self.tablo.configure(yscrollcommand=kaydirma.set)
         kaydirma.pack(side="right", fill="y")
         self.tablo.bind("<<TreeviewSelect>>", self._satir_secildi)
+        self.tablo.bind("<Double-1>", lambda _e: self.duzenle())
 
         self._kayitlar: dict[str, dict] = {}  # iid -> dict
 
@@ -544,7 +564,8 @@ class StokBirimlerDialog(tk.Toplevel):
         self.fiyat_modu.pack(anchor="w")
         self.fiyat_modu.bind("<<ComboboxSelected>>", lambda _e: self._fiyat_formundan_yaz())
 
-        ttk.Label(fiyat_cer, text="Manuel Alış Fiyatı (TL)").pack(anchor="w", pady=(8, 0))
+        self.alis_etiket = ttk.Label(fiyat_cer, text="Manuel Alış Fiyatı (TL)")
+        self.alis_etiket.pack(anchor="w", pady=(8, 0))
         self.alis_fiyat = ttk.Entry(fiyat_cer, width=18)
         self.alis_fiyat.pack(anchor="w")
         self.alis_fiyat.bind("<FocusOut>", lambda _e: self._fiyat_formundan_yaz())
@@ -601,6 +622,9 @@ class StokBirimlerDialog(tk.Toplevel):
         self.test_miktar = ttk.Entry(test, width=10)
         self.test_miktar.insert(0, "1")
         self.test_miktar.pack(side="left", padx=4)
+        ttk.Label(test, text="Fiyat").pack(side="left")
+        self.test_fiyat = ttk.Entry(test, width=12)
+        self.test_fiyat.pack(side="left", padx=4)
         self.test_kaynak = ttk.Combobox(test, width=14, state="readonly")
         self.test_kaynak.pack(side="left", padx=4)
         ttk.Label(test, text="→").pack(side="left")
@@ -615,7 +639,7 @@ class StokBirimlerDialog(tk.Toplevel):
 
         for kayit in birimler or []:
             d = _birim_kayit_normalize(kayit, ana_birim=self.ana_birim)
-            if not d["birim_adi"]:
+            if not d["birim_adi"] or d["birim_adi"].casefold() == self.ana_birim.casefold():
                 continue
             self._satir_ekle(d)
 
@@ -642,152 +666,373 @@ class StokBirimlerDialog(tk.Toplevel):
         self.bind_all("<F1>", self._f1_kaydet)
         self._hata_stili_hazirla()
 
-    def _satir_ekle(self, d: dict):
-        iid = self.tablo.insert(
-            "",
-            "end",
-            values=(
-                d["birim_adi"],
-                d.get("referans_carpan") or d.get("carpan") or "",
-                d.get("referans_birim") or self.ana_birim,
-                d.get("carpan") or "",
-                "Otomatik" if str(d.get("fiyat_modu", "")).startswith("oto") else "Manuel",
-                "Evet" if d.get("aktif", True) else "Hayır",
-            ),
+    def _ondalik_metin(self, deger):
+        metin = format(Decimal(str(deger)), "f")
+        if "." in metin:
+            metin = metin.rstrip("0").rstrip(".")
+        return metin or "0"
+
+    def _satir_degerleri(self, d: dict):
+        from database.stok_service import birim_esitlik_metni
+
+        kullanim = []
+        if self.v_goruntu.get().casefold() == str(d.get("birim_adi") or "").casefold():
+            kullanim.append("Görüntü")
+        if self.v_alis.get().casefold() == str(d.get("birim_adi") or "").casefold():
+            kullanim.append("Alış")
+        if self.v_satis.get().casefold() == str(d.get("birim_adi") or "").casefold():
+            kullanim.append("Satış")
+        esitlik = birim_esitlik_metni(d, self.ana_birim)
+        carpan_birim = (d.get("ifade_kaynak") or d.get("birim_adi") or "").strip()
+        mod = "Otomatik" if str(d.get("fiyat_modu", "")).startswith("oto") else "Manuel"
+        return (
+            d.get("birim_adi") or "",
+            esitlik,
+            carpan_birim,
+            mod,
+            ", ".join(kullanim) or "—",
+            "Aktif" if d.get("aktif", True) else "Pasif",
         )
+
+    def _satir_ekle(self, d: dict):
+        iid = self.tablo.insert("", "end", values=self._satir_degerleri(d))
         self._kayitlar[iid] = d
+
+    def _kayit_kenari(self, d: dict):
+        kaynak = (d.get("ifade_kaynak") or "").strip()
+        hedef = (d.get("ifade_hedef") or "").strip()
+        carpan = d.get("ifade_carpan")
+        if kaynak and hedef and carpan not in (None, ""):
+            return kaynak, str(carpan), hedef
+        return (
+            (d.get("birim_adi") or "").strip(),
+            str(d.get("referans_carpan") or d.get("carpan") or ""),
+            (d.get("referans_birim") or self.ana_birim).strip() or self.ana_birim,
+        )
 
     def _donusumler(self):
         satirlar = []
         for item in self.tablo.get_children():
-            degerler = self.tablo.item(item, "values")
-            satirlar.append((degerler[0], degerler[1], degerler[2], item))
+            d = self._kayitlar.get(item) or {}
+            kaynak, carpan, hedef = self._kayit_kenari(d)
+            satirlar.append((kaynak, carpan, hedef, item))
         return satirlar
 
     def _ana_carpan_haritasi(self):
-        faktor = {self.ana_birim.casefold(): Decimal("1")}
-        ad_esleme = {self.ana_birim.casefold(): self.ana_birim}
-        donusumler = []
-        for birim_adi, carpan, hedef, _item in self._donusumler():
-            try:
-                carpan_d = decimal(carpan, "Çarpan", Decimal("0.000001"))
-            except ValueError:
-                continue
-            if carpan_d <= 0:
-                continue
-            donusumler.append((birim_adi.strip(), carpan_d, hedef.strip()))
-            ad_esleme[birim_adi.strip().casefold()] = birim_adi.strip()
-            ad_esleme[hedef.strip().casefold()] = hedef.strip()
-        for _ in range(len(donusumler) + 4):
-            ilerleme = False
-            for kaynak, carpan_d, hedef in donusumler:
-                k = kaynak.casefold()
-                h = hedef.casefold()
-                if h in faktor and k not in faktor:
-                    faktor[k] = carpan_d * faktor[h]
-                    ilerleme = True
-                elif k in faktor and h not in faktor and carpan_d != 0:
-                    faktor[h] = faktor[k] / carpan_d
-                    ilerleme = True
-            if not ilerleme:
-                break
-        return {ad_esleme.get(k, k): v for k, v in faktor.items()}
+        from database.stok_service import birim_temel_carpan_haritasi
+
+        return birim_temel_carpan_haritasi(list(self._kayitlar.values()), self.ana_birim, pasif_dahil=True)
+
+    def _harita_degeri(self, harita, ad):
+        for anahtar, deger in harita.items():
+            if str(anahtar).casefold() == str(ad or "").casefold():
+                return deger
+        return None
 
     def _ana_carpanlari_yenile(self):
         harita = self._ana_carpan_haritasi()
         for item in self.tablo.get_children():
-            birim_adi, carpan, hedef, _eski_ana, modu, aktif = self.tablo.item(item, "values")
-            ana = harita.get(birim_adi.strip())
-            metin = f"{ana:f}".rstrip("0").rstrip(".") if ana is not None else ""
-            self.tablo.item(item, values=(birim_adi, carpan, hedef, metin, modu, aktif))
-            if item in self._kayitlar and ana is not None:
-                self._kayitlar[item]["carpan"] = metin
-                self._kayitlar[item]["referans_carpan"] = carpan
-                self._kayitlar[item]["referans_birim"] = hedef
+            d = self._kayitlar.get(item) or {}
+            ana = self._harita_degeri(harita, d.get("birim_adi"))
+            if ana is not None:
+                d["carpan"] = self._ondalik_metin(ana)
+            self.tablo.item(item, values=self._satir_degerleri(d))
         self._varsayilan_listeleri_yenile()
 
     def _varsayilan_listeleri_yenile(self):
         adlar = [self.ana_birim]
         for item in self.tablo.get_children():
-            ad = self.tablo.item(item, "values")[0]
-            if ad and ad not in adlar:
+            d = self._kayitlar.get(item) or {}
+            ad = d.get("birim_adi")
+            if ad and d.get("aktif", True) and ad not in adlar:
                 adlar.append(ad)
-        for cb in (self.v_goruntu, self.v_alis, self.v_satis, self.test_kaynak, self.test_hedef):
+        for cb in (self.v_goruntu, self.v_alis, self.v_satis, self.test_kaynak, self.test_hedef, self.birim, self.hedef):
             onceki = cb.get()
-            cb.configure(values=adlar)
-            if onceki in adlar:
+            mevcut = list(cb.cget("values") or ())
+            birlesik = list(dict.fromkeys([*mevcut, *adlar]))
+            cb.configure(values=birlesik)
+            if onceki:
                 cb.set(onceki)
-            elif not cb.get() and adlar:
+            elif adlar and cb in (self.v_goruntu, self.v_alis, self.v_satis):
                 cb.set(adlar[0])
         if not self.test_hedef.get():
             self.test_hedef.set(self.ana_birim)
 
-    def ekle(self):
-        birim = self.birim.get().strip()
-        carpan = self.carpan.get().strip()
-        hedef = self.hedef.get().strip() or self.ana_birim
-        if not birim or not carpan:
-            messagebox.showwarning("Eksik bilgi", "Birim ve katsayı girin.", parent=self)
-            return
-        if birim.casefold() == hedef.casefold():
-            messagebox.showwarning("Geçersiz", "Birim ile referans birim aynı olamaz (döngü).", parent=self)
-            return
-        if birim.casefold() == self.ana_birim.casefold():
-            messagebox.showwarning("Geçersiz", "Temel birim dönüşüm satırı olarak eklenmez.", parent=self)
+    def _varsayilan_sutunu_yenile(self):
+        for item in self.tablo.get_children():
+            d = self._kayitlar.get(item) or {}
+            self.tablo.item(item, values=self._satir_degerleri(d))
+
+    def _iliski_onizle(self):
+        kaynak = self.birim.get().strip()
+        hedef = self.hedef.get().strip()
+        ham = self.carpan.get().strip()
+        if not kaynak or not hedef or not ham:
+            self.iliski_onizleme.configure(text="")
             return
         try:
-            c = decimal(carpan, "Katsayı", Decimal("0.000001"))
-            if c <= 0:
-                raise ValueError("Dönüşüm katsayısı sıfırdan büyük olmalıdır.")
+            carpan = decimal(ham, "Çarpan", Decimal("0.000001"))
+            if carpan <= 0:
+                raise ValueError("Çarpan sıfırdan büyük olmalıdır.")
         except ValueError as hata:
-            messagebox.showerror("Geçersiz katsayı", str(hata), parent=self)
+            self.iliski_onizleme.configure(text=str(hata))
             return
-        for item in self.tablo.get_children():
-            if self.tablo.item(item, "values")[0].casefold() == birim.casefold():
-                messagebox.showwarning("Mükerrer", f"'{birim}' zaten tanımlı.", parent=self)
-                return
-        # Geçici ekle, zincir çözülemezse geri al
-        d = {
-            "birim_adi": birim,
-            "carpan": carpan,
-            "referans_birim": hedef,
-            "referans_carpan": carpan,
-            "fiyat_modu": "manuel",
-            "alis_fiyati": "",
-            "satis_fiyatlari": {},
-            "alis_kullanilabilir": True,
-            "satis_kullanilabilir": True,
-            "varsayilan_goruntuleme": False,
-            "varsayilan_alis": False,
-            "varsayilan_satis": False,
-            "birim_barkod": "",
-            "ondalik": 0,
-            "aktif": True,
-        }
-        self._satir_ekle(d)
-        harita = self._ana_carpan_haritasi()
-        if birim.strip() not in harita and birim.strip().casefold() not in {
-            k.casefold() for k in harita
-        }:
-            # sil son eklenen
-            items = self.tablo.get_children()
-            son = items[-1]
-            self.tablo.delete(son)
-            self._kayitlar.pop(son, None)
-            messagebox.showerror(
-                "Döngü / eksik zincir",
-                f"'{birim}' temel birime ({self.ana_birim}) bağlanamadı. Referans birimi kontrol edin.",
-                parent=self,
+        ters = (Decimal("1") / carpan)
+        metin = (
+            f"Girilen: 1 {kaynak} = {carpan:f} {hedef}. "
+            f"Tersi: 1 {hedef} = {ters:f} {kaynak}."
+        )
+        taslak = [dict(d) for d in self._kayitlar.values()]
+        aday = kaynak if kaynak.casefold() != self.ana_birim.casefold() else hedef
+        if aday and aday.casefold() != self.ana_birim.casefold():
+            bulunan = None
+            for d in taslak:
+                if str(d.get("birim_adi") or "").casefold() == aday.casefold():
+                    bulunan = d
+                    break
+            kayit = bulunan or {"birim_adi": aday, "aktif": True}
+            kayit.update({
+                "birim_adi": aday,
+                "ifade_kaynak": kaynak,
+                "ifade_hedef": hedef,
+                "ifade_carpan": str(carpan),
+                "aktif": True,
+            })
+            if bulunan is None:
+                taslak.append(kayit)
+            try:
+                from database.stok_service import birim_temel_carpan_haritasi
+
+                harita = birim_temel_carpan_haritasi(taslak, self.ana_birim, pasif_dahil=True)
+                temel = self._harita_degeri(harita, aday)
+                if temel is not None:
+                    metin += f" Temel karşılık: 1 {aday} = {temel:f} {self.ana_birim}."
+            except ValueError as hata:
+                metin += f" {hata}"
+        self.iliski_onizleme.configure(text=metin)
+
+    def _form_iliskisi(self):
+        kaynak = self.birim.get().strip()
+        hedef = self.hedef.get().strip()
+        ham = self.carpan.get().strip()
+        if not kaynak and not hedef and not ham:
+            return None
+        if not kaynak or not hedef or not ham:
+            raise ValueError("1 kaynak birim = çarpan karşılık birim satırını tamamlayın.")
+        if kaynak.casefold() == hedef.casefold():
+            raise ValueError("Kaynak ve karşılık birim aynı olamaz.")
+        carpan = decimal(ham, "Çarpan", Decimal("0.000001"))
+        if carpan <= 0:
+            raise ValueError("Dönüşüm katsayısı sıfırdan büyük olmalıdır.")
+        return kaynak, carpan, hedef
+
+    def ekle(self):
+        try:
+            iliski = self._form_iliskisi()
+        except ValueError as hata:
+            messagebox.showerror("Geçersiz ilişki", str(hata), parent=self)
+            return
+        if iliski is None:
+            messagebox.showwarning("Eksik bilgi", "Kaynak birim, çarpan ve karşılık birimi girin.", parent=self)
+            return
+        kaynak, carpan, hedef = iliski
+        alternatifler = [
+            ad for ad in (kaynak, hedef) if ad.casefold() != self.ana_birim.casefold()
+        ]
+        if not alternatifler:
+            messagebox.showwarning("Geçersiz", "Temel birim tek başına dönüşüm satırı olmaz.", parent=self)
+            return
+        mevcut_iid = self._duzen_iid
+        if mevcut_iid is None:
+            tanimlanan = kaynak if kaynak.casefold() != self.ana_birim.casefold() else hedef
+            for item, d in self._kayitlar.items():
+                if str(d.get("birim_adi") or "").casefold() == tanimlanan.casefold():
+                    mevcut_iid = item
+                    break
+        onceki = dict(self._kayitlar.get(mevcut_iid) or {}) if mevcut_iid else None
+        if mevcut_iid and onceki:
+            ayni = (
+                str(onceki.get("ifade_kaynak") or "").casefold() == kaynak.casefold()
+                and str(onceki.get("ifade_hedef") or "").casefold() == hedef.casefold()
+                and str(onceki.get("ifade_carpan") or "") not in ("",)
+                and decimal(onceki.get("ifade_carpan"), "Çarpan") == carpan
             )
-            return
+            if ayni and self._duzen_iid is None:
+                messagebox.showinfo("Tanım", "Bu ilişki zaten listede. Satır çoğaltılmadı.", parent=self)
+                return
+            hedef_iid = mevcut_iid
+            d = self._kayitlar[hedef_iid]
+            onceki_k = d.get("carpan")
+            d["ifade_kaynak"] = kaynak
+            d["ifade_hedef"] = hedef
+            d["ifade_carpan"] = self._ondalik_metin(carpan)
+            if str(d.get("birim_adi") or "").casefold() == kaynak.casefold():
+                d["referans_birim"] = hedef
+                d["referans_carpan"] = d["ifade_carpan"]
+            else:
+                d["referans_birim"] = self.ana_birim
+            try:
+                from database.stok_service import birim_temel_carpan_haritasi
+
+                harita = birim_temel_carpan_haritasi(list(self._kayitlar.values()), self.ana_birim, pasif_dahil=True)
+            except ValueError as hata:
+                self._kayitlar[hedef_iid] = onceki
+                messagebox.showerror("Çelişkili tanım", str(hata), parent=self)
+                return
+            if self._duzen_iid is None and not ayni:
+                yeni_k = self._harita_degeri(harita, d.get("birim_adi"))
+                self._kayitlar[hedef_iid] = onceki
+                if onceki_k not in (None, "") and yeni_k is not None and Decimal(str(onceki_k)) == yeni_k:
+                    messagebox.showinfo(
+                        "Tanım",
+                        "Bu ilişki mevcut tanımla aynı sonucu veriyor. Satır çoğaltılmadı.",
+                        parent=self,
+                    )
+                else:
+                    messagebox.showwarning(
+                        "Çelişkili tanım",
+                        f"«{onceki.get('birim_adi')}» için ikinci bir ilişki eklenemez. Düzenle ile değiştirin.",
+                        parent=self,
+                    )
+                return
+        else:
+            yeni_ad = alternatifler[0] if kaynak.casefold() != self.ana_birim.casefold() else hedef
+            d = {
+                "birim_adi": yeni_ad,
+                "carpan": "",
+                "referans_birim": hedef if yeni_ad.casefold() == kaynak.casefold() else self.ana_birim,
+                "referans_carpan": self._ondalik_metin(carpan) if yeni_ad.casefold() == kaynak.casefold() else "",
+                "ifade_kaynak": kaynak,
+                "ifade_hedef": hedef,
+                "ifade_carpan": self._ondalik_metin(carpan),
+                "fiyat_modu": "manuel",
+                "alis_fiyati": "",
+                "satis_fiyatlari": {},
+                "alis_kullanilabilir": True,
+                "satis_kullanilabilir": True,
+                "varsayilan_goruntuleme": False,
+                "varsayilan_alis": False,
+                "varsayilan_satis": False,
+                "birim_barkod": "",
+                "ondalik": 0,
+                "aktif": True,
+            }
+            self._satir_ekle(d)
+            try:
+                from database.stok_service import birim_temel_carpan_haritasi
+
+                birim_temel_carpan_haritasi(list(self._kayitlar.values()), self.ana_birim, pasif_dahil=True)
+            except ValueError as hata:
+                son = self.tablo.get_children()[-1]
+                self.tablo.delete(son)
+                self._kayitlar.pop(son, None)
+                messagebox.showerror("Döngü / eksik zincir", str(hata), parent=self)
+                return
+        self._duzen_iid = None
         self._ana_carpanlari_yenile()
         self.birim.set("")
         self.carpan.delete(0, "end")
+        self._iliski_onizle()
+
+    def duzenle(self):
+        secim = self.tablo.selection()
+        if not secim:
+            messagebox.showinfo("Düzenle", "Listeden bir tanım seçin.", parent=self)
+            return
+        iid = secim[0]
+        d = self._kayitlar.get(iid) or {}
+        kaynak, carpan, hedef = self._kayit_kenari(d)
+        self._duzen_iid = iid
+        self.birim.set(kaynak)
+        self.hedef.set(hedef)
+        self.carpan.delete(0, "end")
+        self.carpan.insert(0, str(carpan).replace(".", ","))
+        self._iliski_onizle()
+
+    def _secili_kayit(self):
+        secim = self.tablo.selection()
+        if not secim:
+            messagebox.showinfo("Birim", "Listeden bir tanım seçin.", parent=self)
+            return None, None
+        return secim[0], self._kayitlar.get(secim[0]) or {}
+
+    def _baska_referans(self, birim_adi, haric_iid=None):
+        hedef = (birim_adi or "").casefold()
+        for iid, d in self._kayitlar.items():
+            if iid == haric_iid or not d.get("aktif", True):
+                continue
+            adaylar = (d.get("referans_birim"), d.get("ifade_kaynak"), d.get("ifade_hedef"))
+            if any(str(x or "").casefold() == hedef for x in adaylar):
+                return d.get("birim_adi")
+        return None
+
+    def pasife_al(self):
+        iid, d = self._secili_kayit()
+        if not iid:
+            return
+        bagli = self._baska_referans(d.get("birim_adi"), haric_iid=iid)
+        if bagli:
+            messagebox.showwarning(
+                "Pasife alma",
+                f"«{d.get('birim_adi')}» «{bagli}» tanımının referansı. Önce o tanımı çözün.",
+                parent=self,
+            )
+            return
+        ad = str(d.get("birim_adi") or "")
+        if ad.casefold() in {
+            self.v_goruntu.get().casefold(),
+            self.v_alis.get().casefold(),
+            self.v_satis.get().casefold(),
+        }:
+            messagebox.showwarning(
+                "Pasife alma",
+                f"«{ad}» varsayılan birim. Önce görüntüleme, alış veya satış varsayılanını başka birime alın.",
+                parent=self,
+            )
+            return
+        d["aktif"] = False
+        if self.tablo.selection() and self.tablo.selection()[0] == iid:
+            self.var_aktif.set(False)
+        self._ana_carpanlari_yenile()
 
     def sil(self):
-        for item in self.tablo.selection():
-            self.tablo.delete(item)
-            self._kayitlar.pop(item, None)
+        iid, d = self._secili_kayit()
+        if not iid:
+            return
+        ad = d.get("birim_adi") or ""
+        if ad.casefold() == self.ana_birim.casefold():
+            messagebox.showwarning("Sil", "Temel birim silinemez.", parent=self)
+            return
+        bagli = self._baska_referans(ad, haric_iid=iid)
+        if bagli:
+            messagebox.showwarning(
+                "Sil",
+                f"«{ad}» «{bagli}» tanımının referansı. Silmek yerine bağlı tanımı düzeltin.",
+                parent=self,
+            )
+            return
+        if self.stok_id:
+            try:
+                from database.database import get_session
+                from database.models.stok import StokKarti
+
+                with get_session() as session:
+                    stok = session.get(StokKarti, int(self.stok_id))
+                    ozet = StokService.birim_kullanim_ozeti(session, stok, ad, list(self._kayitlar.values()))
+                if ozet.get("kullanildi"):
+                    messagebox.showwarning(
+                        "Sil",
+                        f"«{ad}» belgelerde kullanılmış. Fiziksel silme yerine Pasife Al kullanın.",
+                        parent=self,
+                    )
+                    return
+            except Exception as hata:
+                messagebox.showerror("Sil", str(hata), parent=self)
+                return
+        self.tablo.delete(iid)
+        self._kayitlar.pop(iid, None)
+        if self._duzen_iid == iid:
+            self._duzen_iid = None
         self._ana_carpanlari_yenile()
 
     def _satir_secildi(self, _e=None):
@@ -796,7 +1041,9 @@ class StokBirimlerDialog(tk.Toplevel):
             return
         iid = secim[0]
         d = self._kayitlar.get(iid) or {}
-        self._secili_lbl.configure(text=d.get("birim_adi") or "—")
+        birim_adi = d.get("birim_adi") or "—"
+        self._secili_lbl.configure(text=birim_adi)
+        self.alis_etiket.configure(text=f"Manuel Alış Fiyatı (TL/{birim_adi})")
         mod = d.get("fiyat_modu") or "manuel"
         self.fiyat_modu.set("Katsayıdan Otomatik" if str(mod).startswith("oto") else "Manuel")
         self.alis_fiyat.delete(0, "end")
@@ -831,7 +1078,15 @@ class StokBirimlerDialog(tk.Toplevel):
                 return
             except Exception:
                 pass
-        self.formül_lbl.configure(text=f"Temel karşılık: 1 {d.get('birim_adi')} = {carpan} {self.ana_birim}")
+        from database.stok_service import birim_esitlik_metni
+
+        self.formül_lbl.configure(
+            text=(
+                f"{birim_esitlik_metni(d, self.ana_birim)}. "
+                f"Otomatik modda fiyat = temel fiyat × {carpan} (TL/{d.get('birim_adi')}). "
+                "Manuel fiyat bu birime aittir."
+            )
+        )
 
     def _fiyat_formundan_yaz(self):
         secim = self.tablo.selection()
@@ -871,9 +1126,7 @@ class StokBirimlerDialog(tk.Toplevel):
                     pass
             d["satis_fiyatlari"] = satis
         degerler = list(self.tablo.item(iid, "values"))
-        degerler[4] = "Otomatik" if d["fiyat_modu"] == "otomatik" else "Manuel"
-        degerler[5] = "Evet" if d["aktif"] else "Hayır"
-        self.tablo.item(iid, values=tuple(degerler))
+        self.tablo.item(iid, values=self._satir_degerleri(d))
         self._formül_guncelle(d)
 
     def _test_et(self):
@@ -892,12 +1145,21 @@ class StokBirimlerDialog(tk.Toplevel):
         except ValueError as hata:
             self.test_sonuc.configure(text=str(hata))
             return
-        self.test_sonuc.configure(
-            text=(
-                f"{m} {kaynak} = {oniz['temel_miktar']} {self.ana_birim} "
-                f"| {oniz['hedef_miktar']} {hedef}"
-            )
+        metin = (
+            f"{m} {kaynak} = {oniz['temel_miktar']} {self.ana_birim} "
+            f"| {oniz['hedef_miktar']} {hedef}"
         )
+        fiyat_ham = self.test_fiyat.get().strip()
+        if fiyat_ham:
+            fiyat = decimal(fiyat_ham, "Önizleme fiyatı", Decimal("0"))
+            hedef_m = Decimal(str(oniz["hedef_miktar"]))
+            hedef_fiyat = (fiyat * m / hedef_m) if hedef_m else Decimal("0")
+            toplam = (m * fiyat).quantize(Decimal("0.01"))
+            metin += (
+                f" | {fiyat} TL/{kaynak} → {hedef_fiyat} TL/{hedef}"
+                f" | toplam {toplam} TL"
+            )
+        self.test_sonuc.configure(text=metin)
 
     def _hata_stili_hazirla(self):
         try:
@@ -981,16 +1243,10 @@ class StokBirimlerDialog(tk.Toplevel):
         gorulen_ad = set()
         gorulen_barkod = set()
 
-        # Formdaki henüz eklenmemiş satır (boş bırakılabilir)
-        form_birim = self.birim.get().strip()
-        form_carpan = self.carpan.get().strip()
-        if form_birim or form_carpan:
-            if not form_birim:
-                self._hata_isaretle(self.birim)
-                raise ValueError("Birim adı boş olamaz.")
-            if not form_carpan:
-                self._hata_isaretle(self.carpan)
-                raise ValueError("Dönüşüm katsayısı girilmelidir.")
+        # Formdaki henüz eklenmemiş ilişki kayda geçmez.
+        if self._duzen_iid or self.birim.get().strip() or self.carpan.get().strip():
+            self._hata_isaretle(self.birim)
+            raise ValueError("Girilen dönüşüm henüz eklenmedi. + Ekle ile listeye alın veya alanları temizleyin.")
 
         for item in self.tablo.get_children():
             d = dict(self._kayitlar.get(item) or {})
@@ -1017,12 +1273,7 @@ class StokBirimlerDialog(tk.Toplevel):
                     raise ValueError("Ana birim dönüşüm katsayısı 1 olmalıdır.")
                 continue
 
-            ana = harita.get(birim_adi)
-            if ana is None:
-                for k, v in harita.items():
-                    if k.casefold() == birim_adi.casefold():
-                        ana = v
-                        break
+            ana = self._harita_degeri(harita, birim_adi)
             if ana is None:
                 raise ValueError(
                     f"«{birim_adi}» birimi ana birime ({self.ana_birim}) bağlanamadı. "
@@ -1032,7 +1283,7 @@ class StokBirimlerDialog(tk.Toplevel):
                 self._hata_isaretle(self.carpan)
                 raise ValueError(f"«{birim_adi}» dönüşüm katsayısı sıfır veya negatif olamaz.")
 
-            ref_c = d.get("referans_carpan") or self.tablo.item(item, "values")[1]
+            ref_c = d.get("referans_carpan") or d.get("carpan")
             if ref_c not in (None, ""):
                 try:
                     rc = decimal(ref_c, f"{birim_adi} katsayısı", Decimal("0.000001"))
@@ -1076,10 +1327,14 @@ class StokBirimlerDialog(tk.Toplevel):
                     raise ValueError(f"{fiyat_adi} negatif olamaz.")
 
             d["birim_adi"] = birim_adi
-            d["carpan"] = f"{ana:f}".rstrip("0").rstrip(".")
+            d["carpan"] = self._ondalik_metin(ana)
             d["varsayilan_goruntuleme"] = self.v_goruntu.get().casefold() == birim_adi.casefold()
             d["varsayilan_alis"] = self.v_alis.get().casefold() == birim_adi.casefold()
             d["varsayilan_satis"] = self.v_satis.get().casefold() == birim_adi.casefold()
+            if not d.get("aktif", True) and (
+                d["varsayilan_goruntuleme"] or d["varsayilan_alis"] or d["varsayilan_satis"]
+            ):
+                raise ValueError(f"Pasif «{birim_adi}» varsayılan birim olamaz.")
             sonuc.append(d)
 
         return {
@@ -1165,7 +1420,7 @@ class StokBirimlerDialog(tk.Toplevel):
         self._kayitlar.clear()
         for kayit in paket.get("birimler") or []:
             d = _birim_kayit_normalize(kayit, ana_birim=self.ana_birim)
-            if not d.get("birim_adi"):
+            if not d.get("birim_adi") or d["birim_adi"].casefold() == self.ana_birim.casefold():
                 continue
             self._satir_ekle(d)
         self._ana_carpanlari_yenile()
@@ -2527,8 +2782,9 @@ class YeniBirimDialog(tk.Toplevel):
             if deger is None or deger <= 0:
                 messagebox.showwarning(
                     "Dönüşüm katsayısı",
-                    f"1 {ad} kaç {self.ana_birim}? Sıfırdan büyük katsayıyı girin "
-                    f"(ör. 1 Koli = 12 Adet). Katsayı tahmin edilmez.",
+                    f"1 {ad} kaç {self.ana_birim} eder? Sıfırdan büyük katsayıyı girin "
+                    f"(ör. 1 Koli = 12 Adet). 1 Adet = 3,66 Metre gibi temel birimden kurulan ilişkiyi "
+                    f"Birim Dönüştürücü ekranında girin. Katsayı tahmin edilmez.",
                     parent=self,
                 )
                 self.carpan.focus_set()
@@ -6519,6 +6775,8 @@ class StokKartiDialog(tk.Toplevel):
             ana_fiyatlar=ana_fiyatlar,
             stok_id=stok_id,
             on_saved=_aninda_yenile,
+            urun_kodu=getattr(self.stok, "stok_kodu", "") if self.stok else "",
+            urun_adi=getattr(self.stok, "stok_adi", "") if self.stok else "",
         )
         self.wait_window(dialog)
         if dialog.result is not None:
@@ -7226,19 +7484,22 @@ def birim_donusturucu_urun_sec(app) -> None:
         ana = (getattr(stok, "birim", None) or "Adet").strip() or "Adet"
         birimler = []
         for b in getattr(stok, "birimler", None) or []:
-            if not getattr(b, "aktif", True):
-                continue
             birimler.append(
                 {
+                    "id": getattr(b, "id", None),
                     "birim": b.birim_adi,
+                    "birim_adi": b.birim_adi,
                     "carpan": str(b.carpan),
                     "referans_birim": getattr(b, "referans_birim", None) or ana,
                     "referans_carpan": str(getattr(b, "referans_carpan", None) or b.carpan),
+                    "ifade_kaynak": getattr(b, "ifade_kaynak", None) or "",
+                    "ifade_hedef": getattr(b, "ifade_hedef", None) or "",
+                    "ifade_carpan": str(getattr(b, "ifade_carpan", None) or ""),
                     "fiyat_modu": getattr(b, "fiyat_modu", None) or "manuel",
                     "birim_barkod": getattr(b, "birim_barkod", None) or "",
                     "alis_fiyati": str(getattr(b, "alis_fiyati", None) or ""),
                     "satis_fiyati": str(getattr(b, "satis_fiyati", None) or ""),
-                    "aktif": True,
+                    "aktif": bool(getattr(b, "aktif", True)),
                 }
             )
         ana_fiyatlar = {}
@@ -7252,6 +7513,8 @@ def birim_donusturucu_urun_sec(app) -> None:
             birimler,
             ana_fiyatlar=ana_fiyatlar,
             stok_id=int(stok.id),
+            urun_kodu=getattr(stok, "stok_kodu", "") or "",
+            urun_adi=getattr(stok, "stok_adi", "") or "",
         )
 
     UrunSecDialog(parent, query="", on_select=_ac)

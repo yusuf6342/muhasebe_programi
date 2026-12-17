@@ -102,8 +102,8 @@ def satis_birim_secenekleri(stok_kodu: str) -> list[dict[str, Any]]:
             if getattr(b, "satis_kullanilabilir", True) is False:
                 continue
             gorulen.add(birim_anahtari(ad))
-            carpan = _d(getattr(b, "carpan", None))
-            if carpan <= 0:
+            carpan = StokService.birim_carpani_bul(stok, ad, ana)
+            if carpan is None or carpan <= 0:
                 sonuc.append(
                     {
                         "birim": ad,
@@ -132,7 +132,7 @@ def birim_degisimi_hesapla(
     """Satır birimi değişince yeni miktar / birim fiyat / katsayı.
 
     Politika fatura ekranlarıyla aynıdır: aynı fiziksel miktar yeni birimde ifade
-    edilir; fiyat önce birime özel kayıtlı fiyattan, yoksa katsayıyla çevrilerek gelir.
+    edilir; satırdaki mevcut birim fiyat katsayıyla yeni birime çevrilir.
     Kartta tanımsız / satışa kapalı / katsayısız birim ``ValueError``.
     """
     from fatura_satir_birim_service import birim_degistir

@@ -5,7 +5,7 @@ from pathlib import Path
 import random
 import shutil
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -179,6 +179,10 @@ def _birim_kayit_normalize(kayit, ana_birim="Adet") -> dict:
             "referans_birim": (kayit.get("referans_birim") or kayit.get("hedef") or ana_birim or "").strip()
             or ana_birim,
             "referans_carpan": kayit.get("referans_carpan") or kayit.get("ust_carpan") or carpan,
+            "ifade_kaynak": (kayit.get("ifade_kaynak") or "").strip(),
+            "ifade_hedef": (kayit.get("ifade_hedef") or "").strip(),
+            "ifade_carpan": kayit.get("ifade_carpan") if kayit.get("ifade_carpan") not in (None, "") else "",
+            "id": kayit.get("id"),
             "fiyat_modu": (kayit.get("fiyat_modu") or "manuel").strip().lower() or "manuel",
             "alis_fiyati": kayit.get("alis_fiyati"),
             "satis_fiyatlari": satis,
@@ -212,8 +216,16 @@ def _birim_orm_to_dict(b: StokBirim) -> dict:
         if deger is not None:
             satis[ad] = f"{Decimal(deger):f}".rstrip("0").rstrip(".")
     return {
+        "id": getattr(b, "id", None),
         "birim_adi": b.birim_adi,
         "carpan": f"{Decimal(b.carpan):f}".rstrip("0").rstrip("."),
+        "ifade_kaynak": getattr(b, "ifade_kaynak", None) or "",
+        "ifade_hedef": getattr(b, "ifade_hedef", None) or "",
+        "ifade_carpan": (
+            f"{Decimal(b.ifade_carpan):f}".rstrip("0").rstrip(".")
+            if getattr(b, "ifade_carpan", None) is not None
+            else ""
+        ),
         "referans_birim": getattr(b, "referans_birim", None) or "",
         "referans_carpan": (
             f"{Decimal(b.referans_carpan):f}".rstrip("0").rstrip(".")
@@ -314,6 +326,108 @@ class BagliAlisHatasi(ValueError):
         self.bagli_belgeler = list(bagli_belgeler or [])
 
 
+def _birim_alan(kayit, ad, varsayilan=None):
+    if isinstance(kayit, dict):
+        return kayit.get(ad, varsayilan)
+    return getattr(kayit, ad, varsayilan)
+
+
+def birim_iliski_kenarlari(birimler, ana_birim="Adet", *, pasif_dahil=False) -> list[tuple[str, Decimal, str]]:
+    """Her tanımı 1 kaynak = çarpan * karşılık kenarına çevirir. İfade varsa o esas alınır."""
+    ana = (ana_birim or "Adet").strip() or "Adet"
+    kenarlar = []
+    for b in birimler or []:
+        if not pasif_dahil and _birim_alan(b, "aktif", True) is False:
+            continue
+        ad = str(_birim_alan(b, "birim_adi") or "").strip()
+        if not ad or birim_anahtari(ad) == birim_anahtari(ana):
+            continue
+        kaynak = str(_birim_alan(b, "ifade_kaynak") or "").strip()
+        hedef = str(_birim_alan(b, "ifade_hedef") or "").strip()
+        ham = _birim_alan(b, "ifade_carpan")
+        if kaynak and hedef and ham not in (None, ""):
+            carpan = decimal(ham, f"{ad} ilişki çarpanı", Decimal("0.000001"))
+            kenarlar.append((kaynak, carpan, hedef))
+            continue
+        ref = str(_birim_alan(b, "referans_birim") or "").strip() or ana
+        ref_c = _birim_alan(b, "referans_carpan")
+        if ref_c not in (None, "") and birim_anahtari(ref) != birim_anahtari(ad):
+            kenarlar.append((ad, decimal(ref_c, f"{ad} referans çarpanı", Decimal("0.000001")), ref))
+            continue
+        carpan = decimal(_birim_alan(b, "carpan") or 0, f"{ad} temel çarpanı", Decimal("0"))
+        kenarlar.append((ad, carpan, ana))
+    return kenarlar
+
+
+def birim_temel_carpan_haritasi(birimler, ana_birim="Adet", *, pasif_dahil=False) -> dict[str, Decimal]:
+    """Birim adı → 1 birim kaç temel birim. Çelişkili zincirde ValueError."""
+    ana = (ana_birim or "Adet").strip() or "Adet"
+    adlar = {birim_anahtari(ana): ana}
+    for b in birimler or []:
+        ad = str(_birim_alan(b, "birim_adi") or "").strip()
+        if ad:
+            adlar[birim_anahtari(ad)] = ad
+    faktor: dict[str, Decimal] = {birim_anahtari(ana): Decimal("1")}
+    kenarlar = birim_iliski_kenarlari(birimler, ana, pasif_dahil=pasif_dahil)
+    for kaynak, _carpan, hedef in kenarlar:
+        adlar.setdefault(birim_anahtari(kaynak), kaynak)
+        adlar.setdefault(birim_anahtari(hedef), hedef)
+    for _ in range(len(kenarlar) + 4):
+        ilerleme = False
+        for kaynak, carpan, hedef in kenarlar:
+            if carpan <= 0:
+                continue
+            k = birim_anahtari(kaynak)
+            h = birim_anahtari(hedef)
+            if h in faktor and k not in faktor:
+                faktor[k] = carpan * faktor[h]
+                ilerleme = True
+            elif k in faktor and h not in faktor:
+                faktor[h] = faktor[k] / carpan
+                ilerleme = True
+        if not ilerleme:
+            break
+    for kaynak, carpan, hedef in kenarlar:
+        if carpan <= 0:
+            continue
+        k = birim_anahtari(kaynak)
+        h = birim_anahtari(hedef)
+        if k not in faktor or h not in faktor:
+            eksik = kaynak if k not in faktor else hedef
+            raise ValueError(
+                f"«{eksik}» temel birime ({ana}) bağlanamadı. Referans birimi tamamlayın."
+            )
+        beklenen = carpan * faktor[h]
+        fark = abs(faktor[k] - beklenen)
+        olcek = max(Decimal("1"), abs(beklenen), abs(faktor[k]))
+        if fark > Decimal("0.000000001") * olcek:
+            raise ValueError(
+                f"Çelişkili dönüşüm: 1 {kaynak} = {carpan} {hedef} "
+                f"mevcut tanımlarla uyuşmuyor."
+            )
+    return {adlar.get(anahtar, anahtar): deger for anahtar, deger in faktor.items()}
+
+
+def birim_esitlik_metni(kayit, ana_birim="Adet") -> str:
+    """Kullanıcının göreceği ilişki cümlesi. İfade yoksa 1 birim = temel karşılık."""
+    ana = (ana_birim or "Adet").strip() or "Adet"
+    kaynak = str(_birim_alan(kayit, "ifade_kaynak") or "").strip()
+    hedef = str(_birim_alan(kayit, "ifade_hedef") or "").strip()
+    ham = _birim_alan(kayit, "ifade_carpan")
+    if kaynak and hedef and ham not in (None, ""):
+        carpan = decimal(ham, "İlişki çarpanı", Decimal("0.000001"))
+        metin = format(carpan, "f")
+        if "." in metin:
+            metin = metin.rstrip("0").rstrip(".")
+        return f"1 {kaynak} = {metin} {hedef}"
+    ad = str(_birim_alan(kayit, "birim_adi") or "").strip()
+    ref = str(_birim_alan(kayit, "referans_birim") or "").strip() or ana
+    ref_c = _birim_alan(kayit, "referans_carpan")
+    if ref_c in (None, ""):
+        ref_c = _birim_alan(kayit, "carpan") or ""
+    return f"1 {ad} = {ref_c} {ref}"
+
+
 class StokService:
     @staticmethod
     def birim_carpani_kesin(stok, birim_adi) -> Decimal:
@@ -327,8 +441,8 @@ class StokService:
                 continue
             if getattr(b, "aktif", True) is False:
                 continue
-            c = Decimal(str(getattr(b, "carpan", 0) or 0))
-            if c > 0:
+            c = StokService.birim_carpani_bul(stok, hedef, ana)
+            if c is not None and c > 0:
                 return c
         raise BirimDonusumHatasi(
             f"{getattr(stok, 'stok_kodu', '')} — {getattr(stok, 'stok_adi', '')}: "
@@ -413,13 +527,23 @@ class StokService:
             birimler = list(stok_veya_birimler or [])
         if not hedef or hedef == birim_anahtari(ana):
             return Decimal("1")
+        aktif = False
         for b in birimler:
-            al = b.get if isinstance(b, dict) else (lambda k, d=None, _b=b: getattr(_b, k, d))
-            if birim_anahtari(al("birim_adi")) != hedef or al("aktif", True) is False:
+            if birim_anahtari(_birim_alan(b, "birim_adi")) != hedef:
                 continue
-            c = Decimal(str(al("carpan") or 0))
-            if c > 0:
-                return c
+            if _birim_alan(b, "aktif", True) is False:
+                continue
+            aktif = True
+            break
+        if not aktif:
+            return None
+        try:
+            harita = birim_temel_carpan_haritasi(birimler, ana)
+        except ValueError:
+            return None
+        for ad, carpan in harita.items():
+            if birim_anahtari(ad) == hedef and carpan > 0:
+                return carpan
         return None
 
     @staticmethod
@@ -533,8 +657,8 @@ class StokService:
         temel = m * kaynak_c
         hedef_miktar = (temel / hedef_c) if hedef_c > 0 else Decimal("0")
         return {
-            "temel_miktar": temel.quantize(Decimal("0.000001")),
-            "hedef_miktar": hedef_miktar.quantize(Decimal("0.000001")),
+            "temel_miktar": temel,
+            "hedef_miktar": hedef_miktar,
             "kaynak_carpan": kaynak_c,
             "hedef_carpan": hedef_c,
         }
@@ -994,8 +1118,8 @@ class StokService:
             }
             for b in list(stok.birimler or [])
         ]
-        stok.birimler.clear()
-        session.flush()
+        mevcutlar = {birim_anahtari(b.birim_adi): b for b in list(stok.birimler or [])}
+        hazir = []
         gorulen_ad = set()
         gorulen_barkod = set()
         for ham in birimler or []:
@@ -1015,9 +1139,45 @@ class StokService:
             if birim_anahtari(ad) in gorulen_ad:
                 raise ValueError(f"Aynı stokta «{ad}» birimi birden fazla tanımlı.")
             gorulen_ad.add(birim_anahtari(ad))
+            hazir.append(kayit)
+        for bayrak in ("varsayilan_goruntuleme", "varsayilan_alis", "varsayilan_satis"):
+            secilen = [k["birim_adi"] for k in hazir if k.get(bayrak)]
+            if len(secilen) > 1:
+                raise ValueError("Her kullanım için aynı anda tek varsayılan birim seçilir.")
+        pasif = {birim_anahtari(k["birim_adi"]) for k in hazir if not k.get("aktif", True)}
+        for kayit in hazir:
+            if not kayit.get("aktif", True):
+                continue
+            for aday in (kayit.get("referans_birim"), kayit.get("ifade_kaynak"), kayit.get("ifade_hedef")):
+                if aday and birim_anahtari(aday) in pasif:
+                    raise ValueError(
+                        f"«{kayit['birim_adi']}» pasif «{aday}» birimine bağlı. Önce bağlı tanımı çözün."
+                    )
+        aktifler = [k for k in hazir if k.get("aktif", True)]
+        harita = birim_temel_carpan_haritasi(aktifler, ana) if aktifler else {ana: Decimal("1")}
+        for kayit in hazir:
+            ad = kayit["birim_adi"]
+            bulunan = None
+            for harita_ad, harita_c in harita.items():
+                if birim_anahtari(harita_ad) == birim_anahtari(ad):
+                    bulunan = harita_c
+                    break
+            if kayit.get("aktif", True):
+                if bulunan is None or bulunan <= 0:
+                    raise ValueError(
+                        f"«{ad}» birimi ana birime ({ana}) bağlanamadı. Zinciri tamamlayın."
+                    )
+                kayit["carpan"] = bulunan
+            else:
+                kayit["carpan"] = decimal(kayit.get("carpan") or 0, f"{ad} temel çarpanı", Decimal("0.000001"))
             carpan_d = decimal(kayit["carpan"], f"{ad} temel çarpanı", Decimal("0.000001"))
             if carpan_d <= 0:
                 raise ValueError(f"«{ad}» dönüşüm katsayısı sıfır veya negatif olamaz.")
+            kayit["_carpan_d"] = carpan_d
+        tutulan = set()
+        for kayit in hazir:
+            ad = kayit["birim_adi"]
+            carpan_d = kayit["_carpan_d"]
             bb = kayit.get("birim_barkod")
             if bb:
                 if bb.casefold() in {x.casefold() for x in gorulen_barkod}:
@@ -1058,28 +1218,55 @@ class StokService:
                     if tutar < 0:
                         raise ValueError(f"{fiyat_adi} negatif olamaz.")
                     satis_kwargs[f"satis_{i}"] = tutar
-            stok.birimler.append(
-                StokBirim(
-                    birim_adi=ad,
-                    carpan=carpan_d,
-                    referans_birim=(kayit.get("referans_birim") or ana).strip() or ana,
-                    referans_carpan=ref_c_d,
-                    fiyat_modu="otomatik"
-                    if (kayit.get("fiyat_modu") or "").startswith("oto")
-                    else "manuel",
-                    alis_fiyati=alis_d,
-                    alis_kullanilabilir=bool(kayit.get("alis_kullanilabilir", True)),
-                    satis_kullanilabilir=bool(kayit.get("satis_kullanilabilir", True)),
-                    varsayilan_goruntuleme=bool(kayit.get("varsayilan_goruntuleme", False)),
-                    varsayilan_alis=bool(kayit.get("varsayilan_alis", False)),
-                    varsayilan_satis=bool(kayit.get("varsayilan_satis", False)),
-                    birim_barkod=bb,
-                    ondalik=max(0, min(6, int(kayit.get("ondalik") or 0))),
-                    aktif=bool(kayit.get("aktif", True)),
-                    **satis_kwargs,
-                )
+            ifade_c = None
+            if kayit.get("ifade_carpan") not in (None, ""):
+                ifade_c = decimal(kayit["ifade_carpan"], f"{ad} ilişki çarpanı", Decimal("0.000001"))
+                if ifade_c <= 0:
+                    raise ValueError(f"«{ad}» ilişki çarpanı sıfırdan büyük olmalıdır.")
+            alanlar = dict(
+                birim_adi=ad,
+                carpan=carpan_d,
+                referans_birim=(kayit.get("referans_birim") or ana).strip() or ana,
+                referans_carpan=ref_c_d if ref_c_d is not None else carpan_d,
+                ifade_kaynak=(kayit.get("ifade_kaynak") or "").strip() or None,
+                ifade_hedef=(kayit.get("ifade_hedef") or "").strip() or None,
+                ifade_carpan=ifade_c,
+                fiyat_modu="otomatik"
+                if (kayit.get("fiyat_modu") or "").startswith("oto")
+                else "manuel",
+                alis_fiyati=alis_d,
+                alis_kullanilabilir=bool(kayit.get("alis_kullanilabilir", True)),
+                satis_kullanilabilir=bool(kayit.get("satis_kullanilabilir", True)),
+                varsayilan_goruntuleme=bool(kayit.get("varsayilan_goruntuleme", False)),
+                varsayilan_alis=bool(kayit.get("varsayilan_alis", False)),
+                varsayilan_satis=bool(kayit.get("varsayilan_satis", False)),
+                birim_barkod=bb,
+                ondalik=max(0, min(6, int(kayit.get("ondalik") or 0))),
+                aktif=bool(kayit.get("aktif", True)),
+                **satis_kwargs,
             )
+            mevcut = mevcutlar.get(birim_anahtari(ad))
+            if mevcut is None:
+                stok.birimler.append(StokBirim(**alanlar))
+            else:
+                for alan, deger in alanlar.items():
+                    setattr(mevcut, alan, deger)
+                for i in range(1, 11):
+                    if f"satis_{i}" not in satis_kwargs:
+                        setattr(mevcut, f"satis_{i}", None)
+            tutulan.add(birim_anahtari(ad))
             StokService._secenek_ekle(session, "birim", ad)
+        for anahtar, mevcut in mevcutlar.items():
+            if anahtar in tutulan:
+                continue
+            ozet = StokService.birim_kullanim_ozeti(session, stok, mevcut.birim_adi, hazir)
+            if ozet["kullanildi"] or ozet["referans"]:
+                raise ValueError(
+                    f"«{mevcut.birim_adi}» kullanıldığı veya başka tanımın referansı olduğu için silinemez. "
+                    "Pasife alın."
+                )
+            stok.birimler.remove(mevcut)
+            session.delete(mevcut)
         yeni = [
             {
                 "birim_adi": b.birim_adi,
@@ -1090,6 +1277,46 @@ class StokService:
             for b in list(stok.birimler or [])
         ]
         return [{"eski": eski, "yeni": yeni}]
+
+    @staticmethod
+    def birim_kullanim_ozeti(session, stok, birim_adi, taslak=None) -> dict:
+        """Birimin belgede kullanımı ve başka tanımın referansı. Tahminle silme yok."""
+        from sqlalchemy import inspect as sa_inspect
+
+        ad = (birim_adi or "").strip()
+        kod = (getattr(stok, "stok_kodu", None) or "").strip()
+        kullanildi = False
+        belgeler = []
+        if kod and ad:
+            bind = session.get_bind()
+            insp = sa_inspect(bind)
+            for tablo in insp.get_table_names():
+                kolonlar = {c["name"] for c in insp.get_columns(tablo)}
+                if "birim" not in kolonlar or "urun_kodu" not in kolonlar:
+                    continue
+                satir = session.execute(
+                    text(
+                        f'SELECT 1 FROM "{tablo}" '
+                        'WHERE "urun_kodu" = :kod AND lower(trim("birim")) = lower(:birim) '
+                        "LIMIT 1"
+                    ),
+                    {"kod": kod, "birim": ad},
+                ).first()
+                if satir:
+                    kullanildi = True
+                    belgeler.append(tablo)
+        referans = []
+        for kayit in taslak or []:
+            if birim_anahtari(kayit.get("birim_adi")) == birim_anahtari(ad):
+                continue
+            adaylar = [
+                kayit.get("referans_birim"),
+                kayit.get("ifade_kaynak"),
+                kayit.get("ifade_hedef"),
+            ]
+            if any(birim_anahtari(x) == birim_anahtari(ad) for x in adaylar if x):
+                referans.append(kayit.get("birim_adi"))
+        return {"kullanildi": kullanildi, "belgeler": belgeler, "referans": referans}
 
     @staticmethod
     def stok_birimleri_kaydet(
@@ -4994,13 +5221,13 @@ class StokService:
             return Decimal("1")
         for b in hedef.birimler or []:
             if b.aktif is not False and birim_anahtari(b.birim_adi) == birim_anahtari(k_birim):
-                c = Decimal(str(b.carpan or 0))
-                if c > 0:
+                c = StokService.birim_carpani_bul(hedef, k_birim, h_birim)
+                if c is not None and c > 0:
                     return c
         for b in kaynak.birimler or []:
             if b.aktif is not False and birim_anahtari(b.birim_adi) == birim_anahtari(h_birim):
-                c = Decimal(str(b.carpan or 0))
-                if c > 0:
+                c = StokService.birim_carpani_bul(kaynak, h_birim, k_birim)
+                if c is not None and c > 0:
                     return Decimal("1") / c
         raise ValueError(
             f"Birimler farklı: kaynak {kaynak.stok_kodu} «{k_birim}», hedef {hedef.stok_kodu} «{h_birim}». "

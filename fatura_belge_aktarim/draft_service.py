@@ -31,6 +31,89 @@ from fatura_belge_aktarim.normalize import tarih_tr
 MAL_KABUL_DURUMLARI = ("mal_geldi", "mal_bekleniyor", "irsaliyeden")
 SATIS_TESLIM_DURUMLARI = ("teslim_edildi", "teslim_bekleniyor", "irsaliye_sevk")
 
+_BELGE_BIRIM = {
+    "ADET": "Adet",
+    "AD": "Adet",
+    "ADT": "Adet",
+    "AD.": "Adet",
+    "PCS": "Adet",
+    "PIECE": "Adet",
+    "C62": "Adet",
+    "KG": "Kg",
+    "KGM": "Kg",
+    "KILOGRAM": "Kg",
+    "M": "Metre",
+    "MTR": "Metre",
+    "MT": "Metre",
+    "METRE": "Metre",
+    "KOLİ": "Koli",
+    "KOLI": "Koli",
+    "PAKET": "Paket",
+    "PKT": "Paket",
+    "TORBA": "Torba",
+    "BOY": "Boy",
+    "TOP": "Top",
+}
+
+
+def belge_birim_adi(ham: str | None) -> str:
+    """Belge birimini kart birim adına çevirir; tanınmayan adı olduğu gibi bırakır."""
+    raw = " ".join(str(ham or "").split())
+    if not raw:
+        return ""
+    return _BELGE_BIRIM.get(raw.upper(), raw)
+
+
+def aktarim_satir_miktar_fiyat(satir, stok) -> tuple[Decimal, str, Decimal]:
+    """Dosyadan gelen miktar, birim ve birim fiyatı belge satırına bir kez taşır.
+
+    Kartta tanımlı birim korunur; stok miktarı kayıtta kart katsayısıyla bir kez çevrilir.
+    Eşleşme katsayısı kart katsayısıyla çelişirse veya birim kartta yoksa ve katsayı
+    dönüşümü yoksa kayıt durur. Katsayı 1, karttaki farklı katsayının yerine geçmez.
+    """
+    from database.stok_service import StokService, birim_anahtari
+
+    miktar = Decimal(str(getattr(satir, "miktar", None) or 0))
+    fiyat = Decimal(str(getattr(satir, "birim_fiyat", None) or 0))
+    birim = belge_birim_adi(getattr(satir, "birim", None))
+    ham_carpan = getattr(satir, "birim_carpan", None)
+    eslesme = Decimal("1") if ham_carpan in (None, "") else Decimal(str(ham_carpan))
+    if eslesme <= 0:
+        raise ValueError(
+            f"Satır {getattr(satir, 'sira', '')}: birim katsayısı sıfır veya negatif; kayıt yapılmadı."
+        )
+    if getattr(satir, "match_status", "") == "hizmet" or stok is None:
+        return miktar, birim or "Adet", fiyat
+
+    ana = (getattr(stok, "birim", None) or "Adet").strip() or "Adet"
+    if not birim:
+        birim = ana
+    kart_birim = None
+    if birim_anahtari(birim) == birim_anahtari(ana):
+        kart_birim = ana
+    else:
+        for kayit in getattr(stok, "birimler", None) or []:
+            if birim_anahtari(getattr(kayit, "birim_adi", None)) == birim_anahtari(birim):
+                if getattr(kayit, "aktif", True) is False:
+                    continue
+                kart_birim = getattr(kayit, "birim_adi", birim)
+                break
+    if kart_birim is not None:
+        kart_carpan = StokService.birim_carpani_bul(stok, kart_birim, ana) or Decimal("1")
+        if eslesme != 1 and eslesme != kart_carpan:
+            raise ValueError(
+                f"Satır {getattr(satir, 'sira', '')}: eşleşme katsayısı {eslesme} "
+                f"kart katsayısı {kart_carpan} ile uyuşmuyor. Katsayı iki kez uygulanmadı."
+            )
+        return miktar, kart_birim, fiyat
+    if eslesme == 1:
+        raise ValueError(
+            f"Satır {getattr(satir, 'sira', '')}: «{birim}» birimi stok kartında tanımlı değil "
+            f"ve dönüşüm katsayısı yok. Katsayı 1 kabul edilmedi."
+        )
+    # Kartta olmayan satıcı birimi: eşleşme katsayısı ana birime bir kez çevrilir, fiyat ters yönde.
+    return miktar * eslesme, ana, fiyat / eslesme
+
 
 def _q2(v: Decimal) -> Decimal:
     return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -911,18 +994,33 @@ class InvoicePostingService:
             aktif_satirlar = [s for s in satirlar if s.match_status != "haric"]
             satir_verileri = []
             kismi_teslim = False
+            stoklar = {}
+            if aktif_satirlar:
+                from database.models.stok import StokKarti
+                from sqlalchemy.orm import selectinload
+
+                kodlar = sorted({(s.stok_kodu or "").strip() for s in aktif_satirlar if (s.stok_kodu or "").strip()})
+                if kodlar:
+                    with get_session() as session:
+                        for kart in session.scalars(
+                            select(StokKarti)
+                            .where(StokKarti.stok_kodu.in_(kodlar))
+                            .options(selectinload(StokKarti.birimler))
+                        ):
+                            stoklar[kart.stok_kodu] = kart
             for s in aktif_satirlar:
-                carpan = s.birim_carpan or Decimal("1")
-                miktar = (s.miktar or Decimal("0")) * carpan
                 belge_mik = s.miktar or Decimal("0")
                 if s.teslim_miktar is not None and s.teslim_miktar < belge_mik:
                     kismi_teslim = True
+                miktar, birim, birim_fiyat = aktarim_satir_miktar_fiyat(
+                    s, stoklar.get((s.stok_kodu or "").strip())
+                )
                 row = {
                     "urun_kodu": s.stok_kodu,
                     "urun_adi": s.aciklama or s.stok_kodu,
                     "miktar": miktar,
-                    "birim": "Adet",
-                    "birim_fiyat": s.birim_fiyat or Decimal("0"),
+                    "birim": birim,
+                    "birim_fiyat": birim_fiyat,
                     "iskonto_orani": s.iskonto_orani or Decimal("0"),
                     "kdv_orani": kdv_deger(s.kdv_orani),
                     "barkod": s.barkod,

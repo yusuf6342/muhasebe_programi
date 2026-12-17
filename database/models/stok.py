@@ -219,6 +219,10 @@ class StokBirim(Base):
     referans_birim: Mapped[str | None] = mapped_column(String(30), nullable=True)
     # 1 birim_adi = referans_carpan * referans_birim (UI zinciri; carpan hâlâ temel karşılık)
     referans_carpan: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    # Girilen ilişki: 1 ifade_kaynak = ifade_carpan * ifade_hedef. Ters pay/payda buradan çözülür.
+    ifade_kaynak: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    ifade_hedef: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    ifade_carpan: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     fiyat_modu: Mapped[str] = mapped_column(String(20), nullable=False, default="manuel")
     alis_fiyati: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     satis_1: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)

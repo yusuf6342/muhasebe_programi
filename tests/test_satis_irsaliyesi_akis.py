@@ -505,8 +505,8 @@ class _EkranTemel(_IrsaliyeTemel):
     def _urun_ekle(self, d, miktar="2", birim="Koli"):
         d.urun_secildi(("MB001", "Birim Ürün", "Adet", "", "1"))
         idx = len(d.satirlar) - 1
-        d.satir_hucre_uygula(idx, "miktar", miktar)
         d.satir_hucre_uygula(idx, "birim", birim)
+        d.satir_hucre_uygula(idx, "miktar", miktar)
 
 
 class SatisIrsaliyesiEkranTest(_EkranTemel):

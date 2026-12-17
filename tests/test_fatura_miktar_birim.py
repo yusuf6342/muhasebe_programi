@@ -203,15 +203,19 @@ class BirimFiyatTest(unittest.TestCase):
         }
         with patch("fatura_satir_birim_service._stok_yukle", return_value=stok):
             koru = birim_degistir(satir, "Koli", manuel_fiyat_modu="koru")
-            self.assertEqual(Decimal(koru["birim_satis_fiyati"]), Decimal("99.99"))
+            # 1 Paket = 100 Adet, 1 Koli = 2400 Adet → fiyat × 24
+            self.assertEqual(Decimal(koru["birim_satis_fiyati"]), Decimal("99.99") * Decimal("24"))
             self.assertTrue(koru["manuel_fiyat"])
             self.assertEqual(koru["manuel_fiyat_birim"], "Koli")
             self.assertEqual(koru["birim"], "Koli")
+            self.assertEqual(
+                (Decimal(koru["miktar"]) * Decimal(koru["birim_satis_fiyati"])).quantize(Decimal("0.01")),
+                Decimal("99.99"),
+            )
 
             yeniden = birim_degistir(satir, "Koli", manuel_fiyat_modu="yeniden")
-            self.assertFalse(yeniden["manuel_fiyat"])
-            # oto: 1 * 2400
-            self.assertEqual(Decimal(yeniden["birim_satis_fiyati"]), Decimal("2400.0000"))
+            self.assertTrue(yeniden["manuel_fiyat"])
+            self.assertEqual(Decimal(yeniden["birim_satis_fiyati"]), Decimal("99.99") * Decimal("24"))
 
             iptal = birim_degistir(satir, "Koli", manuel_fiyat_modu="iptal")
             self.assertIsNone(iptal)
@@ -278,13 +282,15 @@ class IskontoKdvTest(unittest.TestCase):
             self.assertEqual(once["kdv"], Decimal("180.0000"))
 
             g = birim_degistir(satir, "Paket", manuel_fiyat_modu="yeniden")
-            g["iskonto_orani"] = "10"
-            g["kdv_orani"] = "20"
             sonra = satir_hesap_ozeti(g)
-            # 10 Adet = 0.1 Paket; fiyat oto 100 → brut 10
+            # 10 Adet = 0.1 Paket; satır fiyatı 100 → 10000, brüt ve iskonto korunur
             self.assertEqual(Decimal(g["miktar"]), Decimal("0.100000"))
-            self.assertEqual(sonra["brut"], Decimal("10.00000"))
-            self.assertEqual(sonra["matrah"], Decimal("9.00000"))
+            self.assertEqual(g["iskonto_orani"], "10")
+            self.assertEqual(g["kdv_orani"], "20")
+            self.assertEqual(sonra["brut"], Decimal("1000"))
+            self.assertEqual(sonra["iskonto"], Decimal("100"))
+            self.assertEqual(sonra["matrah"], Decimal("900"))
+            self.assertEqual(sonra["kdv"], Decimal("180.0000"))
 
 
 class StokAktifBirimTest(unittest.TestCase):

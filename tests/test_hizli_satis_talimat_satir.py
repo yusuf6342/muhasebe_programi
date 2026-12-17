@@ -330,10 +330,10 @@ class BirimVeFiyatDbTest(_DbTabani):
                                        miktar=Decimal("20"), referans_fiyat=Decimal("10"),
                                        fiyat_adi="SATIŞ FİYATI 1")
         self.assertEqual(sonuc["miktar"], Decimal("2"))
-        self.assertEqual(sonuc["birim_fiyat"], Decimal("95"))  # 10×10 değil
+        self.assertEqual(sonuc["birim_fiyat"], Decimal("100"))  # satır fiyatı 10 × 10; kart fiyatı 95 değil
         self.assertEqual(sonuc["temel_miktar"], Decimal("20"))
         geri = birim_degisimi_hesapla(stok_kodu="U001", eski_birim="Koli", yeni_birim="Adet",
-                                      miktar=Decimal("2"), referans_fiyat=Decimal("95"),
+                                      miktar=Decimal("2"), referans_fiyat=Decimal("100"),
                                       fiyat_adi="SATIŞ FİYATI 1")
         self.assertEqual((geri["miktar"], geri["birim_fiyat"]), (Decimal("20"), Decimal("10")))
         # Kartta katsayısı olmayan fiyat türü → mevcut kural (temel × katsayı)
@@ -713,15 +713,16 @@ class HizliSatisPencereGuiTest(_DbTabani):
         liste.event_generate("<Return>")
         self._pompala(0.2)
         satir = p.sepet_model.satirlar[0]
-        self.assertEqual((satir.birim, satir.miktar, satir.birim_fiyat), ("Koli", Decimal("2"), Decimal("95")))
+        self.assertEqual((satir.birim, satir.miktar, satir.birim_fiyat), ("Koli", Decimal("2"), Decimal("100.0000")))
+        self.assertEqual(p.sepet_model.toplamlar()["genel_toplam"], Decimal("200.00"))
         self.assertIn("20 Adet stoktan düşer", p.durum_lbl.cget("text"))
-        # Yeni Toplam: Genel Toplam sabit, satır fiyatı otomatik
+        # Yeni Toplam: kullanıcı toplamı ayrıca değiştirince yeni ticari sonuç yazılır
         p.hedef_toplam_entry.focus_set()
         p._hedef_toplam_odak()
         p.hedef_toplam_var.set("171")
         self._pompala(1.0)
         self.assertEqual(p.sepet_model.toplamlar()["genel_toplam"], Decimal("171.00"))
-        self.assertIn("190,00", p.toplam_lbl.cget("text"))
+        self.assertIn("171,00", p.toplam_lbl.cget("text"))
         p.hedef_toplam_var.set("-5")
         self._pompala(1.0)
         self.assertEqual(p.sepet_model.toplamlar()["genel_toplam"], Decimal("171.00"))
