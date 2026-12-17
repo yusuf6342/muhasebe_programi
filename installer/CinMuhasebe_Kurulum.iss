@@ -52,7 +52,7 @@ InfoBeforeFile=KURULUM_VE_ILK_GIRIS.txt
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
 ; baglanti / kimlik / yerel DB paket kaynaklarinda yok; mevcut hedeftekiler ezilmez
@@ -326,8 +326,9 @@ begin
     Log('KlasorKopyala: hedef olusturulamadi ' + Hedef);
     exit;
   end;
-  Cmd := '-NoProfile -ExecutionPolicy Bypass -Command "Copy-Item -LiteralPath ''' +
-    Kaynak + '\*'' -Destination ''' + Hedef + ''' -Recurse -Force -ErrorAction Stop"';
+  Cmd := '-NoProfile -ExecutionPolicy Bypass -Command "Copy-Item -Path ''' +
+    Kaynak + '\*'' -Destination ''' + Hedef + ''' -Recurse -Force -ErrorAction Stop; ' +
+    'if (-not (Test-Path -LiteralPath ''' + Hedef + '\CinMuhasebe.exe'')) { exit 3 }"';
   try
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
         Cmd, '', SW_HIDE, ewWaitUntilTerminated, Kod) then
@@ -591,18 +592,20 @@ begin
     'Ana makine veya terminal',
     'Yerinde güncellemede bu adım atlanır; mevcut baglanti_ayari.json ve firma veritabanı korunur.' + #13#10 +
     'Ana makine: bu kurulum PostgreSQL kurmaz, ikinci bir sunucu başlatmaz ve firma veritabanını sıfırlamaz.' + #13#10 +
-    'Terminal: ana makinenin adresine bağlanır. Adres yoksa veya bağlantı kurulamazsa kurulum durur; boş yerel veritabanına geçilmez.' + #13#10 +
+    'Terminal: ana makinenin adresine bağlanır. Adres gerekir. Ana makine o anda kapalıysa kurulum yine tamamlanır; bağlantı ilk açılışta ayarlanır. Boş yerel veritabanına geçilmez.' + #13#10 +
     'Parola bu kurulumda sorulmaz, dosyaya veya günlüğe yazılmaz.',
     True, False);
   RolSayfasi.Add('Ana makine — mevcut PostgreSQL ve firma verisi kalır');
   RolSayfasi.Add('Terminal — ana makineye bağlan');
-  RolSayfasi.SelectedValueIndex := 0;
+  RolSayfasi.SelectedValueIndex := 1;
+  if CompareText(ExpandConstant('{param:ROL|}'), 'ana') = 0 then
+    RolSayfasi.SelectedValueIndex := 0;
   if CompareText(ExpandConstant('{param:ROL|}'), 'terminal') = 0 then
     RolSayfasi.SelectedValueIndex := 1;
 
   SunucuSayfasi := CreateInputQueryPage(RolSayfasi.ID, 'Ana makine adresi',
     'Terminalin bağlanacağı sunucu',
-    'Ana makinenin adı veya IP adresi zorunludur. 127.0.0.1 ve localhost terminal için kabul edilmez. Kurulum, bu adrese ağdan ulaşılıp ulaşılmadığını denetler. Parola istenmez.');
+    'Ana makinenin adı veya IP adresi zorunludur. 127.0.0.1 ve localhost terminal için kabul edilmez. Adres yazılır; ana makine o anda yanıt vermese de kurulum tamamlanır. Parola istenmez, ilk açılışta bağlantı ekranından girilir.');
   SunucuSayfasi.Add('Ana makine adı veya IP:', False);
   SunucuSayfasi.Add('Kapı (port):', False);
   SunucuSayfasi.Values[0] := ExpandConstant('{param:SUNUCU|}');
@@ -699,10 +702,7 @@ begin
     exit;
   end;
   if not TcpPortAcik(Host, Port) then
-  begin
-    Mesaj := 'Ana makineye bağlanılamadı (' + Host + ':' + IntToStr(Port) + '). Kurulum durdu; boş veya yerel veritabanı oluşturulmadı.';
-    Result := False;
-  end;
+    Log('Terminal ana makineye su anda ulasilamadi; kurulum devam eder: ' + Host + ':' + IntToStr(Port));
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -756,7 +756,12 @@ begin
     begin
       MsgBox(Mesaj, mbError, MB_OK);
       Result := False;
-    end;
+    end
+    else if (CurPageID = SunucuSayfasi.ID) and TerminalSecildi() and
+            (not TcpPortAcik(Trim(SunucuSayfasi.Values[0]), StrToIntDef(Trim(SunucuSayfasi.Values[1]), 0))) then
+      MsgBox('Ana makineye şu anda ulaşılamadı. Kurulum devam edecek.' + #13#10 +
+        'Program ilk açılışta bağlantı ayarı ekranını gösterir. Boş veya test veritabanına geçilmez.',
+        mbInformation, MB_OK);
   end;
 end;
 

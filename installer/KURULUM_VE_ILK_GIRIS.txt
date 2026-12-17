@@ -58,7 +58,19 @@ KALDIRMA
 - Kaldırma firma verilerini SİLMEZ. Veri klasörü (%LOCALAPPDATA%\MuhasebeProgrami\data)
   yerinde kalır; tekrar kurulumda aynı verilerle açılır.
 
+YENİ BİLGİSAYAR / TERMİNAL
+- Ev veya başka bir bilgisayarda kurulumu açın. Rol olarak "Terminal — ana makineye bağlan"
+  seçilidir. Ana makinenin adını veya adresini yazın. Bu bilgisayarı ana sunucu yapmayın.
+- Ana makine o anda kapalı veya ağ dışındaysa kurulum yine tamamlanır. Program ilk açılışta
+  bağlantı ayarı ekranını gösterir; sessizce kapanmaz ve boş/test veritabanına geçmez.
+- Bağlantı ayarında sunucu adresi, sistem/firma veritabanı, kullanıcı, terminal kimliği ve
+  parolayı girin. "Bağlantıyı Sına" ile deneyin. Parola pakette yoktur.
+- Aynı ağda ana makine adresi kullanılır. Ağ dışından bağlantı için işyerinde zaten kullanılan
+  güvenli VPN veya uzak bağlantı adresi gerekir. Bu kurulum modem portu açmaz ve PostgreSQL'i
+  internete yayınlamaz.
+- Terminal kurulumu PostgreSQL sunucusunu kurmaz, yeni işletme veritabanı oluşturmaz ve
+  işyerindeki veriyi değiştirmez.
+
 AĞ / ORTAK KULLANIM
-- Bu sürüm tek bilgisayarda kullanım içindir. Aynı veritabanının birden fazla bilgisayardan
-  ortak kullanımı (ağ paylaşımı, OneDrive vb. eşitleme) desteklenmez ve veri kaybına yol
-  açabilir. Bilgisayarlar arasında veri taşımak için veri paketi kullanın.
+- Aynı veritabanı SQLite dosyası ağ paylaşımı veya OneDrive ile ortak açılmaz.
+- Ortak kullanım, ana makinedeki PostgreSQL'e terminal olarak bağlanılarak yapılır.

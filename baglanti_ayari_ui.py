@@ -57,6 +57,7 @@ class BaglantiAyariDialog(tk.Toplevel):
         self.sistem_db = tk.StringVar(value=self.ayar.postgres.sistem_db)
         self.firma_db = tk.StringVar(value=self.ayar.postgres.firma_db or "")
         self.kullanici = tk.StringVar(value=self.ayar.postgres.kullanici)
+        self.terminal = tk.StringVar(value=self.ayar.postgres.terminal_kimligi or "")
         self.parola = tk.StringVar(value="")
         self.ortam = tk.StringVar(value=self.ayar.postgres.ortam)
         self.sslmode = tk.StringVar(value=self.ayar.postgres.sslmode)
@@ -67,7 +68,8 @@ class BaglantiAyariDialog(tk.Toplevel):
             (2, "Sistem DB", self.sistem_db),
             (3, "Firma DB", self.firma_db),
             (4, "DB kullanıcısı", self.kullanici),
-            (5, "Parola", self.parola),
+            (5, "Terminal kimliği", self.terminal),
+            (6, "Parola", self.parola),
         )
         for r, etiket, var in satirlar:
             ttk.Label(self.pg_fr, text=etiket).grid(row=r, column=0, sticky="w", pady=2)
@@ -76,23 +78,23 @@ class BaglantiAyariDialog(tk.Toplevel):
                 row=r, column=1, sticky="ew", pady=2, padx=4
             )
 
-        ttk.Label(self.pg_fr, text="Ortam").grid(row=6, column=0, sticky="w", pady=2)
+        ttk.Label(self.pg_fr, text="Ortam").grid(row=7, column=0, sticky="w", pady=2)
         ttk.Combobox(
             self.pg_fr,
             textvariable=self.ortam,
             values=(OrtamEtiketi.DENEME.value, OrtamEtiketi.GERCEK.value),
             state="readonly",
             width=12,
-        ).grid(row=6, column=1, sticky="w", pady=2, padx=4)
+        ).grid(row=7, column=1, sticky="w", pady=2, padx=4)
 
-        ttk.Label(self.pg_fr, text="SSL (sslmode)").grid(row=7, column=0, sticky="w", pady=2)
+        ttk.Label(self.pg_fr, text="SSL (sslmode)").grid(row=8, column=0, sticky="w", pady=2)
         ttk.Combobox(
             self.pg_fr,
             textvariable=self.sslmode,
             values=("require", "verify-full", "prefer"),
             state="readonly",
             width=12,
-        ).grid(row=7, column=1, sticky="w", pady=2, padx=4)
+        ).grid(row=8, column=1, sticky="w", pady=2, padx=4)
 
         self.durum = ttk.Label(frm, text="", wraplength=420)
         self.durum.grid(row=2, column=0, columnspan=2, sticky="w", pady=4)
@@ -115,6 +117,17 @@ class BaglantiAyariDialog(tk.Toplevel):
             except tk.TclError:
                 pass
 
+    def _terminal_kimligi(self) -> str | None:
+        girilen = self.terminal.get().strip()
+        if girilen:
+            return girilen
+        if self.kip.get() != CalismaKipi.YEREL_AG_POSTGRES.value:
+            return self.ayar.postgres.terminal_kimligi
+        import socket
+
+        ad = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in socket.gethostname()).strip("-")
+        return ad or None
+
     def _ayardan(self) -> BaglantiAyari:
         ayar = BaglantiAyari.from_dict(
             {
@@ -127,7 +140,7 @@ class BaglantiAyariDialog(tk.Toplevel):
                     "kullanici": self.kullanici.get().strip(),
                     "sslmode": self.sslmode.get().strip() or "require",
                     "ortam": self.ortam.get().strip() or OrtamEtiketi.DENEME.value,
-                    "terminal_kimligi": self.ayar.postgres.terminal_kimligi,
+                    "terminal_kimligi": self._terminal_kimligi(),
                 },
             }
         )
