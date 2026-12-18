@@ -773,19 +773,54 @@ class MuhasebelestirmeService:
         }
 
     @staticmethod
+    def _yontem_cozucu(session, firma_id: int) -> Callable[[str], str]:
+        """Tek ayar okumasıyla tür → yöntem çözümleyici (liste/envanter için)."""
+        satirlar = MuhasebelestirmeService._ayar_satirlari(session, firma_id)
+        genel = satirlar[FIRMA_GENELI]
+        if not genel.gm_kullan:
+            return lambda _evrak: YONTEM_KAPALI
+        varsayilan = genel.yontem
+        onbellek: dict[str, str] = {}
+
+        def coz(evrak_turu: str) -> str:
+            if evrak_turu in onbellek:
+                return onbellek[evrak_turu]
+            tur = satirlar.get(evrak_turu)
+            if tur is not None and tur.yontem in (YONTEM_OTOMATIK, YONTEM_SONRADAN):
+                deger = tur.yontem
+            else:
+                deger = varsayilan
+            onbellek[evrak_turu] = deger
+            return deger
+
+        return coz
+
+    @staticmethod
     def yontem(evrak_turu: str, *, session=None) -> str:
         """``kapali`` | ``otomatik`` | ``sonradan`` (seçili firma için)."""
         with oturum_kullan(session) as session:
             MuhasebelestirmeService.hazirla(session)
             firma_id = MuhasebeService.yerel_firma_id(session)
-            satirlar = MuhasebelestirmeService._ayar_satirlari(session, firma_id)
-            genel = satirlar[FIRMA_GENELI]
-            if not genel.gm_kullan:
-                return YONTEM_KAPALI
-            tur = satirlar.get(evrak_turu)
-            if tur is not None and tur.yontem in (YONTEM_OTOMATIK, YONTEM_SONRADAN):
-                return tur.yontem
-            return genel.yontem
+            return MuhasebelestirmeService._yontem_cozucu(session, firma_id)(evrak_turu)
+
+    @staticmethod
+    def etkin_ayar_ozeti() -> dict:
+        """Liste üst bilgisi için hafif özet (tür eşleştirme taraması yok)."""
+        from database.access import yetki_zorunlu
+
+        yetki_zorunlu("muhasebe_goruntuleme", AYAR_YETKISI, TOPLU_YETKISI, "goruntuleme")
+        with get_session() as session:
+            MuhasebelestirmeService.hazirla(session)
+            firma_id = MuhasebeService.yerel_firma_id(session)
+            genel = MuhasebelestirmeService._genel_ayar(session, firma_id)
+            if genel is None:
+                return {"gm_kullan": False, "varsayilan": YONTEM_SONRADAN, "etkin": YONTEM_KAPALI}
+            etkin = genel.yontem if genel.gm_kullan else YONTEM_KAPALI
+            return {
+                "gm_kullan": bool(genel.gm_kullan),
+                "varsayilan": genel.yontem,
+                "etkin": etkin,
+            }
 
     @staticmethod
     def ayarlar() -> dict:
@@ -1526,6 +1561,7 @@ class MuhasebelestirmeService:
                     )
                 }
                 metin = (cari_metni or "").strip().casefold()
+                yontem_coz = MuhasebelestirmeService._yontem_cozucu(session, firma_id)
                 try:
                     kesinler = MuhasebelestirmeService._kesin_evraklar(session)
                 except (OperationalError, ProgrammingError) as hata:
@@ -1550,7 +1586,7 @@ class MuhasebelestirmeService:
                         if metin not in ad and metin not in no:
                             continue
                     fis_id = fisler.get(anahtar)
-                    yontem = MuhasebelestirmeService.yontem(b["evrak_turu"], session=session)
+                    yontem = yontem_coz(b["evrak_turu"])
                     if fis_id:
                         durum = BELGE_MUHASEBELESTIRILDI
                         sorun = "Durum satırı yok; bağlı etkin fiş envanterden bağlandı (yeni fiş yok)."
@@ -1643,6 +1679,9 @@ class MuhasebelestirmeService:
         )
         with get_session() as session:
             MuhasebelestirmeService.hazirla(session)
+            firma_id = MuhasebeService.yerel_firma_id(session)
+            yontem_coz = MuhasebelestirmeService._yontem_cozucu(session, firma_id)
+            tur_esleme: dict[str, list[str]] = {}
             sonuc = []
             for k in ham:
                 evrak = k["evrak_turu"]
@@ -1650,11 +1689,20 @@ class MuhasebelestirmeService:
                 engeller: list[str] = []
                 if k.get("sorun"):
                     engeller.append(str(k["sorun"]))
-                yontem = MuhasebelestirmeService.yontem(evrak, session=session)
+                yontem = yontem_coz(evrak)
                 if yontem == YONTEM_KAPALI or k["durum"] == "Genel muhasebe kapalı":
+                    # Ayar kapalı: satır bazlı karar/eşleme taraması gereksiz (çoklu sorgu kilidi)
                     grup = "ayar_kapali"
                     islem = "Ayarlar → Muhasebeleştirme Ayarları: genel muhasebe / yöntem seçin."
-                elif k["durum"] == BELGE_MUHASEBE_DISI:
+                    if not engeller:
+                        engeller.append(
+                            "Firma/tür ayarında genel muhasebe kapalı; fiş üretilmez."
+                        )
+                    sonuc.append({
+                        **k, "grup": grup, "engeller": engeller, "yapilacak": islem, "yontem": yontem,
+                    })
+                    continue
+                if k["durum"] == BELGE_MUHASEBE_DISI:
                     grup = "muhasebe_disi"
                     islem = "Gerekçeli muhasebe dışı; gerekirse «Muhasebe Dışından Geri Al»."
                 elif k["durum"] == BELGE_HATALI:
@@ -1663,9 +1711,13 @@ class MuhasebelestirmeService:
                 else:
                     grup = "inceleme"
                     islem = "Finans İşlem Ayarları / Hesap Eşleştirmeleri'ni kontrol edin."
-                for a in TEMEL_ANAHTARLAR.get(evrak, ()):
-                    m = MuhasebeEntegrasyonService.esleme_sorunu(a, session=session)
-                    if m and m not in engeller:
+                if evrak not in tur_esleme:
+                    tur_esleme[evrak] = [
+                        m for a in TEMEL_ANAHTARLAR.get(evrak, ())
+                        if (m := MuhasebeEntegrasyonService.esleme_sorunu(a, session=session))
+                    ]
+                for m in tur_esleme[evrak]:
+                    if m not in engeller:
                         engeller.append(m)
                         grup = "eksik_eslesme"
                         islem = f"Hesap Eşleştirmeleri veya Finans İşlem Ayarları: {m}"
