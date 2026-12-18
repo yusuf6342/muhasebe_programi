@@ -390,10 +390,10 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
              "hareketleri yeniden üretilmez. Fiş tarihi evrak tarihidir.",
         style="AnaPanelMuted.TLabel",
     ).pack(anchor="w", pady=(4, 2))
-    ayar_lbl = ttk.Label(app.icerik, text="", style="AnaPanelMuted.TLabel")
+    ayar_lbl = ttk.Label(app.icerik, text="Etkin ayar okunuyor…", style="AnaPanelMuted.TLabel")
     ayar_lbl.pack(anchor="w", pady=(0, 6))
     try:
-        _ayar = MuhasebelestirmeService.ayarlar()
+        _ayar = MuhasebelestirmeService.etkin_ayar_ozeti()
         ayar_lbl.configure(
             text=(
                 f"Etkin ayar: genel muhasebe {'açık' if _ayar['gm_kullan'] else 'kapalı'} — "
@@ -425,6 +425,8 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
     durum_var = tk.StringVar(value="Tümü")
     ttk.Combobox(filtre, textvariable=durum_var, values=list(_DURUM_FILTRELERI), state="readonly",
                  width=24).pack(side="left", padx=(2, 8))
+    btn_yenile = ttk.Button(filtre, text="Yenile")
+    btn_yenile.pack(side="left", padx=4)
 
     kolonlar = ("tur", "tarih", "no", "cari", "tutar", "pb", "durum", "fis", "sorun")
     cerceve = ttk.Frame(app.icerik)
@@ -446,50 +448,108 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
 
     durum_lbl = ttk.Label(app.icerik, text="")
     durum_lbl.pack(anchor="w", pady=(4, 0))
+    yukleniyor = ttk.Progressbar(app.icerik, mode="indeterminate")
+    yukleniyor.pack(fill="x", pady=(2, 0))
     ilerleme = ttk.Progressbar(app.icerik, mode="determinate")
     ilerleme.pack(fill="x", pady=(2, 0))
     ilerleme_lbl = ttk.Label(app.icerik, text="")
     ilerleme_lbl.pack(anchor="w")
 
     kayitlar: dict[str, dict] = {}
-    durum = {"calisiyor": False, "durdur": False, "son_basarisiz": []}
+    durum = {"calisiyor": False, "durdur": False, "son_basarisiz": [], "liste_yukleniyor": False}
+    _liste_nesil = {"n": 0}
+
+    def _satir_ekle(k: dict) -> None:
+        if k.get("id") is None:
+            iid = f"env:{k.get('evrak_turu')}:{k.get('kaynak_id')}"
+        else:
+            iid = str(k["id"])
+        kayitlar[iid] = k
+        etiket = (
+            ("hata",) if k["durum"] == BELGE_HATALI
+            else ("inceleme",) if k["durum"] in (BELGE_INCELEME, "Genel muhasebe kapalı")
+            else ()
+        )
+        tablo.insert("", "end", iid=iid, tags=etiket, values=(
+            k["evrak_adi"], k["belge_tarihi"].strftime("%d.%m.%Y") if k["belge_tarihi"] else "",
+            k["belge_no"] or "", k["cari_adi"] or "", para_goster(k["tutar"]), k["para_birimi"] or "",
+            k["durum"], k["fis_no"] or "", (k["sorun"] or "").replace("\n", " "),
+        ))
 
     def yenile():
+        if durum["liste_yukleniyor"] or durum["calisiyor"]:
+            return
         try:
-            liste = MuhasebelestirmeService.listele(
-                baslangic=_tarih(bas.get()), bitis=_tarih(bit.get()), evrak_turu=turler[tur_var.get()],
-                cari_metni=cari.get(), durumlar=_DURUM_FILTRELERI[durum_var.get()],
+            filtreler = dict(
+                baslangic=_tarih(bas.get()), bitis=_tarih(bit.get()),
+                evrak_turu=turler[tur_var.get()], cari_metni=cari.get(),
+                durumlar=_DURUM_FILTRELERI[durum_var.get()],
             )
-            sayilar = MuhasebelestirmeService.durum_sayilari()
         except Exception as hata:
             messagebox.showerror("Muhasebeleştirilecek Evraklar", str(hata), parent=app)
             return
+        durum["liste_yukleniyor"] = True
+        _liste_nesil["n"] += 1
+        nesil = _liste_nesil["n"]
         tablo.delete(*tablo.get_children())
         kayitlar.clear()
-        for k in liste:
-            # Durum satırı olmayan envanter satırları: tür+kaynak ile tekil iid
-            if k.get("id") is None:
-                iid = f"env:{k.get('evrak_turu')}:{k.get('kaynak_id')}"
-            else:
-                iid = str(k["id"])
-            kayitlar[iid] = k
-            etiket = (
-                ("hata",) if k["durum"] == BELGE_HATALI
-                else ("inceleme",) if k["durum"] in (BELGE_INCELEME, "Genel muhasebe kapalı")
-                else ()
+        durum_lbl.configure(text="Liste yükleniyor… (DNM_D2, arka plan)")
+        ilerleme_lbl.configure(text="Kaynak envanter ve durum satırları okunuyor…")
+        yukleniyor.start(12)
+        btn_yenile.configure(state="disabled")
+        kuyruk: queue.Queue = queue.Queue()
+
+        def is_parcacigi():
+            try:
+                liste = MuhasebelestirmeService.listele(**filtreler)
+                sayilar = MuhasebelestirmeService.durum_sayilari()
+                kuyruk.put(("ok", liste, sayilar))
+            except Exception as hata:
+                kuyruk.put(("hata", str(hata)))
+
+        threading.Thread(target=is_parcacigi, daemon=True).start()
+
+        def _doldur(liste, sayilar, bas_i=0, parca=250):
+            if nesil != _liste_nesil["n"]:
+                return
+            bit_i = min(bas_i + parca, len(liste))
+            for k in liste[bas_i:bit_i]:
+                _satir_ekle(k)
+            if bit_i < len(liste):
+                ilerleme_lbl.configure(text=f"Tabloya yazılıyor: {bit_i}/{len(liste)}")
+                app.after(1, lambda: _doldur(liste, sayilar, bit_i, parca))
+                return
+            envanter_n = sum(1 for x in liste if x.get("kaynak_envanter"))
+            durum_lbl.configure(
+                text=f"Listelenen: {len(liste)}"
+                + (f" (kaynak envanter: {envanter_n})" if envanter_n else "")
+                + "   |   "
+                + "   ".join(f"{d}: {n}" for d, n in sayilar.items() if n)
             )
-            tablo.insert("", "end", iid=iid, tags=etiket, values=(
-                k["evrak_adi"], k["belge_tarihi"].strftime("%d.%m.%Y") if k["belge_tarihi"] else "",
-                k["belge_no"] or "", k["cari_adi"] or "", para_goster(k["tutar"]), k["para_birimi"] or "",
-                k["durum"], k["fis_no"] or "", (k["sorun"] or "").replace("\n", " "),
-            ))
-        envanter_n = sum(1 for x in liste if x.get("kaynak_envanter"))
-        durum_lbl.configure(
-            text=f"Listelenen: {len(liste)}"
-            + (f" (kaynak envanter: {envanter_n})" if envanter_n else "")
-            + "   |   "
-            + "   ".join(f"{d}: {n}" for d, n in sayilar.items() if n)
-        )
+            ilerleme_lbl.configure(text="")
+            yukleniyor.stop()
+            durum["liste_yukleniyor"] = False
+            btn_yenile.configure(state="normal")
+
+        def izle():
+            if nesil != _liste_nesil["n"]:
+                return
+            try:
+                son = kuyruk.get_nowait()
+            except queue.Empty:
+                app.after(120, izle)
+                return
+            if son[0] == "hata":
+                yukleniyor.stop()
+                durum["liste_yukleniyor"] = False
+                btn_yenile.configure(state="normal")
+                durum_lbl.configure(text="")
+                ilerleme_lbl.configure(text="")
+                messagebox.showerror("Muhasebeleştirilecek Evraklar", son[1], parent=app)
+                return
+            _doldur(son[1], son[2])
+
+        app.after(120, izle)
 
     def secili_idler() -> list[tuple[int, int]]:
         # Yalnız kalıcı durum satırı olanlar toplu muhasebeleştirilebilir
@@ -665,7 +725,7 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
 
     arac = ttk.Frame(app.icerik)
     arac.pack(fill="x", pady=(6, 0))
-    ttk.Button(filtre, text="Yenile", command=yenile).pack(side="left", padx=4)
+    btn_yenile.configure(command=yenile)
     btn_mh = ttk.Button(arac, text="Seçilileri Muhasebeleştir", command=muhasebelestir)
     btn_mh.pack(side="left")
     ttk.Button(arac, text="Tümünü Seç", command=lambda: tablo.selection_set(tablo.get_children())).pack(
@@ -732,6 +792,8 @@ def uygun_olmayan_evraklar_goster(app, geri=None) -> None:
     grup_var = tk.StringVar(value="Tümü")
     ttk.Combobox(filtre, textvariable=grup_var, values=list(grup_adlari), state="readonly",
                  width=18).pack(side="left", padx=(2, 8))
+    btn_yenile_uo = ttk.Button(filtre, text="Yenile")
+    btn_yenile_uo.pack(side="left", padx=4)
 
     kolonlar = ("tur", "tarih", "no", "cari", "tutar", "durum", "grup", "engel", "islem")
     cerceve = ttk.Frame(app.icerik)
@@ -750,11 +812,16 @@ def uygun_olmayan_evraklar_goster(app, geri=None) -> None:
     sb.pack(side="right", fill="y")
     ozet_lbl = ttk.Label(app.icerik, text="")
     ozet_lbl.pack(anchor="w", pady=(4, 0))
+    yukleniyor_uo = ttk.Progressbar(app.icerik, mode="indeterminate")
+    yukleniyor_uo.pack(fill="x", pady=(2, 0))
     kayitlar: dict[str, dict] = {}
+    _uo = {"yukleniyor": False, "nesil": 0}
 
     def yenile():
+        if _uo["yukleniyor"]:
+            return
         try:
-            liste = MuhasebelestirmeService.uygun_olmayan_listele(
+            filtreler = dict(
                 baslangic=_tarih(bas.get()), bitis=_tarih(bit.get()),
                 evrak_turu=turler[tur_var.get()],
             )
@@ -762,25 +829,76 @@ def uygun_olmayan_evraklar_goster(app, geri=None) -> None:
             messagebox.showerror("Uygun olmayanlar", str(hata), parent=app)
             return
         grup_filtre = grup_adlari[grup_var.get()]
-        if grup_filtre:
-            liste = [k for k in liste if k.get("grup") == grup_filtre]
+        _uo["yukleniyor"] = True
+        _uo["nesil"] += 1
+        nesil = _uo["nesil"]
         tablo.delete(*tablo.get_children())
         kayitlar.clear()
-        grup_say: dict[str, int] = {}
-        for i, k in enumerate(liste):
-            iid = f"u{i}"
-            kayitlar[iid] = k
-            grup_say[k.get("grup") or "?"] = grup_say.get(k.get("grup") or "?", 0) + 1
-            tablo.insert("", "end", iid=iid, values=(
-                k["evrak_adi"], k["belge_tarihi"].strftime("%d.%m.%Y") if k.get("belge_tarihi") else "",
-                k.get("belge_no") or "", k.get("cari_adi") or "", para_goster(k.get("tutar")),
-                k.get("durum") or "", k.get("grup") or "",
-                " | ".join(k.get("engeller") or []).replace("\n", " "),
-                (k.get("yapilacak") or "").replace("\n", " "),
-            ))
-        ozet_lbl.configure(
-            text=f"Listelenen: {len(liste)}   |   " + "   ".join(f"{g}: {n}" for g, n in sorted(grup_say.items()))
-        )
+        ozet_lbl.configure(text="Liste yükleniyor… (DNM_D2, arka plan)")
+        yukleniyor_uo.start(12)
+        btn_yenile_uo.configure(state="disabled")
+        kuyruk: queue.Queue = queue.Queue()
+
+        def is_parcacigi():
+            try:
+                liste = MuhasebelestirmeService.uygun_olmayan_listele(**filtreler)
+                if grup_filtre:
+                    liste = [k for k in liste if k.get("grup") == grup_filtre]
+                kuyruk.put(("ok", liste))
+            except Exception as hata:
+                kuyruk.put(("hata", str(hata)))
+
+        threading.Thread(target=is_parcacigi, daemon=True).start()
+
+        def _doldur(liste, bas_i=0, parca=250):
+            if nesil != _uo["nesil"]:
+                return
+            bit_i = min(bas_i + parca, len(liste))
+            for i in range(bas_i, bit_i):
+                k = liste[i]
+                iid = f"u{i}"
+                kayitlar[iid] = k
+                tablo.insert("", "end", iid=iid, values=(
+                    k["evrak_adi"],
+                    k["belge_tarihi"].strftime("%d.%m.%Y") if k.get("belge_tarihi") else "",
+                    k.get("belge_no") or "", k.get("cari_adi") or "", para_goster(k.get("tutar")),
+                    k.get("durum") or "", k.get("grup") or "",
+                    " | ".join(k.get("engeller") or []).replace("\n", " "),
+                    (k.get("yapilacak") or "").replace("\n", " "),
+                ))
+            if bit_i < len(liste):
+                ozet_lbl.configure(text=f"Tabloya yazılıyor: {bit_i}/{len(liste)}")
+                app.after(1, lambda: _doldur(liste, bit_i, parca))
+                return
+            grup_say: dict[str, int] = {}
+            for k in liste:
+                grup_say[k.get("grup") or "?"] = grup_say.get(k.get("grup") or "?", 0) + 1
+            ozet_lbl.configure(
+                text=f"Listelenen: {len(liste)}   |   "
+                + "   ".join(f"{g}: {n}" for g, n in sorted(grup_say.items()))
+            )
+            yukleniyor_uo.stop()
+            _uo["yukleniyor"] = False
+            btn_yenile_uo.configure(state="normal")
+
+        def izle():
+            if nesil != _uo["nesil"]:
+                return
+            try:
+                son = kuyruk.get_nowait()
+            except queue.Empty:
+                app.after(120, izle)
+                return
+            if son[0] == "hata":
+                yukleniyor_uo.stop()
+                _uo["yukleniyor"] = False
+                btn_yenile_uo.configure(state="normal")
+                ozet_lbl.configure(text="")
+                messagebox.showerror("Uygun olmayanlar", son[1], parent=app)
+                return
+            _doldur(son[1])
+
+        app.after(120, izle)
 
     def ayarlari_ac():
         muhasebelestirme_ayarlari_goster(app)
@@ -814,7 +932,7 @@ def uygun_olmayan_evraklar_goster(app, geri=None) -> None:
 
     arac = ttk.Frame(app.icerik)
     arac.pack(fill="x", pady=(6, 0))
-    ttk.Button(filtre, text="Yenile", command=yenile).pack(side="left", padx=4)
+    btn_yenile_uo.configure(command=yenile)
     ttk.Button(arac, text="Muhasebeleştirme Ayarları", command=ayarlari_ac).pack(side="left")
     ttk.Button(arac, text="CSV Aktar", command=csv_aktar).pack(side="left", padx=4)
     ttk.Button(arac, text="Muhasebeleştirilecek Evraklar",
