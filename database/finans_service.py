@@ -1294,9 +1294,18 @@ class FinansService:
         tum_hesaplar = [h for k in kartlar for h in (k.alt_hesaplar or [])]
         ledger, hareket_turlari = FinansService.hesap_bakiyeleri_toplu(tum_hesaplar)
         tl_ledger = FinansService.hesap_tl_bakiyeleri_toplu(tum_hesaplar)
+        from datetime import date as _date
+
         pos_harita = FinansService.pos_aktif_alacak_haritalari()
         pos_by_banka = pos_harita["by_banka"]
-        kalan_harita, kredi_olan = FinansService.banka_kredi_kalan_anapara_haritasi()
+        bugun = _date.today()
+        kalan_harita, kredi_olan = FinansService.banka_kredi_kalan_anapara_haritasi(bugun)
+        from database.borc_bakiye_service import (
+            banka_kart_borc_gosterim,
+            kart_donem_borc_banka_haritasi,
+        )
+
+        kart_borc_harita = kart_donem_borc_banka_haritasi(bugun)
         bos_pos = Decimal("0.00")
         satirlar = []
         aktif = pasif = 0
@@ -1348,6 +1357,11 @@ class FinansService:
             kredi_borc = FinansService.banka_kredi_borc_gosterim(
                 int(kart.id), kalan_harita=kalan_harita, kredi_olan=kredi_olan
             )
+            # Kredi kartı kolonu: ekstre/dönem kalanı (giriş paneli ile aynı kavram).
+            # Ledger neti kartlar arası fazla ödemeyi sessizce düşürmesin.
+            kart_borc = banka_kart_borc_gosterim(
+                int(kart.id), kart_harita=kart_borc_harita
+            )
             mevduat_kmh = bak.get("MEVDUAT_KMH", bos_pos)
             satirlar.append(
                 {
@@ -1361,7 +1375,7 @@ class FinansService:
                     "MEVDUAT": mevduat_kmh,
                     "KMH": Decimal("0.00"),
                     "POS": pos_net,
-                    "KREDI_KARTI": bak.get("KREDI_KARTI", bos_pos),
+                    "KREDI_KARTI": kart_borc,
                     "KREDILER": (
                         kredi_borc if kredi_borc is not None else bak.get("KREDILER", bos_pos)
                     ),
@@ -1792,15 +1806,20 @@ class FinansService:
         ``tl_kayit_bakiyesi`` (işletme yönü) kullanılır. Native PB kırılımı için
         ``banka_pb_kirilim``. POS = operasyonel açık alacak (TRY).
 
-        ``KREDILER``: bankada kredi kaydı varsa plan kalan anapara borcu (negatif);
-        Ana Kart / Bankalar listesi ile aynı kaynak. Kredi kaydı yoksa TL defter.
+        ``KREDILER``: bankada kredi kaydı varsa kalan anapara borcu (negatif);
+        Ana Kart / Bankalar listesi / giriş paneli ile aynı kaynak. Kredi kaydı yoksa TL defter.
+        ``KREDI_KARTI``: ekstre/dönem kalan borcu (negatif); ledger neti değil.
         """
         from database.models.finans import mevduat_kmh_turu_mu
+        from database.borc_bakiye_service import banka_kart_borc_gosterim
 
         sonuc = {kod: Decimal("0") for kod, _etiket in BANKA_ALT_HESAP_TURLERI}
         for hesap in kart.alt_hesaplar or []:
             kod = (hesap.alt_hesap_turu or "").strip().upper()
             if kod == "POS":
+                continue
+            if kod == "KREDI_KARTI":
+                # Dönem borcu banka düzeyinde aşağıda yazılır; ledger netleme yok.
                 continue
             if mevduat_kmh_turu_mu(kod):
                 hedef = "MEVDUAT_KMH"
@@ -1814,13 +1833,20 @@ class FinansService:
         for kod in sonuc:
             sonuc[kod] = FinansService._para_sifirla(sonuc[kod])
         if getattr(kart, "id", None) is not None:
+            from datetime import date as _date
+
+            bugun = _date.today()
             # POS: banka düzeyinde açık alacak (hesap bazlı ledger toplamı değil)
             sonuc["POS"] = FinansService._para_sifirla(
                 FinansService.pos_operasyonel_net(banka_karti_id=int(kart.id))
             )
-            kredi_borc = FinansService.banka_kredi_borc_gosterim(int(kart.id))
+            kalan_h, kredi_olan = FinansService.banka_kredi_kalan_anapara_haritasi(bugun)
+            kredi_borc = FinansService.banka_kredi_borc_gosterim(
+                int(kart.id), kalan_harita=kalan_h, kredi_olan=kredi_olan
+            )
             if kredi_borc is not None:
                 sonuc["KREDILER"] = kredi_borc
+            sonuc["KREDI_KARTI"] = banka_kart_borc_gosterim(int(kart.id), tarih=bugun)
         # Eski UI etiketleri için uyum
         sonuc["MEVDUAT"] = sonuc.get("MEVDUAT_KMH", Decimal("0"))
         sonuc["KMH"] = Decimal("0")
@@ -9658,74 +9684,61 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             return list(session.scalars(q).all())
 
     @staticmethod
-    def _kredi_kalan_anapara(kredi, session=None) -> Decimal:
-        """Kredi kalan anaparası = açık satırlarda (plan anapara − ödenen anapara).
+    def _kredi_kalan_anapara(kredi, session=None, tarih=None) -> Decimal:
+        """Kredi kalan anaparası = ana para − T itibarıyla ödemeler (giriş paneli ile aynı).
 
-        Açık durumlar: BEKLIYOR / YAKLASIYOR / VADESI_GECTI / KISMEN_ODENDI.
-        Kısmen ödenmiş taksitte yalnızca kalan anapara sayılır; faiz/masraf
-        ve toplam taksit tutarı eklenmez. Ödenen anapara okunamazsa satır
-        ödenmiş sayılmaz (tam plan anaparası kalır).
-        Plan yoksa bağlı KREDILER hesabı ledger bakiyesinin mutlak değeri.
+        Plan satır toplamı ana paradan sapmışsa açık taksit toplamı kullanılmaz.
+        Plan/ödeme yoksa ve ana para da yoksa bağlı KREDILER ledger |bakiye|.
         """
-        acik = {"BEKLIYOR", "YAKLASIYOR", "VADESI_GECTI", "KISMEN_ODENDI"}
-        kalan = Decimal("0")
-        for t in kredi.taksitler or []:
-            if (t.durum or "").upper() not in acik:
-                continue
-            try:
-                ana = Decimal(str(t.anapara if t.anapara is not None else 0))
-            except (InvalidOperation, TypeError, ValueError):
-                continue
-            try:
-                odenen_ana = Decimal(
-                    str(
-                        t.odenen_anapara
-                        if getattr(t, "odenen_anapara", None) is not None
-                        else 0
-                    )
-                )
-            except (InvalidOperation, TypeError, ValueError):
-                odenen_ana = Decimal("0")
-            fark = ana - odenen_ana
-            if fark > 0:
-                kalan += fark
-        if kalan > 0 or (kredi.taksitler or []):
-            return kalan.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        bagli_id = getattr(kredi, "bagli_hesap_id", None)
-        if not bagli_id:
-            return Decimal("0")
+        from database.borc_bakiye_service import kredi_kalan_anapara as _ortak_kalan
+
+        def _ledger_yedek(s) -> Decimal:
+            bagli_id = getattr(kredi, "bagli_hesap_id", None)
+            if not bagli_id:
+                return Decimal("0")
+            hesap = s.get(FinansHesabi, int(bagli_id))
+            if not hesap:
+                return Decimal("0")
+            return abs(FinansService.bakiye(hesap)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+
         if session is not None:
-            hesap = session.get(FinansHesabi, int(bagli_id))
-        else:
-            with get_session() as s:
-                hesap = s.get(FinansHesabi, int(bagli_id))
-        if not hesap:
-            return Decimal("0")
-        return abs(FinansService.bakiye(hesap)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            kalan = _ortak_kalan(session, kredi, tarih)
+            if kalan > 0 or (kredi.taksitler or []) or Decimal(str(getattr(kredi, "ana_para", 0) or 0)) > 0:
+                return kalan
+            return _ledger_yedek(session)
+        with get_session() as s:
+            kid = getattr(kredi, "id", None)
+            k = (
+                s.scalar(
+                    select(BankaKredisi)
+                    .where(BankaKredisi.id == int(kid))
+                    .options(selectinload(BankaKredisi.taksitler))
+                )
+                if kid
+                else kredi
+            )
+            if k is None:
+                return Decimal("0")
+            kalan = _ortak_kalan(s, k, tarih)
+            if kalan > 0 or (k.taksitler or []) or Decimal(str(getattr(k, "ana_para", 0) or 0)) > 0:
+                return kalan
+            return _ledger_yedek(s)
 
     @staticmethod
-    def banka_kredi_kalan_anapara_haritasi() -> tuple[dict[int, Decimal], set[int]]:
+    def banka_kredi_kalan_anapara_haritasi(
+        tarih=None,
+    ) -> tuple[dict[int, Decimal], set[int]]:
         """``(banka_id → pozitif kalan anapara, kredi kaydı olan banka id seti)``.
 
-        Bankalar «Krediler» kolonu ile Ana Kart «Kalan anapara» aynı kaynaktır.
+        Bankalar «Krediler» kolonu, Ana Kart «Kalan anapara» ve giriş paneli
+        kredi anaparası aynı kaynaktır (KULLANDIRILDI + ana para − ödemeler).
         Kredi kartı nakit avansı / KMH bu toplama girmez.
         """
-        with get_session() as session:
-            krediler = session.scalars(
-                select(BankaKredisi).options(selectinload(BankaKredisi.taksitler))
-            ).all()
-            harita: dict[int, Decimal] = {}
-            kredi_olan: set[int] = set()
-            for k in krediler:
-                bid = int(k.banka_karti_id)
-                kredi_olan.add(bid)
-                kalan = FinansService._kredi_kalan_anapara(k, session)
-                if kalan <= 0:
-                    continue
-                harita[bid] = harita.get(bid, Decimal("0")) + kalan
-            for bid in list(harita):
-                harita[bid] = FinansService._para_sifirla(harita[bid])
-            return harita, kredi_olan
+        from database.borc_bakiye_service import kredi_kalan_anapara_banka_haritasi
+
+        return kredi_kalan_anapara_banka_haritasi(tarih)
 
     @staticmethod
     def banka_kredi_borc_gosterim(
@@ -9734,13 +9747,18 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         kalan_harita: dict[int, Decimal] | None = None,
         kredi_olan: set[int] | None = None,
     ) -> Decimal | None:
-        """Bankalar Krediler kolonu: plan kalan anapara borcu (negatif).
+        """Bankalar Krediler kolonu: kalan anapara borcu (negatif).
 
-        Kaynak pozitif; işaret bir kez çevrilir. Kredi kaydı yoksa ``None``
-        (çağıran ledger yedeğine düşer — sahte borç üretmez).
+        Kaynak = ``borc_bakiye_service`` / giriş paneli anaparası (pozitif);
+        işaret bir kez çevrilir. Kredi kaydı yoksa ``None`` (çağıran ledger
+        yedeğine düşer — sahte borç üretmez). Faiz tahakkuku buraya eklenmez.
         """
         if kalan_harita is None or kredi_olan is None:
-            kalan_harita, kredi_olan = FinansService.banka_kredi_kalan_anapara_haritasi()
+            from datetime import date as _date
+
+            kalan_harita, kredi_olan = FinansService.banka_kredi_kalan_anapara_haritasi(
+                _date.today()
+            )
         bid = int(banka_karti_id)
         if bid not in kredi_olan:
             return None
@@ -9759,7 +9777,9 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             )
             if not k:
                 return None
-            kalan_anapara = FinansService._kredi_kalan_anapara(k, session)
+            from datetime import date as _date
+
+            kalan_anapara = FinansService._kredi_kalan_anapara(k, session, _date.today())
             plan_eksik = not (k.taksitler or [])
             taksitler = [
                 {

@@ -2679,10 +2679,16 @@ def cari_bakiyeleri(b: _Baglam) -> tuple[dict[int, Decimal], list[str]]:
 def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[dict]]:
     """Açık kredi taksitleri + rapor ayındaki T itibarıyla ödenmiş taksitler.
 
-    Dördüncü liste yalnızca «Ödenmişleri göster» görünümü içindir; açık borç
-    toplamına ve üst karta katılmaz (tutar/acik=0, kapanan=ödenen).
+    Üst borç = ortak ``kredi_kalan_anapara`` + vadesi gelmiş tahakkuk (Bankalar
+    Krediler kolonu ile aynı anapara kaynağı). Dördüncü liste yalnızca
+    «Ödenmişleri göster» görünümü içindir; açık borç toplamına katılmaz.
     """
     from database.banka_kredi_service import BankaKrediService
+    from database.borc_bakiye_service import (
+        kredi_kalan_anapara,
+        kredi_vadesi_gelmis_tahakkuk,
+        plan_ana_para_sapmasi,
+    )
     from database.models.finans import BankaKredisi
 
     kalemler, odenmisler, borc, uyarilar = [], [], SIFIR, []
@@ -2697,7 +2703,14 @@ def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[d
                 uyarilar.append(f"{k.belge_no}: {pb} kredi için kur kaydı yok; hesaba katılmadı.")
                 continue
             uyarilar.append(f"{k.belge_no}: {pb} kredi kayıtlı kullandırım kuruyla TL'ye çevrildi.")
-        tahakkuk = SIFIR
+        sapma = plan_ana_para_sapmasi(b.s, k)
+        if abs(_d(sapma["fark"])) >= Decimal("0.01"):
+            uyarilar.append(
+                f"{k.belge_no}: plan anapara toplamı ({_tl(sapma['plan_anapara_toplam'])}) "
+                f"kredi ana parasından ({_tl(sapma['ana_para'])}) "
+                f"{_tl(sapma['fark'])} sapıyor; kalan anapara ana para − ödemelerdir."
+            )
+        tahakkuk = kredi_vadesi_gelmis_tahakkuk(b.s, k, b.d)
         plan_n = int(getattr(k, "taksit_sayisi", 0) or 0)
         vadeler = sorted(
             {x.vade_tarihi for x in (k.taksitler or []) if x.vade_tarihi is not None}
@@ -2719,9 +2732,6 @@ def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[d
             else:
                 aciklama_taban = f"Taksit {tn}"
             if kalan > 0:
-                ana_kalan = max(SIFIR, _d(bil.get("anapara")) - odenen_ana)
-                if vade is not None and vade <= b.d:
-                    tahakkuk += max(SIFIR, kalan - ana_kalan)
                 kalemler.append(_kalem(
                     TAKVIM_ADI[KREDI], kalan * kur,
                     belge_no=k.belge_no, vade=vade,
@@ -2766,15 +2776,18 @@ def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[d
                 odeme_tarihi=odeme_tarih,
                 taksit_id=int(t.id) if getattr(t, "id", None) else None,
             ))
-        borc += (_d(BankaKrediService._kalan_anapara(b.s, k, b.d)) + tahakkuk) * kur
+        borc += (kredi_kalan_anapara(b.s, k, b.d) + tahakkuk) * kur
     return kalemler, _q2(borc), uyarilar, odenmisler
 
 
 def _kart_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
+    from database.borc_bakiye_service import kart_donem_borclari
     from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
     satirlar = []
     notlar: list[str] = []
+    # Toplam Bankalar Kredi Kartı kolonu ile aynı ortak dönem kaynağından.
+    ortak_kart = kart_donem_borclari(b.d, session=b.s)
     for kv in KrediKartiEkstreService.donem_borclari(b.s, tarih=b.d).values():
         kart = kv["kart"]
         # Yalnız bu kartın doğrulanan kullanılmayan ödemesi. Diğer kartların fazla_odeme
@@ -2803,7 +2816,6 @@ def _kart_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
                 f"{_tl(kalan)} {pb} TL toplamına katılmadı."
             )
             continue
-        borc += kalan
         from database.kk_kesim_ayari_service import son_odeme_katmani
 
         son_katman = son_odeme_katmani(b.s, int(kart.id), kesim, g.get("son_odeme_tarihi"))
@@ -2854,7 +2866,9 @@ def _kart_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str]]:
             kapanan_tutar=_q2(kapanan_acik) if kapanan_acik > 0 else _q2(SIFIR),
             acik_kalan_tutar=_q2(kalan),
         ))
-    return kalemler, _q2(borc), notlar
+    # Üst satır toplamı ortak kart dönem haritasından (Bankalar ile kuruş eşleşmesi).
+    borc = _q2(sum((_d(v.get("kalan")) for v in ortak_kart.values()), SIFIR))
+    return kalemler, borc, notlar
 
 
 def _tedarikci_liste_bakiyeleri(b: _Baglam) -> dict[int, Decimal]:
