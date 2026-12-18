@@ -86,6 +86,8 @@ VIRMAN, MUS_TED = "Cari virman aktarımı", "Müşteriden tedarikçiye"
 TEDARIKCI_ACIK = "Tedarikçi açık borcu"
 TEDARIKCI_ACIK_ALACAK = "Tedarikçi açık alacağı"
 TEDARIKCI_ACIK_BORC = "Tedarikçi açık borcu"
+MUSTERI_BORC = "Müşteri borçları"
+TEDARIKCI_ALACAK = "Tedarikçi alacakları"
 CEK_ALINAN = "Alınan çek / senet"
 BELIRSIZ = "Yöntemi belirlenemeyen"
 # Satış ayrıntısındaki Yöntem sütunu. Tahsilat özeti adları (Alınan havale vb.) burada kullanılmaz.
@@ -2885,6 +2887,20 @@ def _tedarikci_liste_bakiyeleri(b: _Baglam) -> dict[int, Decimal]:
     return liste_bakiyeleri(ids)
 
 
+def _musteri_liste_bakiyeleri(b: _Baglam) -> dict[int, Decimal]:
+    """Cari listesiyle aynı net bakiye (yalnız aktif müşteriler)."""
+    from database.cari_bakiye_service import liste_bakiyeleri
+
+    ids = [
+        cid
+        for cid in sorted(b.aktif_cariler)
+        if b.musteri_mi(cid)
+    ]
+    if not ids:
+        return {}
+    return liste_bakiyeleri(ids)
+
+
 def _tedarikci_fis_dokumu(
     b: _Baglam, cari_idler: set[int], *, yon: str
 ) -> list[dict]:
@@ -3040,14 +3056,16 @@ def _tedarikci_fis_dokumu(
 
 
 def tedarikci_acik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: list[str]) -> dict:
-    """İki yön: açık alacak (firmamızın borcu) + açık borç (ön/fazla ödeme).
+    """Cari özet: müşteri borçları (B) + tedarikçi alacakları (A); ön/fazla ödeme ayrı tutulur.
 
-    Toplamlar cari listesi ``liste_bakiyeleri`` ile aynıdır (net < 0 / net > 0).
+    Toplamlar cari listesi ``liste_bakiyeleri`` ile aynıdır.
+    Müşteri alacak / tedarikçi ön ödeme bu iki ana toplama mahsup edilmez.
     Döküm fiş kimliğiyle bir kez; mahsup edilen ve açık kalan ayrı sütunlarda.
     """
-    _ = bakiyeler  # ödeme yükü için hesaplanmış olabilir; tedarikçi cari listesini kullanır
+    _ = bakiyeler  # ödeme yükü için hesaplanmış olabilir; cari listesini kullanır
     try:
-        liste = _tedarikci_liste_bakiyeleri(b)
+        ted_liste = _tedarikci_liste_bakiyeleri(b)
+        mus_liste = _musteri_liste_bakiyeleri(b)
     except Exception as hata:  # noqa: BLE001
         return _bolum(
             HATA,
@@ -3056,13 +3074,14 @@ def tedarikci_acik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari
             notlar=list(cari_notlari),
         )
 
-    alacak_cids = {cid for cid, bak in liste.items() if bak < 0}
-    borc_cids = {cid for cid, bak in liste.items() if bak > 0}
+    alacak_cids = {cid for cid, bak in ted_liste.items() if bak < 0}
+    borc_cids = {cid for cid, bak in ted_liste.items() if bak > 0}
+    musteri_borc_cids = {cid for cid, bak in mus_liste.items() if bak > 0}
 
     # Cari bazlı özet (liste toplamı); dökümde fiş ayrıntısı
     alacak_ozet = []
     for cid in alacak_cids:
-        bak = liste[cid]
+        bak = ted_liste[cid]
         kod, ad, _tur = b.cariler[cid]
         alacak_ozet.append(
             _kalem(
@@ -3074,7 +3093,8 @@ def tedarikci_acik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari
                 cari_id=cid,
                 cari_kodu=kod,
                 fis_tur="cari_bakiye",
-                aciklama="Cari bakiye özeti — firmamızın tedarikçiye borcu",
+                yontem="A",
+                aciklama="Tedarikçi alacağı (A) — firmamızın tedarikçiye borcu",
                 acik_kalan_tutar=_q2(-bak),
             )
         )
@@ -3082,7 +3102,7 @@ def tedarikci_acik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari
 
     borc_ozet = []
     for cid in borc_cids:
-        bak = liste[cid]
+        bak = ted_liste[cid]
         kod, ad, _tur = b.cariler[cid]
         borc_ozet.append(
             _kalem(
@@ -3094,28 +3114,55 @@ def tedarikci_acik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari
                 cari_id=cid,
                 cari_kodu=kod,
                 fis_tur="cari_bakiye",
+                yontem="B",
                 aciklama="Cari bakiye özeti — ön ödeme / fazla ödeme",
                 acik_kalan_tutar=_q2(bak),
             )
         )
     borc_ozet.sort(key=lambda x: -x["tutar"])
 
+    musteri_ozet = []
+    for cid in musteri_borc_cids:
+        bak = mus_liste[cid]
+        kod, ad, _tur = b.cariler[cid]
+        musteri_ozet.append(
+            _kalem(
+                MUSTERI_BORC,
+                bak,
+                belge_no=kod,
+                tarih=b.bugun,
+                cari=ad,
+                cari_id=cid,
+                cari_kodu=kod,
+                fis_tur="cari_bakiye",
+                yontem="B",
+                aciklama="Müşteri borcu (B) — müşterinin firmamıza borcu",
+                acik_kalan_tutar=_q2(bak),
+            )
+        )
+    musteri_ozet.sort(key=lambda x: -x["tutar"])
+
     alacak_fis = _tedarikci_fis_dokumu(b, alacak_cids, yon="alacak")
     borc_fis = _tedarikci_fis_dokumu(b, borc_cids, yon="borc")
 
     toplam_alacak = _q2(sum((x["tutar"] for x in alacak_ozet), SIFIR))
     toplam_borc = _q2(sum((x["tutar"] for x in borc_ozet), SIFIR))
+    toplam_musteri = _q2(sum((x["tutar"] for x in musteri_ozet), SIFIR))
+
+    kapsam = "Aktif cariler · bugünün cari listesi bakiyesi"
+    if b.sube_id is not None:
+        kapsam += " · şube filtresi uygulanmaz (cari kayıtlarında şube yok)"
 
     notlar = [
         "Rapor tarihinden bağımsız, bugünün cari listesi bakiyesidir; ödeme yüküne eklenmez.",
-        "Tedarikçi açık alacağı: firmamızın tedarikçilere olan açık borcu (kırmızı).",
-        "Tedarikçi açık borcu: ön ödeme ve fazla ödemenin henüz mahsup edilmemiş kısmı.",
+        "Müşteri borçları (B): borçlu kalan müşterilerin net bakiyeleri (mutlak).",
+        "Tedarikçi alacakları (A): firmamızın tedarikçilere olan açık borcu.",
+        "Müşteri alacağı / tedarikçi ön-fazla ödemesi bu iki ana toplama mahsup edilmez.",
         "Cari bakiye özeti, tek tek faturaların kapanma durumunu göstermez.",
+        kapsam,
     ] + list(cari_notlari)
-    if b.sube_id is not None:
-        notlar.append("Cari kayıtlarında şube alanı olmadığından şube filtresi uygulanmaz.")
 
-    durum = HAZIR if (alacak_ozet or borc_ozet) else BOS
+    durum = HAZIR if (alacak_ozet or borc_ozet or musteri_ozet) else BOS
     return _bolum(
         durum,
         tarih=b.bugun,
@@ -3123,6 +3170,22 @@ def tedarikci_acik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari
         toplam=toplam_alacak,
         adet=len(alacak_ozet),
         kalemler=alacak_ozet,
+        kapsam=kapsam,
+        musteri_borc={
+            "toplam": toplam_musteri,
+            "adet": len(musteri_ozet),
+            "kalemler": musteri_ozet,
+            "aciklama": "Müşterilerin firmamıza olan borcu",
+            "yon": "B",
+        },
+        tedarikci_alacak={
+            "toplam": toplam_alacak,
+            "adet": len(alacak_ozet),
+            "kalemler": alacak_ozet,
+            "fis_kalemler": alacak_fis,
+            "aciklama": "Firmamızın tedarikçilere olan borcu",
+            "yon": "A",
+        },
         acik_alacak={
             "toplam": toplam_alacak,
             "adet": len(alacak_ozet),

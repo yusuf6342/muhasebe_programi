@@ -1666,6 +1666,10 @@ class MuhasebelestirmeService:
 
         Gruplar: ayar_kapali, eksik_eslesme, teknik_hata, inceleme, muhasebe_disi,
         desteklenmeyen. Her satırda engel nedenleri ve önerilen işlem vardır.
+
+        Satır satır ``karar_bekleyen_neden`` / ``muhasebe_disi_neden`` (evrak planı) çağrılmaz;
+        engeller durum satırındaki kayıtlı ``sorun`` + tür bazlı eşleştirme önbelleğinden gelir.
+        Aksi halde binlerce satırda plan üretimi arayüzü/oturumu dakikalarca kilitler.
         """
         from database.access import yetki_zorunlu
 
@@ -1685,13 +1689,11 @@ class MuhasebelestirmeService:
             sonuc = []
             for k in ham:
                 evrak = k["evrak_turu"]
-                kaynak_id = int(k["kaynak_id"])
                 engeller: list[str] = []
                 if k.get("sorun"):
                     engeller.append(str(k["sorun"]))
                 yontem = yontem_coz(evrak)
                 if yontem == YONTEM_KAPALI or k["durum"] == "Genel muhasebe kapalı":
-                    # Ayar kapalı: satır bazlı karar/eşleme taraması gereksiz (çoklu sorgu kilidi)
                     grup = "ayar_kapali"
                     islem = "Ayarlar → Muhasebeleştirme Ayarları: genel muhasebe / yöntem seçin."
                     if not engeller:
@@ -1721,24 +1723,18 @@ class MuhasebelestirmeService:
                         engeller.append(m)
                         grup = "eksik_eslesme"
                         islem = f"Hesap Eşleştirmeleri veya Finans İşlem Ayarları: {m}"
-                try:
-                    karar = MuhasebeEntegrasyonService.karar_bekleyen_neden(
-                        evrak, kaynak_id, session=session
-                    )
-                    if karar and karar not in engeller:
-                        engeller.append(f"Karar bekliyor: {karar}")
-                        islem = (
-                            "Finans İşlem Ayarları'nda ilgili seçeneği tanımlayın "
-                            f"({karar})."
-                        )
-                    disi = MuhasebeEntegrasyonService.muhasebe_disi_neden(
-                        evrak, kaynak_id, session=session
-                    )
-                    if disi and disi not in engeller:
-                        engeller.append(disi)
-                        grup = "muhasebe_disi"
-                except Exception as hata:
-                    engeller.append(f"Önizleme okunamadı: {hata}")
+                # Kayıtlı sorun metninden grup/işlem (satır bazlı plan yok).
+                # «muhasebe dışı bırakın» gibi öneri cümlelerine bakma — yalnız kesin kalıplar.
+                birlesik = " | ".join(engeller).casefold()
+                if birlesik.startswith("karar bekliyor:") or "karar bekliyor:" in birlesik:
+                    grup = "inceleme"
+                    islem = "Finans İşlem Ayarları'nda ilgili seçeneği / hesabı tanımlayın."
+                elif "hesap eşleştirmesi eksik" in birlesik:
+                    grup = "eksik_eslesme"
+                    islem = "Hesap Eşleştirmeleri veya Finans İşlem Ayarları'ndaki eksikleri tamamlayın."
+                elif k["durum"] == BELGE_MUHASEBE_DISI:
+                    grup = "muhasebe_disi"
+                    islem = "Gerekçeli muhasebe dışı; gerekirse «Muhasebe Dışından Geri Al»."
                 if not engeller:
                     engeller.append(k["durum"] or "Engel belirsiz")
                 sonuc.append({

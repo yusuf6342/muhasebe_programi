@@ -937,7 +937,8 @@ def uygun_olmayan_evraklar_goster(app, geri=None) -> None:
     ttk.Button(arac, text="CSV Aktar", command=csv_aktar).pack(side="left", padx=4)
     ttk.Button(arac, text="Muhasebeleştirilecek Evraklar",
                command=lambda: muhasebelestirilecek_evraklar_goster(app, geri)).pack(side="left", padx=4)
-    yenile()
+    # İlk boya sonrası arka plan yükleme — ana iş parçacığında listele/plan beklenmez
+    app.after(1, yenile)
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: uygun_olmayan_evraklar_goster(app, geri))
 
