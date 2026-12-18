@@ -57,15 +57,33 @@ def muhasebelestirme_ayarlari_goster(app) -> None:
         messagebox.showerror("Muhasebeleştirme Ayarları", str(hata), parent=app)
         return
 
-    ttk.Label(app.icerik, text="MUHASEBELEŞTİRME AYARLARI", style="Baslik.TLabel").pack(
+    # Kaydet küçük ekranda da görünsün: içerik kaydırılabilir, alt çubuk sabit
+    govde = ttk.Frame(app.icerik)
+    govde.pack(fill="both", expand=True)
+    canvas = tk.Canvas(govde, highlightthickness=0)
+    sb = ttk.Scrollbar(govde, orient="vertical", command=canvas.yview)
+    ic = ttk.Frame(canvas)
+    ic.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.create_window((0, 0), window=ic, anchor="nw")
+    canvas.configure(yscrollcommand=sb.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    sb.pack(side="right", fill="y")
+
+    ttk.Label(ic, text="MUHASEBELEŞTİRME AYARLARI", style="Baslik.TLabel").pack(
         anchor="w", padx=20, pady=(16, 0))
     ttk.Label(
-        app.icerik,
+        ic,
         text=f"Yalnız seçili firma için geçerlidir. Aktif firma: {_firma_adi()}",
         style="AnaPanelMuted.TLabel",
     ).pack(anchor="w", padx=20, pady=(8, 0))
+    etkin_ozet = (
+        f"Etkin: genel muhasebe {'açık' if ayar['gm_kullan'] else 'kapalı'} — "
+        f"varsayılan {YONTEM_ADLARI.get(ayar['varsayilan'], ayar['varsayilan'])}"
+    )
+    ttk.Label(ic, text=etkin_ozet, style="AnaPanelMuted.TLabel").pack(
+        anchor="w", padx=20, pady=(4, 0))
 
-    ust = ttk.LabelFrame(app.icerik, text="Firma geneli", padding=12)
+    ust = ttk.LabelFrame(ic, text="Firma geneli", padding=12)
     ust.pack(fill="x", padx=20, pady=(14, 0))
     gm_var = tk.BooleanVar(value=ayar["gm_kullan"])
     ttk.Checkbutton(ust, text="Bu firmada genel muhasebe (muhasebe fişi) kullanılsın", variable=gm_var).grid(
@@ -88,7 +106,7 @@ def muhasebelestirme_ayarlari_goster(app) -> None:
     ttk.Button(ust, text="Finans İşlem Ayarları…", command=lambda: FinansIslemAyarlariDialog(app)).grid(
         row=1, column=2, sticky="w", padx=(24, 0), pady=(8, 0))
 
-    orta = ttk.LabelFrame(app.icerik, text="Evrak türüne göre (boş bırakılırsa firma varsayılanı)", padding=12)
+    orta = ttk.LabelFrame(ic, text="Evrak türüne göre (boş bırakılırsa firma varsayılanı)", padding=12)
     orta.pack(fill="x", padx=20, pady=(12, 0))
     for i, baslik in enumerate(("Evrak türü", "Yöntem", "Etkin", "Kesinleşme anı (Kaydet / Onayla)", "Durum")):
         ttk.Label(orta, text=baslik, font=("Segoe UI", 9, "bold")).grid(row=0, column=i, sticky="w", padx=4)
@@ -112,7 +130,7 @@ def muhasebelestirme_ayarlari_goster(app) -> None:
             lbl.bind("<Button-1>", lambda _e, m=metin, a=t["ad"]: messagebox.showinfo(a, m, parent=app))
             lbl.configure(cursor="hand2")
 
-    alt_bilgi = ttk.LabelFrame(app.icerik, text="Bu yöntemlerle yönetilmeyen evraklar", padding=12)
+    alt_bilgi = ttk.LabelFrame(ic, text="Bu yöntemlerle yönetilmeyen evraklar", padding=12)
     alt_bilgi.pack(fill="x", padx=20, pady=(12, 0))
     ttk.Label(alt_bilgi, text="\n".join(f"• {d}" for d in ayar["desteklenmeyen"]), wraplength=820,
               justify="left").pack(anchor="w")
@@ -136,7 +154,7 @@ def muhasebelestirme_ayarlari_goster(app) -> None:
         muhasebelestirme_ayarlari_goster(app)
 
     alt = ttk.Frame(app.icerik)
-    alt.pack(fill="x", padx=20, pady=16)
+    alt.pack(fill="x", padx=20, pady=10)
     ttk.Button(alt, text="Kaydet", command=kaydet).pack(side="left")
     ttk.Button(alt, text="Muhasebeleştirilecek Evraklar",
                command=lambda: muhasebelestirilecek_evraklar_goster(app)).pack(side="left", padx=8)
@@ -336,10 +354,11 @@ class FinansIslemAyarlariDialog(tk.Toplevel):
 
 # ================================================================ Bekleyen evraklar
 _DURUM_FILTRELERI = {
+    "Tümü": None,
     "Bekleyen + Hatalı": (BELGE_BEKLIYOR, BELGE_HATALI),
     "İnceleme gerekiyor": (BELGE_INCELEME,),
+    "Genel muhasebe kapalı": ("Genel muhasebe kapalı",),
     **{d: (d,) for d in BELGE_DURUMLARI if d not in (BELGE_INCELEME,)},
-    "Tümü": None,
 }
 
 
@@ -370,7 +389,21 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
         text=f"Firma: {_firma_adi()}  |  Fiş yalnız muhasebe tarafında oluşur; stok, cari, kasa/banka "
              "hareketleri yeniden üretilmez. Fiş tarihi evrak tarihidir.",
         style="AnaPanelMuted.TLabel",
-    ).pack(anchor="w", pady=(4, 6))
+    ).pack(anchor="w", pady=(4, 2))
+    ayar_lbl = ttk.Label(app.icerik, text="", style="AnaPanelMuted.TLabel")
+    ayar_lbl.pack(anchor="w", pady=(0, 6))
+    try:
+        _ayar = MuhasebelestirmeService.ayarlar()
+        ayar_lbl.configure(
+            text=(
+                f"Etkin ayar: genel muhasebe {'açık' if _ayar['gm_kullan'] else 'kapalı'} — "
+                f"varsayılan {YONTEM_ADLARI.get(_ayar['varsayilan'], _ayar['varsayilan'])}. "
+                "Kapalıyken envanter ve mevcut fişler görünür; yeni fiş üretilmez "
+                "(Ayarlar → Muhasebeleştirme veya Genel Muhasebe → Muhasebeleştirme Ayarları)."
+            )
+        )
+    except Exception:
+        ayar_lbl.configure(text="Muhasebeleştirme ayarı okunamadı.")
 
     filtre = ttk.Frame(app.icerik)
     filtre.pack(fill="x", pady=(0, 6))
@@ -389,9 +422,9 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
     cari = ttk.Entry(filtre, width=18)
     cari.pack(side="left", padx=(2, 8))
     ttk.Label(filtre, text="Durum:").pack(side="left")
-    durum_var = tk.StringVar(value="Bekleyen + Hatalı")
+    durum_var = tk.StringVar(value="Tümü")
     ttk.Combobox(filtre, textvariable=durum_var, values=list(_DURUM_FILTRELERI), state="readonly",
-                 width=20).pack(side="left", padx=(2, 8))
+                 width=24).pack(side="left", padx=(2, 8))
 
     kolonlar = ("tur", "tarih", "no", "cari", "tutar", "pb", "durum", "fis", "sorun")
     cerceve = ttk.Frame(app.icerik)
@@ -434,19 +467,39 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
         tablo.delete(*tablo.get_children())
         kayitlar.clear()
         for k in liste:
-            iid = str(k["id"])
+            # Durum satırı olmayan envanter satırları: tür+kaynak ile tekil iid
+            if k.get("id") is None:
+                iid = f"env:{k.get('evrak_turu')}:{k.get('kaynak_id')}"
+            else:
+                iid = str(k["id"])
             kayitlar[iid] = k
-            etiket = ("hata",) if k["durum"] == BELGE_HATALI else ("inceleme",) if k["durum"] == BELGE_INCELEME else ()
+            etiket = (
+                ("hata",) if k["durum"] == BELGE_HATALI
+                else ("inceleme",) if k["durum"] in (BELGE_INCELEME, "Genel muhasebe kapalı")
+                else ()
+            )
             tablo.insert("", "end", iid=iid, tags=etiket, values=(
                 k["evrak_adi"], k["belge_tarihi"].strftime("%d.%m.%Y") if k["belge_tarihi"] else "",
                 k["belge_no"] or "", k["cari_adi"] or "", para_goster(k["tutar"]), k["para_birimi"] or "",
                 k["durum"], k["fis_no"] or "", (k["sorun"] or "").replace("\n", " "),
             ))
-        durum_lbl.configure(text=f"Listelenen: {len(liste)}   |   " + "   ".join(
-            f"{d}: {n}" for d, n in sayilar.items() if n))
+        envanter_n = sum(1 for x in liste if x.get("kaynak_envanter"))
+        durum_lbl.configure(
+            text=f"Listelenen: {len(liste)}"
+            + (f" (kaynak envanter: {envanter_n})" if envanter_n else "")
+            + "   |   "
+            + "   ".join(f"{d}: {n}" for d, n in sayilar.items() if n)
+        )
 
     def secili_idler() -> list[tuple[int, int]]:
-        return [(kayitlar[i]["id"], kayitlar[i]["row_version"]) for i in tablo.selection() if i in kayitlar]
+        # Yalnız kalıcı durum satırı olanlar toplu muhasebeleştirilebilir
+        out = []
+        for i in tablo.selection():
+            k = kayitlar.get(i)
+            if not k or k.get("id") is None:
+                continue
+            out.append((int(k["id"]), int(k.get("row_version") or 1)))
+        return out
 
     def baslat(ogeler: list[tuple[int, int]]):
         if durum["calisiyor"] or MuhasebelestirmeService.calisiyor_mu():
@@ -543,7 +596,10 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
         except Exception as hata:
             messagebox.showerror("Muhasebeleştir", str(hata), parent=app)
             return
-        baslat([(k["id"], k["row_version"]) for k in liste])
+        baslat([
+            (k["id"], k["row_version"]) for k in liste
+            if k.get("id") is not None
+        ])
 
     def fisi_ac():
         sec = [kayitlar[i] for i in tablo.selection() if i in kayitlar]
@@ -623,10 +679,149 @@ def muhasebelestirilecek_evraklar_goster(app, geri=None) -> None:
     ttk.Button(arac, text="Muhasebe Dışından Geri Al", command=geri_al).pack(side="left", padx=4)
     ttk.Button(arac, text="Geçmişi Tara", command=gecmisi_tara).pack(side="left", padx=4)
     ttk.Button(arac, text="Geçmiş Finans Evrakları", command=gecmis_finans).pack(side="left", padx=4)
+    ttk.Button(arac, text="Muhasebeleştirme Ayarları",
+               command=lambda: muhasebelestirme_ayarlari_goster(app)).pack(side="left", padx=4)
+    ttk.Button(arac, text="Uygun Olmayanlar",
+               command=lambda: uygun_olmayan_evraklar_goster(app, geri)).pack(side="left", padx=4)
     tablo.bind("<Double-1>", lambda _e: fisi_ac())
     yenile()
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: muhasebelestirilecek_evraklar_goster(app, geri))
+
+
+def uygun_olmayan_evraklar_goster(app, geri=None) -> None:
+    """Muhasebeleşmeye uygun olmayan evraklar: engel nedenleri + yapılacak işlem (fiş üretmez)."""
+    app._icerigi_temizle()
+    if geri is None:
+        from genel_muhasebe_ui import genel_muhasebe_menusu_goster
+
+        geri = lambda: genel_muhasebe_menusu_goster(app)  # noqa: E731
+    ust = ttk.Frame(app.icerik)
+    ust.pack(fill="x")
+    ttk.Label(ust, text="MUHASEBELEŞMEYE UYGUN OLMAYAN EVRAKLAR", style="Baslik.TLabel").pack(
+        side="left")
+    ttk.Button(ust, text="← Geri", command=geri).pack(side="right")
+    ttk.Label(
+        app.icerik,
+        text=f"Firma: {_firma_adi()}  |  Görüntüleme fiş oluşturmaz. Engel nedenleri ve yapılacak işlem satırda.",
+        style="AnaPanelMuted.TLabel",
+    ).pack(anchor="w", pady=(4, 6))
+
+    filtre = ttk.Frame(app.icerik)
+    filtre.pack(fill="x", pady=(0, 6))
+    ttk.Label(filtre, text="Başlangıç:").pack(side="left")
+    bas = ttk.Entry(filtre, width=11)
+    bas.pack(side="left", padx=(2, 8))
+    ttk.Label(filtre, text="Bitiş:").pack(side="left")
+    bit = ttk.Entry(filtre, width=11)
+    bit.pack(side="left", padx=(2, 8))
+    ttk.Label(filtre, text="Tür:").pack(side="left")
+    turler = {"Tümü": None, **{t["ad"]: e for e, t in EVRAKLAR.items()}}
+    tur_var = tk.StringVar(value="Tümü")
+    ttk.Combobox(filtre, textvariable=tur_var, values=list(turler), state="readonly", width=22).pack(
+        side="left", padx=(2, 8))
+    grup_adlari = {
+        "Tümü": None,
+        "Ayar kapalı": "ayar_kapali",
+        "Eksik eşleştirme": "eksik_eslesme",
+        "Teknik hata": "teknik_hata",
+        "İnceleme": "inceleme",
+        "Muhasebe dışı": "muhasebe_disi",
+    }
+    ttk.Label(filtre, text="Grup:").pack(side="left")
+    grup_var = tk.StringVar(value="Tümü")
+    ttk.Combobox(filtre, textvariable=grup_var, values=list(grup_adlari), state="readonly",
+                 width=18).pack(side="left", padx=(2, 8))
+
+    kolonlar = ("tur", "tarih", "no", "cari", "tutar", "durum", "grup", "engel", "islem")
+    cerceve = ttk.Frame(app.icerik)
+    cerceve.pack(fill="both", expand=True)
+    tablo = ttk.Treeview(cerceve, columns=kolonlar, show="headings", height=16, selectmode="browse")
+    for k, t, w in (
+        ("tur", "Evrak", 140), ("tarih", "Tarih", 85), ("no", "Evrak No", 110), ("cari", "Cari", 160),
+        ("tutar", "Tutar", 90), ("durum", "Durum", 120), ("grup", "Grup", 110),
+        ("engel", "Engel nedenleri", 280), ("islem", "Yapılacak", 260),
+    ):
+        tablo.heading(k, text=t)
+        tablo.column(k, width=w, anchor="e" if k == "tutar" else "w")
+    sb = ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview)
+    tablo.configure(yscrollcommand=sb.set)
+    tablo.pack(side="left", fill="both", expand=True)
+    sb.pack(side="right", fill="y")
+    ozet_lbl = ttk.Label(app.icerik, text="")
+    ozet_lbl.pack(anchor="w", pady=(4, 0))
+    kayitlar: dict[str, dict] = {}
+
+    def yenile():
+        try:
+            liste = MuhasebelestirmeService.uygun_olmayan_listele(
+                baslangic=_tarih(bas.get()), bitis=_tarih(bit.get()),
+                evrak_turu=turler[tur_var.get()],
+            )
+        except Exception as hata:
+            messagebox.showerror("Uygun olmayanlar", str(hata), parent=app)
+            return
+        grup_filtre = grup_adlari[grup_var.get()]
+        if grup_filtre:
+            liste = [k for k in liste if k.get("grup") == grup_filtre]
+        tablo.delete(*tablo.get_children())
+        kayitlar.clear()
+        grup_say: dict[str, int] = {}
+        for i, k in enumerate(liste):
+            iid = f"u{i}"
+            kayitlar[iid] = k
+            grup_say[k.get("grup") or "?"] = grup_say.get(k.get("grup") or "?", 0) + 1
+            tablo.insert("", "end", iid=iid, values=(
+                k["evrak_adi"], k["belge_tarihi"].strftime("%d.%m.%Y") if k.get("belge_tarihi") else "",
+                k.get("belge_no") or "", k.get("cari_adi") or "", para_goster(k.get("tutar")),
+                k.get("durum") or "", k.get("grup") or "",
+                " | ".join(k.get("engeller") or []).replace("\n", " "),
+                (k.get("yapilacak") or "").replace("\n", " "),
+            ))
+        ozet_lbl.configure(
+            text=f"Listelenen: {len(liste)}   |   " + "   ".join(f"{g}: {n}" for g, n in sorted(grup_say.items()))
+        )
+
+    def ayarlari_ac():
+        muhasebelestirme_ayarlari_goster(app)
+
+    def csv_aktar():
+        from tkinter import filedialog
+        import csv
+
+        if not kayitlar:
+            messagebox.showinfo("CSV", "Aktarılacak satır yok.", parent=app)
+            return
+        yol = filedialog.asksaveasfilename(
+            parent=app, defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialfile="muhasebe_uygun_olmayanlar.csv",
+        )
+        if not yol:
+            return
+        with open(yol, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(["Evrak", "Tarih", "No", "Cari", "Tutar", "Durum", "Grup", "Engeller", "Yapılacak",
+                        "Kaynak ID", "Tür"])
+            for k in kayitlar.values():
+                w.writerow([
+                    k.get("evrak_adi"), k.get("belge_tarihi"), k.get("belge_no"), k.get("cari_adi"),
+                    k.get("tutar"), k.get("durum"), k.get("grup"),
+                    " | ".join(k.get("engeller") or []), k.get("yapilacak"),
+                    k.get("kaynak_id"), k.get("evrak_turu"),
+                ])
+        messagebox.showinfo("CSV", f"Kaydedildi:\n{yol}", parent=app)
+
+    arac = ttk.Frame(app.icerik)
+    arac.pack(fill="x", pady=(6, 0))
+    ttk.Button(filtre, text="Yenile", command=yenile).pack(side="left", padx=4)
+    ttk.Button(arac, text="Muhasebeleştirme Ayarları", command=ayarlari_ac).pack(side="left")
+    ttk.Button(arac, text="CSV Aktar", command=csv_aktar).pack(side="left", padx=4)
+    ttk.Button(arac, text="Muhasebeleştirilecek Evraklar",
+               command=lambda: muhasebelestirilecek_evraklar_goster(app, geri)).pack(side="left", padx=4)
+    yenile()
+    if hasattr(app, "nav_sayfa_isaretle"):
+        app.nav_sayfa_isaretle(lambda: uygun_olmayan_evraklar_goster(app, geri))
 
 
 _GECMIS_KATEGORILER = {

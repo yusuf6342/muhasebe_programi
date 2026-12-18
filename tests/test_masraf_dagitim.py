@@ -49,6 +49,7 @@ class MasrafDagitimTest(unittest.TestCase):
         )
         event.listen(eng, "connect", _sqlite_pragma)
 
+        import database.models.kart_turu  # noqa: F401  # cari/stok alt tür FK
         import database.models.cari  # noqa: F401
         import database.models.stok  # noqa: F401
         import database.models.firma  # noqa: F401
@@ -133,7 +134,8 @@ class MasrafDagitimTest(unittest.TestCase):
         MasrafDagitimTest._gm_kur(self)
         from database.muhasebelestirme_service import MuhasebelestirmeService
 
-        MuhasebelestirmeService.schema_hazirla()  # uygulama açılışındaki gibi (yedekli) ilk geçiş
+        # İzole SQLite: canlı LAN (ag_mi) yedek kapısını atlamak için yeni_firma=True
+        MuhasebelestirmeService.schema_hazirla(yeni_firma=True)
 
     def tearDown(self):
         self._sp_patch.stop()

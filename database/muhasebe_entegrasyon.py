@@ -2473,19 +2473,21 @@ PLANLAR: dict[str, str] = {
 def muhasebe_hook(fn_name: str, *args, session=None, **kwargs):
     """Operasyon servislerinden çağrı.
 
-    ``session`` ile çağrılırsa (evrak transaction'ı) firma/evrak türü ayarına göre karar verilir:
-    otomatik yöntemde fiş aynı transaction'da yazılır, hata evrakı da geri alır; sonradan yöntemde
-    evrak bekleyenler listesine alınır. ``session`` yoksa eski davranış (ayrı transaction, hata
-    yutulur) korunur.
+    Firma/evrak türü ayarına göre karar verilir (otomatik / sonradan / kapalı).
+    ``session`` ile çağrılırsa aynı transaction'da çalışır; hata evrakı da geri alır.
+    ``session`` yoksa ayrı transaction açılır — ayar yine uygulanır; muhasebe hatası
+    başarı gibi yutulmaz (yukarı fırlatılır).
     """
     fn = getattr(MuhasebeEntegrasyonService, fn_name, None)
     if fn is None:
         return None
-    if session is None:
-        return MuhasebeEntegrasyonService._guvenli(fn, *args, **kwargs)
     from database.muhasebelestirme_service import MuhasebelestirmeService
 
-    return MuhasebelestirmeService.olay(fn_name, args, kwargs, session=session)
+    if session is not None:
+        return MuhasebelestirmeService.olay(fn_name, args, kwargs, session=session)
+    # Ayrı oturum: ayarı atlama; hataları sessizce None yapma
+    with get_session() as s:
+        return MuhasebelestirmeService.olay(fn_name, args, kwargs, session=s)
 
 
 __all__ = [

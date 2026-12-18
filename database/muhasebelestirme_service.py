@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from database.database import get_session
 from database.models.genel_muhasebe import (
@@ -90,6 +91,8 @@ TEMEL_ANAHTARLAR: dict[str, tuple[str, ...]] = {
     "cek_senet": (),
     "banka_kredi_kullandirim": (),
     "banka_kredi_odeme": (),
+    "nakit_avans_kullandirim": ("nakit_avans_borcu",),
+    "nakit_avans_taksit": ("nakit_avans_borcu",),
     "kur_farki": (),
 }
 
@@ -481,6 +484,175 @@ class MuhasebelestirmeService:
                     "tutar": decimal(servis.toplam(f.satirlar)["genel_toplam"]),
                     "para_birimi": f.para_birimi or "TRY",
                 })
+
+        # POS / kart / kredi / nakit avans / çek — kesinleşmiş kaynak envanteri
+        from database.models.finans import (
+            BankaKrediOdeme,
+            BankaKredisi,
+            KrediKartiEkstreOdeme,
+            KrediKartiOdeme,
+            NakitAvans,
+            NakitAvansTaksit,
+            PosValorKaydi,
+        )
+
+        _tablo_yok = (OperationalError, ProgrammingError)
+
+        try:
+            for p in session.scalars(
+                select(PosValorKaydi).where(PosValorKaydi.durum != "IPTAL")
+            ).all():
+                cari = session.get(Cari, p.cari_id) if p.cari_id else None
+                sonuc.append({
+                    "evrak_turu": "pos_tahsilat", "kaynak_id": int(p.id),
+                    "belge_no": p.belge_no, "belge_tarihi": p.tahsilat_tarihi,
+                    "cari_id": p.cari_id, "cari_adi": cari.unvan if cari else None,
+                    "tutar": decimal(p.brut_tutar or 0), "para_birimi": "TRY",
+                })
+                if (p.durum or "").upper() == "AKTARILDI":
+                    sonuc.append({
+                        "evrak_turu": "pos_valor_aktarimi", "kaynak_id": int(p.id),
+                        "belge_no": p.belge_no,
+                        "belge_tarihi": (
+                            p.aktarim_zamani.date() if p.aktarim_zamani else p.valor_tarihi
+                        ),
+                        "cari_id": p.cari_id, "cari_adi": cari.unvan if cari else None,
+                        "tutar": decimal(p.net_tutar or 0), "para_birimi": "TRY",
+                    })
+        except _tablo_yok:
+            pass
+
+        try:
+            for o in session.scalars(
+                select(KrediKartiOdeme).where(
+                    KrediKartiOdeme.durum.not_in(("IPTAL", "İPTAL", "DÜZELTİLDİ"))
+                )
+            ).all():
+                cari = session.get(Cari, o.cari_id) if o.cari_id else None
+                sonuc.append({
+                    "evrak_turu": "kart_odeme", "kaynak_id": int(o.id),
+                    "belge_no": o.belge_no, "belge_tarihi": o.tarih,
+                    "cari_id": o.cari_id if (o.kaynak_turu or "CARI") != "GIDER" else None,
+                    "cari_adi": cari.unvan if cari else (
+                        "Kartla gider" if (o.kaynak_turu or "") == "GIDER" else None
+                    ),
+                    "tutar": decimal(o.tutar or 0), "para_birimi": "TRY",
+                })
+        except _tablo_yok:
+            pass
+
+        try:
+            for o in session.scalars(
+                select(KrediKartiEkstreOdeme).where(KrediKartiEkstreOdeme.iptal.is_(False))
+            ).all():
+                sonuc.append({
+                    "evrak_turu": "kk_ekstre_odeme", "kaynak_id": int(o.id),
+                    "belge_no": o.belge_no, "belge_tarihi": o.tarih,
+                    "cari_id": None, "cari_adi": "Kart ekstre ödemesi",
+                    "tutar": decimal(o.tutar or 0), "para_birimi": "TRY",
+                })
+        except _tablo_yok:
+            pass
+
+        try:
+            for k in session.scalars(
+                select(BankaKredisi).where(BankaKredisi.durum != "IPTAL")
+            ).all():
+                sonuc.append({
+                    "evrak_turu": "banka_kredi_kullandirim", "kaynak_id": int(k.id),
+                    "belge_no": k.belge_no, "belge_tarihi": k.kullandirim_tarihi,
+                    "cari_id": None, "cari_adi": k.kredi_adi,
+                    "tutar": decimal(k.ana_para or 0), "para_birimi": "TRY",
+                })
+            for o in session.scalars(
+                select(BankaKrediOdeme).where(BankaKrediOdeme.durum != "IPTAL")
+            ).all():
+                k = session.get(BankaKredisi, o.kredi_id)
+                sonuc.append({
+                    "evrak_turu": "banka_kredi_odeme", "kaynak_id": int(o.id),
+                    "belge_no": o.odeme_belge_no, "belge_tarihi": o.odeme_tarihi,
+                    "cari_id": None, "cari_adi": k.kredi_adi if k else None,
+                    "tutar": decimal(o.toplam or 0), "para_birimi": "TRY",
+                })
+        except _tablo_yok:
+            pass
+
+        try:
+            for a in session.scalars(
+                select(NakitAvans).where(NakitAvans.durum != "IPTAL")
+            ).all():
+                sonuc.append({
+                    "evrak_turu": "nakit_avans_kullandirim", "kaynak_id": int(a.id),
+                    "belge_no": a.belge_no, "belge_tarihi": a.islem_tarihi,
+                    "cari_id": None, "cari_adi": f"Nakit avans {a.belge_no}",
+                    "tutar": decimal(a.anapara or 0), "para_birimi": "TRY",
+                })
+            for t in session.scalars(
+                select(NakitAvansTaksit).where(
+                    NakitAvansTaksit.aktif.is_(True),
+                    NakitAvansTaksit.durum == "KARTA_ISLENDI",
+                )
+            ).all():
+                a = session.get(NakitAvans, t.avans_id)
+                sonuc.append({
+                    "evrak_turu": "nakit_avans_taksit", "kaynak_id": int(t.id),
+                    "belge_no": f"{a.belge_no if a else '?'}-T{t.taksit_no}",
+                    "belge_tarihi": t.yansima_tarihi,
+                    "cari_id": None, "cari_adi": f"Nakit avans taksit {t.taksit_no}",
+                    "tutar": decimal(t.toplam or 0), "para_birimi": "TRY",
+                })
+        except _tablo_yok:
+            pass
+
+        try:
+            from database.models.cek_senet import CekSenetEvrak, CekSenetHareket
+            from database.muhasebe_finans_ayarlari import CEK_SENET_ASAMA_ADI
+
+            hareketler = session.scalars(select(CekSenetHareket)).all()
+            for h in hareketler:
+                e = session.get(CekSenetEvrak, h.evrak_id)
+                if e is None:
+                    continue
+                if h.islem_turu == "KAYIT" and (e.durum or "").upper() == "IPTAL":
+                    continue
+                if h.islem_turu == "CIRO" and not h.cari_hareket_id:
+                    continue
+                asama = MuhasebeEntegrasyonService.cek_senet_asamasi(h.islem_turu, e.islem_yonu)
+                if asama is None:
+                    continue
+                cari_id = h.ilgili_cari_id if h.islem_turu == "CIRO" and h.ilgili_cari_id else e.cari_id
+                cari = session.get(Cari, cari_id) if cari_id else None
+                sonuc.append({
+                    "evrak_turu": "cek_senet", "kaynak_id": int(h.id),
+                    "belge_no": f"{e.portfoy_no} / {CEK_SENET_ASAMA_ADI.get(asama, h.islem_turu)}",
+                    "belge_tarihi": MuhasebeEntegrasyonService.cek_senet_tarihi(session, h, e),
+                    "cari_id": cari_id, "cari_adi": cari.unvan if cari else None,
+                    "tutar": (
+                        decimal(e.tl_tutari or 0) if h.islem_turu == "KAYIT"
+                        else decimal(h.tutar or 0)
+                    ),
+                    "para_birimi": "TRY",
+                })
+        except _tablo_yok:
+            pass
+
+        try:
+            from database.models.genel_muhasebe import KUR_FARKI_IPTAL, KurFarkiKaydi
+
+            for k in session.scalars(
+                select(KurFarkiKaydi).where(KurFarkiKaydi.durum != KUR_FARKI_IPTAL)
+            ).all():
+                cari = session.get(Cari, k.cari_id) if k.cari_id else None
+                sonuc.append({
+                    "evrak_turu": "kur_farki", "kaynak_id": int(k.id),
+                    "belge_no": f"KF {k.kapatma_belge_no or k.kaynak_belge_no}",
+                    "belge_tarihi": k.tarih, "cari_id": k.cari_id,
+                    "cari_adi": cari.unvan if cari else None,
+                    "tutar": abs(decimal(k.kur_farki or 0)), "para_birimi": "TRY",
+                })
+        except _tablo_yok:
+            pass
+
         return sonuc
 
     @staticmethod
@@ -906,6 +1078,33 @@ class MuhasebelestirmeService:
             return {"no": f"KF {k.kapatma_belge_no or k.kaynak_belge_no}", "tarih": k.tarih, "cari_id": k.cari_id,
                     "cari_adi": cari_adi(k.cari_id), "tutar": abs(decimal(k.kur_farki or 0)), "para_birimi": "TRY",
                     "iptal": k.durum == KUR_FARKI_IPTAL, "kesin": True}
+        if evrak == "nakit_avans_kullandirim":
+            from database.models.finans import NakitAvans
+
+            a = session.get(NakitAvans, kid)
+            if a is None:
+                return None
+            return {
+                "no": a.belge_no, "tarih": a.islem_tarihi, "cari_id": None,
+                "cari_adi": f"Nakit avans {a.belge_no}",
+                "tutar": decimal(a.anapara or 0), "para_birimi": "TRY",
+                "iptal": (a.durum or "").upper() == "IPTAL", "kesin": True,
+            }
+        if evrak == "nakit_avans_taksit":
+            from database.models.finans import NakitAvans, NakitAvansTaksit
+
+            t = session.get(NakitAvansTaksit, kid)
+            if t is None:
+                return None
+            a = session.get(NakitAvans, t.avans_id)
+            return {
+                "no": f"{a.belge_no if a else '?'}-T{t.taksit_no}",
+                "tarih": t.yansima_tarihi, "cari_id": None,
+                "cari_adi": f"Nakit avans taksit {t.taksit_no}",
+                "tutar": decimal(t.toplam or 0), "para_birimi": "TRY",
+                "iptal": (t.durum or "").upper() == "IPTAL" or not bool(t.aktif),
+                "kesin": (t.durum or "").upper() == "KARTA_ISLENDI",
+            }
         raise ValueError(f"Desteklenmeyen evrak türü: {evrak}")
 
     # ================================================================ durum kaydı
@@ -1022,12 +1221,24 @@ class MuhasebelestirmeService:
                 ) from hata
             fisler = MuhasebeEntegrasyonService.evrak_fis_idleri(evrak, kaynak_id, session=session)
             fis_id = fis_id or (fisler[0] if fisler else None)
+            if fis_id:
+                durum_son, acik_son = BELGE_MUHASEBELESTIRILDI, None
+            else:
+                # Sıfır etkili / fiş gerekmeyen geçerli sonuç ile üretim hatasını ayır
+                sifir = decimal(bilgi.get("tutar") or 0) == 0
+                if sifir:
+                    durum_son, acik_son = BELGE_MUHASEBE_DISI, "Fiş gerekmiyor: tutar sıfır."
+                else:
+                    raise ValueError(
+                        "Muhasebe fişi oluşmadı (fis_id yok). Eşleştirme/kuralı kontrol edin; "
+                        "sıfır etkili belgeler 'Fiş gerekmiyor' olarak ayrılır."
+                    )
             MuhasebelestirmeService._durum_yaz(
-                session, evrak, kaynak_id, BELGE_MUHASEBELESTIRILDI, fis_id=fis_id, yontem=YONTEM_OTOMATIK,
-                aciklama=None if fis_id else "Tutar sıfır; fiş gerekmedi.", bilgi=bilgi,
+                session, evrak, kaynak_id, durum_son, fis_id=fis_id, yontem=YONTEM_OTOMATIK,
+                aciklama=acik_son, bilgi=bilgi,
             )
             MuhasebelestirmeService._iz(session, evrak, kaynak_id, "muhasebelestir",
-                                        f"otomatik fis={fis_id} no={bilgi['no']}")
+                                        f"otomatik fis={fis_id} no={bilgi['no']} durum={durum_son}")
             return fis_id
         # Sonradan: evrak bekleyenlere alınır; evrak değiştiyse eski fiş ters kayıtla kapanır.
         firma_id = MuhasebeService.yerel_firma_id(session)
@@ -1091,22 +1302,54 @@ class MuhasebelestirmeService:
     # ================================================================ sorgular
     @staticmethod
     def belge_durumu(evrak: str, kaynak_id: int) -> dict:
-        """Evrak ekranı için: durum metni ve bağlı fiş."""
+        """Evrak ekranı için: durum metni ve bağlı fiş.
+
+        Durum satırı yoksa önce kaynak fiş aranır; yalnız ona bakmadan
+        «kapalı/kayıt yok» denmez. Genel muhasebe kapalı ile eksik durum ayrılır.
+        """
         with get_session() as session:
             MuhasebelestirmeService.hazirla(session)
             firma_id = MuhasebeService.yerel_firma_id(session)
             yontem = MuhasebelestirmeService.yontem(evrak, session=session)
             kayit = MuhasebelestirmeService._durum(session, firma_id, evrak, kaynak_id)
+            fis_id = kayit.fis_id if kayit is not None else None
             fis_no = None
-            if kayit is not None and kayit.fis_id:
-                fis = session.get(MuhasebeFisi, kayit.fis_id)
+            aciklama = kayit.aciklama if kayit is not None else None
+            if fis_id:
+                fis = session.get(MuhasebeFisi, fis_id)
                 fis_no = fis.fis_no if fis else None
+            elif evrak in EVRAKLAR:
+                etkin = MuhasebeEntegrasyonService.evrak_fis_idleri(
+                    evrak, int(kaynak_id), session=session
+                )
+                if etkin:
+                    fis_id = int(etkin[0])
+                    fis = session.get(MuhasebeFisi, fis_id)
+                    fis_no = fis.fis_no if fis else None
             if kayit is None:
-                durum = "Genel muhasebe kapalı" if yontem == YONTEM_KAPALI else "Kayıt yok"
+                if fis_id:
+                    durum = BELGE_MUHASEBELESTIRILDI
+                    aciklama = aciklama or (
+                        "Durum satırı yok; kaynak evraka bağlı etkin muhasebe fişi bulundu."
+                    )
+                elif yontem == YONTEM_KAPALI:
+                    durum = "Genel muhasebe kapalı"
+                    aciklama = (
+                        "Firma/tür ayarında genel muhasebe kapalı; fiş üretilmez. "
+                        "Mevcut fişler ve kaynak evrak envanteri kaybolmaz "
+                        "(Ayarlar → Muhasebeleştirme Ayarları)."
+                    )
+                else:
+                    durum = "Kayıt yok"
             else:
                 durum = kayit.durum
-            return {"durum": durum, "fis_id": kayit.fis_id if kayit else None, "fis_no": fis_no,
-                    "aciklama": kayit.aciklama if kayit else None, "yontem": yontem}
+            return {
+                "durum": durum,
+                "fis_id": fis_id,
+                "fis_no": fis_no,
+                "aciklama": aciklama,
+                "yontem": yontem,
+            }
 
     @staticmethod
     def toplu_durum(evrak: str, kaynak_idleri) -> dict[int, str]:
@@ -1213,11 +1456,18 @@ class MuhasebelestirmeService:
     def listele(
         *, baslangic: date | None = None, bitis: date | None = None, evrak_turu: str | None = None,
         cari_id: int | None = None, cari_metni: str | None = None, durumlar: tuple[str, ...] | None = None,
-        limit: int = 5000,
+        limit: int = 5000, envanter_dahil: bool = True,
     ) -> list[dict]:
+        """Durum tablosu + (isteğe bağlı) kaynak envanteri.
+
+        Genel muhasebe kapalıyken ``_kesinlesti`` durum yazmaz; yalnız durum tablosundan
+        okumak kaynak evrakları listeden düşürür. ``envanter_dahil`` ile kesinleşmiş
+        kaynaklar ve bağlı fişler salt okunur birleştirilir (fiş üretilmez).
+        """
         from database.access import yetki_zorunlu
 
         yetki_zorunlu("muhasebe_goruntuleme", TOPLU_YETKISI, "goruntuleme")
+        limit = max(1, int(limit))
         with get_session() as session:
             MuhasebelestirmeService.hazirla(session)
             firma_id = MuhasebeService.yerel_firma_id(session)
@@ -1241,9 +1491,11 @@ class MuhasebelestirmeService:
 
                 q = q.where(tr_herhangi_icerir((MuhasebeBelgeDurumu.cari_adi, MuhasebeBelgeDurumu.belge_no),
                                                cari_metni))
-            q = q.order_by(MuhasebeBelgeDurumu.belge_tarihi, MuhasebeBelgeDurumu.id).limit(int(limit))
+            # Limit envanter birleştirmesinden sonra uygulanır; sessiz kesme yok
+            q = q.order_by(MuhasebeBelgeDurumu.belge_tarihi, MuhasebeBelgeDurumu.id)
             tur_sorunlari: dict[str, list[str]] = {}
             sonuc = []
+            gorulen: set[tuple[str, int]] = set()
             for k, fis_no in session.execute(q):
                 if k.evrak_turu not in tur_sorunlari:
                     tur_sorunlari[k.evrak_turu] = [
@@ -1253,6 +1505,7 @@ class MuhasebelestirmeService:
                 sorun = k.aciklama or ""
                 if k.durum in BELGE_ISLENEBILIR and tur_sorunlari[k.evrak_turu]:
                     sorun = "; ".join(filter(None, [sorun, *tur_sorunlari[k.evrak_turu]]))
+                gorulen.add((k.evrak_turu, int(k.kaynak_id)))
                 sonuc.append({
                     "id": k.id, "evrak_turu": k.evrak_turu,
                     "evrak_adi": EVRAKLAR.get(k.evrak_turu, {}).get("ad", k.evrak_turu),
@@ -1260,7 +1513,101 @@ class MuhasebelestirmeService:
                     "cari_id": k.cari_id, "cari_adi": k.cari_adi, "tutar": decimal(k.tutar),
                     "para_birimi": k.para_birimi, "durum": k.durum, "sorun": sorun, "fis_id": k.fis_id,
                     "fis_no": fis_no, "row_version": k.row_version, "deneme_sayisi": k.deneme_sayisi,
+                    "kaynak_envanter": False,
                 })
+
+            if envanter_dahil:
+                fisler = MuhasebelestirmeService._etkin_fis_haritasi(session, firma_id)
+                fis_no_harita = {
+                    int(fid): no for fid, no in session.execute(
+                        select(MuhasebeFisi.id, MuhasebeFisi.fis_no).where(
+                            MuhasebeFisi.firma_id == firma_id, MuhasebeFisi.durum != "İptal"
+                        )
+                    )
+                }
+                metin = (cari_metni or "").strip().casefold()
+                try:
+                    kesinler = MuhasebelestirmeService._kesin_evraklar(session)
+                except (OperationalError, ProgrammingError) as hata:
+                    raise RuntimeError(
+                        f"Kaynak evrak envanteri okunamadı (evrak yok sayılmadı): {hata}"
+                    ) from hata
+                for b in kesinler:
+                    anahtar = (b["evrak_turu"], int(b["kaynak_id"]))
+                    if anahtar in gorulen:
+                        continue
+                    if evrak_turu and b["evrak_turu"] != evrak_turu:
+                        continue
+                    if baslangic and b.get("belge_tarihi") and b["belge_tarihi"] < baslangic:
+                        continue
+                    if bitis and b.get("belge_tarihi") and b["belge_tarihi"] > bitis:
+                        continue
+                    if cari_id and int(b.get("cari_id") or 0) != int(cari_id):
+                        continue
+                    if metin:
+                        ad = (b.get("cari_adi") or "").casefold()
+                        no = (b.get("belge_no") or "").casefold()
+                        if metin not in ad and metin not in no:
+                            continue
+                    fis_id = fisler.get(anahtar)
+                    yontem = MuhasebelestirmeService.yontem(b["evrak_turu"], session=session)
+                    if fis_id:
+                        durum = BELGE_MUHASEBELESTIRILDI
+                        sorun = "Durum satırı yok; bağlı etkin fiş envanterden bağlandı (yeni fiş yok)."
+                    elif yontem == YONTEM_KAPALI:
+                        durum = "Genel muhasebe kapalı"
+                        sorun = (
+                            "Ayar: genel muhasebe kapalı (Ayarlar → Muhasebeleştirme). "
+                            "Kaynak evrak envanterde; fiş üretilmez."
+                        )
+                    else:
+                        durum = BELGE_INCELEME
+                        sorun = (
+                            "Durum satırı yok; bağlı fiş bulunamadı. "
+                            "«Geçmişi Tara» ile listeye alın veya muhasebeleştirin."
+                        )
+                    if durumlar and durum not in durumlar:
+                        continue
+                    gorulen.add(anahtar)
+                    sonuc.append({
+                        "id": None,
+                        "evrak_turu": b["evrak_turu"],
+                        "evrak_adi": EVRAKLAR.get(b["evrak_turu"], {}).get("ad", b["evrak_turu"]),
+                        "kaynak_id": b["kaynak_id"],
+                        "belge_no": b.get("belge_no"),
+                        "belge_tarihi": b.get("belge_tarihi"),
+                        "cari_id": b.get("cari_id"),
+                        "cari_adi": b.get("cari_adi"),
+                        "tutar": decimal(b.get("tutar") or 0),
+                        "para_birimi": b.get("para_birimi") or "TRY",
+                        "durum": durum,
+                        "sorun": sorun,
+                        "fis_id": fis_id,
+                        "fis_no": fis_no_harita.get(int(fis_id)) if fis_id else None,
+                        "row_version": None,
+                        "deneme_sayisi": 0,
+                        "kaynak_envanter": True,
+                    })
+
+            sonuc.sort(
+                key=lambda r: (
+                    r.get("belge_tarihi") or date.min,
+                    r.get("evrak_turu") or "",
+                    int(r.get("kaynak_id") or 0),
+                )
+            )
+            if len(sonuc) > limit:
+                # Sessiz kesme yok: toplamı sorun alanına işaretle
+                kesilen = len(sonuc) - limit
+                sonuc = sonuc[:limit]
+                if sonuc:
+                    sonuc[0] = {
+                        **sonuc[0],
+                        "sorun": "; ".join(filter(None, [
+                            sonuc[0].get("sorun") or "",
+                            f"Liste {limit} kayıtla sınırlandı; {kesilen} kayıt daha var — filtre daraltın.",
+                        ])),
+                    }
             return sonuc
 
     @staticmethod
@@ -1273,6 +1620,113 @@ class MuhasebelestirmeService:
                     MuhasebeBelgeDurumu.firma_id == firma_id).group_by(MuhasebeBelgeDurumu.durum)
             ).all())
             return {d: int(sayilar.get(d, 0)) for d in BELGE_DURUMLARI}
+
+    @staticmethod
+    def uygun_olmayan_listele(
+        *, baslangic: date | None = None, bitis: date | None = None, evrak_turu: str | None = None,
+        limit: int = 5000,
+    ) -> list[dict]:
+        """Muhasebeleşmeye uygun olmayan / engelli evraklar (fiş üretmez).
+
+        Gruplar: ayar_kapali, eksik_eslesme, teknik_hata, inceleme, muhasebe_disi,
+        desteklenmeyen. Her satırda engel nedenleri ve önerilen işlem vardır.
+        """
+        from database.access import yetki_zorunlu
+
+        yetki_zorunlu("muhasebe_goruntuleme", TOPLU_YETKISI, "goruntuleme")
+        uygun_degil = (
+            BELGE_HATALI, BELGE_INCELEME, BELGE_MUHASEBE_DISI, "Genel muhasebe kapalı",
+        )
+        ham = MuhasebelestirmeService.listele(
+            baslangic=baslangic, bitis=bitis, evrak_turu=evrak_turu,
+            durumlar=uygun_degil, limit=limit, envanter_dahil=True,
+        )
+        with get_session() as session:
+            MuhasebelestirmeService.hazirla(session)
+            sonuc = []
+            for k in ham:
+                evrak = k["evrak_turu"]
+                kaynak_id = int(k["kaynak_id"])
+                engeller: list[str] = []
+                if k.get("sorun"):
+                    engeller.append(str(k["sorun"]))
+                yontem = MuhasebelestirmeService.yontem(evrak, session=session)
+                if yontem == YONTEM_KAPALI or k["durum"] == "Genel muhasebe kapalı":
+                    grup = "ayar_kapali"
+                    islem = "Ayarlar → Muhasebeleştirme Ayarları: genel muhasebe / yöntem seçin."
+                elif k["durum"] == BELGE_MUHASEBE_DISI:
+                    grup = "muhasebe_disi"
+                    islem = "Gerekçeli muhasebe dışı; gerekirse «Muhasebe Dışından Geri Al»."
+                elif k["durum"] == BELGE_HATALI:
+                    grup = "teknik_hata"
+                    islem = "Eksik eşleştirmeyi düzeltip «Başarısızları Yeniden Dene»."
+                else:
+                    grup = "inceleme"
+                    islem = "Finans İşlem Ayarları / Hesap Eşleştirmeleri'ni kontrol edin."
+                for a in TEMEL_ANAHTARLAR.get(evrak, ()):
+                    m = MuhasebeEntegrasyonService.esleme_sorunu(a, session=session)
+                    if m and m not in engeller:
+                        engeller.append(m)
+                        grup = "eksik_eslesme"
+                        islem = f"Hesap Eşleştirmeleri veya Finans İşlem Ayarları: {m}"
+                try:
+                    karar = MuhasebeEntegrasyonService.karar_bekleyen_neden(
+                        evrak, kaynak_id, session=session
+                    )
+                    if karar and karar not in engeller:
+                        engeller.append(f"Karar bekliyor: {karar}")
+                        islem = (
+                            "Finans İşlem Ayarları'nda ilgili seçeneği tanımlayın "
+                            f"({karar})."
+                        )
+                    disi = MuhasebeEntegrasyonService.muhasebe_disi_neden(
+                        evrak, kaynak_id, session=session
+                    )
+                    if disi and disi not in engeller:
+                        engeller.append(disi)
+                        grup = "muhasebe_disi"
+                except Exception as hata:
+                    engeller.append(f"Önizleme okunamadı: {hata}")
+                if not engeller:
+                    engeller.append(k["durum"] or "Engel belirsiz")
+                sonuc.append({
+                    **k,
+                    "grup": grup,
+                    "engeller": engeller,
+                    "yapilacak": islem,
+                    "yontem": yontem,
+                })
+            return sonuc
+
+    @staticmethod
+    def envanter_ozet(*, limit: int = 20000) -> dict[str, dict[str, int]]:
+        """Tür bazında kaynak / muhasebeleşmiş / hazır / eksik / kapsam dışı sayıları (salt okunur)."""
+        from database.access import yetki_zorunlu
+
+        yetki_zorunlu("muhasebe_goruntuleme", TOPLU_YETKISI, "goruntuleme")
+        liste = MuhasebelestirmeService.listele(limit=limit, envanter_dahil=True)
+        ozet: dict[str, dict[str, int]] = {}
+        for k in liste:
+            tur = k["evrak_turu"]
+            d = ozet.setdefault(tur, {
+                "toplam": 0, "muhasebelestirilmis": 0, "hazir": 0,
+                "eksik_hatali": 0, "kapsam_disi": 0, "kapali": 0,
+            })
+            d["toplam"] += 1
+            durum = k["durum"]
+            if durum == BELGE_MUHASEBELESTIRILDI:
+                d["muhasebelestirilmis"] += 1
+            elif durum in BELGE_ISLENEBILIR:
+                d["hazir"] += 1
+            elif durum in (BELGE_HATALI, BELGE_INCELEME):
+                d["eksik_hatali"] += 1
+            elif durum in (BELGE_MUHASEBE_DISI, BELGE_IPTAL):
+                d["kapsam_disi"] += 1
+            elif durum == "Genel muhasebe kapalı":
+                d["kapali"] += 1
+            else:
+                d["eksik_hatali"] += 1
+        return ozet
 
     @staticmethod
     def on_kontrol(durum_idleri: list[int]) -> dict:
@@ -1387,13 +1841,29 @@ class MuhasebelestirmeService:
                 fis_id = fn(kaynak_id, yeniden=False, session=session)
                 fisler = MuhasebeEntegrasyonService.evrak_fis_idleri(evrak, kaynak_id, session=session)
                 fis_id = fis_id or (fisler[0] if fisler else None)
+                if fis_id:
+                    durum_son, acik_son, mesaj = (
+                        BELGE_MUHASEBELESTIRILDI, None, "Muhasebeleştirildi."
+                    )
+                else:
+                    sifir = decimal(bilgi.get("tutar") or 0) == 0
+                    if sifir:
+                        durum_son, acik_son, mesaj = (
+                            BELGE_MUHASEBE_DISI,
+                            "Fiş gerekmiyor: tutar sıfır.",
+                            "Fiş gerekmiyor (sıfır etkili).",
+                        )
+                    else:
+                        raise ValueError(
+                            "Muhasebe fişi oluşmadı (fis_id yok). Eşleştirme/kuralı kontrol edin."
+                        )
                 MuhasebelestirmeService._durum_yaz(
-                    session, evrak, kaynak_id, BELGE_MUHASEBELESTIRILDI, fis_id=fis_id, yontem=YONTEM_SONRADAN,
-                    aciklama=None if fis_id else "Tutar sıfır; fiş gerekmedi.", bilgi=bilgi,
+                    session, evrak, kaynak_id, durum_son, fis_id=fis_id, yontem=YONTEM_SONRADAN,
+                    aciklama=acik_son, bilgi=bilgi,
                 )
                 MuhasebelestirmeService._iz(session, evrak, kaynak_id, "muhasebelestir",
-                                            f"sonradan fis={fis_id} no={bilgi['no']}")
-                return "basarili", "Muhasebeleştirildi.", fis_id
+                                            f"sonradan fis={fis_id} no={bilgi['no']} durum={durum_son}")
+                return "basarili", mesaj, fis_id
         except Exception as hata:
             mesaj = str(hata).strip() or hata.__class__.__name__
             try:

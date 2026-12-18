@@ -80,11 +80,23 @@ def genel_muhasebe_menusu_goster(app):
     alt.pack(fill="x", pady=(24, 0))
     alt.columnconfigure(0, weight=1, minsize=520)
     nav = getattr(app, "nav_ac", lambda c: c())
+    def _ayarlar():
+        from muhasebelestirme_ui import muhasebelestirme_ayarlari_goster
+
+        muhasebelestirme_ayarlari_goster(app)
+
+    def _uygun_olmayan():
+        from muhasebelestirme_ui import uygun_olmayan_evraklar_goster
+
+        uygun_olmayan_evraklar_goster(app, lambda: _geri(app))
+
     for i, (baslik, komut) in enumerate(
         (
             ("HESAP PLANI", lambda: hesap_plani_goster(app)),
             ("MUHASEBE FİŞLERİ", lambda: fisler_goster(app)),
             ("MUHASEBELEŞTİRİLECEK EVRAKLAR", lambda: _bekleyenler(app)),
+            ("MUHASEBELEŞMEYE UYGUN OLMAYANLAR", _uygun_olmayan),
+            ("MUHASEBELEŞTİRME AYARLARI", _ayarlar),
             ("HESAP EŞLEŞTİRMELERİ", lambda: eslemeler_goster(app)),
             ("MİZAN", lambda: mizan_goster(app)),
             ("BİLANÇO", lambda: bilanco_goster(app)),

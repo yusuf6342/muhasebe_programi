@@ -709,12 +709,10 @@ class NakitAvansService:
                 raise
             except Exception:
                 pass
-            try:
-                from database.muhasebe_entegrasyon import muhasebe_hook
+            from database.muhasebe_entegrasyon import muhasebe_hook
 
-                muhasebe_hook("nakit_avans_kullandirim_fisi", avans.id, session=s)
-            except Exception:
-                pass
+            # session'lı hook ayarı/fiş hatasını yutmaz; evrak transaction'ı geri alınır
+            muhasebe_hook("nakit_avans_kullandirim_fisi", avans.id, session=s)
             # Bütün taksitler: kendi yansıma tarihiyle NAT/KK/gider (aynı transaction)
             s.flush()
             for trow in sorted(
@@ -1573,12 +1571,9 @@ def _taksit_karta_isle_oturum(
     t.islem_anahtari = anahtar
     avans.guncelleme = datetime.now()
     _kalan_yenile(s, avans)
-    try:
-        from database.muhasebe_entegrasyon import muhasebe_hook
+    from database.muhasebe_entegrasyon import muhasebe_hook
 
-        muhasebe_hook("nakit_avans_taksit_fisi", t.id, session=s)
-    except Exception:
-        pass
+    muhasebe_hook("nakit_avans_taksit_fisi", t.id, session=s)
     s.flush()
     return _taksit_dict(t)
 
@@ -1621,12 +1616,9 @@ def _taksit_kart_geri_al(s, t: NakitAvansTaksit, avans: NakitAvans) -> None:
         gf = s.scalar(select(GiderFisi).where(GiderFisi.belge_no == belge_g))
         if gf is not None:
             gf.durum = "IPTAL"
-    try:
-        from database.muhasebe_entegrasyon import muhasebe_hook
+    from database.muhasebe_entegrasyon import muhasebe_hook
 
-        muhasebe_hook("nakit_avans_taksit_iptal", tid, "Nakit avans taksit geri alındı", session=s)
-    except Exception:
-        pass
+    muhasebe_hook("nakit_avans_taksit_iptal", tid, "Nakit avans taksit geri alındı", session=s)
     t.faiz_gider_belge_no = None
     t.masraf_gider_belge_no = None
     t.vergi_gider_belge_no = None
