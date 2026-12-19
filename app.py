@@ -17737,10 +17737,9 @@ class MuhasebeApp(tk.Tk):
                 self.after_cancel(aid)
             except (tk.TclError, ValueError):
                 pass
-        try:
-            self._boyut_after = self.after(1, self._pencere_boyut_bitti)
-        except tk.TclError:
             self._boyut_after = None
+        # Yerleşimi bir sonraki boş ana bırakma; büyüyen pencerede eski kare kalmasın.
+        self._pencere_boyut_bitti()
 
     def _pencere_boyut_bitti(self) -> None:
         """Tam ekran/normal geçişte yerleşimi bir kez tamamla."""

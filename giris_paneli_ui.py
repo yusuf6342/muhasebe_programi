@@ -2669,21 +2669,30 @@ class GirisPaneli(tk.Frame):
             pass
 
     def _boyut_planla(self):
+        # Geometri aynı boyut olayında uygulansın; eski küçük yerleşim köşede kalmasın.
+        # Tablo metni _boyut_uygula içinde 40 ms birleşir.
         aid = getattr(self, "_boyut_after", None)
         if aid is not None:
             try:
                 self.after_cancel(aid)
             except (tk.TclError, ValueError):
                 pass
-        try:
-            self._boyut_after = self.after(1, self._boyut_uygula)
-        except tk.TclError:
             self._boyut_after = None
+        self._boyut_uygula()
 
     def _boyut_uygula(self):
         self._boyut_after = None
         if not self.winfo_exists():
             return
+        if getattr(self, "_boyut_uygula_icinde", False):
+            return
+        self._boyut_uygula_icinde = True
+        try:
+            self._boyut_uygula_govde()
+        finally:
+            self._boyut_uygula_icinde = False
+
+    def _boyut_uygula_govde(self):
         self._cizilen_gen = int(getattr(self, "_icerik_gen", 0) or 0)
         # Önce yalnız geometri: tablo sil/çiz işi boyut olayının peşine kalsın.
         self._metin_nesil = int(getattr(self, "_metin_nesil", 0) or 0) + 1
