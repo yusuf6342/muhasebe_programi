@@ -286,9 +286,10 @@ class AyrintiPenceresi(tk.Toplevel):
             pass
         self._baslik = baslik
         self._likit_liste = (baslik or "").startswith("Likit varlıklar")
-        self._musteri_bakiye = (baslik or "").startswith("Müşteri borçları")
+        self._musteri_bakiye = (baslik or "").startswith(("Müşteri borçları", "Müşteri alacakları"))
         self._tedarikci_bakiye = (baslik or "").startswith((
-            "Tedarikçi alacakları", "Tedarikçi açık alacağı", "Tedarikçi açık borcu",
+            "Tedarikçi alacakları", "Tedarikçi borçları",
+            "Tedarikçi açık alacağı", "Tedarikçi açık borcu",
         ))
         self._cari_bakiye_liste = self._musteri_bakiye or self._tedarikci_bakiye
         self._tablo_anahtari = _ayrinti_tablo_anahtari(baslik)
@@ -1175,21 +1176,24 @@ class AyrintiPenceresi(tk.Toplevel):
             bk = baslik.casefold()
             if (
                 "tedarikçi" in bk or "tedarikci" in bk
-                or "müşteri borç" in bk or "musteri borc" in bk
+                or "müşteri" in bk or "musteri" in bk
             ):
                 bolum = sonuc.get("tedarikci_acik") or {}
                 if bolum.get("durum") == go.HATA:
                     return [], bolum.get("mesaj") or "Cari bakiyeleri yüklenemedi"
-                musteri = (bolum.get("musteri_borc") or {})
-                alacak = (bolum.get("tedarikci_alacak") or bolum.get("acik_alacak") or {})
-                borc = (bolum.get("acik_borc") or {})
+                mus_borc = (bolum.get("musteri_borc") or {})
+                mus_alacak = (bolum.get("musteri_alacak") or {})
+                ted_alacak = (bolum.get("tedarikci_alacak") or bolum.get("acik_alacak") or {})
+                ted_borc = (bolum.get("tedarikci_borc") or bolum.get("acik_borc") or {})
                 if "müşteri borç" in bk or "musteri borc" in bk:
-                    return list(musteri.get("kalemler") or []), None
-                if "alacak" in bk or "açık alacağı" in bk or "acik alacagi" in bk:
-                    return list(alacak.get("kalemler") or []), None
-                if "açık borcu" in bk or "acik borcu" in bk:
-                    return list(borc.get("kalemler") or []), None
-                return list(alacak.get("kalemler") or bolum.get("kalemler") or []), None
+                    return list(mus_borc.get("kalemler") or []), None
+                if "müşteri alacak" in bk or "musteri alacak" in bk:
+                    return list(mus_alacak.get("kalemler") or []), None
+                if "tedarikçi borç" in bk or "tedarikci borc" in bk or "açık borcu" in bk or "acik borcu" in bk:
+                    return list(ted_borc.get("kalemler") or []), None
+                if "tedarikçi alacak" in bk or "tedarikci alacak" in bk or "açık alacağı" in bk or "acik alacagi" in bk:
+                    return list(ted_alacak.get("kalemler") or []), None
+                return list(ted_alacak.get("kalemler") or bolum.get("kalemler") or []), None
         except Exception as hata:
             import logging
 
@@ -1513,32 +1517,52 @@ def _sigdir_font(metin: str, azami: int, *, kalin: bool, tavan: int = 10, taban:
 
 
 def _sutun_paylari(basliklar: list[str], genislik: int, *, etiket_genis: bool = False) -> list[int]:
-    """Panel payına göre sütun. Adet dar, tutar kalanı paylaşır; panel büyütülmez."""
+    """Panel payına göre sütun. Adet/B-A dar, tutar kalanı paylaşır; panel büyütülmez."""
     n = len(basliklar)
     genislik = max(220, int(genislik))
     adet = [i for i in range(1, n) if "adet" in basliklar[i].lower() or "belge" in basliklar[i].lower()]
+    ba = [i for i in range(n) if basliklar[i].strip().upper().replace(" ", "") in ("B/A", "B-A")]
+    # Cari özet: Kalem | Tutar | B/A | Açıklama
+    if n == 4 and ba and basliklar[1].strip().casefold() == "tutar":
+        ba_w = 36
+        tutar_w = max(88, min(120, int(genislik * 0.22)))
+        acik_w = max(100, int(genislik * 0.34))
+        etiket = max(88, genislik - tutar_w - ba_w - acik_w)
+        return [etiket, tutar_w, ba_w, acik_w]
     # Ürün grubu: tutar sütunlarına yeterli alan, kalan ad sütununa (FIFO ile 3 tutar)
     if etiket_genis and n >= 3:
-        tutar_ix = [i for i in range(1, n) if i not in adet]
+        tutar_ix = [i for i in range(1, n) if i not in adet and i not in ba]
         oran = 0.18 if len(tutar_ix) >= 3 else 0.24
         tutar_w = max(72 if len(tutar_ix) >= 3 else 92, min(118, int(genislik * oran)))
         adet_w = 36
-        etiket = max(96, genislik - tutar_w * len(tutar_ix) - adet_w * len(adet))
+        ba_w = 36
+        etiket = max(96, genislik - tutar_w * len(tutar_ix) - adet_w * len(adet) - ba_w * len(ba))
         pay = [etiket]
         for i in range(1, n):
-            pay.append(adet_w if i in adet else tutar_w)
+            if i in ba:
+                pay.append(ba_w)
+            elif i in adet:
+                pay.append(adet_w)
+            else:
+                pay.append(tutar_w)
         return pay
-    tutar = [i for i in range(1, n) if i not in adet]
+    tutar = [i for i in range(1, n) if i not in adet and i not in ba]
     etiket = min(120, max(72, int(genislik * (0.40 if n <= 2 else 0.26))))
     adet_w = 34
-    kalan = genislik - etiket - adet_w * len(adet)
+    ba_w = 36
+    kalan = genislik - etiket - adet_w * len(adet) - ba_w * len(ba)
     tutar_w = max(72, kalan // max(1, len(tutar)))
-    toplam = etiket + adet_w * len(adet) + tutar_w * len(tutar)
+    toplam = etiket + adet_w * len(adet) + ba_w * len(ba) + tutar_w * len(tutar)
     if toplam > genislik:
         etiket = max(80, etiket - (toplam - genislik))
     pay = [etiket]
     for i in range(1, n):
-        pay.append(adet_w if i in adet else tutar_w)
+        if i in ba:
+            pay.append(ba_w)
+        elif i in adet:
+            pay.append(adet_w)
+        else:
+            pay.append(tutar_w)
     return pay
 
 
@@ -1636,11 +1660,13 @@ def _tablo(
     izgara: bool = False,
     tek_satir_etiket: bool = False,
     satir_yukseklik: int | None = None,
+    hizalar: list[str] | None = None,
 ):
     """Etiket tablosu. Sabit satır yüksekliği; metin «…», tutar eksiksiz.
 
     ``izgara``: ince yatay/dikey hücre çizgileri.
     ``tek_satir_etiket``: metin sütunları kaydırmasız; sığmazsa sonundan «…» + ipucu.
+    ``hizalar``: sütun bazında ``w`` / ``e`` / ``center`` (yoksa 0=sol, diğer=sağ).
     """
     del ilk_gen
     yuk = int(satir_yukseklik or SATIR_YUKSEKLIK)
@@ -1650,12 +1676,24 @@ def _tablo(
     t = tk.Frame(dis, bg=zemin)
     if izgara:
         t.pack(fill="x", padx=1, pady=1)
+        # Dış çerçeve: ızgara zemini kenarda ince çizgi gibi görünür
+        dis.configure(highlightthickness=1, highlightbackground=IZGARA)
     else:
         t.pack(fill="x")
     pay = _sutun_paylari(basliklar, int(genislik or 880), etiket_genis=tek_satir_etiket)
     t.columnconfigure(0, weight=1, minsize=pay[0])
     for i in range(1, len(basliklar)):
         t.columnconfigure(i, weight=0, minsize=pay[i])
+
+    def _hiza(col: int) -> str:
+        if hizalar and 0 <= col < len(hizalar):
+            h = (hizalar[col] or "w").lower()
+            if h in ("center", "centre", "c"):
+                return "center"
+            if h in ("e", "right", "east"):
+                return "e"
+            return "w"
+        return "w" if col == 0 else "e"
 
     def _hucre_yerlestir(row: int, col: int, bg: str, olustur):
         if izgara:
@@ -1677,12 +1715,14 @@ def _tablo(
         tam_baslik = str(b).replace("\n", " · ")
         yazi_b = FONT_KUCUK
         goster_b = _kisalt_tek_satir(tam_baslik, pay[c] - 10, yazi_b) if tek_satir_etiket else tam_baslik
+        hiza_c = _hiza(c)
 
-        def _baslik_lbl(kap, *, _c=c, _g=goster_b, _tam=tam_baslik):
+        def _baslik_lbl(kap, *, _c=c, _g=goster_b, _tam=tam_baslik, _h=hiza_c):
             lbl = tk.Label(
                 kap, text=_g, bg=LACIVERT, fg=BEYAZ, font=FONT_KUCUK,
-                anchor="w" if _c == 0 else "e", padx=4, pady=0,
-                justify="left" if _c == 0 else "right", wraplength=0,
+                anchor=_h, padx=4, pady=0,
+                justify="center" if _h == "center" else ("left" if _h == "w" else "right"),
+                wraplength=0,
             )
             lbl.pack(fill="both", expand=True)
             if _g.endswith("…") and _tam:
@@ -1699,10 +1739,12 @@ def _tablo(
         for c, h in enumerate(satir):
             h = h if isinstance(h, dict) else {"m": h}
             kalin = bool(toplam or h.get("kalin"))
-            renk = h.get("renk") or (METIN if c == 0 else LACIVERT)
+            hiza_c = h.get("hiza") or _hiza(c)
+            renk = h.get("renk") or (METIN if c == 0 or hiza_c == "w" else LACIVERT)
             metin = str(h.get("m", "") or "")
             tam = str(h.get("tam") or metin)
             sayi = _sayisal_hucre_mi(h, metin)
+            sarma = int(h.get("wraplength") or 0)
             if sayi:
                 yazi = _sigdir_font(
                     metin, pay[c] - 8, kalin=kalin, tavan=10 if kalin else 9, taban=8,
@@ -1710,26 +1752,29 @@ def _tablo(
                 goster = metin
             else:
                 yazi = FONT_UI_BOLD if kalin else FONT_ALT
-                if tek_satir_etiket or c == 0:
+                if sarma > 0:
+                    goster = metin
+                elif tek_satir_etiket or c == 0 or hiza_c == "w":
                     goster = _kisalt_tek_satir(metin, pay[c] - 12, yazi)
                 else:
                     goster = metin
 
             def _veri_lbl(
                 kap, *, _g=goster, _bg=bg, _renk=renk, _yazi=yazi,
-                _c=c, _cmd=h.get("cmd"), _tam=tam, _sayi=sayi,
+                _h=hiza_c, _cmd=h.get("cmd"), _tam=tam, _sayi=sayi, _sarma=sarma,
             ):
                 lbl = tk.Label(
                     kap, text=_g, bg=_bg, fg=_renk,
-                    anchor="w" if _c == 0 else "e", padx=4, pady=0,
-                    font=_yazi, justify="left" if _c == 0 else "right",
-                    wraplength=0,
+                    anchor=_h, padx=4, pady=0,
+                    font=_yazi,
+                    justify="center" if _h == "center" else ("left" if _h == "w" else "right"),
+                    wraplength=_sarma if _sarma > 0 else 0,
                 )
                 lbl.pack(fill="both", expand=True)
                 if _cmd:
                     lbl.configure(cursor="hand2", font=_yazi + ("underline",))
                     lbl.bind("<Button-1>", lambda _e, f=_cmd: f())
-                if (not _sayi) and _tam and str(_g).endswith("…"):
+                if (not _sayi) and _tam and (str(_g).endswith("…") or (_sarma > 0 and _tam != _g)):
                     _ipucu_bagla(lbl, _tam)
                 return lbl
 
@@ -2562,12 +2607,41 @@ class GirisPaneli(tk.Frame):
         return h
 
     # --- çizim ---
+    def _yarim_panel_mi(self, parent) -> bool:
+        """Borçlar | Cari iki eşit paneli içinde mi?"""
+        w = parent
+        hedef = getattr(self, "borc_cari_f", None)
+        for _ in range(8):
+            if w is None or hedef is None:
+                return False
+            if w is hedef:
+                return True
+            try:
+                w = w.master
+            except tk.TclError:
+                return False
+        return False
+
     def _panel_tablo(self, parent, basliklar, satirlar, **kw):
-        gen = int(getattr(self, "_icerik_gen", 0) or 0)
-        if gen < 80:
-            gen = self._gorunen_gen()
-        parca = 1 if self._buyuk is not None else 3
-        return _tablo(parent, basliklar, satirlar, genislik=max(220, (gen - 160) // parca), **kw)
+        genislik = kw.pop("genislik", None)
+        if genislik is None:
+            try:
+                self.update_idletasks()
+                pw = int(parent.winfo_width() or 0)
+            except tk.TclError:
+                pw = 0
+            if pw > 120:
+                genislik = max(220, pw - 16)
+            else:
+                gen = int(getattr(self, "_icerik_gen", 0) or 0)
+                if gen < 80:
+                    gen = self._gorunen_gen()
+                if self._yarim_panel_mi(parent):
+                    genislik = max(220, (gen - 40) // 2)
+                else:
+                    parca = 1 if self._buyuk is not None else 3
+                    genislik = max(220, (gen - 160) // parca)
+        return _tablo(parent, basliklar, satirlar, genislik=int(genislik), **kw)
 
     def _ciz(self, s: dict):
         d = s["tarih"]
@@ -3248,27 +3322,31 @@ class GirisPaneli(tk.Frame):
             satirlar = [self._sutun_satiri(r["ad"], r, [x for x in b["kalemler"] if x.get("satir") == r["kod"]], d,
                                            durum=r["durum"]) for r in b["satirlar"]]
             satirlar.append(self._sutun_satiri("Aylık ödeme toplamı", b["toplam"], b["kalemler"], d, kalin=True))
-            self._panel_tablo(k.govde, self._sutun_basliklari(d), satirlar, toplam_satirlari=(len(satirlar) - 1,))
+            self._panel_tablo(
+                k.govde, self._sutun_basliklari(d), satirlar,
+                toplam_satirlari=(len(satirlar) - 1,), izgara=True,
+            )
             t = b["toplam"]
             plan = [x for x in b["kalemler"] if not x["gercek_borc"]]
             plan_uc = sum((b["planlanan_ek"][s] for s in go.AYLIK_SUTUNLAR if s != "bugun"), Decimal("0"))
             plan_liste = []
             for s in ("ay1", "ay2", "ay3"):
                 plan_liste.extend(go.sutun_kalemleri(plan, d, s))
-            alt = tk.Frame(k.govde, bg=BEYAZ)
-            alt.pack(fill="x", pady=(8, 0))
+            # Alt özet: aynı hizada çizgili hücreler (TL yok)
+            alt_satirlar = []
             for ad, deger, liste in (
                     ("Vadesi geçmiş açık ödemeler", t["gecikmis"], go.sutun_kalemleri(b["kalemler"], d, "gecikmis")),
                     ("Vadesiz tutar", t["vadesiz"], go.sutun_kalemleri(b["kalemler"], d, "vadesiz")),
                     ("Tamamı kayıtlı kapsam", t["tamami"], go.sutun_kalemleri(b["kalemler"], d, "tamami")),
                     ("Üç aylık planlanan ek çıkış", plan_uc, plan_liste)):
-                f = tk.Frame(alt, bg=BEYAZ)
-                f.pack(side="left", padx=(0, 18))
-                tk.Label(f, text=ad + ":", bg=BEYAZ, fg=PASIF, font=FONT_KUCUK).pack(side="left")
-                lbl = tk.Label(f, text=para_tr(deger), bg=BEYAZ, fg=UYARI if deger > 0 else LACIVERT,
-                               font=FONT_UI_BOLD + ("underline",), cursor="hand2")
-                lbl.pack(side="left", padx=4)
-                lbl.bind("<Button-1>", lambda _e, a=ad, l=liste: self._ac(a, l))
+                alt_satirlar.append([
+                    ad,
+                    self._hucre(deger, ad, liste, renk=UYARI if deger and deger > 0 else None),
+                ])
+            tk.Frame(k.govde, bg=BEYAZ, height=6).pack(fill="x")
+            self._panel_tablo(
+                k.govde, ["Özet", "Tutar"], alt_satirlar, izgara=True,
+            )
         else:
             satirlar = []
             for ad, deger in b["borc_satirlari"]:
@@ -3282,10 +3360,14 @@ class GirisPaneli(tk.Frame):
                     satirlar.append([ad, _tl(deger)])
             gb = b.get("gercek_borc")
             satirlar.append(["Gerçek borç toplamı (tedarikçi açık borcu hariç)",
-                             {"m": _tl(gb) if gb is not None else f"Bilinen tutarlar: {para_tr(b['bilinen_borc'])}",
+                             {"m": _tl(gb) if gb is not None else f"Bilinen tutarlar: {_tl(b['bilinen_borc'])}",
                               "kalin": True}])
-            self._panel_tablo(k.govde, ["Kalem", f"{_tarih_tr(d)} itibarıyla"], satirlar, toplam_satirlari=(len(satirlar) - 1,),
-                   ilk_gen=40)
+            self._panel_tablo(
+                k.govde, ["Kalem", "Tutar"], satirlar,
+                toplam_satirlari=(len(satirlar) - 1,), ilk_gen=40, izgara=True,
+            )
+            k.notlar(b.get("uyarilar") or [], (f"{_tarih_tr(d)} itibarıyla",))
+            return
         k.notlar(b.get("uyarilar") or [], ())
 
     def _mutabakat_ciz(self, m: dict):
@@ -3329,69 +3411,78 @@ class GirisPaneli(tk.Frame):
         return None
 
     def _cari_ozet_ciz(self, t):
-        """Sağ panel: Müşteri borçları (B) + Tedarikçi alacakları (A). Eski alt kutu yok."""
+        """Sağ panel ızgara: müşteri B/A + tedarikçi A/B (TL yok)."""
         k = self.k_cari
         if not self._hazirla(k, t):
             return
-        musteri = t.get("musteri_borc") or {
+        mus_borc = t.get("musteri_borc") or {
             "toplam": Decimal("0"), "kalemler": [],
             "aciklama": "Müşterilerin firmamıza olan borcu", "yon": "B",
         }
-        tedarikci = t.get("tedarikci_alacak") or t.get("acik_alacak") or {
+        mus_alacak = t.get("musteri_alacak") or {
+            "toplam": Decimal("0"), "kalemler": [],
+            "aciklama": "Firmamızın müşterilere olan borcu / avans", "yon": "A",
+        }
+        ted_alacak = t.get("tedarikci_alacak") or t.get("acik_alacak") or {
             "toplam": t.get("toplam") or Decimal("0"),
             "kalemler": t.get("kalemler") or [],
             "aciklama": "Firmamızın tedarikçilere olan borcu", "yon": "A",
         }
-        tarih_metin = f"Bugün itibarıyla ({_tarih_tr(t['tarih'])})"
-        kapsam = t.get("kapsam") or "Aktif cariler · bugünün cari listesi bakiyesi"
-        tk.Label(k.govde, text=tarih_metin, bg=BEYAZ, fg=PASIF, font=FONT_UI).pack(
-            anchor="w", pady=(2, 0)
-        )
-        tk.Label(k.govde, text=kapsam, bg=BEYAZ, fg=PASIF, font=FONT_KUCUK,
-                 wraplength=420, justify="left").pack(anchor="w", pady=(0, 6))
+        ted_borc = t.get("tedarikci_borc") or t.get("acik_borc") or {
+            "toplam": Decimal("0"), "kalemler": [],
+            "aciklama": "Tedarikçiye ön / fazla ödeme", "yon": "B",
+        }
 
         def _satir(etiket: str, tutar, yon: str, renk, baslik: str, bolum: dict, aciklama: str):
-            satir = tk.Frame(k.govde, bg=BEYAZ)
-            satir.pack(fill="x", pady=(4, 4))
-            tk.Label(satir, text=etiket, bg=BEYAZ, fg=PASIF, font=FONT_UI).pack(side="left")
-            lbl = tk.Label(
-                satir,
-                text=f"{para_tr(tutar)} TL ({yon})",
-                bg=BEYAZ,
-                fg=renk,
-                cursor="hand2",
-                font=FONT_KART_DEGER + ("underline",),
-            )
-            lbl.pack(side="left", padx=(10, 0))
-            tk.Label(
-                satir, text=aciklama, bg=BEYAZ, fg=PASIF, font=FONT_KUCUK,
-                wraplength=280, justify="left",
-            ).pack(side="left", padx=(8, 0))
             kalemler = list(bolum.get("kalemler") or [])
-            lbl.bind(
-                "<Button-1>",
-                lambda _e, b=baslik, kl=kalemler, a=aciklama: self._ac(b, kl, aciklama=a),
-            )
+            tutar_h = self._hucre(tutar, baslik, kalemler, renk=renk, aciklama=aciklama)
+            return [
+                etiket,
+                tutar_h,
+                {"m": f"({yon})", "hiza": "center", "renk": renk, "kalin": True},
+                {
+                    "m": aciklama,
+                    "hiza": "w",
+                    "renk": PASIF,
+                    "tam": aciklama,
+                    "wraplength": max(80, int((getattr(self, "_icerik_gen", 400) or 400) // 6)),
+                },
+            ]
 
-        _satir(
-            "Müşteri borçları",
-            musteri.get("toplam") or Decimal("0"),
-            "B",
-            LACIVERT,
-            f"Müşteri borçları — {_tarih_tr(t['tarih'])} itibarıyla",
-            musteri,
-            musteri.get("aciklama") or "Müşterilerin firmamıza olan borcu",
+        tarih = _tarih_tr(t["tarih"])
+        satirlar = [
+            _satir(
+                "Müşteri borçları", mus_borc.get("toplam") or Decimal("0"), "B", LACIVERT,
+                f"Müşteri borçları — {tarih} itibarıyla", mus_borc,
+                mus_borc.get("aciklama") or "Müşterilerin firmamıza olan borcu",
+            ),
+            _satir(
+                "Müşteri alacakları", mus_alacak.get("toplam") or Decimal("0"), "A", UYARI,
+                f"Müşteri alacakları — {tarih} itibarıyla", mus_alacak,
+                mus_alacak.get("aciklama") or "Firmamızın müşterilere olan borcu / avans",
+            ),
+            _satir(
+                "Tedarikçi alacakları", ted_alacak.get("toplam") or Decimal("0"), "A", UYARI,
+                f"Tedarikçi alacakları — {tarih} itibarıyla", ted_alacak,
+                ted_alacak.get("aciklama") or "Firmamızın tedarikçilere olan borcu",
+            ),
+            _satir(
+                "Tedarikçi borçları", ted_borc.get("toplam") or Decimal("0"), "B", LACIVERT,
+                f"Tedarikçi borçları — {tarih} itibarıyla", ted_borc,
+                ted_borc.get("aciklama") or "Tedarikçiye ön / fazla ödeme",
+            ),
+        ]
+        self._panel_tablo(
+            k.govde,
+            ["Kalem", "Tutar", "B/A", "Açıklama"],
+            satirlar,
+            izgara=True,
+            hizalar=["w", "e", "center", "w"],
+            satir_yukseklik=32,
         )
-        _satir(
-            "Tedarikçi alacakları",
-            tedarikci.get("toplam") or Decimal("0"),
-            "A",
-            UYARI,
-            f"Tedarikçi alacakları — {_tarih_tr(t['tarih'])} itibarıyla",
-            tedarikci,
-            tedarikci.get("aciklama") or "Firmamızın tedarikçilere olan borcu",
-        )
-        k.notlar(t.get("uyarilar") or [], ())
+        tarih_metin = f"Bugün itibarıyla ({tarih})"
+        kapsam = t.get("kapsam") or "Aktif cariler · bugünün cari listesi bakiyesi"
+        k.notlar(t.get("uyarilar") or [], (tarih_metin, kapsam))
 
     def _tedarikci_ciz(self, t):
         """Geriye dönük ad — sağ cari özet paneli."""
