@@ -323,6 +323,10 @@ class GirisPaneliUITest(unittest.TestCase):
 
     def _metinler(self, w) -> list[str]:
         out = []
+        if isinstance(w, tk.Canvas) and getattr(w, "_cin_tablo", None) is not None:
+            for item in w.find_all():
+                if w.type(item) == "text":
+                    out.append(w.itemcget(item, "text"))
         for c in w.winfo_children():
             if isinstance(c, (tk.Label, tk.Button, tk.Radiobutton)):
                 out.append(c.cget("text"))
@@ -343,9 +347,15 @@ class GirisPaneliUITest(unittest.TestCase):
             toplam_satirlari=(0,),
         )
         self.kok.update_idletasks()
-        hucre = next(w for w in tablo.winfo_children() if isinstance(w, tk.Label) and w.cget("text") == metin)
-        self.assertEqual(int(hucre.cget("wraplength")), 0)
-        self.assertGreaterEqual(hucre.winfo_reqwidth(), tkfont.Font(font=FONT_UI_BOLD).measure(metin))
+        yazilar = [
+            tablo.itemcget(i, "text") for i in tablo.find_all() if tablo.type(i) == "text"
+        ]
+        self.assertIn(metin, yazilar)
+        kutu = next(
+            tablo.bbox(i) for i in tablo.find_all()
+            if tablo.type(i) == "text" and tablo.itemcget(i, "text") == metin
+        )
+        self.assertGreaterEqual(kutu[2] - kutu[0], tkfont.Font(font=FONT_UI_BOLD).measure(metin) - 2)
 
     def test_dar_panelde_buyuk_tutar_kesilmez_ve_tablo_tasmaz(self):
         cer = tk.Frame(self.kok)
@@ -364,9 +374,11 @@ class GirisPaneliUITest(unittest.TestCase):
         yazilar = self._metinler(tablo)
         for metin in metinler:
             self.assertIn(metin, yazilar)
-            hucre = next(w for w in tablo.winfo_children() if isinstance(w, tk.Label) and w.cget("text") == metin)
-            self.assertEqual(int(hucre.cget("wraplength")), 0)
-            self.assertLessEqual(hucre.winfo_reqwidth(), 120)
+            kutu = next(
+                tablo.bbox(i) for i in tablo.find_all()
+                if tablo.type(i) == "text" and tablo.itemcget(i, "text") == metin
+            )
+            self.assertLessEqual(kutu[2] - kutu[0], 120)
 
     def test_panel_buyut_ve_esc_geri_doner(self):
         p = self.panel()

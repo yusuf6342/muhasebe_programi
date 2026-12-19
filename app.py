@@ -4,6 +4,7 @@ import re
 import threading
 import time
 import tkinter as tk
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
@@ -17014,10 +17015,6 @@ class MuhasebeApp(tk.Tk):
             self.destroy()
             return
 
-        try:
-            self.attributes("-alpha", 1.0)
-        except tk.TclError:
-            pass
         from database.acil_asama_log import asama as _acil_asama
         from database.session_manager import oturum as _oturum_donem
 
@@ -17036,9 +17033,27 @@ class MuhasebeApp(tk.Tk):
             pass
         self.ana_sayfa_goster()
         _acil_asama("ana_sayfa_goster bitti")
+        try:
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        panel = getattr(self, "_giris_paneli", None)
+        if panel is not None:
+            try:
+                if panel.winfo_exists():
+                    panel._ilk_yerlesim()
+                    self.update_idletasks()
+            except Exception:
+                pass
+        try:
+            self.attributes("-alpha", 1.0)
+        except tk.TclError:
+            pass
         self.deiconify()
+        self._pencere_tampon_ac()
         self.lift()
         self.focus_force()
+        self._pencere_boyut_izle()
         self._cin_basarili = True
         _acil_asama("ana pencere hazir")
         try:
@@ -17653,6 +17668,105 @@ class MuhasebeApp(tk.Tk):
             return True
         return False
 
+    def _pencere_boyut_izle(self) -> None:
+        """Boyut değişimi bitince yerleşimi bir kez tamamla; her pikselde tam çizim yok."""
+        self._boyut_after = None
+        self._son_pencere_boyut = None
+        self.bind("<Configure>", self._pencere_boyut_planla, add="+")
+
+    def _cin_hwnd(self) -> int:
+        """Tk kökünün gerçek dış pencere tutamacı."""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hwnd = int(self.winfo_id())
+        kok = int(user32.GetAncestor(hwnd, 2) or 0)
+        return kok or hwnd
+
+    def _pencere_tampon_ac(self) -> None:
+        """Tk 9 alt pencerelerini Windows'un tek kare tamponunda boyat."""
+        import ctypes
+        import sys
+
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = self._cin_hwnd()
+            if not hwnd:
+                return
+            if ctypes.sizeof(ctypes.c_void_p) == 8:
+                oku = user32.GetWindowLongPtrW
+                yaz = user32.SetWindowLongPtrW
+            else:
+                oku = user32.GetWindowLongW
+                yaz = user32.SetWindowLongW
+            oku.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            yaz.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+            oku.restype = ctypes.c_ssize_t
+            yaz.restype = ctypes.c_ssize_t
+            stil = int(oku(hwnd, -20))
+            tampon = 0x02000000  # WS_EX_COMPOSITED
+            if stil & tampon:
+                return
+            yaz(hwnd, -20, stil | tampon)
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        except Exception:
+            pass
+
+    def _pencere_boyut_planla(self, event=None) -> None:
+        if event is not None and event.widget is not self:
+            return
+        try:
+            if str(self.state()) == "iconic":
+                return
+        except tk.TclError:
+            return
+        try:
+            gen = int(event.width) if event is not None else int(self.winfo_width())
+            yuk = int(event.height) if event is not None else int(self.winfo_height())
+        except (tk.TclError, TypeError, ValueError, AttributeError):
+            gen, yuk = 0, 0
+        once = getattr(self, "_son_pencere_boyut", None)
+        if gen > 1 and yuk > 1:
+            self._son_pencere_boyut = (gen, yuk)
+        self._pencere_tampon_ac()
+        aid = getattr(self, "_boyut_after", None)
+        if aid is not None:
+            try:
+                self.after_cancel(aid)
+            except (tk.TclError, ValueError):
+                pass
+        try:
+            self._boyut_after = self.after(1, self._pencere_boyut_bitti)
+        except tk.TclError:
+            self._boyut_after = None
+
+    def _pencere_boyut_bitti(self) -> None:
+        """Tam ekran/normal geçişte yerleşimi bir kez tamamla."""
+        self._boyut_after = None
+        if getattr(self, "_boyut_bitti_icinde", False):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._boyut_bitti_icinde = True
+        try:
+            self._pencere_tampon_ac()
+            panel = getattr(self, "_giris_paneli", None)
+            if panel is not None:
+                try:
+                    if panel.winfo_exists():
+                        gen = int(panel.canvas.winfo_width())
+                        if gen >= 80:
+                            panel._boyut(SimpleNamespace(width=gen))
+                except Exception:
+                    pass
+        finally:
+            self._boyut_bitti_icinde = False
+
     def pencere_kapat_istegi(self):
         """Ana pencere X: alt sayfadaysa geri dön; Ana Panel'deyse çıkışı onayla."""
         # Açık Toplevel varken ana pencereyi kapatma / sayfa değiştirme
@@ -17712,6 +17826,15 @@ class MuhasebeApp(tk.Tk):
                 if getattr(self, "_nav_ileri", False):
                     self._nav_ileri = False
 
+        # İlk görünüşten önce ana sayfa yerleşsin. after(10) pencereyi boş kabukla açıyordu.
+        ilk_gorunus = False
+        try:
+            ilk_gorunus = float(self.attributes("-alpha") or 0) == 0.0
+        except (tk.TclError, TypeError, ValueError):
+            ilk_gorunus = False
+        if ilk_gorunus:
+            calistir()
+            return
         # Kısa gecikme: after(2000) zamanlayıcısının kuyruğa girmesini sağlar
         try:
             self.after(10, calistir)

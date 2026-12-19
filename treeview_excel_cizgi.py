@@ -42,6 +42,9 @@ class TreeviewExcelCizgi:
         self._onceki_yscroll = None
         self._onceki_xscroll = None
         self._yukleme_bekliyor = False
+        self._ciziyor = False
+        self._son_boyut = None
+        self._imza = None
         self.renk = CIZGI_RENK
         self.kalinlik = 1
         self.yatay_acik = True
@@ -90,6 +93,8 @@ class TreeviewExcelCizgi:
 
         def planla(_event=None):
             # Hücre editörü / fatura açılışı sırasında çizgi yenilemesi UI'yi kilitlemesin
+            if self._ciziyor:
+                return
             host = self.host
             if getattr(host, "_satir_editor_aciliyor", False):
                 return
@@ -103,6 +108,15 @@ class TreeviewExcelCizgi:
                         return
                 except tk.TclError:
                     pass
+            if _event is not None:
+                try:
+                    boyut = (int(_event.width), int(_event.height))
+                except (TypeError, ValueError, AttributeError):
+                    boyut = None
+                if boyut is not None and boyut != self._son_boyut:
+                    self._son_boyut = boyut
+                    self._imza = None
+                    self._overlay_gizle()
             if self._after is not None:
                 try:
                     self.host.after_cancel(self._after)
@@ -276,6 +290,19 @@ class TreeviewExcelCizgi:
                 pass
         self._after = self.host.after(30, self.yenile)
 
+    def _overlay_gizle(self) -> None:
+        """Boyut değişirken eski konumdaki çizgi izlerini hemen kaldır."""
+        for fr in self._cizgiler:
+            try:
+                fr.place_forget()
+            except tk.TclError:
+                pass
+        if self._bos_canvas is not None:
+            try:
+                self._bos_canvas.place_forget()
+            except tk.TclError:
+                pass
+
     def yenile(self) -> None:
         self._after = None
         tree = self.tree
@@ -283,6 +310,15 @@ class TreeviewExcelCizgi:
         if getattr(host, "_fatura_yukleniyor", False):
             self._yukleme_bekliyor = True
             return
+        self._ciziyor = True
+        try:
+            self._yenile_govde()
+        finally:
+            self._ciziyor = False
+
+    def _yenile_govde(self) -> None:
+        tree = self.tree
+        host = self.host
         try:
             if not tree.winfo_ismapped():
                 return

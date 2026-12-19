@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import re
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from copy import deepcopy
@@ -1502,6 +1503,18 @@ def _hucre_metni(h) -> str:
     return str(h.get("m", "") if isinstance(h, dict) else h)
 
 
+_OLCU_FONT: dict[tuple, tkfont.Font] = {}
+
+
+def _olcu_font(aile: str, boyut: int, agir: str) -> tkfont.Font:
+    anahtar = (aile, int(boyut), agir)
+    font = _OLCU_FONT.get(anahtar)
+    if font is None:
+        font = tkfont.Font(family=aile, size=int(boyut), weight=agir)
+        _OLCU_FONT[anahtar] = font
+    return font
+
+
 def _sigdir_font(metin: str, azami: int, *, kalin: bool, tavan: int = 10, taban: int = 8):
     """Tutar sığsın diye yalnız bu yazının puntosunu küçültür. Metni kesmez."""
     aile = FONT_UI_BOLD[0]
@@ -1509,8 +1522,14 @@ def _sigdir_font(metin: str, azami: int, *, kalin: bool, tavan: int = 10, taban:
     sinir = max(24, int(azami))
     secilen = taban
     for boyut in range(tavan, taban - 1, -1):
-        olcu = tkfont.Font(family=aile, size=boyut, weight=agir)
-        if olcu.measure(metin) <= sinir:
+        try:
+            olcu = _olcu_font(aile, boyut, agir)
+            gen = olcu.measure(metin)
+        except tk.TclError:
+            _OLCU_FONT.clear()
+            olcu = _olcu_font(aile, boyut, agir)
+            gen = olcu.measure(metin)
+        if gen <= sinir:
             secilen = boyut
             break
     return (aile, secilen, agir)
@@ -1572,11 +1591,27 @@ def _kisalt_tek_satir(metin: str, azami_px: int, yazi) -> str:
     if not metin:
         return ""
     try:
-        olcu = tkfont.Font(font=yazi)
-    except tk.TclError:
-        olcu = tkfont.Font(family=FONT_ALT[0], size=FONT_ALT[1])
+        if isinstance(yazi, tuple) and len(yazi) >= 2:
+            aile = str(yazi[0])
+            boyut = int(yazi[1])
+            agir = str(yazi[2]) if len(yazi) > 2 else "normal"
+            olcu = _olcu_font(aile, boyut, agir)
+        else:
+            olcu = tkfont.Font(font=yazi)
+    except (tk.TclError, TypeError, ValueError):
+        _OLCU_FONT.clear()
+        try:
+            olcu = _olcu_font(FONT_ALT[0], int(FONT_ALT[1]), "normal")
+        except tk.TclError:
+            olcu = tkfont.Font(family=FONT_ALT[0], size=FONT_ALT[1])
     sinir = max(16, int(azami_px))
-    if olcu.measure(metin) <= sinir:
+    try:
+        sigar = olcu.measure(metin) <= sinir
+    except tk.TclError:
+        _OLCU_FONT.clear()
+        olcu = _olcu_font(FONT_ALT[0], int(FONT_ALT[1]), "normal")
+        sigar = olcu.measure(metin) <= sinir
+    if sigar:
         return metin
     ell = "…"
     ell_w = olcu.measure(ell)
@@ -1711,6 +1746,7 @@ def _tablo(
         cer.grid_propagate(False)
         return olustur(cer)
 
+    hucreler: list[dict] = []
     for c, b in enumerate(basliklar):
         tam_baslik = str(b).replace("\n", " · ")
         yazi_b = FONT_KUCUK
@@ -1724,6 +1760,7 @@ def _tablo(
                 justify="center" if _h == "center" else ("left" if _h == "w" else "right"),
                 wraplength=0,
             )
+            lbl._cin_hucre = kap.master.master if izgara else kap.master
             lbl.pack(fill="both", expand=True)
             if _g.endswith("…") and _tam:
                 _ipucu_bagla(lbl, _tam)
@@ -1731,7 +1768,11 @@ def _tablo(
                 _ipucu_bagla(lbl, _tam)
             return lbl
 
-        _hucre_yerlestir(0, c, LACIVERT, _baslik_lbl)
+        lbl_b = _hucre_yerlestir(0, c, LACIVERT, _baslik_lbl)
+        hucreler.append({
+            "lbl": lbl_b, "baslik": True, "col": c, "ham": tam_baslik,
+            "tek": tek_satir_etiket,
+        })
 
     for r, satir in enumerate(satirlar, start=1):
         toplam = (r - 1) in toplam_satirlari
@@ -1770,6 +1811,7 @@ def _tablo(
                     justify="center" if _h == "center" else ("left" if _h == "w" else "right"),
                     wraplength=_sarma if _sarma > 0 else 0,
                 )
+                lbl._cin_hucre = kap.master.master if izgara else kap.master
                 lbl.pack(fill="both", expand=True)
                 if _cmd:
                     lbl.configure(cursor="hand2", font=_yazi + ("underline",))
@@ -1778,8 +1820,386 @@ def _tablo(
                     _ipucu_bagla(lbl, _tam)
                 return lbl
 
-            _hucre_yerlestir(r, c, bg, _veri_lbl)
+            lbl_v = _hucre_yerlestir(r, c, bg, _veri_lbl)
+            hucreler.append({
+                "lbl": lbl_v, "baslik": False, "col": c, "ham": metin, "tam": tam,
+                "sayi": sayi, "kalin": kalin, "sarma": sarma, "hiza": hiza_c,
+                "alti": bool(h.get("cmd")), "tek": bool(tek_satir_etiket or c == 0 or hiza_c == "w"),
+            })
+    dis._cin_tablo = {
+        "t": t,
+        "basliklar": list(basliklar),
+        "tek": bool(tek_satir_etiket),
+        "genislik": int(genislik or 880),
+        "hucreler": hucreler,
+    }
     return dis
+
+
+def _tablo_genislik_uygula(tablo, genislik: int, *, metin: bool = True) -> None:
+    """Boyut değişiminde tabloyu silmeden sütun payı, kısaltma ve tutar puntosunu günceller.
+
+    ``metin=False`` yalnız sütun ve hücre genişliğini değiştirir; yazı sığdırma
+    bir sonraki boşta yapılır ki boyut olayı arayüzü bekletmesin.
+    """
+    meta = getattr(tablo, "_cin_tablo", None)
+    if not meta:
+        return
+    genislik = max(220, int(genislik))
+    t = meta["t"]
+    basliklar = meta["basliklar"]
+    pay = _sutun_paylari(basliklar, genislik, etiket_genis=bool(meta.get("tek")))
+    meta["genislik"] = genislik
+    meta["pay"] = list(pay)
+    metin_ayni = meta.get("metin_pay") == pay
+    try:
+        t.columnconfigure(0, weight=1, minsize=pay[0])
+        for i in range(1, len(basliklar)):
+            t.columnconfigure(i, weight=0, minsize=pay[i])
+    except tk.TclError:
+        return
+    for h in meta.get("hucreler") or []:
+        lbl = h.get("lbl")
+        if lbl is None:
+            continue
+        col = int(h.get("col") or 0)
+        if col < 0 or col >= len(pay):
+            continue
+        try:
+            if not lbl.winfo_exists():
+                continue
+            # grid_propagate(False) hücre, önceki yerleşim genişliğini sütunda tutabiliyor.
+            # Yeni payı hücreye yazmak grid'i yeniden hesaplatır; tablo silinmez.
+            hucre = getattr(lbl, "_cin_hucre", None)
+            if hucre is not None and hucre.winfo_exists():
+                hedef = max(24, pay[col] - 1)
+                try:
+                    mevcut = int(float(hucre.cget("width") or 0))
+                except (tk.TclError, TypeError, ValueError):
+                    mevcut = -1
+                if mevcut != hedef:
+                    hucre.configure(width=hedef)
+            if (not metin) or metin_ayni:
+                continue
+            if h.get("baslik"):
+                ham = str(h.get("ham") or "")
+                goster = _kisalt_tek_satir(ham, pay[col] - 10, FONT_KUCUK) if h.get("tek") else ham
+                if h.get("_goster") != goster:
+                    lbl.configure(text=goster)
+                    h["_goster"] = goster
+                continue
+            ham = str(h.get("ham") or "")
+            if h.get("sayi"):
+                yazi = _sigdir_font(
+                    ham, pay[col] - 8, kalin=bool(h.get("kalin")),
+                    tavan=10 if h.get("kalin") else 9, taban=8,
+                )
+                if h.get("alti"):
+                    yazi = yazi + ("underline",)
+                if h.get("_yazi") != yazi or h.get("_goster") != ham:
+                    lbl.configure(text=ham, font=yazi, wraplength=0)
+                    h["_yazi"] = yazi
+                    h["_goster"] = ham
+                continue
+            sarma = int(h.get("sarma") or 0)
+            if sarma > 0:
+                hedef_sarma = max(40, pay[col] - 12)
+                if h.get("_goster") != ham or h.get("_sarma") != hedef_sarma:
+                    lbl.configure(text=ham, wraplength=hedef_sarma)
+                    h["_goster"] = ham
+                    h["_sarma"] = hedef_sarma
+            elif h.get("tek"):
+                yazi = FONT_UI_BOLD if h.get("kalin") else FONT_ALT
+                goster = _kisalt_tek_satir(ham, pay[col] - 12, yazi)
+                if h.get("_goster") != goster:
+                    lbl.configure(text=goster)
+                    h["_goster"] = goster
+        except tk.TclError:
+            continue
+    if metin:
+        meta["metin_pay"] = list(pay)
+
+
+def _tablo_sutun_sinirlari(pay: list[int], genislik: int) -> list[int]:
+    """Sütun sol kenarları. Artan genişlik ilk sütuna gider."""
+    pay = list(pay)
+    fazla = int(genislik) - sum(pay)
+    if fazla > 0 and pay:
+        pay[0] += fazla
+    x = 0
+    sinir = [0]
+    for w in pay:
+        x += max(24, int(w))
+        sinir.append(x)
+    return sinir
+
+
+def _tablo_hucre_yazisi(h: dict, pay_w: int) -> tuple[str, tuple, str]:
+    ham = str(h.get("ham") or "")
+    if h.get("baslik"):
+        goster = _kisalt_tek_satir(ham, pay_w - 10, FONT_KUCUK) if h.get("tek") else ham
+        return goster, FONT_KUCUK, BEYAZ
+    if h.get("sayi"):
+        yazi = _sigdir_font(
+            ham, pay_w - 8, kalin=bool(h.get("kalin")),
+            tavan=10 if h.get("kalin") else 9, taban=8,
+        )
+        if h.get("alti"):
+            yazi = yazi + ("underline",)
+        return ham, yazi, str(h.get("renk") or LACIVERT)
+    yazi = FONT_UI_BOLD if h.get("kalin") else FONT_ALT
+    if int(h.get("sarma") or 0) > 0:
+        goster = ham
+    elif h.get("tek"):
+        goster = _kisalt_tek_satir(ham, pay_w - 12, yazi)
+    else:
+        goster = ham
+    if h.get("alti"):
+        yazi = yazi + ("underline",)
+    return goster, yazi, str(h.get("renk") or METIN)
+
+
+def _tablo_ciz(tuval, genislik=None) -> None:
+    meta = getattr(tuval, "_cin_tablo", None)
+    if not meta:
+        return
+    try:
+        istenen = int(genislik or 0)
+    except (TypeError, ValueError):
+        istenen = 0
+    try:
+        gen = int(tuval.winfo_width() or 0)
+    except tk.TclError:
+        return
+    # Yerleşim henüz yeni genişliği yazmadıysa panelin verdiği hedefle çiz.
+    if istenen >= 40:
+        gen = istenen
+    elif gen < 40:
+        gen = int(meta.get("genislik") or 880)
+    # Aynı genişlikte yeniden silmek boyut geçişinde boş tablo ve ikinci çizim dalgası üretiyordu.
+    if int(meta.get("cizilen_gen") or -1) == gen and meta.get("kutular"):
+        return
+    basliklar = meta["basliklar"]
+    pay = _sutun_paylari(basliklar, gen, etiket_genis=bool(meta.get("tek")))
+    sinir = _tablo_sutun_sinirlari(pay, gen)
+    yuk = int(meta.get("satir_yuk") or SATIR_YUKSEKLIK)
+    satir_say = 1 + len(meta.get("satirlar") or [])
+    yukseklik = satir_say * yuk + 2
+    try:
+        tuval.delete("all")
+        try:
+            mevcut_h = int(float(tuval.cget("height") or 0))
+        except (tk.TclError, TypeError, ValueError):
+            mevcut_h = -1
+        if mevcut_h != yukseklik:
+            tuval.configure(height=yukseklik, scrollregion=(0, 0, max(gen, sinir[-1]), yukseklik))
+        else:
+            tuval.configure(scrollregion=(0, 0, max(gen, sinir[-1]), yukseklik))
+    except tk.TclError:
+        return
+    meta["pay"] = list(pay)
+    meta["genislik"] = gen
+    meta["cizilen_gen"] = gen
+    kutular = []
+    izgara = bool(meta.get("izgara"))
+    zemin = IZGARA if izgara else BEYAZ
+    for r in range(satir_say):
+        y1 = 1 + r * yuk
+        y2 = y1 + yuk - (1 if izgara else 0)
+        for c in range(len(basliklar)):
+            x1 = sinir[c]
+            x2 = sinir[c + 1] - (1 if izgara else 0)
+            h = meta["hucreler"][r * len(basliklar) + c]
+            if h.get("baslik"):
+                bg = LACIVERT
+            else:
+                bg = h.get("bg") or BEYAZ
+            tuval.create_rectangle(x1, y1, max(x1 + 1, x2), y2, fill=bg, outline=zemin if izgara else bg)
+            goster, yazi, renk = _tablo_hucre_yazisi(h, max(24, sinir[c + 1] - sinir[c]))
+            hiza = h.get("hiza") or ("w" if c == 0 else "e")
+            if hiza == "e":
+                tx, anchor = x2 - 4, "e"
+            elif hiza == "center":
+                tx, anchor = (x1 + x2) // 2, "center"
+            else:
+                tx, anchor = x1 + 4, "w"
+            tuval.create_text(
+                tx, (y1 + y2) // 2, text=goster, fill=renk, font=yazi, anchor=anchor,
+            )
+            tip = ""
+            tam = str(h.get("tam") or h.get("ham") or "")
+            if tam and goster != tam:
+                tip = tam
+            kutular.append((x1, y1, x2, y2, h.get("cmd"), tip, bool(h.get("alti"))))
+    meta["kutular"] = kutular
+    if izgara:
+        tuval.create_rectangle(0, 0, max(gen, sinir[-1]) - 1, yukseklik - 1, outline=IZGARA)
+
+
+def _tablo_tik(tuval, event) -> None:
+    meta = getattr(tuval, "_cin_tablo", None) or {}
+    for x1, y1, x2, y2, cmd, _tip, _alti in meta.get("kutular") or []:
+        if cmd and x1 <= event.x <= x2 and y1 <= event.y <= y2:
+            cmd()
+            return
+
+
+def _tablo_imlec(tuval, event) -> None:
+    meta = getattr(tuval, "_cin_tablo", None) or {}
+    el = False
+    tip = ""
+    for x1, y1, x2, y2, cmd, ipucu, _alti in meta.get("kutular") or []:
+        if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+            el = bool(cmd)
+            tip = ipucu
+            break
+    try:
+        tuval.configure(cursor="hand2" if el else "")
+    except tk.TclError:
+        return
+    once = getattr(tuval, "_cin_tip", None)
+    if once and (not tip or getattr(tuval, "_cin_tip_metin", "") != tip):
+        try:
+            once.destroy()
+        except tk.TclError:
+            pass
+        tuval._cin_tip = None
+    if not tip or getattr(tuval, "_cin_tip", None) is not None:
+        return
+    try:
+        px = tuval.winfo_rootx() + event.x + 8
+        py = tuval.winfo_rooty() + event.y + 16
+    except tk.TclError:
+        return
+    pencere = tk.Toplevel(tuval)
+    pencere.wm_overrideredirect(True)
+    pencere.wm_geometry(f"+{px}+{py}")
+    tk.Label(
+        pencere, text=tip, justify="left", bg="#1F2937", fg=BEYAZ,
+        font=FONT_KUCUK, padx=8, pady=4, wraplength=360, relief="solid", bd=1,
+    ).pack()
+    tuval._cin_tip = pencere
+    tuval._cin_tip_metin = tip
+
+
+def _tablo_tip_kapat(tuval, _event=None) -> None:
+    tip = getattr(tuval, "_cin_tip", None)
+    if tip is None:
+        return
+    try:
+        tip.destroy()
+    except tk.TclError:
+        pass
+    tuval._cin_tip = None
+
+
+def _tablo(
+    parent,
+    basliklar: list[str],
+    satirlar: list[list],
+    *,
+    toplam_satirlari=(),
+    ilk_gen=26,
+    genislik=None,
+    izgara: bool = False,
+    tek_satir_etiket: bool = False,
+    satir_yukseklik: int | None = None,
+    hizalar: list[str] | None = None,
+):
+    """Tek tuvalde tablo. Boyut değişince yüzlerce etiket penceresi yeniden boyanmaz."""
+    del ilk_gen
+    yuk = int(satir_yukseklik or SATIR_YUKSEKLIK)
+    zemin = IZGARA if izgara else BEYAZ
+    pay = _sutun_paylari(basliklar, int(genislik or 880), etiket_genis=tek_satir_etiket)
+
+    def _hiza(col: int) -> str:
+        if hizalar and 0 <= col < len(hizalar):
+            h = (hizalar[col] or "w").lower()
+            if h in ("center", "centre", "c"):
+                return "center"
+            if h in ("e", "right", "east"):
+                return "e"
+            return "w"
+        return "w" if col == 0 else "e"
+
+    hucreler: list[dict] = []
+    for c, b in enumerate(basliklar):
+        hucreler.append({
+            "baslik": True, "col": c, "ham": str(b).replace("\n", " · "),
+            "tam": str(b).replace("\n", " · "), "tek": tek_satir_etiket,
+            "hiza": _hiza(c), "renk": BEYAZ,
+        })
+    for r, satir in enumerate(satirlar):
+        toplam = r in toplam_satirlari
+        bg = SATIR_TOPLAM if toplam else (SATIR_ACIK if (r + 1) % 2 == 0 else BEYAZ)
+        for c in range(len(basliklar)):
+            ham_h = satir[c] if c < len(satir) else ""
+            h = ham_h if isinstance(ham_h, dict) else {"m": ham_h}
+            kalin = bool(toplam or h.get("kalin"))
+            hiza_c = h.get("hiza") or _hiza(c)
+            renk = h.get("renk") or (METIN if c == 0 or hiza_c == "w" else LACIVERT)
+            metin = str(h.get("m", "") or "")
+            hucreler.append({
+                "baslik": False, "col": c, "ham": metin, "tam": str(h.get("tam") or metin),
+                "sayi": _sayisal_hucre_mi(h, metin), "kalin": kalin,
+                "sarma": int(h.get("wraplength") or 0), "hiza": hiza_c, "renk": renk,
+                "bg": bg, "alti": bool(h.get("cmd")), "cmd": h.get("cmd"),
+                "tek": bool(tek_satir_etiket or c == 0 or hiza_c == "w"),
+            })
+    satir_say = 1 + len(satirlar)
+    tuval = tk.Canvas(
+        parent, bg=zemin, highlightthickness=1 if izgara else 0,
+        highlightbackground=IZGARA, width=int(genislik or 880),
+        height=satir_say * yuk + 2, bd=0,
+    )
+    tuval.pack(fill="x")
+    tuval._cin_tablo = {
+        "t": tuval,
+        "basliklar": list(basliklar),
+        "satirlar": list(satirlar),
+        "tek": bool(tek_satir_etiket),
+        "izgara": bool(izgara),
+        "satir_yuk": yuk,
+        "genislik": int(genislik or 880),
+        "pay": list(pay),
+        "hucreler": hucreler,
+        "kutular": [],
+    }
+    def _boyut_ciz(event, t=tuval):
+        if event.widget is not t:
+            return
+        gen = int(getattr(event, "width", 0) or 0)
+        meta = getattr(t, "_cin_tablo", None) or {}
+        # Yükseklik değişimi yeniden çizim başlatmasın; yalnız gerçek genişlik farkı.
+        if gen < 40 or int(meta.get("cizilen_gen") or -1) == gen:
+            return
+        aid = getattr(t, "_cin_ciz_after", None)
+        if aid is not None:
+            try:
+                t.after_cancel(aid)
+            except (tk.TclError, ValueError):
+                pass
+        try:
+            t._cin_ciz_after = t.after(40, lambda: _tablo_ciz(t))
+        except tk.TclError:
+            _tablo_ciz(t)
+
+    tuval.bind("<Configure>", _boyut_ciz)
+    tuval.bind("<Button-1>", lambda e, t=tuval: _tablo_tik(t, e))
+    tuval.bind("<Motion>", lambda e, t=tuval: _tablo_imlec(t, e))
+    tuval.bind("<Leave>", lambda e, t=tuval: _tablo_tip_kapat(t, e))
+    _tablo_ciz(tuval)
+    return tuval
+
+
+def _tablo_genislik_uygula(tablo, genislik: int, *, metin: bool = True) -> None:
+    """Tuval tablosunu silmeden yeni genişliğe göre yeniden çizer."""
+    del metin
+    meta = getattr(tablo, "_cin_tablo", None)
+    if not meta:
+        return
+    meta["genislik"] = max(220, int(genislik))
+    _tablo_ciz(tablo, meta["genislik"])
 
 
 # ----------------------------------------------------------------------------- ürün grubu satış detayı
@@ -2060,9 +2480,11 @@ class GirisPaneli(tk.Frame):
         self._imza = None
         self._imza_sorgusu = False
         self._yokla_after = None
+        self._boyut_after = None
         self.after(50, lambda: self.yenile())
         self._yokla_after = self.after(YOKLAMA_MS, self._yokla)
         self.bind("<Destroy>", self._yokla_iptal, add="+")
+        self.after_idle(self._ilk_yerlesim)
 
     # --- üst bar ---
     def _ust_bar(self):
@@ -2167,7 +2589,6 @@ class GirisPaneli(tk.Frame):
             if gen < 80:
                 return
             self.canvas.itemconfigure(self._pencere, width=gen)
-            self.update_idletasks()
             y0, _y1 = self.canvas.yview()
             yuk = max(int(self.ic.winfo_reqheight()), int(self.canvas.winfo_height()), 1)
             self.canvas.configure(scrollregion=(0, 0, gen, yuk))
@@ -2204,17 +2625,173 @@ class GirisPaneli(tk.Frame):
         if tek != self._tek_sutun:
             self._tek_sutun = tek
             self._yerlestir()
-        if (
-            self._sonuc
-            and not getattr(self, "_boyut_icinde", False)
-            and abs(gen - getattr(self, "_cizilen_gen", 0)) > 48
-        ):
-            self._cizilen_gen = gen
-            self._boyut_icinde = True
+        # Boyut değişince panelleri silip yeniden kurma; sütun yerleşimini birleştir.
+        self._boyut_planla()
+
+    def _ilk_yerlesim(self):
+        if not self.winfo_exists():
+            return
+        try:
+            gen = int(self.canvas.winfo_width())
+        except tk.TclError:
+            return
+        if gen >= 80:
+            self._boyut(SimpleNamespace(width=gen))
+            self._boyut_hemen()
+
+    def _boyut_hemen(self):
+        """Bekleyen boyut işini iptal edip yerleşimi ve tek tablo çizimini şimdi bitir."""
+        for ad in ("_boyut_after", "_boyut_son_after"):
+            aid = getattr(self, ad, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except (tk.TclError, ValueError):
+                    pass
+                setattr(self, ad, None)
+        self._boyut_uygula()
+        aid = getattr(self, "_boyut_son_after", None)
+        if aid is not None:
             try:
-                self._ciz(self._sonuc)
-            finally:
-                self._boyut_icinde = False
+                self.after_cancel(aid)
+            except (tk.TclError, ValueError):
+                pass
+            self._boyut_son_after = None
+        # İlk görünüş ve veri gelişi parçalı after beklemesin; her tablo bir kez çizilsin.
+        for tablo in self._tablolari_bul():
+            genislik = self._tablo_pay_genislik(tablo)
+            if genislik:
+                _tablo_genislik_uygula(tablo, genislik, metin=True)
+        self._kart_font_sigdir()
+        try:
+            self._yatay_sigdir()
+        except tk.TclError:
+            pass
+
+    def _boyut_planla(self):
+        aid = getattr(self, "_boyut_after", None)
+        if aid is not None:
+            try:
+                self.after_cancel(aid)
+            except (tk.TclError, ValueError):
+                pass
+        try:
+            self._boyut_after = self.after(1, self._boyut_uygula)
+        except tk.TclError:
+            self._boyut_after = None
+
+    def _boyut_uygula(self):
+        self._boyut_after = None
+        if not self.winfo_exists():
+            return
+        self._cizilen_gen = int(getattr(self, "_icerik_gen", 0) or 0)
+        # Önce yalnız geometri: tablo sil/çiz işi boyut olayının peşine kalsın.
+        self._metin_nesil = int(getattr(self, "_metin_nesil", 0) or 0) + 1
+        try:
+            self._yatay_sigdir()
+        except tk.TclError:
+            pass
+        aid = getattr(self, "_boyut_son_after", None)
+        if aid is not None:
+            try:
+                self.after_cancel(aid)
+            except (tk.TclError, ValueError):
+                pass
+        try:
+            self._boyut_son_after = self.after(40, self._boyut_son_uygula)
+        except tk.TclError:
+            self._boyut_son_after = None
+
+    def _boyut_son_uygula(self):
+        self._boyut_son_after = None
+        if not self.winfo_exists():
+            return
+        self._metin_kuyruk = self._tablolari_bul()
+        self._metin_parca(int(getattr(self, "_metin_nesil", 0) or 0))
+
+    def _tablolari_bul(self) -> list:
+        bulunan = []
+
+        def gez(w):
+            if getattr(w, "_cin_tablo", None) is not None:
+                bulunan.append(w)
+                return
+            try:
+                cocuklar = w.winfo_children()
+            except tk.TclError:
+                return
+            for c in cocuklar:
+                gez(c)
+
+        try:
+            gez(self.ic)
+        except tk.TclError:
+            return []
+        return bulunan
+
+    def _tablo_pay_genislik(self, tablo) -> int:
+        try:
+            tuval = int(self.canvas.winfo_width() or 0)
+        except tk.TclError:
+            tuval = 0
+        try:
+            pw = int(tablo.master.winfo_width() or 0)
+        except tk.TclError:
+            pw = 0
+        if tuval >= 80 and (pw < 80 or pw > tuval):
+            pw = tuval
+        if pw > 120:
+            return max(220, pw - 8)
+        return 0
+
+    def _metin_parca(self, nesil: int):
+        if nesil != int(getattr(self, "_metin_nesil", 0) or 0) or not self.winfo_exists():
+            return
+        kuyruk = getattr(self, "_metin_kuyruk", None) or []
+        bas = time.perf_counter()
+        while kuyruk and (time.perf_counter() - bas) < 0.012:
+            tablo = kuyruk.pop(0)
+            try:
+                if not tablo.winfo_exists():
+                    continue
+            except tk.TclError:
+                continue
+            genislik = self._tablo_pay_genislik(tablo)
+            if genislik:
+                _tablo_genislik_uygula(tablo, genislik, metin=True)
+        self._metin_kuyruk = kuyruk
+        if kuyruk:
+            try:
+                self.after(1, lambda n=nesil: self._metin_parca(n))
+            except tk.TclError:
+                pass
+            return
+        self._kart_font_sigdir()
+        try:
+            self._yatay_sigdir()
+        except tk.TclError:
+            pass
+
+    def _tablolari_sigdir(self, *, metin: bool = True):
+        for tablo in self._tablolari_bul():
+            genislik = self._tablo_pay_genislik(tablo)
+            if genislik:
+                _tablo_genislik_uygula(tablo, genislik, metin=metin)
+
+    def _kart_font_sigdir(self):
+        gen = int(getattr(self, "_icerik_gen", 0) or 0)
+        if gen < 80:
+            return
+        kart_pay = max(110, (gen - 48) // 5)
+        for k in self.kartlar:
+            try:
+                deger = str(k["deger"].cget("text") or "")
+                if deger and deger not in ("…",):
+                    k["deger"].configure(
+                        font=_sigdir_font(deger, kart_pay - 28, kalin=True, tavan=15, taban=11),
+                    )
+            except tk.TclError:
+                return
 
     # --- gövde ---
     def _govde(self):
@@ -2269,6 +2846,9 @@ class GirisPaneli(tk.Frame):
         self.k_hizli.pack(fill="x", pady=(0, 10))
         self._hizli_islemler()
         self._yerlestir()
+        for kutu in (self.k_satis, self.k_tahsilat, self.k_urun_grup, self.k_borc, self.k_cari):
+            kutu.durum("Yükleniyor…", PASIF)
+            kutu.mesaj("Yükleniyor…", PASIF)
 
     def _kart(self, i, baslik):
         k = tk.Frame(self.kartlar_f, bg=BEYAZ, highlightthickness=1, highlightbackground=CIZGI, cursor="hand2")
@@ -2329,8 +2909,7 @@ class GirisPaneli(tk.Frame):
     def _panel_tik(self, kutu):
         self._buyuk = None if self._buyuk is kutu else kutu
         self._panelleri_uygula()
-        if self._sonuc and not getattr(self, "_boyut_icinde", False):
-            self._ciz(self._sonuc)
+        self._boyut_planla()
         self._yatay_sigdir()
 
     def _esc_panel(self, _e=None):
@@ -2341,8 +2920,7 @@ class GirisPaneli(tk.Frame):
             return
         self._buyuk = None
         self._panelleri_uygula()
-        if self._sonuc and not getattr(self, "_boyut_icinde", False):
-            self._ciz(self._sonuc)
+        self._boyut_planla()
         self._yatay_sigdir()
         return "break"
 
@@ -2484,10 +3062,21 @@ class GirisPaneli(tk.Frame):
             return
         self._sonuc = sonuc
         self._sayac = go.degisim_sayaci()
-        try:
-            self._imza = go.giris_degisim_imzasi()
-        except Exception:  # noqa: BLE001 — imza okunamazsa bir sonraki yoklama dener
-            pass
+        if not self._imza_sorgusu:
+            self._imza_sorgusu = True
+            from ui_bg import arka_planda
+
+            def _imza_ok(imza):
+                self._imza_sorgusu = False
+                if self.winfo_exists():
+                    self._imza = imza
+
+            arka_planda(
+                self,
+                go.giris_degisim_imzasi,
+                on_ok=_imza_ok,
+                on_err=lambda _e: setattr(self, "_imza_sorgusu", False),
+            )
         self.bayat_lbl.configure(text="")
         sure = sonuc.get("sureler", {}).get("toplam", 0) / 1000
         ek = " · önbellekten" if sonuc.get("onbellek") else f" · {sayi_tr(sure, 1)} sn"
@@ -2513,6 +3102,22 @@ class GirisPaneli(tk.Frame):
             except Exception:  # noqa: BLE001
                 pass
             self._yokla_after = None
+        bid = getattr(self, "_boyut_after", None)
+        if bid is not None:
+            try:
+                self.after_cancel(bid)
+            except Exception:  # noqa: BLE001
+                pass
+            self._boyut_after = None
+        sid = getattr(self, "_boyut_son_after", None)
+        if sid is not None:
+            try:
+                self.after_cancel(sid)
+            except Exception:  # noqa: BLE001
+                pass
+            self._boyut_son_after = None
+        self._metin_nesil = int(getattr(self, "_metin_nesil", 0) or 0) + 1
+        self._metin_kuyruk = []
 
     def _imza_geldi(self, imza):
         self._imza_sorgusu = False
@@ -2626,7 +3231,6 @@ class GirisPaneli(tk.Frame):
         genislik = kw.pop("genislik", None)
         if genislik is None:
             try:
-                self.update_idletasks()
                 pw = int(parent.winfo_width() or 0)
             except tk.TclError:
                 pw = 0
@@ -2635,11 +3239,13 @@ class GirisPaneli(tk.Frame):
             else:
                 gen = int(getattr(self, "_icerik_gen", 0) or 0)
                 if gen < 80:
-                    gen = self._gorunen_gen()
-                if self._yarim_panel_mi(parent):
+                    gorunen = getattr(self, "_gorunen_gen", None)
+                    gen = int(gorunen()) if callable(gorunen) else 880
+                yarim = getattr(self, "_yarim_panel_mi", None)
+                if callable(yarim) and yarim(parent):
                     genislik = max(220, (gen - 40) // 2)
                 else:
-                    parca = 1 if self._buyuk is not None else 3
+                    parca = 1 if getattr(self, "_buyuk", None) is not None else 3
                     genislik = max(220, (gen - 160) // parca)
         return _tablo(parent, basliklar, satirlar, genislik=int(genislik), **kw)
 
@@ -2667,11 +3273,12 @@ class GirisPaneli(tk.Frame):
         self._mutabakat_ciz(s.get("mutabakat") or {})
         self._cari_ozet_ciz(s["tedarikci_acik"])
         try:
-            self.update_idletasks()
-            gen = self.canvas.winfo_width()
-            if gen < 80:
-                gen = int(getattr(self, "_icerik_gen", 0) or 1)
-            self._boyut(SimpleNamespace(width=max(gen, 1)))
+            y0 = float(self.canvas.yview()[0])
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            y0 = 0.0
+        self._boyut_hemen()
+        try:
+            self.canvas.yview_moveto(y0)
         except tk.TclError:
             pass
 
@@ -3152,10 +3759,6 @@ class GirisPaneli(tk.Frame):
 
     def _not_hizala(self):
         """Üç panelin not alanı aynı yükseklikte; tablo satırları kaymaz."""
-        try:
-            self.update_idletasks()
-        except tk.TclError:
-            return
         paneller = [self.k_satis, self.k_tahsilat, self.k_urun_grup]
         try:
             dolu = [p for p in paneller if p.not_f.winfo_children()]
