@@ -401,6 +401,401 @@ class SolMenuGrup(SolMenuDugme):
             d.set_aktif(k == anahtar)
 
 
+class _MenuYazi:
+    """Tuval menü satırının etiket yüzü. Test tıklaması ve metin okuması buradan gelir."""
+
+    def __init__(self, sahip, alan: str):
+        self._sahip = sahip
+        self._alan = alan
+
+    def cget(self, ad: str):
+        if ad != "text":
+            raise tk.TclError(ad)
+        if self._alan == "ok":
+            return "▾" if getattr(self._sahip, "acik", False) else "▸"
+        if self._alan == "simge":
+            return self._sahip._simge
+        return self._sahip._metin
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        if "text" in kw and self._alan == "text":
+            self._sahip._metin = str(kw["text"])
+            self._sahip._ciz_iste()
+        return None
+
+    config = configure
+
+    def event_generate(self, sequence, **_kw):
+        if sequence != "<Button-1>":
+            return None
+        if self._alan == "ok":
+            self._sahip._ok_tik()
+        else:
+            self._sahip._on_click()
+        return None
+
+    def bind(self, *_a, **_k):
+        return None
+
+    def winfo_ismapped(self) -> bool:
+        return self._sahip.winfo_ismapped()
+
+    def winfo_y(self) -> int:
+        return self._sahip.winfo_y()
+
+    def winfo_height(self) -> int:
+        return self._sahip.winfo_height()
+
+
+class _MenuYuzey:
+    """Sol menü satırlarını tek tuvalde çizer; satır başına ayrı HWND açılmaz."""
+
+    def __init__(self, canvas: tk.Canvas, sira: list[str], dugmeler: dict, gruplar: dict):
+        self.canvas = canvas
+        self.sira = sira
+        self.dugmeler = dugmeler
+        self.gruplar = gruplar
+        self._ciz_after = None
+        canvas.bind("<Button-1>", self._tik, add="+")
+        canvas.bind("<Motion>", self._hareket, add="+")
+        canvas.bind("<Leave>", self._ayril, add="+")
+        canvas.bind("<Configure>", lambda _e: self.ciz_iste(), add="+")
+
+    def ciz_iste(self) -> None:
+        if self._ciz_after is not None:
+            return
+        try:
+            self._ciz_after = self.canvas.after_idle(self.ciz)
+        except tk.TclError:
+            self._ciz_after = None
+
+    def _satirlar(self):
+        satirlar = []
+        for anahtar in self.sira:
+            dugme = self.dugmeler.get(anahtar)
+            if dugme is None or not dugme._haritali:
+                continue
+            satirlar.append(dugme)
+            grup = self.gruplar.get(anahtar)
+            if grup is None or not grup.acik:
+                continue
+            for alt in grup._alt_sira:
+                if alt._haritali:
+                    satirlar.append(alt)
+        return satirlar
+
+    def ciz(self) -> None:
+        self._ciz_after = None
+        try:
+            if not self.canvas.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.canvas.delete("menu")
+        gen = max(int(self.canvas.winfo_width() or 0), SOL_MENU_GENISLIK - 16)
+        y = 2
+        for dugme in self._satirlar():
+            dugme._y = y
+            yuk = dugme._yukseklik()
+            dugme._h = yuk
+            dugme._ciz(self.canvas, gen, y, yuk)
+            y += yuk
+        self.canvas.configure(scrollregion=(0, 0, gen, max(y + 4, int(self.canvas.winfo_height() or 0))))
+
+    def _satir_bul(self, event):
+        try:
+            y = int(self.canvas.canvasy(event.y))
+            x = int(self.canvas.canvasx(event.x))
+        except tk.TclError:
+            return None, 0
+        for dugme in self._satirlar():
+            if dugme._y <= y < dugme._y + dugme._h:
+                return dugme, x
+        return None, x
+
+    def _tik(self, event):
+        dugme, x = self._satir_bul(event)
+        if dugme is None:
+            return None
+        if getattr(dugme, "lbl_ok", None) is not None and x >= max(0, int(self.canvas.winfo_width()) - 28):
+            dugme._ok_tik()
+        else:
+            dugme._on_click()
+        return "break"
+
+    def _hareket(self, event):
+        dugme, _x = self._satir_bul(event)
+        for aday in list(self.dugmeler.values()) + [
+            alt for grup in self.gruplar.values() for alt in grup.alt_dugmeler.values()
+        ]:
+            aday._set_hover(aday is dugme)
+
+    def _ayril(self, _event=None):
+        for aday in list(self.dugmeler.values()) + [
+            alt for grup in self.gruplar.values() for alt in grup.alt_dugmeler.values()
+        ]:
+            aday._set_hover(False)
+
+
+class SolMenuCizimDugme:
+    """Sol menü satırı. Görünüm tuvalde; çağıranlar eski düğme arayüzünü kullanır."""
+
+    def __init__(
+        self,
+        parent,
+        *,
+        etiket: str,
+        anahtar: str,
+        simge: str,
+        vurgulu: bool,
+        komut: Callable[[], None],
+        girinti: int = 0,
+        **_kwargs,
+    ):
+        self.master = parent
+        self._yuzey = getattr(parent, "_menu_yuzey", None)
+        self.anahtar = anahtar
+        self._etiket = etiket
+        self._metin = etiket
+        self._simge = simge
+        self._varsayilan_vurgulu = vurgulu
+        self.vurgulu = vurgulu
+        self._komut = komut
+        self._girinti = girinti
+        self._aktif = False
+        self._hover = False
+        self._pasif_gizli = False
+        self._haritali = False
+        self._y = 0
+        self._h = 36
+        self.lbl_text = _MenuYazi(self, "text")
+        self.lbl_simge = _MenuYazi(self, "simge")
+        self.inner = self
+        self.accent = self
+        self.lbl_ok = None
+
+    def _yukseklik(self) -> int:
+        return 32 if self._girinti else 38
+
+    def _ciz_iste(self) -> None:
+        if self._yuzey is not None:
+            self._yuzey.ciz_iste()
+
+    def _renkler(self):
+        if self._aktif:
+            return SARI, KOYU_LACIVERT, SARI, KOYU_LACIVERT
+        if self.vurgulu:
+            if self._hover:
+                return LACIVERT_HOVER, SARI, SARI, SARI
+            return LACIVERT, SARI, SARI, SARI
+        if self._hover:
+            return LACIVERT_HOVER, SARI, LACIVERT_HOVER, SARI
+        return LACIVERT, METIN_ACIK, LACIVERT, METIN_ACIK
+
+    def _ciz(self, canvas, gen, y, yuk) -> None:
+        bg, fg, acc, simge_fg = self._renkler()
+        canvas.create_rectangle(0, y, gen, y + yuk, fill=bg, outline=bg, tags="menu")
+        if self._aktif or self.vurgulu:
+            canvas.create_rectangle(0, y, 4, y + yuk, fill=acc, outline=acc, tags="menu")
+        canvas.create_text(
+            16 + self._girinti,
+            y + yuk // 2,
+            text=self._simge,
+            fill=simge_fg,
+            font=FONT_MENU,
+            anchor="w",
+            tags="menu",
+        )
+        canvas.create_text(
+            40 + self._girinti,
+            y + yuk // 2,
+            text=self._metin,
+            fill=fg,
+            font=FONT_MENU_BOLD if self.vurgulu or self._aktif else FONT_MENU,
+            anchor="w",
+            tags="menu",
+        )
+        if self.lbl_ok is not None:
+            canvas.create_text(
+                gen - 14,
+                y + yuk // 2,
+                text=self.lbl_ok.cget("text"),
+                fill=simge_fg if not self._aktif else KOYU_LACIVERT,
+                font=FONT_MENU,
+                anchor="e",
+                tags="menu",
+            )
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        stil = kw.get("style")
+        if stil is not None:
+            self._stil_uygula(stil)
+        return None
+
+    config = configure
+
+    def _stil_uygula(self, stil: str) -> None:
+        if stil == "SeciliMenu.TButton":
+            self._aktif = True
+        else:
+            self._aktif = False
+            self.vurgulu = bool(self._varsayilan_vurgulu or stil == "HizliSatisMenu.TButton")
+        self._yenile_renk()
+
+    def set_aktif(self, aktif: bool) -> None:
+        self._aktif = aktif
+        self._yenile_renk()
+
+    def rozet_ayarla(self, sayi: int) -> None:
+        metin = f"{self._etiket} ({sayi})" if sayi else self._etiket
+        if self._metin != metin:
+            self._metin = metin
+            self._ciz_iste()
+
+    def _set_hover(self, hover: bool) -> None:
+        if self._hover == hover:
+            return
+        self._hover = hover
+        self._yenile_renk()
+
+    def _yenile_renk(self) -> None:
+        self._ciz_iste()
+
+    def _on_click(self, _e=None):
+        if self._komut:
+            self._komut()
+        return "break"
+
+    def pack(self, *_a, **_k):
+        self._haritali = True
+        self._ciz_iste()
+        return None
+
+    def pack_forget(self):
+        self._haritali = False
+        self._ciz_iste()
+        return None
+
+    pack_configure = pack
+
+    def winfo_ismapped(self) -> bool:
+        return bool(self._haritali)
+
+    def winfo_y(self) -> int:
+        return int(self._y)
+
+    def winfo_height(self) -> int:
+        return int(self._h)
+
+    def winfo_exists(self) -> bool:
+        return True
+
+    def bind(self, *_a, **_k):
+        return None
+
+
+class _AltCerceve:
+    def __init__(self, grup):
+        self._grup = grup
+
+    def winfo_manager(self) -> str:
+        return "pack" if self._grup.acik else ""
+
+    def winfo_y(self) -> int:
+        return int(self._grup._y + self._grup._h)
+
+    def pack(self, *_a, **_k):
+        return None
+
+    def pack_forget(self):
+        return None
+
+
+class SolMenuCizimGrup(SolMenuCizimDugme):
+    def __init__(self, parent, *, alt_ogeler, acik: bool = False, **kwargs):
+        super().__init__(parent, **kwargs)
+        self.acik = bool(acik)
+        self.alt_cerceve = _AltCerceve(self)
+        self.alt_dugmeler = {}
+        self._alt_sira = []
+        self.lbl_ok = _MenuYazi(self, "ok")
+        for etiket, anahtar, komut in alt_ogeler:
+            dugme = SolMenuCizimDugme(
+                parent,
+                etiket=etiket,
+                anahtar=anahtar,
+                simge="›",
+                vurgulu=False,
+                komut=komut,
+                girinti=18,
+            )
+            self.alt_dugmeler[anahtar] = dugme
+            self._alt_sira.append(dugme)
+
+    def _ok_tik(self, _e=None):
+        self.ac_kapat(not self.acik)
+        return "break"
+
+    def _on_click(self, _e=None):
+        if not self.acik:
+            yuzey = self._yuzey
+            if yuzey is not None:
+                for grup in yuzey.gruplar.values():
+                    if grup is not self and grup.acik:
+                        grup.ac_kapat(False)
+            self.ac_kapat(True)
+        if self._komut:
+            komut = self._komut
+            try:
+                self.master.after(1, komut)
+            except tk.TclError:
+                komut()
+        return "break"
+
+    def _ok_guncelle(self) -> None:
+        self._ciz_iste()
+
+    def ac_kapat(self, acik: bool) -> None:
+        self.acik = bool(acik)
+        if self.acik:
+            for dugme in self._alt_sira:
+                if not dugme._pasif_gizli:
+                    dugme._haritali = True
+        else:
+            for dugme in self._alt_sira:
+                dugme._haritali = False
+        self._ok_guncelle()
+
+    def pack(self, *_a, **_k):
+        self._haritali = True
+        if self.acik:
+            self.ac_kapat(True)
+        self._ciz_iste()
+        return None
+
+    def pack_forget(self):
+        self._haritali = False
+        for dugme in self._alt_sira:
+            dugme._haritali = False
+        self._ciz_iste()
+        return None
+
+    def alt_gorunurluk(self, gorunur: dict) -> None:
+        for anahtar, dugme in self.alt_dugmeler.items():
+            izin = bool(gorunur.get(anahtar, True))
+            dugme._pasif_gizli = not izin
+            dugme._haritali = bool(self.acik and izin)
+        self._ciz_iste()
+
+    def alt_secili(self, anahtar: str | None) -> None:
+        for k, dugme in self.alt_dugmeler.items():
+            dugme.set_aktif(k == anahtar)
+
+
 def _alt_baslik() -> str:
     from branding import _aktif_firma_unvani, ray_firmasi_mi
 
@@ -782,11 +1177,13 @@ class AnaPanelKabuk:
         app.status_veri_label.pack(side="left", padx=8)
 
         # —— Gövde: sol menü + içerik ——
+        # pack, kök büyüyünce gövdeyi bir sonraki yerleşim turuna bırakıyordu.
+        # Göreli place, gövde ve sağ taşıyıcıyı üst pencere ölçüsüne bağlar.
         govde = tk.Frame(app, bg=ACIK_BG)
-        govde.pack(side="top", fill="both", expand=True)
+        app.govde = govde
 
         app.menu = tk.Frame(govde, bg=LACIVERT, width=SOL_MENU_GENISLIK, highlightthickness=0)
-        app.menu.pack(side="left", fill="y")
+        app.menu.place(x=0, y=0, width=SOL_MENU_GENISLIK, relheight=1.0)
         app.menu.pack_propagate(False)
 
         ust_logo = tk.Frame(app.menu, bg=KOYU_LACIVERT, height=72)
@@ -807,23 +1204,21 @@ class AnaPanelKabuk:
             justify="left",
         ).pack(side="left", pady=12)
 
-        # Kaydırılabilir menü
+        # Kaydırılabilir menü: satırlar tuvalde, ayrı HWND yok.
         menu_canvas = tk.Canvas(app.menu, bg=LACIVERT, highlightthickness=0, bd=0)
         menu_scroll = ttk.Scrollbar(app.menu, orient="vertical", command=menu_canvas.yview)
-        menu_ic = tk.Frame(menu_canvas, bg=LACIVERT)
-        menu_ic.bind(
-            "<Configure>",
-            lambda e: menu_canvas.configure(scrollregion=menu_canvas.bbox("all")),
-        )
-        menu_canvas.create_window((0, 0), window=menu_ic, anchor="nw", width=SOL_MENU_GENISLIK)
         menu_canvas.configure(yscrollcommand=menu_scroll.set)
         menu_canvas.pack(side="left", fill="both", expand=True)
         menu_scroll.pack(side="right", fill="y")
+        app.menu_canvas = menu_canvas
 
         app.menu_dugmeleri = {}
         app.menu_gruplari = {}
         self._menu_sirasi = []
         self._alt_secili: str | None = None
+        menu_canvas._menu_yuzey = _MenuYuzey(
+            menu_canvas, self._menu_sirasi, app.menu_dugmeleri, app.menu_gruplari
+        )
         for etiket, anahtar, simge, vurgulu in MENU_OGELERI:
             ortak = dict(
                 etiket=etiket,
@@ -838,39 +1233,35 @@ class AnaPanelKabuk:
             )
             alt = MENU_ALT_OGELERI.get(anahtar)
             if alt:
-                dugme = SolMenuGrup(
-                    menu_ic,
+                dugme = SolMenuCizimGrup(
+                    menu_canvas,
                     alt_ogeler=[(e, k, lambda k=k: self.alt_menu_ac(k)) for e, k, _y in alt],
                     acik=False,
                     **ortak,
                 )
                 app.menu_gruplari[anahtar] = dugme
             else:
-                dugme = SolMenuDugme(menu_ic, **ortak)
+                dugme = SolMenuCizimDugme(menu_canvas, **ortak)
             dugme.pack(fill="x", pady=1, padx=0)
             app.menu_dugmeleri[anahtar] = dugme
             self._menu_sirasi.append(anahtar)
 
         def tekerlek(e):
-            if menu_ic.winfo_reqheight() > menu_canvas.winfo_height():
+            bolge = menu_canvas.bbox("all") or (0, 0, 0, 0)
+            if bolge[3] > menu_canvas.winfo_height():
                 menu_canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
             return "break"
 
-        def tekerlek_bagla(w):
-            w.bind("<MouseWheel>", tekerlek, add="+")
-            for c in w.winfo_children():
-                tekerlek_bagla(c)
-
-        tekerlek_bagla(menu_canvas)
-        tekerlek_bagla(menu_ic)
+        menu_canvas.bind("<MouseWheel>", tekerlek, add="+")
+        menu_canvas._menu_yuzey.ciz()
         self.alt_menu_yetki_guncelle()
         if not getattr(app, "_stok_uyari_rozet_dongusu", False):
             app._stok_uyari_rozet_dongusu = True
             app.after(4000, lambda: stok_uyari_rozet_dongusu(app))
 
-        # Sağ alan: açık ekranlar şeridi + geri çubuğu + ekran kabı
-        sag = tk.Frame(govde, bg=ACIK_BG)
-        sag.pack(side="right", fill="both", expand=True, padx=8, pady=8)
+        # Sağ alan kökün çocuğu: iç içe HWND, üst katman boyutlanmadan beklemesin.
+        sag = tk.Frame(app, bg=ACIK_BG)
+        app.sag_alan = sag
 
         app.ekran_seridi = tk.Frame(sag, bg=ACIK_BG)
         app.ekran_seridi.pack(side="top", fill="x")
@@ -903,13 +1294,16 @@ class AnaPanelKabuk:
         )
         app.geri_ipucu.pack(side="left", padx=10, pady=(0, 6))
 
-        # Her ana menü bu kabın içinde kendi çerçevesinde yaşar; app.icerik öndekini gösterir
-        app.ekran_kabi = tk.Frame(sag, bg=ACIK_BG)
-        app.ekran_kabi.pack(fill="both", expand=True)
+        # Ekran kabı da kök çocuğu; şerit ve geri çubuğu sağ alanda kalır.
+        app.ekran_kabi = tk.Frame(app, bg=ACIK_BG)
         app.icerik = app.ekran_kabi
         from ekran_yigini import EkranYoneticisi
 
         app._ekran_yoneticisi = EkranYoneticisi(app, app.ekran_kabi, app.ekran_seridi)
+        if hasattr(app, "_govde_yerlestir"):
+            app._govde_yerlestir()
+            app.after_idle(app._govde_yerlestir)
+            app.after_idle(app._kab_yerlestir)
 
         app._aktif_sayfa = None
         app._nav_gecmis = []

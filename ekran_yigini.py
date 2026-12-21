@@ -77,6 +77,28 @@ def _icinde_mi(widget, kap) -> bool:
     return yol == kok or yol.startswith(kok + ".")
 
 
+def _ekran_icinde(app, widget, ekran) -> bool:
+    """Giriş tuvali kök çocuğu olsa da o ekranın parçasıdır."""
+    if ekran is None:
+        return False
+    if _icinde_mi(widget, ekran.cerceve):
+        return True
+    if getattr(ekran, "anahtar", None) != "giris":
+        return False
+    panel = getattr(app, "_giris_paneli", None)
+    if panel is None:
+        return False
+    for kap in (
+        panel,
+        getattr(panel, "canvas", None),
+        getattr(panel, "_kaydirma_dis", None),
+        getattr(panel, "ic", None),
+    ):
+        if kap is not None and _icinde_mi(widget, kap):
+            return True
+    return False
+
+
 class Ekran:
     """Tek bir ana menünün kalıcı çerçevesi ve ona ait gezinme/odak durumu."""
 
@@ -125,7 +147,7 @@ class EkranYoneticisi:
 
     def ekran_bul(self, widget) -> Ekran | None:
         for ekran in self.ekranlar.values():
-            if _icinde_mi(widget, ekran.cerceve):
+            if _ekran_icinde(self.app, widget, ekran):
                 return ekran
         return None
 
@@ -143,7 +165,8 @@ class EkranYoneticisi:
                 except tk.TclError:
                     pass
         self._geri_plana_al()
-        cerceve = tk.Frame(self.kap, bg=ACIK_BG)
+        # Çerçeve kök çocuğu: kabın HWND boyutu gelmeden içerik eski ölçüde kalmasın.
+        cerceve = tk.Frame(self.app, bg=ACIK_BG, takefocus=1)
         ekran = Ekran(anahtar, cerceve)
         self.ekranlar[anahtar] = ekran
         self.acilis_sirasi.append(anahtar)
@@ -184,12 +207,12 @@ class EkranYoneticisi:
             pass
         hedef = ekran.son_odak
         try:
-            if hedef is not None and hedef.winfo_exists() and _icinde_mi(hedef, ekran.cerceve):
+            if hedef is not None and hedef.winfo_exists() and _ekran_icinde(self.app, hedef, ekran):
                 hedef.focus_set()
                 return
         except tk.TclError:
             pass
-        if simdiki is not None and _icinde_mi(simdiki, ekran.cerceve):
+        if simdiki is not None and _ekran_icinde(self.app, simdiki, ekran):
             return
         try:
             ekran.cerceve.focus_set()
@@ -300,7 +323,7 @@ class EkranYoneticisi:
                 continue
             if isinstance(deger, tk.Misc):
                 # Başka pencereye / ekrana ait widget ekran durumu değildir
-                if not _icinde_mi(deger, ekran.cerceve):
+                if not _ekran_icinde(app, deger, ekran):
                     continue
             ekran.durum[ad] = deger
 
@@ -313,13 +336,17 @@ class EkranYoneticisi:
             odak = self.app.focus_lastfor()
         except (tk.TclError, KeyError):
             odak = None
-        if odak is not None and _icinde_mi(odak, ekran.cerceve):
+        if odak is not None and _ekran_icinde(self.app, odak, ekran):
             ekran.son_odak = odak
         self._durumu_yaz(ekran)
         try:
-            ekran.cerceve.pack_forget()
+            ekran.cerceve.place_forget()
         except tk.TclError:
             pass
+        if ekran.anahtar == "giris":
+            gizle = getattr(self.app, "_giris_tasiyici_gizle", None)
+            if callable(gizle):
+                gizle()
         self.aktif = None
 
     def _goster(self, ekran: Ekran, *, yeni: bool) -> None:
@@ -341,7 +368,11 @@ class EkranYoneticisi:
         ekran._baz = dict(vars(app))
         self.aktif = ekran
         try:
-            ekran.cerceve.pack(fill="both", expand=True)
+            yerlestir = getattr(app, "_tasiyici_yerlestir", None)
+            if callable(yerlestir):
+                yerlestir()
+            else:
+                ekran.cerceve.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         except tk.TclError:
             pass
         kabuk = getattr(app, "_ana_panel_kabuk", None)

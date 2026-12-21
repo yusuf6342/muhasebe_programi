@@ -17636,9 +17636,13 @@ class MuhasebeApp(tk.Tk):
         try:
             if goster:
                 if not cubuk.winfo_ismapped():
-                    cubuk.pack(fill="x", before=getattr(self, "ekran_kabi", None) or self.icerik)
+                    cubuk.pack(fill="x")
+                if hasattr(self, "_kab_yerlestir"):
+                    self._kab_yerlestir()
             else:
                 cubuk.pack_forget()
+            if hasattr(self, "_kab_yerlestir"):
+                self._kab_yerlestir()
         except tk.TclError:
             pass
 
@@ -17731,20 +17735,244 @@ class MuhasebeApp(tk.Tk):
         if gen > 1 and yuk > 1:
             self._son_pencere_boyut = (gen, yuk)
         self._pencere_tampon_ac()
-        aid = getattr(self, "_boyut_after", None)
-        if aid is not None:
+        self._govde_yerlestir(gen, yuk)
+        # Configure içinde tablo çizmek 301 alt pencerenin yerleşmesini bekletiyor.
+        # Son ölçü idle'da bir kez uygulanır; olayın kendisi hemen döner.
+        if getattr(self, "_boyut_after", None) is None:
             try:
-                self.after_cancel(aid)
-            except (tk.TclError, ValueError):
+                self._boyut_after = self.after_idle(self._pencere_boyut_bitti)
+            except tk.TclError:
+                self._boyut_after = None
+
+    def _yer_koy(self, widget, x, y, gen, yuk) -> None:
+        """Taşıyıcıyı kök ölçüsünde, üst katmanın HWND'sini beklemeden yerleştir."""
+        if widget is None:
+            return
+        try:
+            if not widget.winfo_exists():
+                return
+            widget.place(
+                x=int(x),
+                y=int(y),
+                width=max(1, int(gen)),
+                height=max(1, int(yuk)),
+                relwidth=0,
+                relheight=0,
+            )
+        except tk.TclError:
+            pass
+
+    def _giris_tasiyici_gizle(self) -> None:
+        panel = getattr(self, "_giris_paneli", None)
+        if panel is None:
+            return
+        for ad in ("canvas", "_kaydirma_dis", "_dikey", "_yatay"):
+            w = getattr(panel, ad, None)
+            if w is None:
+                continue
+            try:
+                w.place_forget()
+            except tk.TclError:
                 pass
-            self._boyut_after = None
-        # Yerleşimi bir sonraki boş ana bırakma; büyüyen pencerede eski kare kalmasın.
-        self._pencere_boyut_bitti()
+
+    def _tasiyici_yerlestir(self, gen=None, yuk=None) -> None:
+        """Gövde, sağ alan, kap, ekran ve giriş tuvali aynı kök ölçüsünü kullansın."""
+        self._govde_yerlestir(gen, yuk)
+
+    def _govde_yerlestir(self, gen=None, yuk=None) -> None:
+        """Gövdeyi başlık ile durum çubuğu arasına, kök ölçüsünde yerleştir."""
+        govde = getattr(self, "govde", None)
+        if govde is None:
+            return
+        try:
+            if not govde.winfo_exists():
+                return
+            if gen is None:
+                gen = int(self.winfo_width())
+            if yuk is None:
+                yuk = int(self.winfo_height())
+            gen = int(gen)
+            yuk = int(yuk)
+            ust = int(self.oturum_cubugu.winfo_height())
+            alt = int(self.durum_cubugu.winfo_height())
+        except (tk.TclError, TypeError, ValueError, AttributeError):
+            return
+        if ust < 20 or alt < 10:
+            # Başlık ölçüsü henüz yoksa yerleşimi sınırlı kez yeniden dene.
+            deneme = int(getattr(self, "_govde_yer_deneme", 0) or 0)
+            if deneme < 8 and getattr(self, "_govde_yer_after", None) is None:
+                self._govde_yer_deneme = deneme + 1
+                try:
+                    self._govde_yer_after = self.after(40, self._govde_yerlestir_tekrar)
+                except tk.TclError:
+                    self._govde_yer_after = None
+            return
+        self._govde_yer_deneme = 0
+        if gen < 200:
+            gen = 200
+        if yuk < 200:
+            yuk = 200
+        govde_yuk = max(1, yuk - ust - alt)
+        try:
+            from ana_panel_tema import SOL_MENU_GENISLIK
+
+            menu = int(SOL_MENU_GENISLIK)
+        except Exception:
+            menu = 250
+        self._yer_koy(govde, 0, ust, gen, govde_yuk)
+        try:
+            self.menu.place(x=0, y=0, width=menu, relheight=1.0)
+        except (tk.TclError, AttributeError):
+            pass
+        sag_x = menu + 8
+        sag_y = ust + 8
+        sag_gen = max(1, gen - menu - 16)
+        sag_yuk = max(1, govde_yuk - 16)
+        self._yer_koy(getattr(self, "sag_alan", None), sag_x, sag_y, sag_gen, sag_yuk)
+        self._son_sag_kutu = (sag_x, sag_y, sag_gen, sag_yuk)
+        self._kab_yerlestir()
+        self._tuval_yerlestir(gen)
+
+    def _govde_yerlestir_tekrar(self) -> None:
+        self._govde_yer_after = None
+        self._govde_yerlestir()
+
+    def _kab_yerlestir(self) -> None:
+        """Ekran kabını şerit ve geri çubuğunun altında sağ alana yay."""
+        kab = getattr(self, "ekran_kabi", None)
+        sag = getattr(self, "sag_alan", None)
+        if kab is None or sag is None:
+            return
+        ust = 0
+        try:
+            serit = getattr(self, "ekran_seridi", None)
+            if serit is not None:
+                serit_yuk = int(serit.winfo_height() or 0)
+                if serit_yuk < 8:
+                    serit_yuk = int(serit.winfo_reqheight() or 0)
+                if serit.winfo_ismapped() or serit.winfo_manager() == "pack":
+                    ust += max(0, serit_yuk)
+            geri = getattr(self, "geri_cubugu", None)
+            if geri is not None and geri.winfo_ismapped():
+                ust += max(0, int(geri.winfo_height()))
+            kutu = getattr(self, "_son_sag_kutu", None)
+            if not kutu:
+                kab.place(x=0, y=ust, relwidth=1.0, relheight=1.0, height=-ust)
+            else:
+                sag_x, sag_y, sag_gen, sag_yuk = kutu
+                kab_yuk = max(1, sag_yuk - ust)
+                self._yer_koy(kab, sag_x, sag_y + ust, sag_gen, kab_yuk)
+                self._son_kab_kutu = (sag_x, sag_y + ust, sag_gen, kab_yuk)
+                cerceve = getattr(self, "icerik", None)
+                if cerceve is not None and cerceve is not kab:
+                    self._yer_koy(cerceve, sag_x, sag_y + ust, sag_gen, kab_yuk)
+                    try:
+                        cerceve.lift()
+                    except tk.TclError:
+                        pass
+                self._giris_tuval_yerlestir()
+        except tk.TclError:
+            pass
+
+    def _giris_tuval_yerlestir(self) -> None:
+        """Giriş kaydırma alanı ve tuval, panel HWND'sini beklemeden kap ölçüsünü alsın."""
+        panel = getattr(self, "_giris_paneli", None)
+        kutu = getattr(self, "_son_kab_kutu", None)
+        if panel is None or not kutu:
+            return
+        try:
+            if not panel.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        aktif = getattr(self, "_aktif_sayfa", None)
+        if aktif not in (None, "giris"):
+            self._giris_tasiyici_gizle()
+            return
+        kab_x, kab_y, kab_gen, kab_yuk = kutu
+        ust = 0
+        try:
+            dis = getattr(panel, "_kaydirma_dis", None)
+            cubuk = 0
+            for w in panel.winfo_children():
+                if w is dis:
+                    continue
+                if w.winfo_manager() != "pack":
+                    continue
+                yuk = max(int(w.winfo_height() or 0), int(w.winfo_reqheight() or 0))
+                cubuk += 1
+                ust += max(0, yuk)
+                try:
+                    ust = max(ust, int(w.winfo_y() or 0) + yuk)
+                except tk.TclError:
+                    pass
+            if cubuk >= 2:
+                ust = max(ust, 78)
+            # Çerçeve bir kez kısalınca kırpılmış yükseklik üst çubuğu küçültmesin.
+            ust = max(ust, int(getattr(self, "_giris_ust", 0) or 0))
+            if ust >= 70:
+                self._giris_ust = ust
+        except tk.TclError:
+            return
+        if ust < 8 or dis is None:
+            return
+        # Giriş çerçevesi yalnız üst çubuk kadar yüksek kalsın; tam boy çerçeve tuvali örter.
+        cerceve = getattr(self, "icerik", None)
+        if cerceve is not None:
+            self._yer_koy(cerceve, kab_x, kab_y, kab_gen, ust)
+        self._yer_koy(panel, 0, 0, kab_gen, ust)
+        kay_yuk = max(1, kab_yuk - ust)
+        self._yer_koy(dis, kab_x, kab_y + ust, kab_gen, kay_yuk)
+        canvas = getattr(panel, "canvas", None)
+        tuval_gen = max(1, kab_gen - 18)
+        tuval_yuk = max(1, kay_yuk - 18)
+        self._yer_koy(canvas, kab_x, kab_y + ust, tuval_gen, tuval_yuk)
+        dikey = getattr(panel, "_dikey", None)
+        yatay = getattr(panel, "_yatay", None)
+        self._yer_koy(dikey, kab_x + tuval_gen, kab_y + ust, 18, tuval_yuk)
+        self._yer_koy(yatay, kab_x, kab_y + ust + tuval_yuk, kab_gen, 18)
+        try:
+            # dis, tuvalin arkasında kalsın. Çubuğu kaldırmak üst kabı öne alır.
+            if canvas is not None:
+                canvas.lift()
+            if dikey is not None:
+                dikey.lift()
+            if yatay is not None:
+                yatay.lift()
+        except tk.TclError:
+            pass
+
+    def _tuval_yerlestir(self, kok_gen: int) -> None:
+        """Tuval ve iç çerçeve, taşıyıcı Configure olayını beklemeden yeni genişliği alsın."""
+        panel = getattr(self, "_giris_paneli", None)
+        if panel is None:
+            return
+        try:
+            if not panel.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            from ana_panel_tema import SOL_MENU_GENISLIK
+
+            menu = int(SOL_MENU_GENISLIK)
+        except Exception:
+            menu = 250
+        # Kök − menü − sağ boşluk − dikey kaydırma. Ölçülen tuval genişliği budur.
+        tuval_gen = int(kok_gen) - menu - 16 - 18
+        if tuval_gen < 80:
+            return
+        try:
+            panel._icerik_gen = tuval_gen
+            panel.canvas.itemconfigure(panel._pencere, width=tuval_gen)
+        except tk.TclError:
+            pass
 
     def _pencere_boyut_bitti(self) -> None:
         """Tam ekran/normal geçişte yerleşimi bir kez tamamla."""
         self._boyut_after = None
         if getattr(self, "_boyut_bitti_icinde", False):
+            self._boyut_tekrar = True
             return
         try:
             if not self.winfo_exists():
@@ -17752,19 +17980,53 @@ class MuhasebeApp(tk.Tk):
         except tk.TclError:
             return
         self._boyut_bitti_icinde = True
+        self._boyut_tekrar = False
         try:
             self._pencere_tampon_ac()
             panel = getattr(self, "_giris_paneli", None)
             if panel is not None:
                 try:
                     if panel.winfo_exists():
-                        gen = int(panel.canvas.winfo_width())
+                        gen = self._giris_icerik_genislik()
                         if gen >= 80:
-                            panel._boyut(SimpleNamespace(width=gen))
+                            panel._boyut_hedef(gen)
                 except Exception:
                     pass
         finally:
             self._boyut_bitti_icinde = False
+            if getattr(self, "_boyut_tekrar", False):
+                self._boyut_tekrar = False
+                try:
+                    self.after_idle(self._pencere_boyut_bitti)
+                except tk.TclError:
+                    pass
+
+    def _giris_icerik_genislik(self) -> int:
+        """Giriş içeriğinin gerçek genişliği. Eski tuval ölçüsünü yeni pencereyle karıştırma."""
+        boyut = getattr(self, "_son_pencere_boyut", None)
+        try:
+            kok = int(boyut[0]) if boyut else int(self.winfo_width())
+        except (TypeError, ValueError, tk.TclError):
+            kok = 0
+        try:
+            from ana_panel_tema import SOL_MENU_GENISLIK
+
+            menu = int(SOL_MENU_GENISLIK)
+        except Exception:
+            menu = 250
+        hedef = max(0, kok - menu - 16 - 18)
+        kab = 0
+        try:
+            kap = getattr(self, "ekran_kabi", None)
+            if kap is not None and kap.winfo_exists():
+                kab = int(kap.winfo_width())
+        except (tk.TclError, TypeError, ValueError):
+            kab = 0
+        kab_hedef = max(0, kok - menu - 16)
+        # Kap yeni ölçüye yetiştiyse onu kullan. Eski büyük kap, küçülen pencerede son ölçü olmasın.
+        if kab >= 80 and kab_hedef >= 80 and abs(kab - kab_hedef) <= 36:
+            hedef = max(80, kab - 18)
+        return hedef if hedef >= 80 else 0
 
     def pencere_kapat_istegi(self):
         """Ana pencere X: alt sayfadaysa geri dön; Ana Panel'deyse çıkışı onayla."""
@@ -17856,7 +18118,12 @@ class MuhasebeApp(tk.Tk):
             self._busy_after_id = None
 
     def _busy_nabiz(self):
-        """Bekleyen after(2000) göstergesini işler; uzun servis beklerken çağrılır."""
+        """Bekleyen göstergeyi boyar. update() çağırmaz.
+
+        Sayfa açılışının başında update() olay kuyruğunu boşaltana kadar bekler.
+        Tk boya iletileri bitmeyince Satın Alma içeriği hiç kurulmadan
+        'Yükleniyor' üzerinde kalır; arka plan işleri de yarım açılışın içine girer.
+        """
         if not getattr(self, "_busy_pending", False):
             return
         if (
@@ -17865,7 +18132,25 @@ class MuhasebeApp(tk.Tk):
         ):
             self._busy_goster()
         try:
-            self.update()
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+
+    def _busy_sayfa_dene(self):
+        """Yükleme bitince, beklerken istenen son sayfayı bir kez açar."""
+        self._busy_sayfa_after = None
+        istek = getattr(self, "_busy_sayfa", None)
+        if not istek:
+            return
+        if getattr(self, "_busy_pending", False):
+            try:
+                self._busy_sayfa_after = self.after(60, self._busy_sayfa_dene)
+            except tk.TclError:
+                self._busy_sayfa_after = None
+            return
+        self._busy_sayfa = None
+        try:
+            self.sayfa_goster(istek[0], ust_duzey=istek[1], bolum_menusu=istek[2])
         except tk.TclError:
             pass
 
@@ -17986,6 +18271,11 @@ class MuhasebeApp(tk.Tk):
             self.update_idletasks()
         except tk.TclError:
             pass
+        if getattr(self, "_busy_sayfa", None) and getattr(self, "_busy_sayfa_after", None) is None:
+            try:
+                self._busy_sayfa_after = self.after(1, self._busy_sayfa_dene)
+            except tk.TclError:
+                self._busy_sayfa_after = None
 
     def _alt_menu_dugme(self, parent, baslik, komut, **grid_kwargs):
         """Alt menü butonu — yavaş açılışta yükleniyor göstergesi ile."""
@@ -18021,16 +18311,14 @@ class MuhasebeApp(tk.Tk):
         if bolum_menusu and not dogrudan:
             self._bolum_nav_nesil = int(getattr(self, "_bolum_nav_nesil", 0)) + 1
         if yon is not None and getattr(self, "_busy_pending", False):
-            # Yükleme sürerken ekran değişirse yarım çizim yanlış ekrana düşer
-            try:
-                self.after(
-                    60,
-                    lambda a=anahtar, u=ust_duzey, b=bolum_menusu: self.sayfa_goster(
-                        a, ust_duzey=u, bolum_menusu=b
-                    ),
-                )
-            except tk.TclError:
-                pass
+            # Yükleme sürerken ekran değişirse yarım çizim yanlış ekrana düşer.
+            # Her tıklamada yeni after zinciri açma; son istenen sayfayı sakla.
+            self._busy_sayfa = (anahtar, ust_duzey, bolum_menusu)
+            if getattr(self, "_busy_sayfa_after", None) is None:
+                try:
+                    self._busy_sayfa_after = self.after(60, self._busy_sayfa_dene)
+                except tk.TclError:
+                    self._busy_sayfa_after = None
             return
 
         gerekli = {

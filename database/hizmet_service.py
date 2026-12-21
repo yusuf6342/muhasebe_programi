@@ -10,7 +10,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from database.access import yazma_zorunlu
-from database.database import Base, engine, get_session
+from database.database import Base, get_session
+import database.database as veritabani
 from database.models.hizmet import (
     GIDER_SINIF_KODLARI,
     GIDER_SINIF_ONEKLERI,
@@ -37,7 +38,7 @@ class HizmetService:
 
     @classmethod
     def ensure_schema(cls, eng=None) -> None:
-        bag = eng if eng is not None else engine
+        bag = eng if eng is not None else veritabani.engine
         if bag is None:
             return
         import database.models.hizmet  # noqa: F401

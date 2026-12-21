@@ -141,7 +141,11 @@ class EkranYiginiTest(unittest.TestCase):
         ikinci = self._ac("stoklar")
         self.assertIs(ilk, ikinci)
         self.assertEqual(self.yon.acilis_sirasi.count("stoklar"), 1)
-        self.assertEqual(len(self.app.ekran_kabi.winfo_children()), len(self.yon.ekranlar))
+        self.assertTrue(all(e.cerceve.winfo_exists() for e in self.yon.ekranlar.values()))
+        self.assertEqual(
+            len({str(e.cerceve) for e in self.yon.ekranlar.values()}),
+            len(self.yon.ekranlar),
+        )
         self.assertTrue(alt.winfo_exists(), "sol menüden tekrar tıklamak alt sayfayı silmemeli")
         self.assertEqual(alt.get(), "alt veri")
         self.assertEqual(self.app.cizim_sayaci["stoklar"], 1)

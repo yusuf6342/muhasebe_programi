@@ -20,26 +20,39 @@ def _d(v) -> Decimal:
     return Decimal(str(v or 0)).quantize(KURUS)
 
 
-def schema_hazirla(hedef_engine=None) -> None:
+def _indeks_var(insp, tablo: str, ad: str) -> bool:
+    try:
+        return any((ix.get("name") or "") == ad for ix in insp.get_indexes(tablo))
+    except Exception:
+        return False
+
+
+def schema_hazirla(hedef_engine=None, connection=None) -> None:
+    if hedef_engine is None and connection is not None:
+        hedef_engine = connection.engine
     if hedef_engine is None:
         import database.database as veritabani
 
         hedef_engine = veritabani.engine
     hedef = hedef_engine
-    insp = inspect(hedef)
+    insp = inspect(connection if connection is not None else hedef)
+
+    def calistir(sql: str) -> None:
+        # Açık fatura oturumu varken ikinci bağlantı SQLite yazma kilidine takılır.
+        if connection is not None:
+            connection.execute(text(sql))
+            return
+        with hedef.begin() as bag:
+            bag.execute(text(sql))
+
     if insp.has_table("cari_islemleri"):
         cari_sutun = {s["name"] for s in insp.get_columns("cari_islemleri")}
         if "istek_anahtari" not in cari_sutun:
-            with hedef.begin() as connection:
-                connection.execute(
-                    text('ALTER TABLE "cari_islemleri" ADD COLUMN "istek_anahtari" VARCHAR(80)')
-                )
-        with hedef.begin() as connection:
-            connection.execute(
-                text(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS ux_cari_islem_istek "
-                    'ON "cari_islemleri" ("istek_anahtari")'
-                )
+            calistir('ALTER TABLE "cari_islemleri" ADD COLUMN "istek_anahtari" VARCHAR(80)')
+        if not _indeks_var(insp, "cari_islemleri", "ux_cari_islem_istek"):
+            calistir(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_cari_islem_istek "
+                'ON "cari_islemleri" ("istek_anahtari")'
             )
     if not insp.has_table("kredi_karti_odemeleri"):
         return
@@ -50,16 +63,12 @@ def schema_hazirla(hedef_engine=None) -> None:
         "istek_anahtari": "VARCHAR(80)",
     }
     eksik = [(ad, tip) for ad, tip in eklenecek.items() if ad not in sutunlar]
-    with hedef.begin() as connection:
-        for ad, tip in eksik:
-            connection.execute(
-                text(f'ALTER TABLE "kredi_karti_odemeleri" ADD COLUMN "{ad}" {tip}')
-            )
-        connection.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_kko_istek_anahtari "
-                'ON "kredi_karti_odemeleri" ("istek_anahtari")'
-            )
+    for ad, tip in eksik:
+        calistir(f'ALTER TABLE "kredi_karti_odemeleri" ADD COLUMN "{ad}" {tip}')
+    if eksik or not _indeks_var(insp, "kredi_karti_odemeleri", "ux_kko_istek_anahtari"):
+        calistir(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_kko_istek_anahtari "
+            'ON "kredi_karti_odemeleri" ("istek_anahtari")'
         )
 
 
@@ -261,7 +270,7 @@ def yetim_odeme_kaldir(belge_no: str, neden: str, *, istek_anahtari: str | None 
 def bekleyenleri_bagla(session, fatura_id: int, tur: str = "ALIS") -> None:
     """Açık kalem oluştuktan sonra, bu faturaya bağlı ve henüz tahsis edilmemiş kart ödemelerini uygular."""
     tur_u = "HIZMET" if (tur or "").upper() in ("HIZMET", "HIZMET_FATURA", "GIDER", "GELIR") else "ALIS"
-    schema_hazirla()
+    schema_hazirla(connection=session.connection())
     odemeler = list(
         session.scalars(
             select(KrediKartiOdeme).where(

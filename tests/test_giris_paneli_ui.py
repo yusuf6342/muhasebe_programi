@@ -160,7 +160,7 @@ class GirisPaneliUITest(unittest.TestCase):
         with open(yol, encoding="utf-8-sig") as f:
             satir, toplam = csv.DictReader(f, delimiter=";")
         self.assertEqual(satir["Cari Kodu"], "T0048")
-        self.assertEqual(toplam["Net Bakiye"], para_tr(D("125.00")))
+        self.assertEqual(toplam["Bakiye"], para_tr(D("125.00")))
         self.assertEqual(toplam["Kapanan Tutar"], "")
 
     def test_net_satis_ayrinti_hizmet_faturasi_haric(self):
@@ -307,18 +307,15 @@ class GirisPaneliUITest(unittest.TestCase):
     def test_dar_ekranda_bolumler_alt_alta(self):
         p = self.panel()
         p._boyut(SimpleNamespace(width=900))
-        self.assertEqual(int(p.sag_grup.grid_info()["row"]), 0)
-        self.assertEqual(int(p.sag_grup.grid_info()["column"]), 1)
-        self.assertEqual(int(p.k_tahsilat.grid_info()["row"]), 0)
-        self.assertEqual(int(p.k_tahsilat.grid_info()["column"]), 1)
-        self.assertEqual(int(p.k_odeme.grid_info()["column"]), 1)
-        self.assertIs(p.k_tahsilat.master, p.sol_grup.ic)
-        self.assertIs(p.k_odeme.master, p.sag_grup.ic)
-        self.assertEqual(int(p.kartlar[2]["cerceve"].grid_info()["row"]), 1)
-        p._boyut(SimpleNamespace(width=1500))
-        self.assertEqual(int(p.sol_grup.grid_info()["column"]), 0)
         self.assertEqual(int(p.k_satis.grid_info()["column"]), 0)
-        self.assertEqual(int(p.k_alis.grid_info()["column"]), 0)
+        self.assertEqual(int(p.k_tahsilat.grid_info()["column"]), 1)
+        self.assertEqual(int(p.k_urun_grup.grid_info()["column"]), 2)
+        self.assertEqual(int(p.kartlar[2]["cerceve"].grid_info()["row"]), 0)
+        self.assertEqual(int(p.kartlar[4]["cerceve"].grid_info()["column"]), 4)
+        p._boyut(SimpleNamespace(width=1500))
+        self.assertEqual(int(p.k_satis.grid_info()["column"]), 0)
+        self.assertEqual(int(p.k_tahsilat.grid_info()["column"]), 1)
+        self.assertEqual(int(p.k_urun_grup.grid_info()["column"]), 2)
         self.assertEqual(int(p.kartlar[3]["cerceve"].grid_info()["column"]), 3)
 
     def _metinler(self, w) -> list[str]:
@@ -357,6 +354,27 @@ class GirisPaneliUITest(unittest.TestCase):
         )
         self.assertGreaterEqual(kutu[2] - kutu[0], tkfont.Font(font=FONT_UI_BOLD).measure(metin) - 2)
 
+    def test_yan_yana_tablo_icerik_genisligine_acilmaz(self):
+        p = self.panel()
+        self.kok.geometry("1280x800")
+        self.kok.deiconify()
+        self.kok.update_idletasks()
+        p._icerik_gen = 1100
+        p._tablolari_sigdir(metin=True)
+        self.kok.update_idletasks()
+        tablolar = p._tablolari_bul()
+        self.assertGreaterEqual(len(tablolar), 3)
+        for tablo in tablolar[:3]:
+            self.assertLessEqual(int(tablo.winfo_width() or 0), 1100)
+            tutarlar = [
+                tablo.bbox(i)
+                for i in tablo.find_all()
+                if tablo.type(i) == "text" and any(ch.isdigit() for ch in tablo.itemcget(i, "text"))
+            ]
+            self.assertTrue(tutarlar)
+            for kutu in tutarlar:
+                self.assertLessEqual(kutu[2], int(tablo.winfo_width()) + 2)
+
     def test_dar_panelde_buyuk_tutar_kesilmez_ve_tablo_tasmaz(self):
         cer = tk.Frame(self.kok)
         cer.pack()
@@ -382,32 +400,30 @@ class GirisPaneliUITest(unittest.TestCase):
 
     def test_panel_buyut_ve_esc_geri_doner(self):
         p = self.panel()
-        govde = " ".join(self._metinler(p.k_odeme.govde))
-        p.k_satis.baslik_lbl.event_generate("<Button-1>")
+        govde = " ".join(self._metinler(p.k_tahsilat.govde))
+        p.k_satis.genislet_btn.invoke()
         self.assertIs(p._buyuk, p.k_satis)
-        p.k_satis.baslik_lbl.event_generate("<Button-1>")
+        p.k_satis.genislet_btn.invoke()
         self.assertIsNone(p._buyuk)
-        p.k_odeme.genislet_btn.invoke()
-        self.assertIs(p._buyuk, p.k_odeme)
-        self.assertEqual(p.k_alis.winfo_manager(), "")
-        self.assertEqual(p.sol_grup.winfo_manager(), "")
-        self.assertEqual(int(p.k_odeme.grid_info()["columnspan"]), 1)
-        self.assertEqual(int(p.sag_grup.grid_info()["columnspan"]), 2)
-        self.assertEqual(p.k_odeme.genislet_btn.cget("text"), "Dörtlü görünüme dön")
-        self.assertEqual(" ".join(self._metinler(p.k_odeme.govde)), govde)
+        p.k_tahsilat.genislet_btn.invoke()
+        self.assertIs(p._buyuk, p.k_tahsilat)
+        self.assertEqual(p.k_satis.winfo_manager(), "")
+        self.assertEqual(p.k_urun_grup.winfo_manager(), "")
+        self.assertEqual(int(p.k_tahsilat.grid_info()["columnspan"]), 3)
+        self.assertEqual(p.k_tahsilat.genislet_btn.cget("text"), "Üçlü görünüme dön")
+        self.assertEqual(" ".join(self._metinler(p.k_tahsilat.govde)), govde)
         with patch.object(p, "focus_get", return_value=p.tarih_e):
             p._esc_panel()
-        self.assertIs(p._buyuk, p.k_odeme)
+        self.assertIs(p._buyuk, p.k_tahsilat)
         with patch.object(p, "focus_get", return_value=p):
             p._esc_panel()
         self.assertIsNone(p._buyuk)
         self.assertEqual(p.k_satis.winfo_manager(), "grid")
-        self.assertEqual(p.k_alis.winfo_manager(), "grid")
-        self.assertEqual(p.sol_grup.winfo_manager(), "grid")
-        self.assertEqual(int(p.sol_grup.grid_info()["columnspan"]), 1)
-        self.assertEqual(int(p.sag_grup.grid_info()["columnspan"]), 1)
-        self.assertEqual(int(p.k_odeme.grid_info()["column"]), 1)
-        self.assertEqual(p.k_odeme.genislet_btn.cget("text"), "Büyüt")
+        self.assertEqual(p.k_tahsilat.winfo_manager(), "grid")
+        self.assertEqual(p.k_urun_grup.winfo_manager(), "grid")
+        self.assertEqual(int(p.k_tahsilat.grid_info()["column"]), 1)
+        self.assertEqual(int(p.k_tahsilat.grid_info()["columnspan"]), 1)
+        self.assertEqual(p.k_tahsilat.genislet_btn.cget("text"), "Büyüt")
         if p.canvas.winfo_width() >= 80:
             p._yatay_sigdir()
             self.assertEqual(p.canvas.xview()[0], 0.0)
@@ -417,17 +433,16 @@ class GirisPaneliUITest(unittest.TestCase):
         self.o.alis(10, 50, date.today() - timedelta(days=20))
         p = self.panel()
         p._boyut(SimpleNamespace(width=1500))
-        # Sol çerçeve satış+tahsilat, sağ çerçeve alış+ödeme; borç tam genişlikte altta
-        self.assertEqual((int(p.sol_grup.grid_info()["row"]), int(p.sol_grup.grid_info()["column"])), (0, 0))
-        self.assertEqual((int(p.sag_grup.grid_info()["row"]), int(p.sag_grup.grid_info()["column"])), (0, 1))
+        # Üç panel yan yana; borç ve cari aynı satırda altta
         self.assertEqual((int(p.k_satis.grid_info()["row"]), int(p.k_tahsilat.grid_info()["row"])), (0, 0))
         self.assertEqual((int(p.k_satis.grid_info()["column"]), int(p.k_tahsilat.grid_info()["column"])), (0, 1))
-        self.assertEqual((int(p.k_alis.grid_info()["row"]), int(p.k_odeme.grid_info()["row"])), (0, 0))
-        self.assertEqual((int(p.k_alis.grid_info()["column"]), int(p.k_odeme.grid_info()["column"])), (0, 1))
-        sira = p.k_borc.master.pack_slaves()
-        self.assertEqual(sira.index(p.k_borc), sira.index(p.orta_f) + 1)
-        self.assertEqual(sira.index(p.k_tedarikci), sira.index(p.k_borc) + 1)
-        self.assertEqual(p.k_borc.pack_info()["fill"], "x")
+        self.assertEqual((int(p.k_urun_grup.grid_info()["row"]), int(p.k_urun_grup.grid_info()["column"])), (0, 2))
+        self.assertIsNone(p.k_alis)
+        self.assertIsNone(p.k_odeme)
+        self.assertEqual((int(p.k_borc.grid_info()["row"]), int(p.k_borc.grid_info()["column"])), (0, 0))
+        self.assertEqual((int(p.k_cari.grid_info()["row"]), int(p.k_cari.grid_info()["column"])), (0, 1))
+        self.assertIs(p.k_tedarikci, p.k_cari)
+        self.assertIn(p.k_borc.grid_info()["sticky"], ("nsew", "nesw"))
         metin = " ".join(self._metinler(p.ic))
         for yok in ("Bağlı ödeme planları", "Müşteri ödeme sözü", "Beklenen tahsilat", "Varlıklar",
                     "Finansal durum", "İzlenen net varlık"):
@@ -441,9 +456,9 @@ class GirisPaneliUITest(unittest.TestCase):
         # İki yön: açık alacak (firmamızın borcu) kırmızı; bugünün tarihi
         ted_metni = self._metinler(p.k_tedarikci)
         self.assertIn(f"Bugün itibarıyla ({gp._tarih_tr(date.today())})", ted_metni)
-        self.assertIn("Tedarikçi açık alacağı", ted_metni)
-        self.assertIn("Tedarikçi açık borcu", ted_metni)
-        self.assertIn("Firmamızın tedarikçilere olan açık borcu", ted_metni)
+        self.assertIn("Tedarikçi alacakları", ted_metni)
+        self.assertIn("Tedarikçi borçları", ted_metni)
+        self.assertIn("Firmamızın tedarikçilere olan borcu", ted_metni)
         self.assertIn(para_tr(D("600.00")), ted_metni)
         self.assertEqual(p._sonuc["tedarikci_acik"]["acik_alacak"]["toplam"], D("600.00"))
         p._ac("x", p._sonuc["tedarikci_acik"]["kalemler"])
@@ -483,9 +498,16 @@ class GirisPaneliUITest(unittest.TestCase):
                         "baslangic_ay": date.today(), "periyot": "AYLIK"})
         p = self.panel()
         sabit = next(r for r in p._sonuc["borc"]["satirlar"] if r["kod"] == go.SABIT)
-        self.assertEqual(sabit["ay3"], D("45000.00"))
+        # Aylık sütun yalnız o ayın vadesidir; üç aylık plan ayrı toplamdır.
+        self.assertEqual(sabit["ay1"], D("15000.00"))
+        self.assertEqual(sabit["ay2"], D("15000.00"))
+        self.assertEqual(sabit["ay3"], D("15000.00"))
         # Plan ödeme yüküdür, gerçek borç değildir
-        self.assertEqual(p._sonuc["borc"]["planlanan_ek"]["ay3"], D("45000.00"))
+        self.assertEqual(p._sonuc["borc"]["planlanan_ek"]["ay3"], D("15000.00"))
+        self.assertEqual(
+            sum((p._sonuc["borc"]["planlanan_ek"][s] for s in ("ay1", "ay2", "ay3")), D("0")),
+            D("45000.00"),
+        )
         self.assertEqual(p._sonuc["borc"]["gercek_borc"], D("0.00"))
         p._takvim_gorunum.set("bakiye")
         p._borc_ciz()

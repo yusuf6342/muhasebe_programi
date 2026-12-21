@@ -1959,7 +1959,7 @@ def _tablo_hucre_yazisi(h: dict, pay_w: int) -> tuple[str, tuple, str]:
     return goster, yazi, str(h.get("renk") or METIN)
 
 
-def _tablo_ciz(tuval, genislik=None) -> None:
+def _tablo_ciz(tuval, genislik=None, *, metin: bool = True) -> None:
     meta = getattr(tuval, "_cin_tablo", None)
     if not meta:
         return
@@ -1976,8 +1976,18 @@ def _tablo_ciz(tuval, genislik=None) -> None:
         gen = istenen
     elif gen < 40:
         gen = int(meta.get("genislik") or 880)
-    # Aynı genişlikte yeniden silmek boyut geçişinde boş tablo ve ikinci çizim dalgası üretiyordu.
-    if int(meta.get("cizilen_gen") or -1) == gen and meta.get("kutular"):
+    imza = tuple(
+        (h.get("ham"), h.get("tam"), h.get("bg"), h.get("renk"), h.get("kalin"))
+        for h in (meta.get("hucreler") or [])
+    )
+    # Aynı genişlik ve aynı veri ise öğeleri silme. Yalnız genişlik aynı diye yeni tutarı atlama.
+    if (
+        int(meta.get("cizilen_gen") or -1) == gen
+        and meta.get("kutular")
+        and meta.get("veri_imza") == imza
+        and meta.get("ogeler")
+        and (not metin or meta.get("metin_tamam"))
+    ):
         return
     basliklar = meta["basliklar"]
     pay = _sutun_paylari(basliklar, gen, etiket_genis=bool(meta.get("tek")))
@@ -1985,8 +1995,8 @@ def _tablo_ciz(tuval, genislik=None) -> None:
     yuk = int(meta.get("satir_yuk") or SATIR_YUKSEKLIK)
     satir_say = 1 + len(meta.get("satirlar") or [])
     yukseklik = satir_say * yuk + 2
+    hucre_say = satir_say * len(basliklar)
     try:
-        tuval.delete("all")
         try:
             mevcut_h = int(float(tuval.cget("height") or 0))
         except (tk.TclError, TypeError, ValueError):
@@ -2000,9 +2010,20 @@ def _tablo_ciz(tuval, genislik=None) -> None:
     meta["pay"] = list(pay)
     meta["genislik"] = gen
     meta["cizilen_gen"] = gen
+    meta["veri_imza"] = imza
+    meta["metin_tamam"] = bool(metin)
     kutular = []
     izgara = bool(meta.get("izgara"))
     zemin = IZGARA if izgara else BEYAZ
+    ogeler = list(meta.get("ogeler") or [])
+    yeniden = len(ogeler) != hucre_say
+    if yeniden:
+        try:
+            tuval.delete("all")
+        except tk.TclError:
+            return
+        ogeler = []
+    sira = 0
     for r in range(satir_say):
         y1 = 1 + r * yuk
         y2 = y1 + yuk - (1 if izgara else 0)
@@ -2014,8 +2035,6 @@ def _tablo_ciz(tuval, genislik=None) -> None:
                 bg = LACIVERT
             else:
                 bg = h.get("bg") or BEYAZ
-            tuval.create_rectangle(x1, y1, max(x1 + 1, x2), y2, fill=bg, outline=zemin if izgara else bg)
-            goster, yazi, renk = _tablo_hucre_yazisi(h, max(24, sinir[c + 1] - sinir[c]))
             hiza = h.get("hiza") or ("w" if c == 0 else "e")
             if hiza == "e":
                 tx, anchor = x2 - 4, "e"
@@ -2023,17 +2042,69 @@ def _tablo_ciz(tuval, genislik=None) -> None:
                 tx, anchor = (x1 + x2) // 2, "center"
             else:
                 tx, anchor = x1 + 4, "w"
-            tuval.create_text(
-                tx, (y1 + y2) // 2, text=goster, fill=renk, font=yazi, anchor=anchor,
-            )
+            if metin or yeniden:
+                goster, yazi, renk = _tablo_hucre_yazisi(h, max(24, sinir[c + 1] - sinir[c]))
+            else:
+                goster, yazi, renk = None, None, None
+            try:
+                if yeniden:
+                    if goster is None:
+                        goster, yazi, renk = _tablo_hucre_yazisi(h, max(24, sinir[c + 1] - sinir[c]))
+                    dikdortgen = tuval.create_rectangle(
+                        x1, y1, max(x1 + 1, x2), y2, fill=bg, outline=zemin if izgara else bg,
+                    )
+                    yazi_oge = tuval.create_text(
+                        tx, (y1 + y2) // 2, text=goster, fill=renk, font=yazi, anchor=anchor,
+                    )
+                    ogeler.append((dikdortgen, yazi_oge))
+                else:
+                    dikdortgen, yazi_oge = ogeler[sira]
+                    tuval.coords(dikdortgen, x1, y1, max(x1 + 1, x2), y2)
+                    tuval.itemconfigure(dikdortgen, fill=bg, outline=zemin if izgara else bg)
+                    tuval.coords(yazi_oge, tx, (y1 + y2) // 2)
+                    if metin:
+                        tuval.itemconfigure(yazi_oge, text=goster, fill=renk, font=yazi, anchor=anchor)
+                    else:
+                        tuval.itemconfigure(yazi_oge, anchor=anchor)
+            except tk.TclError:
+                return
             tip = ""
             tam = str(h.get("tam") or h.get("ham") or "")
+            if goster is None:
+                try:
+                    goster = str(tuval.itemcget(ogeler[sira][1], "text") or "")
+                except (tk.TclError, IndexError):
+                    goster = tam
             if tam and goster != tam:
                 tip = tam
             kutular.append((x1, y1, x2, y2, h.get("cmd"), tip, bool(h.get("alti"))))
+            sira += 1
+    meta["ogeler"] = ogeler
     meta["kutular"] = kutular
     if izgara:
-        tuval.create_rectangle(0, 0, max(gen, sinir[-1]) - 1, yukseklik - 1, outline=IZGARA)
+        cerceve = meta.get("izgara_oge")
+        try:
+            if cerceve and not yeniden:
+                tuval.coords(cerceve, 0, 0, max(gen, sinir[-1]) - 1, yukseklik - 1)
+            else:
+                meta["izgara_oge"] = tuval.create_rectangle(
+                    0, 0, max(gen, sinir[-1]) - 1, yukseklik - 1, outline=IZGARA,
+                )
+        except tk.TclError:
+            return
+    else:
+        meta["izgara_oge"] = None
+    try:
+        beklenen = hucre_say * 2 + (1 if izgara else 0)
+        if len(tuval.find_all()) != beklenen and not meta.get("_onarim"):
+            meta["_onarim"] = True
+            meta["ogeler"] = []
+            meta["izgara_oge"] = None
+            meta["cizilen_gen"] = -1
+            _tablo_ciz(tuval, gen, metin=True)
+            meta["_onarim"] = False
+    except tk.TclError:
+        return
 
 
 def _tablo_tik(tuval, event) -> None:
@@ -2173,6 +2244,10 @@ def _tablo(
         # Yükseklik değişimi yeniden çizim başlatmasın; yalnız gerçek genişlik farkı.
         if gen < 40 or int(meta.get("cizilen_gen") or -1) == gen:
             return
+        # Panel son ölçüyü uygularken tablolar ayrı ayrı sıçramasın.
+        panel = getattr(t, "_cin_panel", None)
+        if panel is not None and getattr(panel, "_boyut_after", None) is not None:
+            return
         aid = getattr(t, "_cin_ciz_after", None)
         if aid is not None:
             try:
@@ -2180,7 +2255,7 @@ def _tablo(
             except (tk.TclError, ValueError):
                 pass
         try:
-            t._cin_ciz_after = t.after(40, lambda: _tablo_ciz(t))
+            t._cin_ciz_after = t.after_idle(lambda: _tablo_ciz(t))
         except tk.TclError:
             _tablo_ciz(t)
 
@@ -2193,13 +2268,12 @@ def _tablo(
 
 
 def _tablo_genislik_uygula(tablo, genislik: int, *, metin: bool = True) -> None:
-    """Tuval tablosunu silmeden yeni genişliğe göre yeniden çizer."""
-    del metin
+    """Tuval tablosunu silmeden yeni genişliğe göre günceller. metin=False yalnız koordinat."""
     meta = getattr(tablo, "_cin_tablo", None)
     if not meta:
         return
     meta["genislik"] = max(220, int(genislik))
-    _tablo_ciz(tablo, meta["genislik"])
+    _tablo_ciz(tablo, meta["genislik"], metin=metin)
 
 
 # ----------------------------------------------------------------------------- ürün grubu satış detayı
@@ -2537,21 +2611,82 @@ class GirisPaneli(tk.Frame):
         self.bayat_lbl.pack(side="left", padx=10)
 
     # --- kaydırma ---
+    def _kaydirma_yok_et(self, _e=None):
+        for w in (
+            getattr(self, "canvas", None),
+            getattr(self, "_kaydirma_dis", None),
+            getattr(self, "_dikey", None),
+            getattr(self, "_yatay", None),
+        ):
+            if w is None:
+                continue
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+
+    def _kaydirma_yerlestir(self, _e=None):
+        """Kaydırma alanı, üst çubukların altında kalsın; kök yerleşimi varsa onu kullan."""
+        yerlestir = getattr(self.app, "_giris_tuval_yerlestir", None)
+        if callable(yerlestir) and getattr(self.app, "_son_kab_kutu", None):
+            yerlestir()
+            return
+        dis = getattr(self, "_kaydirma_dis", None)
+        if dis is None:
+            return
+        ust = 0
+        try:
+            for w in self.winfo_children():
+                if w.winfo_manager() != "pack":
+                    continue
+                yuk = int(w.winfo_height() or 0)
+                if yuk < 8:
+                    yuk = int(w.winfo_reqheight() or 0)
+                ust = max(ust, int(w.winfo_y() or 0) + yuk)
+            if ust < 8:
+                return
+            # Test kabında kök yerleşimi yoksa tuvali panelin altında tut.
+            x = int(self.winfo_rootx() - self.winfo_toplevel().winfo_rootx())
+            y = int(self.winfo_rooty() - self.winfo_toplevel().winfo_rooty()) + ust
+            gen = max(1, int(self.winfo_width()))
+            yuk = max(1, int(self.winfo_height()) - ust)
+            dis.place(x=x, y=y, width=gen, height=yuk)
+            self.canvas.place(x=x, y=y, width=max(1, gen - 18), height=max(1, yuk - 18))
+            dikey = getattr(self, "_dikey", None)
+            yatay = getattr(self, "_yatay", None)
+            if dikey is not None:
+                dikey.place(x=x + max(1, gen - 18), y=y, width=18, height=max(1, yuk - 18))
+            if yatay is not None:
+                yatay.place(x=x, y=y + max(1, yuk - 18), width=gen, height=18)
+            self.canvas.lift()
+            if dikey is not None:
+                dikey.lift()
+            if yatay is not None:
+                yatay.lift()
+        except tk.TclError:
+            pass
+
     def _kaydirma(self):
-        dis = tk.Frame(self, bg=ACIK_BG)
-        dis.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(dis, bg=ACIK_BG, highlightthickness=0)
-        dsb = ttk.Scrollbar(dis, orient="vertical", command=self.canvas.yview)
-        ysb = ttk.Scrollbar(dis, orient="horizontal", command=self.canvas.xview)
+        # Tuval ve kaydırma kabı kök çocuğu: panel HWND'si geç kalsa da tuval kök ölçüsünü alır.
+        kok = self.winfo_toplevel()
+        dis = tk.Frame(kok, bg=ACIK_BG)
+        self.canvas = tk.Canvas(kok, bg=ACIK_BG, highlightthickness=0)
+        # Kaydırma çubuğu kök çocuğu olmalı; dis içindeki çubuğu kaldırmak dis'i tuvalin üstüne çıkarır.
+        dsb = ttk.Scrollbar(kok, orient="vertical", command=self.canvas.yview)
+        ysb = ttk.Scrollbar(kok, orient="horizontal", command=self.canvas.xview)
         self.ic = tk.Frame(self.canvas, bg=ACIK_BG)
         self.ic.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self._pencere = self.canvas.create_window((0, 0), window=self.ic, anchor="nw")
         self.canvas.configure(yscrollcommand=dsb.set, xscrollcommand=ysb.set)
-        dsb.pack(side="right", fill="y")
-        ysb.pack(side="bottom", fill="x")
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self.canvas.bind("<Configure>", self._boyut)
+        dsb.lift()
+        ysb.lift()
+        self.canvas.bind("<Configure>", self._boyut_olay)
+        self._kaydirma_dis = dis
+        self._dikey = dsb
+        self.bind("<Configure>", self._kaydirma_yerlestir, add="+")
+        self.after_idle(self._kaydirma_yerlestir)
         self._yatay = ysb
+        self.bind("<Destroy>", self._kaydirma_yok_et, add="+")
         self.bind("<Escape>", self._esc_panel)
         self.canvas.bind("<Escape>", self._esc_panel)
 
@@ -2585,8 +2720,15 @@ class GirisPaneli(tk.Frame):
             return
         self._sigdir_icinde = True
         try:
+            # Tuval olayı geç geldiyse eski küçük genişliğe geri çekme.
+            # Tuval yeni ölçüye yetiştiyse iç genişliği görünen alanda tut.
+            hedef = int(getattr(self, "_icerik_gen", 0) or 0)
             gen = int(self.canvas.winfo_width())
-            if gen < 80:
+            if hedef >= 80 and gen >= 80 and abs(gen - hedef) <= 36:
+                gen = min(hedef, gen)
+            elif hedef >= 80:
+                gen = hedef
+            elif gen < 80:
                 return
             self.canvas.itemconfigure(self._pencere, width=gen)
             y0, _y1 = self.canvas.yview()
@@ -2599,18 +2741,82 @@ class GirisPaneli(tk.Frame):
         finally:
             self._sigdir_icinde = False
 
-    def _boyut(self, e):
-        if getattr(self, "_sigdir_icinde", False):
+    def _boyut_hedef(self, gen):
+        """Kök ölçüden gelen hedef. Tablo çizimi idle'da bir kez yapılır."""
+        try:
+            gen = int(gen or 0)
+        except (TypeError, ValueError):
             return
+        if gen < 80:
+            return
+        self._boyut_bekleyen = gen
+        if gen != int(getattr(self, "_icerik_gen", 0) or 0):
+            self._icerik_gen = gen
+            try:
+                self.canvas.itemconfigure(self._pencere, width=gen)
+            except tk.TclError:
+                return
+        self._boyut_planla()
+
+    def _boyut_olay(self, e):
+        """Tuval büyürken yalnız iç genişliği yaz; tablo çizimini idle'a bırak."""
         olay = int(getattr(e, "width", 0) or 0)
+        if olay < 80:
+            return
+        if abs(olay - int(getattr(self, "_icerik_gen", 0) or 0)) < 2 and getattr(self, "_boyut_after", None) is not None:
+            self._boyut_bekleyen = olay
+            return
+        self._boyut_bekleyen = olay
+        if olay != int(getattr(self, "_icerik_gen", 0) or 0):
+            self._icerik_gen = olay
+            try:
+                self.canvas.itemconfigure(self._pencere, width=olay)
+            except tk.TclError:
+                return
+        self._boyut_planla()
+
+    def _boyut(self, e):
+        olay = int(getattr(e, "width", 0) or 0)
+        # Sığdırma sürerken gelen son ölçüyü düşürme; bitince uygula.
+        if getattr(self, "_sigdir_icinde", False) or getattr(self, "_boyut_icinde", False):
+            if olay >= 80 or int(getattr(self, "_boyut_bekleyen", 0) or 0) < 80:
+                self._boyut_bekleyen = olay
+            return
+        self._boyut_icinde = True
+        try:
+            self._boyut_uygula_olay(olay)
+        finally:
+            self._boyut_icinde = False
+            bekleyen = int(getattr(self, "_boyut_bekleyen", 0) or 0)
+            self._boyut_bekleyen = 0
+            if bekleyen >= 80 and bekleyen != int(getattr(self, "_icerik_gen", 0) or 0):
+                try:
+                    self.after_idle(lambda w=bekleyen: self._boyut(SimpleNamespace(width=w)))
+                except tk.TclError:
+                    pass
+
+    def _boyut_idle(self):
+        self._boyut_after = None
+        if not self.winfo_exists():
+            return
+        bek = int(getattr(self, "_boyut_bekleyen", 0) or 0)
+        self._boyut_bekleyen = 0
+        if bek < 80:
+            bek = int(getattr(self, "_icerik_gen", 0) or 0)
+        if bek >= 80:
+            self._boyut(SimpleNamespace(width=bek))
+
+    def _boyut_uygula_olay(self, olay):
+        olay = int(olay or 0)
         try:
             gorunen = int(self.canvas.winfo_width())
         except tk.TclError:
             gorunen = 0
-        if olay >= 80 and gorunen >= 80 and self.canvas.winfo_ismapped():
-            gen = min(olay, gorunen)
-        elif olay >= 80:
+        # Yeni ölçü olaydan gelir. Henüz yerleşmemiş eski tuval genişliğini son ölçü sayma.
+        if olay >= 80:
             gen = olay
+        elif gorunen >= 80:
+            gen = gorunen
         else:
             gen = self._gorunen_gen()
         self._icerik_gen = gen
@@ -2626,7 +2832,7 @@ class GirisPaneli(tk.Frame):
             self._tek_sutun = tek
             self._yerlestir()
         # Boyut değişince panelleri silip yeniden kurma; sütun yerleşimini birleştir.
-        self._boyut_planla()
+        self._boyut_uygula()
 
     def _ilk_yerlesim(self):
         if not self.winfo_exists():
@@ -2669,43 +2875,54 @@ class GirisPaneli(tk.Frame):
             pass
 
     def _boyut_planla(self):
-        # Geometri aynı boyut olayında uygulansın; eski küçük yerleşim köşede kalmasın.
-        # Tablo metni _boyut_uygula içinde 40 ms birleşir.
-        aid = getattr(self, "_boyut_after", None)
-        if aid is not None:
-            try:
-                self.after_cancel(aid)
-            except (tk.TclError, ValueError):
-                pass
+        # Aynı geçiş için tek idle işi. Son ölçü _boyut_bekleyen içinde kalır.
+        if getattr(self, "_boyut_after", None) is not None:
+            return
+        try:
+            self._boyut_after = self.after_idle(self._boyut_idle)
+        except tk.TclError:
             self._boyut_after = None
-        self._boyut_uygula()
 
     def _boyut_uygula(self):
         self._boyut_after = None
         if not self.winfo_exists():
             return
         if getattr(self, "_boyut_uygula_icinde", False):
+            self._boyut_uygula_bekliyor = True
             return
         self._boyut_uygula_icinde = True
+        self._boyut_uygula_bekliyor = False
         try:
             self._boyut_uygula_govde()
         finally:
             self._boyut_uygula_icinde = False
+            if getattr(self, "_boyut_uygula_bekliyor", False):
+                self._boyut_uygula_bekliyor = False
+                try:
+                    self.after_idle(self._boyut_uygula)
+                except tk.TclError:
+                    pass
 
     def _boyut_uygula_govde(self):
         self._cizilen_gen = int(getattr(self, "_icerik_gen", 0) or 0)
-        # Önce yalnız geometri: tablo sil/çiz işi boyut olayının peşine kalsın.
+        # Önce sütun yerleşimi; yazı sığdırma bir sonraki dilimde, olay döngüsü kilitlenmesin.
         self._metin_nesil = int(getattr(self, "_metin_nesil", 0) or 0) + 1
         try:
             self._yatay_sigdir()
         except tk.TclError:
             pass
+        try:
+            self._tablolari_sigdir(metin=False)
+        except tk.TclError:
+            pass
+        self._kart_font_sigdir()
         aid = getattr(self, "_boyut_son_after", None)
         if aid is not None:
             try:
                 self.after_cancel(aid)
             except (tk.TclError, ValueError):
                 pass
+            self._boyut_son_after = None
         try:
             self._boyut_son_after = self.after(40, self._boyut_son_uygula)
         except tk.TclError:
@@ -2714,6 +2931,18 @@ class GirisPaneli(tk.Frame):
     def _boyut_son_uygula(self):
         self._boyut_son_after = None
         if not self.winfo_exists():
+            return
+        try:
+            tuval = int(self.canvas.winfo_width() or 0)
+        except tk.TclError:
+            tuval = 0
+        hedef = int(getattr(self, "_icerik_gen", 0) or 0)
+        # Tuval henüz yeni genişliğe gelmediyse yazı sığdırmayı başlatma; eski metin görünsün.
+        if hedef >= 80 and tuval >= 80 and abs(tuval - hedef) > 36:
+            try:
+                self._boyut_son_after = self.after(30, self._boyut_son_uygula)
+            except tk.TclError:
+                self._boyut_son_after = None
             return
         self._metin_kuyruk = self._tablolari_bul()
         self._metin_parca(int(getattr(self, "_metin_nesil", 0) or 0))
@@ -2738,19 +2967,53 @@ class GirisPaneli(tk.Frame):
             return []
         return bulunan
 
+    def _tablo_kutu(self, tablo):
+        w = tablo
+        while w is not None and not isinstance(w, _Kutu):
+            w = getattr(w, "master", None)
+        return w
+
+    def _tablo_satir_adedi(self, tablo) -> int:
+        """Yan yana panellerde tablo tüm içerik genişliğini almasın."""
+        kutu = self._tablo_kutu(tablo)
+        if kutu is None:
+            return 1
+        if getattr(self, "_buyuk", None) is kutu:
+            return 1
+        satir = getattr(kutu, "master", None)
+        if satir is getattr(self, "orta_f", None):
+            return 1 if getattr(self, "_buyuk", None) is not None else 3
+        if satir is getattr(self, "borc_cari_f", None):
+            return 2
+        return 1
+
     def _tablo_pay_genislik(self, tablo) -> int:
-        try:
-            tuval = int(self.canvas.winfo_width() or 0)
-        except tk.TclError:
-            tuval = 0
-        try:
-            pw = int(tablo.master.winfo_width() or 0)
-        except tk.TclError:
-            pw = 0
-        if tuval >= 80 and (pw < 80 or pw > tuval):
-            pw = tuval
-        if pw > 120:
-            return max(220, pw - 8)
+        """Tablo genişliği kendi panel payıdır. İçerik genişliği yalnız üst sınır ve eski ölçü içindir."""
+        def _gen(widget) -> int:
+            try:
+                return int(widget.winfo_width() or 0) if widget is not None else 0
+            except tk.TclError:
+                return 0
+
+        hedef = int(getattr(self, "_icerik_gen", 0) or 0)
+        tuval = _gen(self.canvas)
+        # Tuval yeni ölçüye geldiyse onu kullan; henüz eski küçükse hedefi son ölçü sayma.
+        if hedef >= 80 and tuval >= 80 and abs(tuval - hedef) <= 36:
+            ust = tuval
+        elif hedef >= 80:
+            ust = hedef
+        else:
+            ust = tuval
+        kutu = self._tablo_kutu(tablo)
+        kutu_w = _gen(kutu)
+        adet = max(1, self._tablo_satir_adedi(tablo))
+        beklenen = max(120, (ust - 24) // adet) if ust >= 80 else 0
+        pay = kutu_w if kutu_w >= 120 else _gen(tablo.master)
+        if beklenen >= 120 and (pay < 120 or pay + 48 < beklenen or pay > beklenen + 48):
+            # Panel henüz yerleşmedi veya yanlışlıkla tüm satır genişliğini aldı.
+            pay = beklenen
+        if pay > 120:
+            return max(220, pay - 16)
         return 0
 
     def _metin_parca(self, nesil: int):
@@ -2806,6 +3069,7 @@ class GirisPaneli(tk.Frame):
     def _govde(self):
         p = tk.Frame(self.ic, bg=ACIK_BG)
         p.pack(fill="both", expand=True, padx=14, pady=10)
+        self._govde_p = p
         self.kartlar_f = tk.Frame(p, bg=ACIK_BG)
         self.kartlar_f.pack(fill="x")
         # Geniş görünümde kartlar tek satır; boş 2. satır minsize boş şerit oluşturmasın
@@ -2939,6 +3203,8 @@ class GirisPaneli(tk.Frame):
         for i, k in enumerate(paneller):
             if k.genislet_btn is not None:
                 k.genislet_btn.configure(text="Üçlü görünüme dön" if buyuk is k else "Büyüt")
+            if str(k.winfo_manager()) == "place":
+                k.place_forget()
             if buyuk is not None and buyuk is not k:
                 k.grid_remove()
                 continue
@@ -3256,7 +3522,12 @@ class GirisPaneli(tk.Frame):
                 else:
                     parca = 1 if getattr(self, "_buyuk", None) is not None else 3
                     genislik = max(220, (gen - 160) // parca)
-        return _tablo(parent, basliklar, satirlar, genislik=int(genislik), **kw)
+        tablo = _tablo(parent, basliklar, satirlar, genislik=int(genislik), **kw)
+        try:
+            tablo._cin_panel = self
+        except Exception:
+            pass
+        return tablo
 
     def _ciz(self, s: dict):
         d = s["tarih"]
@@ -3287,7 +3558,12 @@ class GirisPaneli(tk.Frame):
             y0 = 0.0
         self._boyut_hemen()
         try:
-            self.canvas.yview_moveto(y0)
+            # İlk veri gelişinde kartlar üstte kalsın; sonraki yenileme kaydırma yerini korur.
+            if not getattr(self, "_ilk_veri_konum", False):
+                self.canvas.yview_moveto(0)
+                self._ilk_veri_konum = True
+            else:
+                self.canvas.yview_moveto(y0)
         except tk.TclError:
             pass
 
@@ -4103,10 +4379,19 @@ class GirisPaneli(tk.Frame):
 
 def giris_paneli_goster(app) -> None:
     """Ana sayfa (giriş) içeriği — yeni özet paneli."""
+    eski = getattr(app, "_giris_paneli", None)
+    if eski is not None:
+        try:
+            eski.destroy()
+        except tk.TclError:
+            pass
     for w in app.icerik.winfo_children():
         w.destroy()
     panel = GirisPaneli(app.icerik, app)
-    panel.pack(fill="both", expand=True)
+    panel.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+    yerlestir = getattr(app, "_tasiyici_yerlestir", None)
+    if callable(yerlestir):
+        yerlestir()
     app._giris_paneli = panel
     kabuk = getattr(app, "_ana_panel_kabuk", None)
     if kabuk:
