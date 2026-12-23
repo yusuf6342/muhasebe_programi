@@ -1,8 +1,8 @@
 # Çalışma Durumu
 
-Güncelleme: 23.12.2026 18:00 — 1.1.144 kaynağı hazır; derleme, T1 güncellemesi ve paketler sırada
+Güncelleme: 23.12.2026 18:30 — 1.1.144 T1'de kurulu ve açık; paketler hazır, ana makine ve T2 kullanıcıda
 
-## Aktif iş: 1.1.144 teslimi (T1, Ana Makine + T2 paketi, commit/push)
+## Tamamlandı: 1.1.144 teslimi (T1, Ana Makine + T2 paketi, commit/push)
 
 - Ürün grupları paneli: 09.12.2026'da silinen "VİDA VE UÇ GRUBU" ve "MUTFAK VE BANYO AKSESUARLAR", 21.12.2026 açılışında `migration_rapor_grubundan` tarafından seçenek listesinde kalan adlarından boş kabuk olarak yeniden oluşturulmuştu. Dönüştürme artık yalnız gruba bağlanmamış kartların adlarını kullanır; panel de bu kabukları (elle açılmamış, kartı, alt grubu ve değeri olmayan) göstermez. Kayıtlar silinmedi, pasife alınmadı; toplamlar aynı.
 - Kalan beş test: uygulama hatası bulunmadı. İkisi 1.1.15 öncesi taksit kuralını bekliyordu (artık bütün taksitler kendi vadesiyle karta yazılır; toplam ve hareket sayısı doğrulanıyor), biri tedarikçi bakiyesinin işaretini ters bekliyordu, biri açık kalemleri ham topluyordu (programın mutabakatıyla fark değişmiyor), biri bilgisayardaki bağlı veritabanını okuyordu (artık sabit listeyle çalışır). Beşi de geçti.
@@ -31,10 +31,21 @@ Güncelleme: 23.12.2026 18:00 — 1.1.144 kaynağı hazır; derleme, T1 güncell
 
 ## T1 teslimi
 
-- Kurulu: `%LOCALAPPDATA%\CinMuhasebe\DNM_D2\CinMuhasebe\CinMuhasebe.exe`, 1.1.143, `BUILD_STAMP=20261223_172321`, SHA256 `0C004E74C607461B687E7B1BDBB1F87F34ECAAE2EF79CC7D962B3770DDD8D8FB`.
-- Önceki sürüm yedeği: aynı yerde `CinMuhasebe_1.1.143_yedek_20261223_140401`; daha eskiler `..._20261223_132702`, `..._20261223_121208`, `..._20261223_115320`, `..._20261222_164043`.
-- `Cin Muhasebe.lnk` değişmedi; 17:28'de bu kısayoldan açıldı, yanıt veriyor. `baglanti_ayari.json` aynı (hash), hata günlüğüne yeni kayıt düşmedi.
+- Kurulu: `%LOCALAPPDATA%\CinMuhasebe\DNM_D2\CinMuhasebe\CinMuhasebe.exe`, 1.1.144, `BUILD_STAMP=20261223_180019`, kaynak commit `a3e1b0c`, SHA256 `1E81FD871380E6C6879CFE069F0A165764CAC9D1F7A69455B192BFC6DA10348B`.
+- 23.12.2026 18:27'de `Cin Muhasebe.lnk` ile açıldı; firma DNM D2, yanıt veriyor, hata günlüğüne yeni kayıt düşmedi, `baglanti_ayari.json` aynı. Panel canlıda KULP GRUBU ile başlıyor; iki boş grup görünmüyor.
+- Önceki program: aynı yerde `CinMuhasebe_1.1.143_yedek_20261223_182702`.
+- Güncelleme öncesi firma + sistem yedeği: 23.12.2026 18:25, `%LOCALAPPDATA%\CinMuhasebe\yedekler\YEDEK_20261223_182519` (`pg_restore` listesi geçti). 18:00 yedeğinden sonra başka bilgisayardan kayıt girildiği için yenilendi.
 
+## Paketler (aynı derleme)
+
+- `kurulum\Teslim_1.1.144\Cin_Muhasebe_AnaMakine_T2_Guncelleme_1.1.144.exe` ve `.zip`; `Cin_Muhasebe_T1_Guncelleme_1.1.144.exe` ve `.zip`. Git'te değildir.
+- İzole klasörde: yedeksiz veritabanında durdu, yedekli olanda kurdu, bağlantı dosyası aynı kaldı. Sonra yalnız yedek zamanı metni değişti.
+- Ana makine ve T2'ye kurulmadı.
+
+## 1.1.144 test sınırlamaları
+
+- `--ekran-testi` kipi sonuçlanmadı (rapor yok, geçti sayılmaz): ana panel boştayken de sürekli çizim yaptığı için testin `app.update()` çağrısı dönmüyor. Aynı işlemci kullanımı (bir çekirdeğin yaklaşık %40'ı) 1.1.140 kaynağında da ölçüldü; nedeni araştırılmadı.
+- Paketlenmiş EXE izole veride normal kipte giriş ekranına kadar açıldı. Fatura ve makbuz pencereleri (Kayıt Bilgisi düğmesi dahil) aynı commit'in kaynağıyla açıldı; kurulu EXE'de tıklanıp denenmedi.
 ## Gerçek kalanlar
 
 1. Kolon Ayarları kurulu programda açılıp denenmedi (otomatik tıklama kısıtlı); örnek görüntüler izole veriyle alındı.
@@ -43,7 +54,6 @@ Güncelleme: 23.12.2026 18:00 — 1.1.144 kaynağı hazır; derleme, T1 güncell
 4. Tahsilat Makbuzu'nun kurulu programda tam göründüğü doğrulanmadı.
 5. Canlı PostgreSQL'de `fiyat_kdv_dahil` sütunları doğrudan sorgulanmadı; açılışta hata kaydı yok.
 
-Genel kurulum paketi, ana makine, T2 ve USB yok.
 
 ## 23.12.2026 test sonuçları (izole veri)
 
