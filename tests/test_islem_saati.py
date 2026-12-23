@@ -23,8 +23,9 @@ class IslemSaatiTest(unittest.TestCase):
         self.assertEqual(saat_ayikla("09:15"), "09:15")
         self.assertEqual(saat_ayikla("09:15:40"), "09:15:40")
         self.assertEqual(saat_ayikla("00:00"), "00:00")
-        self.assertEqual(saat_goster(None), "—")
-        self.assertEqual(saat_goster(None, evrak=True), "Saat bilgisi yok")
+        self.assertEqual(saat_goster(None), "Saati bilinmiyor")
+        self.assertEqual(saat_goster(None, evrak=True), "Saati bilinmiyor")
+        self.assertIsNone(saat_ayikla("Saati bilinmiyor"))
         with self.assertRaises(SaatHatasi):
             saat_ayikla("9")
 
@@ -52,6 +53,11 @@ class IslemSaatiTest(unittest.TestCase):
             tarih=date(2026, 12, 5), girilen="", simdi=simdi, guncelleme=True
         )
         self.assertFalse(yaz)
+        self.assertIsNone(deger)
+        yaz, deger = kayit_saati_belirle(
+            tarih=date(2026, 12, 7), girilen="", simdi=simdi, guncelleme=False
+        )
+        self.assertTrue(yaz)
         self.assertIsNone(deger)
         self.assertEqual(saat_sec(None, None, "14:05"), "14:05")
         self.assertEqual(saat_sec("09:15", "11:00", "14:05"), "09:15")

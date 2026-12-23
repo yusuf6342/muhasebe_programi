@@ -87,6 +87,83 @@ class TahsilatMakbuzuEkranTest(unittest.TestCase):
             return s.scalar(select(func.count(KasaMakbuzu.id)))
 
     # —— testler ——
+    def test_yeni_makbuz_govde_ve_alt_kontroller_tam_olusur(self):
+        """Açılış yarıda kesilmesin: cari, satır, toplam ve Kaydet görünür olsun."""
+        d = self._dialog()
+        self.assertTrue(d.winfo_exists())
+        self.assertTrue(hasattr(d, "cari_entry"))
+        self.assertTrue(d.cari_entry.winfo_ismapped())
+        self.assertTrue(hasattr(d, "sekil_cb"))
+        self.assertTrue(d.sekil_cb.winfo_ismapped())
+        self.assertTrue(hasattr(d, "hesap_cb"))
+        self.assertTrue(d.tablo.winfo_exists())
+        self.assertTrue(d.btn_kaydet.winfo_ismapped())
+        self.assertTrue(d.kaydet_dugmesi_gorunur_mu())
+        self.assertRegex(d.saat_var.get(), r"^\d{2}:\d{2}:\d{2}$")
+        self.assertEqual(self._makbuz_sayisi(), 0)
+        self.assertTrue(d.kapat())
+        self.assertEqual(self._makbuz_sayisi(), 0)
+
+    def _hareket_sayilari(self):
+        with get_session() as s:
+            return tuple(
+                s.scalar(select(func.count(m.id))) for m in (KasaMakbuzu, CariIslem, FinansHareketi, PosValorKaydi)
+            )
+
+    def test_nakit_havale_pos_kaydet_yeniden_ac_saat_korunur(self):
+        """Kasalar ekranı gibi kasa hesabıyla açılış; üç satır, toplam, kayıt ve eski saatin korunması."""
+        d = self._dialog(finans_hesap_id=self.kasa_id)
+        self._cari_sec(d, "çelik")
+        self._satir(d, "100", "NAKİT / KASA", "TEST KASA")
+        self._satir(d, "200,50", "GELEN HAVALE", self.mevduat_adi)
+        self._satir(d, "300", "KREDİ KARTIYLA TAHSİLAT")
+        self.assertEqual(sum(Decimal(str(s["tutar"])) for s in d.satirlar), Decimal("600.50"))
+        d.saat_var.set("03:04:05")
+        self.assertTrue(d.kaydet(), self.mesajlar)
+        makbuz_id = d.result.id
+        d.kapat()
+        once = self._hareket_sayilari()
+
+        g = self._dialog(makbuz_id=makbuz_id)
+        self.assertEqual(g.mod, "goruntule")
+        self.assertEqual(g.secili_cari_id(), self.musteri_id)
+        self.assertEqual(g.saat_var.get(), "03:04:05")
+        self.assertEqual(
+            sorted(Decimal(str(s["tutar"])) for s in g.satirlar),
+            [Decimal("100"), Decimal("200.50"), Decimal("300")],
+        )
+        self.assertEqual(Decimal(str(g.makbuz.tutar)), Decimal("600.50"))
+        self.assertTrue(g.cari_entry.winfo_ismapped())
+        self.assertTrue(g.tablo.winfo_ismapped())
+        g.kapat()
+        self.assertEqual(self._hareket_sayilari(), once)
+
+    def test_saati_bilinmeyen_eski_makbuza_bugunun_saati_yazilmaz(self):
+        d = self._dialog()
+        self._cari_sec(d, "çelik")
+        self._satir(d, "100")
+        self.assertTrue(d.kaydet(), self.mesajlar)
+        makbuz_id = d.result.id
+        d.kapat()
+        with get_session() as s:
+            s.get(KasaMakbuzu, makbuz_id).islem_saati = None
+            s.commit()
+        with patch("database.tahsilat_saati.belge_saatleri", return_value={}):
+            g = self._dialog(makbuz_id=makbuz_id)
+            self.assertEqual(g.saat_var.get(), "")
+            g.kapat()
+        with get_session() as s:
+            self.assertIsNone(s.get(KasaMakbuzu, makbuz_id).islem_saati)
+
+    def test_dolu_form_kaydetmeden_kapaninca_hareket_olusmaz(self):
+        once = self._hareket_sayilari()
+        d = self._dialog()
+        self._cari_sec(d, "çelik")
+        self._satir(d, "100")
+        self._satir(d, "300", "KREDİ KARTIYLA TAHSİLAT")
+        self.assertTrue(d.kapat())
+        self.assertEqual(self._hareket_sayilari(), once)
+
     def test_yeni_makbuz_bos_acilir_ve_kaydetmeden_kapatinca_numara_tuketmez(self):
         d = self._dialog()
         self.assertEqual(d.mod, "yeni")

@@ -14,7 +14,16 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
 
-from database.cari_service import CariService
+from database.cari_service import AyniCariAdiHatasi, CariService
+from database.tahsilat_saati import tahsilat_belgesi_mi
+
+
+def _hareket_saat_yazi(hareket) -> str:
+    from database.islem_saati import BILINMIYOR
+
+    if not tahsilat_belgesi_mi(hareket.get("belge_no"), hareket.get("tur")):
+        return (hareket.get("islem_saati") or "")
+    return (hareket.get("islem_saati") or "") or BILINMIYOR
 from database.stok_service import ALIŞ_FIYAT_ADLARI, SATIS_FIYAT_ADLARI, aktif_satis_fiyat_kodlari, satis_fiyat_gorunen_ad
 from database.turkce_normalize import turkce_normalize
 from ui_tablo_siralama import (
@@ -277,7 +286,13 @@ class UnvanAramaKutusu:
         except Exception as exc:
             return f"oturum_yok:{exc}"
 
+    def _liste_engelli(self) -> bool:
+        return bool(getattr(self.kart, "_yeni_kayit_formu", False))
+
     def _yapistir(self, _event=None):
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return
         if self._programatik:
             _unvan_arama_gunluk("YAPISTIR_ATLANDI", programatik=True)
             return
@@ -302,6 +317,9 @@ class UnvanAramaKutusu:
             ):
                 self.programatik_bitir()
                 _unvan_arama_gunluk("PROGRAMATIK_KALDIRILDI", key=ks)
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return
         if self._programatik or self._secim_yapiliyor:
             _unvan_arama_gunluk(
                 "TUS_ATLANDI",
@@ -335,6 +353,9 @@ class UnvanAramaKutusu:
     def ara(self, metin: str | None = None) -> list:
         self._zamanlayici = None
         self._son_hata = None
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return []
         if self._programatik or self._secim_yapiliyor:
             _unvan_arama_gunluk(
                 "ARA_ATLANDI",
@@ -428,8 +449,9 @@ class UnvanAramaKutusu:
                 hata=self._son_hata,
             )
             sonuclar = []
-        if istek != self._istek_no:
+        if istek != self._istek_no or self._liste_engelli():
             _unvan_arama_gunluk("SORGU_ESKI_ISTEK", metin=sorgu, istek=istek)
+            self.gizle()
             return self.sonuclar
         try:
             guncel = self.entry.get().strip()
@@ -537,6 +559,9 @@ class UnvanAramaKutusu:
             self._bos_lbl.pack(fill="x")
 
     def _goster_mesaj(self, metin: str):
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return
         self._panel_kur()
         self._mesaji_goster_pack(metin)
         self._konumla(40)
@@ -550,22 +575,24 @@ class UnvanAramaKutusu:
         from database.cari_bakiye_service import bakiye_bilgisi
         from tutar_bicim import tr_tutar
 
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return
         self._panel_kur()
         assert self.liste is not None and self.panel is not None and self._bos_lbl is not None
         self.liste.delete(*self.liste.get_children())
         if not self.sonuclar:
-            if self._son_hata:
-                kisa = self._son_hata
-                if len(kisa) > 160:
-                    kisa = kisa[:157] + "…"
-                mesaj = f"Arama hatası: {kisa}"
-                kaynak = "UnvanAramaKutusu._goster/hata"
-            else:
-                mesaj = "Sonuç bulunamadı"
-                kaynak = "UnvanAramaKutusu._goster/bos"
-            _unvan_arama_gunluk("MESAJ_GOSTER", kaynak=kaynak, mesaj=mesaj)
+            if not self._son_hata:
+                self.gizle()
+                return
+            kisa = self._son_hata
+            if len(kisa) > 160:
+                kisa = kisa[:157] + "…"
+            mesaj = f"Arama hatası: {kisa}"
+            kaynak = "UnvanAramaKutusu._goster/hata"
+            _unvan_arama_gunluk("MESAJ_GOSTER", kaynak=kaynak, ileti=mesaj)
             self._mesaji_goster_pack(mesaj)
-            yukseklik = 56 if self._son_hata else 40
+            yukseklik = 56
         else:
             self._listeyi_goster_pack()
             for i, c in enumerate(self.sonuclar):
@@ -641,6 +668,13 @@ class UnvanAramaKutusu:
         if self.acik_mi():
             self._konumla(self._panel_yukseklik)
 
+    def aramayi_kes(self):
+        """Bekleyen aramayı ve açık listeyi kapatır; geç gelen sonuç listeyi açmaz."""
+        self._istek_no += 1
+        self.sonuclar = []
+        self._son_sorgu = ""
+        self.gizle()
+
     def gizle(self):
         if self._zamanlayici is not None:
             try:
@@ -655,6 +689,9 @@ class UnvanAramaKutusu:
                 pass
 
     def sec(self, indeks: int) -> None:
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return
         if not (0 <= indeks < len(self.sonuclar)):
             return
         if self._secim_yapiliyor:
@@ -688,6 +725,9 @@ class UnvanAramaKutusu:
         self.kart.after_idle(lambda s=satir: self.sec(int(s)) if str(s).isdigit() else None)
 
     def _asagi(self, _event=None):
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return "break"
         if not self.acik_mi():
             self.ara()
         if not self.acik_mi() or self.liste is None or not self.sonuclar:
@@ -710,6 +750,9 @@ class UnvanAramaKutusu:
         return "break"
 
     def _yukari(self, _event=None):
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return "break"
         if not self.acik_mi() or self.liste is None or not self.sonuclar:
             return "break"
         kids = [k for k in self.liste.get_children() if str(k).isdigit()]
@@ -736,6 +779,9 @@ class UnvanAramaKutusu:
         return self._yukari(event)
 
     def _enter(self, _event=None):
+        if self._liste_engelli():
+            self.aramayi_kes()
+            return None
         if not self.acik_mi() or not self.sonuclar:
             return None
         if self.liste is None:
@@ -1037,16 +1083,27 @@ class CariDialog(tk.Toplevel):
     MUHASEBE_ALANLARI = tuple(alan for _etiket, alan in CariMuhasebeDialog.ALANLAR)
     _acik_kartlar: "weakref.WeakSet[CariDialog]" = weakref.WeakSet()
 
-    def __init__(self, parent: tk.Misc, cari=None, cari_turu: str = "Müşteri"):
+    def __init__(
+        self,
+        parent: tk.Misc,
+        cari=None,
+        cari_turu: str = "Müşteri",
+        *,
+        secim_icin: bool = False,
+        yeni_kayit: bool = False,
+    ):
         super().__init__(parent)
         self.cari = cari
         self.result = None
+        self._secim_icin = bool(secim_icin)
+        self._yeni_kayit_formu = bool(yeni_kayit) and cari is None
+        self._benzer_kayda_izin = False
         self._vazgecildi = False
         self._yukle_basarisiz = False
         self._kaydet_engelli = False
         # True → kapanınca ana uygulamayı Satışlar'a (müşteri) döndür
         self._donus_ana_menu = False
-        if not self._onceki_kartlari_kapat(parent):
+        if not self._yeni_kayit_formu and not self._onceki_kartlari_kapat(parent):
             # Kullanıcı eski kartta kalmayı seçti; çağıranın wait_window'u için pencere kısa süre yaşar
             self._vazgecildi = True
             self.withdraw()
@@ -1056,7 +1113,10 @@ class CariDialog(tk.Toplevel):
         self.cari_turu = (cari.cari_turu if cari else cari_turu) or "Müşteri"
         self.tedarikci_modu = self.cari_turu == "Tedarikçi"
         self.etiket = "Tedarikçi" if self.tedarikci_modu else "Müşteri"
-        self.title(f"{self.etiket} Cari Hesap Kartı")
+        if self._yeni_kayit_formu:
+            self.title("Yeni Tedarikçi Kaydı" if self.tedarikci_modu else "Yeni Müşteri Kaydı")
+        else:
+            self.title(f"{self.etiket} Cari Hesap Kartı")
         self.geometry("1280x780")
         self.minsize(1040, 620)
         try:
@@ -1149,14 +1209,20 @@ class CariDialog(tk.Toplevel):
         ust.columnconfigure(1, weight=1)
         sol = tk.Frame(ust, bg=LACIVERT)
         sol.grid(row=0, column=0, sticky="nsw", padx=14, pady=10)
-        tk.Label(
+        baslik = (
+            ("Yeni Tedarikçi Kaydı" if self.tedarikci_modu else "Yeni Müşteri Kaydı")
+            if getattr(self, "_yeni_kayit_formu", False)
+            else f"{self.etiket} Cari Hesap Kartı"
+        )
+        self._baslik_yazi = tk.Label(
             sol,
-            text=f"{self.etiket} Cari Hesap Kartı",
+            text=baslik,
             bg=LACIVERT,
             fg=BEYAZ,
             font=font(16, "bold", self),
             anchor="w",
-        ).pack(anchor="w")
+        )
+        self._baslik_yazi.pack(anchor="w")
         self._baslik_alt = tk.Label(
             sol, text="", bg=LACIVERT, fg=SARI, font=font(10, root=self), anchor="w"
         )
@@ -1220,6 +1286,9 @@ class CariDialog(tk.Toplevel):
         self._pasif_btn_yeri.pack(side="left")
         self._pasif_btn.pack(in_=self._pasif_btn_yeri, side="left", padx=3)
         self._pasif_btn_guncelle()
+        self._kart_sil_btn = tk_buton(btn_satir, "Kartı Sil", self.karti_sil, rol="tehlike")
+        self._kart_sil_btn.pack(side="left", padx=3)
+        ToolTip(self._kart_sil_btn, "Hareketi ve işlem bağlantısı olmayan bu cari kartı siler")
         liste_btn = tk_buton(btn_satir, "Cari Hesap Listesi", self.cari_listesi_ac, rol="ikincil")
         liste_btn.pack(side="left", padx=(10, 3))
         ToolTip(liste_btn, "Ana penceredeki cari hesap listesini açar; bu kart açık kalır.")
@@ -1537,6 +1606,7 @@ class CariDialog(tk.Toplevel):
         arama = getattr(self, "_unvan_arama", None)
         if arama is not None:
             arama.programatik_basla()
+            arama.aramayi_kes()
         self._unvan_arama.gizle()
         self._formu_temizle()
         self.degerler["aktif"].set(bool(cari.aktif) if cari else True)
@@ -1939,7 +2009,10 @@ class CariDialog(tk.Toplevel):
             if alan == "unvan":
                 # Vurgu: daha kalın/büyük değer; kutu yüksekliği H (ipady yok)
                 w = self._entry(sag, alan, width=16, font=font(VERI_VURGU_PT, "bold", self))
-                w.pack(fill="both", expand=True)
+                arti = self._ust_yan_dugme(sag, "+", self.yeni_kayit_formu_ac)
+                arti.pack(side="right", padx=(4, 0))
+                ToolTip(arti, "Yeni cari ekle")
+                w.pack(side="left", fill="both", expand=True)
             else:
                 w = self._entry(sag, alan, width=16)
                 w.pack(fill="both", expand=True)
@@ -1953,6 +2026,10 @@ class CariDialog(tk.Toplevel):
             cari_turu=ekran_rolu,
             on_secim=self._unvandan_cariye_gec,
         )
+        if getattr(self, "_yeni_kayit_formu", False):
+            self._unvan_arama.aramayi_kes()
+        self.degerler["unvan"].bind("<Tab>", self._unvan_liste_kapat, add="+")
+        self.degerler["unvan"].bind("<FocusOut>", self._unvan_odak_cikti, add="+")
         self.degerler["unvan"].bind("<Button-3>", self._unvan_sag_tik)
         self.degerler["cari_kodu"].bind("<Button-3>", self._kod_sag_tik)
         ToolTip(self.degerler["cari_kodu"], "Sağ tık: kod sırasındaki son 10 kayıt")
@@ -2675,6 +2752,9 @@ class CariDialog(tk.Toplevel):
         )
         self._soz_ozet_lbl.pack(side="right", padx=(8, 0))
         tk_buton(ust_hareket, "Yenile", self.yenile, rol="ikincil").pack(side="right")
+        tk_buton(ust_hareket, "Ürün Arama", self._urun_arama_ac, rol="ara").pack(
+            side="right", padx=(0, 6)
+        )
 
         baslik_satir = tk.Frame(hareket, bg=BEYAZ)
         baslik_satir.pack(fill="x", pady=(0, 4))
@@ -2789,6 +2869,7 @@ class CariDialog(tk.Toplevel):
         # Tüm kolonlar tanımlı kalır; temel görünüm ürün sütunlarını gizler (Kalan Bakiye/Gün sığsın).
         kolonlar = (
             "tarih",
+            "saat",
             "tur",
             "belge",
             "taksit",
@@ -2809,6 +2890,7 @@ class CariDialog(tk.Toplevel):
         )
         self._hareket_temel_kolonlar = (
             "tarih",
+            "saat",
             "tur",
             "belge",
             "taksit",
@@ -2878,6 +2960,7 @@ class CariDialog(tk.Toplevel):
         # Stok Detaylı Ekstre hizası: Kod/Barkod · Ürün Adı (geniş) · Miktar · Birim · Fiyat · Tutar
         kolon_ayar = {
             "tarih": ("Tarih", 92, "center", False),
+            "saat": ("İşlem Saati", 110, "center", False),
             "tur": ("Belge Türü", 108, "w", False),
             "belge": ("Belge No", 118, "w", False),
             "taksit": ("Taksit", 72, "center", False),
@@ -4179,6 +4262,7 @@ class CariDialog(tk.Toplevel):
 
         basliklar = (
             "Tarih",
+            "İşlem Saati",
             "Belge Türü",
             "Belge Numarası",
             "Taksit",
@@ -4229,6 +4313,7 @@ class CariDialog(tk.Toplevel):
             ws.append(
                 [
                     tarih_goster(h_tarih) if h_tarih else "",
+                    _hareket_saat_yazi(hareket),
                     hareket.get("tur") or "",
                     hareket.get("belge_no") or "",
                     (hareket.get("taksit_etiket") or "").strip(),
@@ -4247,6 +4332,7 @@ class CariDialog(tk.Toplevel):
                     gun,
                 ]
             )
+            ws.cell(row=ws.max_row, column=2).number_format = "@"
             if (
                 hareket.get("genisletilebilir")
                 and hareket.get("kk_odeme_id")
@@ -4473,6 +4559,7 @@ class CariDialog(tk.Toplevel):
             text=text0,
             values=(
                 tarih_goster(hareket["tarih"]),
+                _hareket_saat_yazi(hareket),
                 hareket["tur"],
                 hareket["belge_no"],
                 taksit_metin,
@@ -4502,6 +4589,7 @@ class CariDialog(tk.Toplevel):
                 "end",
                 text="",
                 values=(
+                    "",
                     "",
                     "",
                     "",
@@ -4658,6 +4746,7 @@ class CariDialog(tk.Toplevel):
                         "",
                         "",
                         "",
+                        "",
                         "  Detay yüklenemedi",
                         "",
                         "",
@@ -4687,6 +4776,7 @@ class CariDialog(tk.Toplevel):
                 "end",
                 text="",
                 values=(
+                    "",
                     "",
                     "",
                     "",
@@ -4732,6 +4822,7 @@ class CariDialog(tk.Toplevel):
                 "end",
                 text="",
                 values=(
+                    "",
                     "",
                     "Ürün",
                     "",
@@ -4788,6 +4879,7 @@ class CariDialog(tk.Toplevel):
                     "",
                     "",
                     "",
+                    "",
                     "  Taksit planı bulunamadı",
                     "",
                     "",
@@ -4823,6 +4915,7 @@ class CariDialog(tk.Toplevel):
                 text="",
                 values=(
                     tarih_goster(islem_t) if islem_t else "",
+                    "",
                     "Taksit",
                     meta.get("belge_no") or "",
                     sira,
@@ -4912,6 +5005,41 @@ class CariDialog(tk.Toplevel):
         acilis_evragi_ac(self, int(meta["hareket_id"]), duzenle=duzenle)
         self.yenile()
 
+    def _dekont_satir_mi(self, meta: dict | None) -> bool:
+        if not meta:
+            return False
+        from database.cari_dekont_service import dekont_mi
+
+        return dekont_mi(meta.get("tur"), meta.get("belge_no"))
+
+    def _dekont_islem_id(self, meta: dict, baslik: str) -> int | None:
+        from database.cari_dekont_service import CariDekontService
+
+        islem_id = self._cari_islem_id(meta)
+        if islem_id is not None:
+            try:
+                kayit = CariDekontService.dekont_getir(islem_id)
+            except ValueError as exc:
+                messagebox.showerror(baslik, str(exc), parent=self)
+                return None
+            if (meta.get("belge_no") or "").strip() and kayit.get("belge_no") != (meta.get("belge_no") or "").strip():
+                messagebox.showerror(
+                    baslik,
+                    "Seçilen satır ile dekont kaydı aynı belge değil. Başka evrak işlenmedi.",
+                    parent=self,
+                )
+                return None
+            return int(kayit["id"])
+        belge = (meta.get("belge_no") or "").strip()
+        cari_id = int(self.cari.id) if self.cari is not None and getattr(self.cari, "id", None) else None
+        try:
+            return CariDekontService.dekont_id_bul(
+                belge_no=belge, cari_id=cari_id, islem_turu=meta.get("tur")
+            )
+        except ValueError as exc:
+            messagebox.showerror(baslik, str(exc), parent=self)
+            return None
+
     def _hareket_duzenle_veya_acilis(self):
         meta = self._secili_hareket_meta("Düzenle")
         if meta is None:
@@ -4919,11 +5047,34 @@ class CariDialog(tk.Toplevel):
         if self._acilis_satir_mi(meta):
             self._acilis_secili_ac(duzenle=True)
             return
-        self._hareket_fisi_duzenle()
+        if self._dekont_satir_mi(meta):
+            islem_id = self._dekont_islem_id(meta, "Düzenle")
+            if islem_id is None:
+                return
+            from cari_dekont_ui import dekont_evragi_ac
+
+            dekont_evragi_ac(self, islem_id, duzenle=True)
+            self.yenile()
+            return
+        if self._hareket_fisi_kimlik_coz(meta) is not None:
+            self._hareket_fisi_duzenle()
+            return
+        self._hareket_belge_ac()
 
     def _hareket_sil_veya_acilis(self):
         meta = self._secili_hareket_meta("Sil / İptal Et")
         if meta is None:
+            return
+        if self._dekont_satir_mi(meta):
+            messagebox.showinfo(
+                "Sil / İptal Et",
+                (
+                    f"{meta.get('belge_no')}  {meta.get('tur')}\n"
+                    "Bu dekontun ayrı bir iptal durumu yok. Kayıt değişmedi.\n"
+                    "Belgeyi kaldırmak için Kalıcı Sil kullanın."
+                ),
+                parent=self,
+            )
             return
         if self._acilis_satir_mi(meta):
             if meta.get("hareket_kaynak") != "cari_islem" or not meta.get("hareket_id"):
@@ -4960,10 +5111,13 @@ class CariDialog(tk.Toplevel):
         meta = self._secili_hareket_meta("Kalıcı Sil")
         if meta is None:
             return
+        if self._dekont_satir_mi(meta):
+            self._dekont_kalici_sil(meta)
+            return
         if not self._acilis_satir_mi(meta):
             messagebox.showinfo(
                 "Kalıcı Sil",
-                "Kalıcı silme yalnız açılış, devir veya açılış düzeltmesi içindir. "
+                "Kalıcı silme yalnız açılış, devir, açılış düzeltmesi veya borç/alacak dekontu içindir. "
                 "Diğer fişler Sil / İptal Et ile kapanır.",
                 parent=self,
             )
@@ -4999,6 +5153,56 @@ class CariDialog(tk.Toplevel):
         if not sonuc.get("silindi"):
             messagebox.showinfo("Kalıcı Sil", "Kayıt zaten yok. Bakiye yeniden değişmedi.", parent=self)
         self.yenile()
+
+    def _dekont_kalici_sil(self, meta: dict):
+        islem_id = self._dekont_islem_id(meta, "Kalıcı Sil")
+        if islem_id is None:
+            return
+        from belge_onizleme_ui import _kalici_sil_uyari_penceresi, _para, _tarih
+        from database.cari_dekont_service import CariDekontService
+        from database.session_manager import oturum
+
+        try:
+            ozet = CariDekontService.dekont_silme_ozeti(islem_id)
+        except Exception as exc:
+            messagebox.showerror("Silinemedi", str(exc), parent=self)
+            return
+        firma = " ".join(
+            x for x in (getattr(oturum, "firma_kodu", None), getattr(oturum, "firma_unvan", None)) if x
+        ) or "—"
+        metin = (
+            f"Firma: {firma}\n"
+            f"Cari: {ozet.get('cari_kodu')} — {ozet.get('cari_unvan')}\n"
+            f"Belge: {ozet.get('islem_turu')}  {ozet.get('belge_no')}\n"
+            f"Tarih: {_tarih(ozet.get('tarih'))}\n"
+            f"Tutar: {_para(ozet.get('tutar'))}  {ozet.get('para_birimi') or 'TRY'}  kur {ozet.get('kur') or 1}\n"
+            f"Bağlı açık kalem: {ozet.get('kalem_sayisi')}  ·  kapatma: {ozet.get('kapatma_sayisi')}\n"
+            f"Kalan açık: {_para(ozet.get('kalan_acik'))}\n\n"
+            "Yalnız bu dekont ve ona ait hareketler kalıcı silinir. "
+            "Cari kartı ve başka belgeler silinmez. Vazgeç değişiklik yapmaz."
+        )
+        neden = _kalici_sil_uyari_penceresi(
+            self, baslik="Kalıcı Sil", metin=metin, onay_etiket="Kalıcı Sil"
+        )
+        if not neden:
+            return
+        try:
+            sonuc = CariDekontService.dekont_kalici_sil(islem_id, neden=neden)
+        except Exception as exc:
+            messagebox.showerror("Silinemedi", str(exc), parent=self)
+            return
+        if not sonuc.get("silindi"):
+            messagebox.showinfo("Kalıcı Sil", "Kayıt zaten yok. Bakiye yeniden değişmedi.", parent=self)
+        self.yenile()
+
+    def _urun_arama_ac(self):
+        """Açık carinin ürün araması. Kaydı olmayan kartta arama başlatılmaz."""
+        if not self.cari or not getattr(self.cari, "id", None):
+            messagebox.showinfo("Ürün Arama", "Önce cari seçin veya kaydedin.", parent=self)
+            return
+        from cari_urun_arama_ui import CariUrunAramaDialog
+
+        CariUrunAramaDialog(self, self.cari)
 
     def _hareket_belge_ac(self, event=None):
         if getattr(self, "_belge_aciliyor", False):
@@ -6054,7 +6258,142 @@ class CariDialog(tk.Toplevel):
         except tk.TclError:
             pass
 
+    def _benzer_ad_karari(self, unvan: str) -> str:
+        """Yazmadan önce aynı/benzer adları sorar. Dönüş: kaydet, don, kullan."""
+        haric = int(self.cari.id) if self.cari is not None and getattr(self.cari, "id", None) else None
+        kesin, adaylar = CariService.benzer_ad_adaylari(unvan, haric_id=haric)
+        if not adaylar:
+            return "kaydet"
+        return self._ayni_ad_uyarisi(
+            AyniCariAdiHatasi(adaylar),
+            kesin=kesin,
+        )
+
+    def _ayni_ad_uyarisi(self, hata: AyniCariAdiHatasi, *, kesin: bool = True) -> str:
+        """Kayıt anındaki aday penceresi. Satır seçimi formu değiştirmez."""
+        sonuc = {"karar": "don"}
+        pencere = tk.Toplevel(self)
+        pencere.title("Bu isimde cari hesap zaten var." if kesin else "Benzer cari hesaplar")
+        pencere.configure(bg=ACIK_BG)
+        pencere.transient(self)
+        pencere.grab_set()
+        pencere.geometry("640x320")
+        tk.Label(
+            pencere,
+            text=(
+                "Bu isimde cari hesap zaten var."
+                if kesin
+                else "Benzer isimli cari hesaplar var. Kaydetmeden önce kontrol edin."
+            ),
+            bg=ACIK_BG,
+            fg=LACIVERT,
+            font=font(11, "bold", pencere),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(12, 6))
+        kolonlar = ("kod", "unvan", "tur", "durum", "yer")
+        tablo = ttk.Treeview(pencere, columns=kolonlar, show="headings", height=6, selectmode="browse")
+        for kod, baslik, gen in (
+            ("kod", "Kod", 80),
+            ("unvan", "Cari Hesap Adı/Ünvan", 240),
+            ("tur", "Tür", 90),
+            ("durum", "Durum", 60),
+            ("yer", "İl / İlçe", 110),
+        ):
+            tablo.heading(kod, text=baslik)
+            tablo.column(kod, width=gen, anchor="w")
+        for aday in list(hata.adaylar or [])[:5]:
+            yer = " / ".join(x for x in (aday.get("il") or "", aday.get("ilce") or "") if x)
+            tablo.insert(
+                "",
+                "end",
+                iid=str(aday["id"]),
+                values=(
+                    aday.get("cari_kodu") or "",
+                    aday.get("unvan") or "",
+                    aday.get("cari_turu") or "",
+                    "Aktif" if aday.get("aktif", True) else "Pasif",
+                    yer,
+                ),
+            )
+        tablo.pack(fill="both", expand=True, padx=12, pady=4)
+        secilen = {"id": None}
+
+        def _satir_sec(_event=None):
+            secim = tablo.selection()
+            secilen["id"] = int(secim[0]) if secim and str(secim[0]).isdigit() else None
+
+        tablo.bind("<<TreeviewSelect>>", _satir_sec)
+
+        def _kapat():
+            sonuc["karar"] = "don"
+            try:
+                pencere.grab_release()
+            except tk.TclError:
+                pass
+            pencere.destroy()
+
+        def _yeni_kaydet():
+            if kesin:
+                return
+            sonuc["karar"] = "kaydet"
+            try:
+                pencere.grab_release()
+            except tk.TclError:
+                pass
+            pencere.destroy()
+
+        def _kullan():
+            cid = secilen["id"]
+            if cid is None:
+                messagebox.showinfo("Cari", "Kullanmak için listeden bir kart seçin.", parent=pencere)
+                return
+            cari = CariService.getir(int(cid))
+            if cari is None:
+                messagebox.showwarning("Cari", "Seçilen kart bulunamadı.", parent=pencere)
+                return
+            sonuc["karar"] = "kullan"
+            try:
+                pencere.grab_release()
+            except tk.TclError:
+                pass
+            pencere.destroy()
+            # Açık seçim: mevcut kayıt kullanılır; girilen yeni bilgiler o karta yazılmaz.
+            self.result = cari
+            if getattr(self, "_secim_icin", False):
+                self.destroy()
+                return
+            self._snapshot = self._form_snapshot()
+            tur = (getattr(cari, "cari_turu", None) or self.cari_turu) or "Müşteri"
+            if (tur == "Tedarikçi") != self.tedarikci_modu:
+                parent = self.master
+                self.destroy()
+                acilan = CariDialog(parent, cari=cari, cari_turu=tur)
+                acilan.result = cari
+                return
+            self._cariyi_yukle(cari)
+            self.result = cari
+
+        alt = tk.Frame(pencere, bg=ACIK_BG)
+        alt.pack(fill="x", padx=12, pady=(4, 12))
+        tk_buton(alt, "Düzenlemeye Dön", _kapat, rol="ikincil").pack(side="right")
+        tk_buton(alt, "Mevcut Kartı Aç/Kullan", _kullan, rol="kaydet").pack(side="right", padx=(0, 8))
+        if not kesin:
+            tk_buton(alt, "Yeni Cari Olarak Kaydet", _yeni_kaydet, rol="vurgu").pack(side="right", padx=(0, 8))
+        pencere.protocol("WM_DELETE_WINDOW", _kapat)
+        pencere.bind("<Escape>", lambda _e: _kapat())
+        self.wait_window(pencere)
+        return sonuc["karar"]
+
     def kaydet(self, kapat: bool = False) -> bool:
+        if getattr(self, "_kayit_suruyor", False):
+            return False
+        self._kayit_suruyor = True
+        try:
+            return self._kaydet_uygula(kapat=kapat)
+        finally:
+            self._kayit_suruyor = False
+
+    def _kaydet_uygula(self, kapat: bool = False) -> bool:
         if getattr(self, "_kaydet_engelli", False) or getattr(self, "_yukle_basarisiz", False):
             messagebox.showerror(
                 "Cari kaydı yüklenemedi",
@@ -6159,12 +6498,23 @@ class CariDialog(tk.Toplevel):
         veriler["uyari_notu"] = uyari
         if not self.cari:
             veriler["cari_kodu"] = CariService.sonraki_kod(veriler["cari_turu"])
+        ad_degisti = self.cari is None or CariService.cari_ad_anahtari(
+            veriler.get("unvan")
+        ) != CariService.cari_ad_anahtari(getattr(self.cari, "unvan", None))
+        if ad_degisti and not getattr(self, "_benzer_kayda_izin", False):
+            karar = self._benzer_ad_karari(str(veriler.get("unvan") or ""))
+            if karar != "kaydet":
+                return False
+        self._benzer_kayda_izin = False
         try:
             self.result = (
                 CariService.guncelle(self.cari.id, veriler)
                 if self.cari
                 else CariService.ekle(veriler)
             )
+        except AyniCariAdiHatasi as hata:
+            self._ayni_ad_uyarisi(hata, kesin=True)
+            return False
         except ValueError as hata:
             messagebox.showerror("Kayıt yapılamadı", str(hata), parent=self)
             return False
@@ -6173,6 +6523,7 @@ class CariDialog(tk.Toplevel):
             return False
         yeni_kayit = self.cari is None
         self.cari = self.result
+        self._yeni_kayit_formu = False
         self.yetkili_ozetini_guncelle()
         if self.cari is not None:
             kod_w = self.degerler.get("cari_kodu")
@@ -6250,10 +6601,44 @@ class CariDialog(tk.Toplevel):
             btn=getattr(self, "_btn_pencere_buyut", None),
         )
 
+    def yeni_kayit_formu_ac(self):
+        """+ : ayrı boş yeni kayıt formu. Çağıran kartın kimliği taşınmaz."""
+        tur = "Tedarikçi" if self.tedarikci_modu else "Müşteri"
+        CariDialog(
+            self,
+            cari=None,
+            cari_turu=tur,
+            secim_icin=bool(getattr(self, "_secim_icin", False)),
+            yeni_kayit=True,
+        )
+
+    def _unvan_liste_kapat(self, _event=None):
+        arama = getattr(self, "_unvan_arama", None)
+        if arama is not None and arama.acik_mi():
+            arama.gizle()
+        return None
+
+    def _unvan_odak_cikti(self, _event=None):
+        self.after(150, self._unvan_liste_odak_kontrol)
+
+    def _unvan_liste_odak_kontrol(self):
+        arama = getattr(self, "_unvan_arama", None)
+        if arama is None or not arama.acik_mi():
+            return
+        try:
+            odak = self.focus_get()
+        except tk.TclError:
+            return
+        if odak is arama.entry or odak is arama.liste:
+            return
+        arama.gizle()
+
     def yeni_kart(self):
-        """Boş form → doldur → Kaydet akışı için yeni cari kartı açar."""
-        if self.cari is None and not self._kirli_mi():
-            # Zaten boş kart: odak ünvan — Kaydet (F1) ile kaydedilir
+        """Normal boş kart: mevcut cari addan aranıp seçilebilir."""
+        if self.cari is None and not self._kirli_mi() and not getattr(self, "_yeni_kayit_formu", False):
+            arama = getattr(self, "_unvan_arama", None)
+            if arama is not None:
+                arama.gizle()
             try:
                 w = self.degerler.get("unvan")
                 if w is not None:
@@ -6263,7 +6648,67 @@ class CariDialog(tk.Toplevel):
             return
         if not self._kapatmadan_once_onay():
             return
+        self._yeni_kayit_formu = False
         self._cariyi_yukle(None)
+        try:
+            self.title(f"{self.etiket} Cari Hesap Kartı")
+            if getattr(self, "_baslik_yazi", None) is not None:
+                self._baslik_yazi.configure(text=f"{self.etiket} Cari Hesap Kartı")
+        except tk.TclError:
+            pass
+
+    def karti_sil(self):
+        """Kart üstündeki Kartı Sil. Hareket düğmelerinden ayrıdır."""
+        if self.cari is None or not getattr(self.cari, "id", None):
+            if messagebox.askyesno(
+                "Kartı Sil",
+                "Bu form henüz kaydedilmedi. Taslaktan vazgeçilsin mi?",
+                parent=self,
+            ):
+                self._karti_kapat(onay=False, ana_menuye_don=True)
+            return
+        if not _izin_var("silme"):
+            messagebox.showwarning("Yetki", "Cari silme yetkiniz yok.", parent=self)
+            return
+        from database.cari_silme_service import silme_durumu
+        from database.deleted_record_service import ENTITY_CARI, AuditDeleteService, SoftDeleteError
+
+        kod = self.cari.cari_kodu or ""
+        unvan = self.cari.unvan or ""
+        durum = silme_durumu(int(self.cari.id))
+        if not durum.silinebilir:
+            messagebox.showerror(
+                "Kartı Sil",
+                durum.neden_metni or "Bu kart işlem bağlantısı bulunduğu için silinemez.",
+                parent=self,
+            )
+            return
+        if not messagebox.askyesno(
+            "Kartı Sil",
+            f"{kod} — {unvan}\n\nBu cari kart silinsin mi?",
+            parent=self,
+        ):
+            return
+        try:
+            AuditDeleteService.delete_record(
+                ENTITY_CARI,
+                int(self.cari.id),
+                reason="Yanlış kayıt",
+                critical_confirm=kod,
+            )
+        except SoftDeleteError as hata:
+            messagebox.showerror("Kartı Sil", str(hata), parent=self)
+            return
+        except Exception as hata:
+            messagebox.showerror("Kartı Sil", str(hata), parent=self)
+            return
+        app = self._ana_uygulama()
+        if app is not None and hasattr(app, "cari_listesini_yenile"):
+            try:
+                app.cari_listesini_yenile()
+            except Exception:
+                pass
+        self._karti_kapat(onay=False, ana_menuye_don=True)
 
     def durumu_degistir(self):
         if not self.cari:
@@ -6432,3 +6877,58 @@ class CariDialog(tk.Toplevel):
             canvas.yview_scroll(-int(event.delta / 120), "units")
         except tk.TclError:
             pass
+
+
+def yeni_cari_karti_ac(
+    parent,
+    *,
+    cari_turu: str = "Müşteri",
+    unvan: str = "",
+    kod: str = "",
+    secim_icin: bool = True,
+    hazirla=None,
+):
+    """Boş yeni kartı açar. Kayıt yalnız Kaydet ile olur; iptalde None döner."""
+    dialog = CariDialog(
+        parent, cari=None, cari_turu=cari_turu, secim_icin=secim_icin, yeni_kayit=True
+    )
+    if getattr(dialog, "_vazgecildi", False):
+        return None
+    for alan, deger in (("unvan", unvan), ("cari_kodu", kod)):
+        metin = (deger or "").strip()
+        if not metin:
+            continue
+        widget = getattr(dialog, "degerler", {}).get(alan)
+        if widget is None:
+            continue
+        try:
+            onceki = str(widget.cget("state"))
+            widget.configure(state="normal")
+            widget.delete(0, "end")
+            widget.insert(0, metin)
+            if onceki != "normal":
+                widget.configure(state=onceki)
+        except (tk.TclError, AttributeError):
+            pass
+    if hazirla is not None:
+        hazirla(dialog)
+    arama = getattr(dialog, "_unvan_arama", None)
+    if arama is not None:
+        arama.aramayi_kes()
+    parent.wait_window(dialog)
+    return getattr(dialog, "result", None)
+
+
+def cari_arti_dugmesi(parent, komut):
+    """Cari adı yanındaki küçük + . Tooltip: Yeni cari ekle."""
+    dugme = tk.Button(
+        parent,
+        text="+",
+        command=komut,
+        font=("Segoe UI", 9, "bold"),
+        padx=4,
+        pady=0,
+        takefocus=0,
+    )
+    ToolTip(dugme, "Yeni cari ekle")
+    return dugme

@@ -1,0 +1,21 @@
+---
+description: Yalnız son talimattaki aktif iş; ajan, paralel iş ve eski notlardan yeni liste yok
+alwaysApply: true
+---
+
+# Aktif İş Kapsamı
+
+Mevcut proje kuralları geçerlidir. Bu kural iş seçimini sınırlar; diğer kuralları kaldırmaz.
+
+## Zorunlu
+
+- Kullanıcı açıkça istemedikçe yeni ajan, paralel çalışma veya arka plan ekran otomasyonu başlatma.
+- Yalnız son kullanıcı talimatındaki aktif işi yürüt.
+- Tamamlanan işleri, yeni hata veya ilgili değişiklik olmadan yeniden başlatma.
+- Aktif işi, tamamlananları ve kalan eksikleri tek `CALISMA_DURUMU.md` dosyasında güncel tut.
+- Eski konuşmaları ve devam notlarını kendiliğinden yeni iş listesine dönüştürme.
+- İstenen iş ve gerekli kontroller bitince sonucu bildir ve dur.
+
+## Örnek
+
+Son talimat “bu kuralı kaydet” ise yalnız kural dosyasını yaz, `CALISMA_DURUMU.md` içine bu işi işle, sonucu bildir ve dur. Önceki cari, ödeme veya kurulum işini yeniden açma.

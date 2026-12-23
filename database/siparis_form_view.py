@@ -106,7 +106,15 @@ def build_siparis_form_from_record(siparis_id: int) -> SiparisFormViewModel:
         for i, s in enumerate(satirlar, start=1):
             i1, i2, i3 = s.iskonto_orani or 0, getattr(s, "iskonto_orani_2", 0) or 0, getattr(s, "iskonto_orani_3", 0) or 0
             kdv = s.kdv_orani if s.kdv_orani is not None else 20
-            h = satir_hesapla(s.miktar or 0, s.birim_satis_fiyati or 0, i1, i2, i3, kdv)
+            h = satir_hesapla(
+                s.miktar or 0,
+                s.birim_satis_fiyati or 0,
+                i1,
+                i2,
+                i3,
+                kdv,
+                bool(getattr(s, "fiyat_kdv_dahil", False)),
+            )
             lines.append(
                 SiparisFormSatiri(
                     sira=i,

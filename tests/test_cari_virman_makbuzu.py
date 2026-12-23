@@ -116,14 +116,15 @@ class CariVirmanServisTest(unittest.TestCase):
             )
 
     def _tedarikci_farki(self, cari_id):
-        """Açılış onarımının (FZO) baktığı fark: açık kalemler − defter bakiyesi; virman değiştirmemeli."""
+        """Programın kendi mutabakatı: defter bakiyesi − açık kalem neti; virman değiştirmemeli.
+
+        Ham ``kalan_acik_tutar`` toplanmaz: tedarikçide açık alış (−) borç, avans satırı (0 tutar, − kalan)
+        ise varlıktır; işaretleri ``AcikKalemService`` yorumlar.
+        """
+        from database.acik_kalem_service import AcikKalemService
+
         with get_session() as s:
-            acik = s.scalar(
-                select(func.coalesce(func.sum(SatisHareketi.kalan_acik_tutar), 0)).where(
-                    SatisHareketi.cari_id == cari_id, ~SatisHareketi.belge_no.like("FZO-%")
-                )
-            )
-        return Decimal(str(acik)) - Decimal(str(_bakiye(cari_id)["bakiye"]))
+            return AcikKalemService.mutabakat(s, cari_id)["fark"]
 
     def test_kayit_iki_bagli_cari_hareket_ve_bakiyeler(self):
         self.assertEqual(_bakiye(self.musteri_id)["yon"], "Borçlu")
@@ -594,7 +595,8 @@ class CariVirmanEkranTest(unittest.TestCase):
         self.assertTrue(d.kaydet(), self.mesajlar)
         self.assertEqual((d.mod, d.virman), ("goruntule", True))
         self.assertEqual(_bakiye(self.musteri_id)["bakiye"], Decimal("700"))
-        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("4700"))
+        # Tedarikçiye 5.000 borç (−); 300 virman borcu azaltır
+        self.assertEqual(_bakiye(self.tedarikci_id)["bakiye"], Decimal("-4700"))
         self.assertEqual(str(d.v_sekil_cb.cget("state")), "disabled")
         d.destroy()
 

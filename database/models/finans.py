@@ -1001,6 +1001,17 @@ class KasaMakbuzu(Base):
     aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
     durum: Mapped[str] = mapped_column(String(20), nullable=False, default="AÇIK")  # AÇIK|IPTAL
     istek_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    # Gerçek tahsilat/ödeme saati (HH:mm veya HH:mm:ss). NULL = bilinmiyor; 00:00 gece yarısıdır.
+    islem_saati: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # Sisteme ilk kayıt / son değişiklik (database.makbuz_kayit_bilgisi). NULL = eski kayıt, bilinmiyor.
+    olusturma_tarihi: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by_username: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_by_full_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    updated_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_by_username: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    updated_by_full_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finans_hesap = relationship("FinansHesabi")
     satirlar: Mapped[list["KasaMakbuzSatiri"]] = relationship(
         "KasaMakbuzSatiri",
@@ -1071,6 +1082,13 @@ class CariVirmanMakbuzu(Base):
     aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
     durum: Mapped[str] = mapped_column(String(20), nullable=False, default="AÇIK")  # AÇIK|IPTAL
     olusturma_tarihi: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    created_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by_username: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_by_full_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    updated_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_by_username: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    updated_by_full_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     makbuz_turu = "TAHSILAT"
     virman = True

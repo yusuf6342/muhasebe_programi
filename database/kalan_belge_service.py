@@ -198,6 +198,7 @@ def siparis_fatura_aktarim_satirlari(
                 "birim": satir.birim,
                 **{k: v for k, v in _siparis_fiyat_alanlari(siparis, satir).items() if k != "etkili_iskonto"},
                 "kdv_orani": satir.kdv_orani,
+                "fiyat_kdv_dahil": bool(getattr(satir, "fiyat_kdv_dahil", False)),
                 "fifo_birim_maliyeti": 0,
                 "son_alis_birim_maliyeti": 0,
                 "ortalama_birim_maliyeti": 0,
@@ -281,6 +282,7 @@ def siparis_secim_satirlari(siparis: SatisSiparisi, *, hedef: str) -> list[dict[
                 "bu_belge_miktar": kalan,
                 **_siparis_fiyat_alanlari(siparis, satir),
                 "kdv_orani": satir.kdv_orani,
+                "fiyat_kdv_dahil": bool(getattr(satir, "fiyat_kdv_dahil", False)),
                 "irsaliyelenen_miktar": satir.irsaliyelenen_miktar or 0,
                 "faturalanan_miktar": satir.faturalanan_miktar or 0,
             }
@@ -325,6 +327,7 @@ def siparis_irsaliye_secim_satirlari(
                 "bu_belge_miktar": kalan,
                 **_siparis_fiyat_alanlari(siparis, satir),
                 "kdv_orani": satir.kdv_orani,
+                "fiyat_kdv_dahil": bool(getattr(satir, "fiyat_kdv_dahil", False)),
                 "irsaliyelenen_miktar": onceki,
                 "faturalanan_miktar": satir.faturalanan_miktar or 0,
             }
@@ -358,6 +361,7 @@ def irsaliye_secim_satirlari(irsaliye: SatisIrsaliyesi) -> list[dict[str, Any]]:
                 "birim_fiyat": satir.birim_fiyat,
                 "iskonto_orani": satir.iskonto_orani,
                 "kdv_orani": satir.kdv_orani,
+                "fiyat_kdv_dahil": bool(getattr(satir, "fiyat_kdv_dahil", False)),
             }
         )
     return sonuc
@@ -436,6 +440,7 @@ def secimden_irsaliye_satirlari(secimler: list[dict[str, Any]]) -> list[dict[str
                 "birim_fiyat": _secim_fiyatini_cevir(s, kaynak_birim, birim, "birim_fiyat"),
                 "iskonto_orani": s.get("etkili_iskonto", s.get("iskonto_orani")) or 0,
                 "kdv_orani": s.get("kdv_orani") if s.get("kdv_orani") not in (None, "") else 20,
+                "fiyat_kdv_dahil": bool(s.get("fiyat_kdv_dahil")),
                 "siparis_miktar": s.get("siparis_miktar"),
                 "onceki_sevk": s.get("onceki_miktar") or s.get("irsaliyelenen_miktar") or 0,
                 "lot_no": "",
@@ -469,6 +474,7 @@ def secimden_fatura_satirlari(
             "iskonto_orani_2": s.get("iskonto_orani_2") or 0,
             "iskonto_orani_3": s.get("iskonto_orani_3") or 0,
             "kdv_orani": s.get("kdv_orani") if s.get("kdv_orani") not in (None, "") else 20,
+            "fiyat_kdv_dahil": bool(s.get("fiyat_kdv_dahil")),
             "fifo_birim_maliyeti": 0,
             "son_alis_birim_maliyeti": 0,
             "ortalama_birim_maliyeti": 0,

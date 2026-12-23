@@ -316,6 +316,11 @@ class AlisKartSatirGirisiTest(_GirisTemel):
             w = hedef()
             w.focus_force()
             pompala(0.05)
+            if str(w.cget("state")) != "readonly":
+                # Hücre metni seçili açılır; ilk ok yalnız seçimi bırakır (ok_ile_gec).
+                # Hücreden çıkış imleç uçtayken denenir.
+                w.selection_clear()
+                w.icursor("end" if t == "<Right>" else 0)
             w.event_generate(t)
             pompala()
 

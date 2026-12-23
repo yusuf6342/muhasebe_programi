@@ -84,6 +84,40 @@ NITELIK_BILANCO = "BILANCO"
 NITELIK_YOK = "YOK"
 
 
+def dekont_turu(islem_turu: str | None) -> str | None:
+    """Borç veya alacak dekontu. Açılış / fatura / tahsilat bu kapsama girmez."""
+    tur = (islem_turu or "").strip().casefold()
+    if "alacak dekont" in tur:
+        return DEKONT_ALACAK
+    if "borç dekont" in tur or "borc dekont" in tur:
+        return DEKONT_BORC
+    return None
+
+
+def dekont_mi(islem_turu: str | None, belge_no: str | None = None) -> bool:
+    return dekont_turu(islem_turu) is not None
+
+
+def _nitelik_ayir(hesap_adi: str | None) -> tuple[str, str]:
+    ham = (hesap_adi or "").strip()
+    ust = ham.upper()
+    for kod in (NITELIK_GELIR, NITELIK_GIDER, NITELIK_BILANCO):
+        if ust == kod:
+            return kod, ""
+        if ust.startswith(kod + ":"):
+            return kod, ham.split(":", 1)[1].strip()
+    return NITELIK_YOK, ham
+
+
+def _hesap_yaz(nitelik: str, karsi_hesap: str | None) -> str | None:
+    hesap = (karsi_hesap or "").strip() or None
+    if nitelik != NITELIK_YOK and hesap:
+        return f"{nitelik}:{hesap}"[:120]
+    if nitelik != NITELIK_YOK:
+        return nitelik
+    return hesap
+
+
 def _q(v) -> Decimal:
     try:
         return Decimal(str(v if v is not None else 0)).quantize(
@@ -101,8 +135,18 @@ class CariDekontService:
         mevcut = list(
             session.scalars(select(CariIslem.belge_no).where(CariIslem.belge_no.like(like))).all()
         )
+        from database.models.finans import FinansBelgeNoRezerv
+
+        try:
+            rezerve = list(
+                session.scalars(
+                    select(FinansBelgeNoRezerv.belge_no).where(FinansBelgeNoRezerv.belge_no.like(like))
+                ).all()
+            )
+        except Exception:
+            rezerve = []
         sira = 1
-        for no in mevcut:
+        for no in list(mevcut) + list(rezerve):
             try:
                 sira = max(sira, int(str(no).rsplit("-", 1)[-1]) + 1)
             except ValueError:
@@ -561,6 +605,12 @@ class CariDekontService:
             belge = (belge_no or "").strip() or CariDekontService._belge_no(session, on_ek)
             if session.scalar(select(CariIslem.id).where(CariIslem.belge_no == belge)):
                 raise ValueError(f"Belge no zaten var: {belge}")
+            from database.gider_kart_odeme_service import _rezerv_sema
+            from database.models.finans import FinansBelgeNoRezerv
+
+            _rezerv_sema(session)
+            if session.get(FinansBelgeNoRezerv, belge) is not None:
+                raise ValueError(f"Belge no kalıcı silinmiş ve yeniden kullanılamaz: {belge}")
             from database.acik_kalem_service import AcikKalemService
 
             if borc > 0:
@@ -590,11 +640,7 @@ class CariDekontService:
             metin = (aciklama or tur_etiket).strip()
             if anahtar:
                 metin = f"{metin} [IA:{anahtar}]"
-            hesap = (karsi_hesap or "").strip() or None
-            if nitelik != NITELIK_YOK and hesap:
-                hesap = f"{nitelik}:{hesap}"[:120]
-            elif nitelik != NITELIK_YOK:
-                hesap = nitelik
+            hesap = _hesap_yaz(nitelik, karsi_hesap)
             islem = CariIslem(
                 cari_id=int(cari_id),
                 tarih=tarih_t,
@@ -616,3 +662,335 @@ class CariDekontService:
             "alacak": alacak,
             "tarih": tarih_t,
         }
+
+    @staticmethod
+    def _dekont_kaydi(session, islem_id: int):
+        islem = session.get(CariIslem, int(islem_id))
+        if islem is None:
+            raise ValueError("Dekont bulunamadı.")
+        if not dekont_mi(islem.islem_turu, islem.belge_no):
+            raise ValueError(
+                f"Seçilen kayıt dekont değil: {islem.islem_turu or '—'} {islem.belge_no or '—'}"
+            )
+        return islem
+
+    @staticmethod
+    def _dekont_sozluk(session, islem) -> dict[str, Any]:
+        cari = session.get(Cari, int(islem.cari_id))
+        nitelik, karsi = _nitelik_ayir(islem.hesap_adi)
+        borc, alacak = _q(islem.borc), _q(islem.alacak)
+        return {
+            "id": int(islem.id),
+            "cari_id": int(islem.cari_id),
+            "cari_kodu": getattr(cari, "cari_kodu", "") or "",
+            "cari_unvan": getattr(cari, "unvan", "") or "",
+            "cari_turu": getattr(cari, "cari_turu", "") or "",
+            "tarih": islem.tarih,
+            "islem_turu": islem.islem_turu or "",
+            "dekont_tur": dekont_turu(islem.islem_turu),
+            "belge_no": islem.belge_no or "",
+            "aciklama": islem.aciklama or "",
+            "borc": borc,
+            "alacak": alacak,
+            "tutar": borc if borc > 0 else alacak,
+            "hesap_adi": islem.hesap_adi or "",
+            "karsi_nitelik": nitelik,
+            "karsi_hesap": karsi,
+            "para_birimi": (islem.para_birimi or "TRY").upper(),
+            "kur": islem.kur,
+            "doviz_borc": _q(islem.doviz_borc),
+            "doviz_alacak": _q(islem.doviz_alacak),
+            "karsi_cari_id": islem.karsi_cari_id,
+        }
+
+    @staticmethod
+    def dekont_getir(islem_id: int) -> dict[str, Any]:
+        with get_session() as session:
+            return CariDekontService._dekont_sozluk(
+                session, CariDekontService._dekont_kaydi(session, islem_id)
+            )
+
+    @staticmethod
+    def dekont_id_bul(
+        *, belge_no: str, cari_id: int | None = None, islem_turu: str | None = None
+    ) -> int:
+        belge = (belge_no or "").strip()
+        if not belge:
+            raise ValueError("Belge numarası yok.")
+        with get_session() as session:
+            sorgu = select(CariIslem).where(CariIslem.belge_no == belge)
+            if cari_id is not None:
+                sorgu = sorgu.where(CariIslem.cari_id == int(cari_id))
+            aday = [k for k in session.scalars(sorgu).all() if dekont_mi(k.islem_turu)]
+            istenen = dekont_turu(islem_turu)
+            if istenen:
+                aday = [k for k in aday if dekont_turu(k.islem_turu) == istenen]
+            if len(aday) != 1:
+                raise ValueError(
+                    f"{belge} için tek dekont bulunamadı. Başka belge açılmadı."
+                )
+            return int(aday[0].id)
+
+    @staticmethod
+    def dekont_guncelle(
+        islem_id: int,
+        *,
+        tarih: date,
+        tutar,
+        aciklama: str | None = None,
+        karsi_nitelik: str = NITELIK_YOK,
+        karsi_hesap: str | None = None,
+        cari_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Aynı dekontu günceller. Yeni belge veya ikinci hareket üretmez."""
+        yazma_zorunlu("cari_duzenleme", mesaj="Dekont düzenlemek için cari düzenleme yetkisi gerekir.")
+        from database.acik_kalem_service import AcikKalemService
+        from database.muhasebe_service import kapali_donem_zorunlu_degil
+
+        if tarih > date.today():
+            raise ValueError("İşlem tarihi gelecek olamaz.")
+        t = _q(tutar)
+        if t <= 0:
+            raise ValueError("Tutar pozitif olmalıdır.")
+        nitelik = (karsi_nitelik or NITELIK_YOK).strip().upper()
+        if nitelik not in (NITELIK_GELIR, NITELIK_GIDER, NITELIK_BILANCO, NITELIK_YOK):
+            raise ValueError("Karşı nitelik GELIR, GIDER, BILANCO veya YOK olmalıdır.")
+        with get_session() as session:
+            islem = CariDekontService._dekont_kaydi(session, islem_id)
+            para = (islem.para_birimi or "TRY").upper()
+            eski_cari = int(islem.cari_id)
+            yeni_cari = int(cari_id) if cari_id is not None else eski_cari
+            mevcut_tutar = _q(islem.borc) if _q(islem.borc) > 0 else _q(islem.alacak)
+            if para != "TRY" and (
+                t != mevcut_tutar or tarih != islem.tarih or yeni_cari != eski_cari
+            ):
+                raise ValueError(
+                    "Dövizli dekontun tutarı, tarihi veya carisi bu ekrandan değiştirilmez. "
+                    "Para birimi ve kur korundu."
+                )
+            kapali_donem_zorunlu_degil(session, islem.tarih, "Dekont")
+            kapali_donem_zorunlu_degil(session, tarih, "Dekont")
+            cari = session.get(Cari, yeni_cari)
+            if cari is None:
+                raise ValueError("Cari bulunamadı.")
+            belge = (islem.belge_no or "").strip()
+            paylasan = session.scalar(
+                select(CariIslem.id).where(
+                    CariIslem.id != int(islem.id),
+                    CariIslem.belge_no == belge,
+                )
+            )
+            if paylasan is not None:
+                raise ValueError(f"{belge} başka bir hareketle paylaşılıyor. Güncellenmedi.")
+            borc, alacak = CariDekontService.dekont_cari_tutarlari(
+                cari.cari_turu, dekont_turu(islem.islem_turu), t
+            )
+            tur_etiket = (
+                "Borç Dekontu" if dekont_turu(islem.islem_turu) == DEKONT_BORC else "Alacak Dekontu"
+            )
+            if nitelik == NITELIK_GELIR:
+                tur_etiket = f"{tur_etiket} / Gelir"
+            elif nitelik == NITELIK_GIDER:
+                tur_etiket = f"{tur_etiket} / Gider"
+            elif nitelik == NITELIK_BILANCO:
+                tur_etiket = f"{tur_etiket} / Bilanço"
+            import re
+
+            metin = ((aciklama if aciklama is not None else islem.aciklama) or tur_etiket).strip()
+            ia = re.search(r"\[IA:([0-9a-fA-F-]{8,64})\]", islem.aciklama or "")
+            if ia and f"[IA:{ia.group(1)}]" not in metin:
+                metin = f"{metin} [IA:{ia.group(1)}]"
+            hesap = _hesap_yaz(nitelik, karsi_hesap)
+            ayni = (
+                eski_cari == yeni_cari
+                and islem.tarih == tarih
+                and _q(islem.borc) == borc
+                and _q(islem.alacak) == alacak
+                and (islem.aciklama or "") == metin
+                and (islem.hesap_adi or None) == hesap
+                and (islem.islem_turu or "") == tur_etiket[:40]
+            )
+            if ayni:
+                sonuc = CariDekontService._dekont_sozluk(session, islem)
+                sonuc["degisti"] = False
+                return sonuc
+            mali = (
+                eski_cari != yeni_cari
+                or islem.tarih != tarih
+                or _q(islem.borc) != borc
+                or _q(islem.alacak) != alacak
+            )
+            if mali:
+                AcikKalemService.belge_kalemlerini_sil(
+                    session, belge, eski_cari, neden=f"Dekont güncelleme {belge}"
+                )
+                if yeni_cari != eski_cari:
+                    AcikKalemService.belge_kalemlerini_sil(
+                        session, belge, yeni_cari, neden=f"Dekont güncelleme {belge}"
+                    )
+            islem.cari_id = yeni_cari
+            islem.tarih = tarih
+            islem.borc = borc
+            islem.alacak = alacak
+            islem.aciklama = metin[:500]
+            islem.hesap_adi = hesap
+            islem.islem_turu = tur_etiket[:40]
+            session.flush()
+            if mali:
+                if borc > 0:
+                    AcikKalemService.borc_etkisi(
+                        session, yeni_cari, borc, belge_no=belge, tarih=tarih
+                    )
+                else:
+                    AcikKalemService.alacak_etkisi(
+                        session,
+                        yeni_cari,
+                        alacak,
+                        belge_no=belge,
+                        tarih=tarih,
+                        kaynak_tur="DEKONT",
+                    )
+                session.flush()
+            sonuc = CariDekontService._dekont_sozluk(session, islem)
+            sonuc["degisti"] = True
+            return sonuc
+
+    @staticmethod
+    def dekont_silme_ozeti(islem_id: int) -> dict[str, Any]:
+        from database.models.cari import CariKapatma, SatisHareketi
+        from database.models.finans import FinansHareketi
+
+        with get_session() as session:
+            islem = CariDekontService._dekont_kaydi(session, islem_id)
+            kayit = CariDekontService._dekont_sozluk(session, islem)
+            belge = kayit["belge_no"]
+            cari_id = kayit["cari_id"]
+            kalemler = list(
+                session.scalars(
+                    select(SatisHareketi).where(
+                        SatisHareketi.cari_id == cari_id,
+                        SatisHareketi.belge_no == belge,
+                    )
+                ).all()
+            )
+            kapatma = list(
+                session.scalars(
+                    select(CariKapatma).where(
+                        CariKapatma.cari_id == cari_id,
+                        CariKapatma.iptal.is_(False),
+                        or_(
+                            CariKapatma.kaynak_belge_no == belge,
+                            CariKapatma.hedef_hareket_id.in_([int(k.id) for k in kalemler] or [-1]),
+                        ),
+                    )
+                ).all()
+            )
+            finans = list(
+                session.scalars(select(FinansHareketi).where(FinansHareketi.belge_no == belge)).all()
+            )
+            kayit["kalem_sayisi"] = len(kalemler)
+            kayit["kapatma_sayisi"] = len(kapatma)
+            kayit["finans_sayisi"] = len(finans)
+            kayit["kalan_acik"] = sum((_q(k.kalan_acik_tutar) for k in kalemler), SIFIR)
+            return kayit
+
+    @staticmethod
+    def dekont_kalici_sil(islem_id: int, *, neden: str) -> dict[str, Any]:
+        """Yalnız seçilen dekontu ve ona ait açık kalem etkisini kaldırır."""
+        yazma_zorunlu(
+            "cari_duzenleme",
+            "iptal",
+            mesaj="Dekont silmek için cari düzenleme ve iptal yetkisi gerekir.",
+        )
+        neden_t = (neden or "").strip()
+        if not neden_t:
+            raise ValueError("Silme nedeni yazın.")
+        from database.acik_kalem_service import AcikKalemService
+        from database.deleted_record_service import AuditDeleteService
+        from database.gider_kart_odeme_service import _belge_no_rezerve_et
+        from database.models.cari import SatisHareketi
+        from database.models.finans import FinansHareketi
+        from database.muhasebe_service import kapali_donem_zorunlu_degil
+
+        AuditDeleteService.schema_hazirla()
+        with get_session() as session:
+            islem = session.get(CariIslem, int(islem_id))
+            if islem is None:
+                return {"silindi": False, "durum": "yok", "islem_id": int(islem_id)}
+            if not dekont_mi(islem.islem_turu, islem.belge_no):
+                raise ValueError(
+                    f"Kalıcı silme bu kayıt için dekont servisini kullanmaz: "
+                    f"{islem.islem_turu or '—'} {islem.belge_no or '—'}"
+                )
+            kapali_donem_zorunlu_degil(session, islem.tarih, "Dekont")
+            belge = (islem.belge_no or "").strip()
+            cari_id = int(islem.cari_id)
+            paylasan = session.scalar(
+                select(CariIslem.id).where(
+                    CariIslem.id != int(islem.id),
+                    CariIslem.belge_no == belge,
+                )
+            )
+            if paylasan is not None:
+                raise ValueError(f"{belge} başka bir hareketle paylaşılıyor. Silinmedi.")
+            finans_var = session.scalar(
+                select(FinansHareketi.id).where(FinansHareketi.belge_no == belge)
+            )
+            if finans_var is not None:
+                raise ValueError(
+                    f"{belge} için finans hareketi var. Dekont silmesi bu hareketi kaldırmaz; işlem durdu."
+                )
+            kalemler = [
+                {
+                    "id": int(k.id),
+                    "satis_tutari": str(k.satis_tutari or 0),
+                    "kalan_acik_tutar": str(k.kalan_acik_tutar or 0),
+                }
+                for k in session.scalars(
+                    select(SatisHareketi).where(
+                        SatisHareketi.cari_id == cari_id,
+                        SatisHareketi.belge_no == belge,
+                    )
+                ).all()
+            ]
+            tutar = _q(islem.borc) + _q(islem.alacak)
+            AuditDeleteService.log_cancel_snapshot(
+                "cari_dekont",
+                int(islem.id),
+                reason=neden_t[:100],
+                note="Dekont kalıcı silindi",
+                snapshot={
+                    "entity": {
+                        "islem_id": int(islem.id),
+                        "belge_no": belge,
+                        "cari_id": cari_id,
+                        "islem_turu": islem.islem_turu,
+                        "tarih": str(islem.tarih),
+                        "borc": str(islem.borc or 0),
+                        "alacak": str(islem.alacak or 0),
+                        "aciklama": islem.aciklama,
+                        "hesap_adi": islem.hesap_adi,
+                        "para_birimi": islem.para_birimi,
+                        "kur": str(islem.kur or 1),
+                    },
+                    "kalemler": kalemler,
+                },
+                record_code=belge,
+                amount=tutar,
+                module="cari",
+                session=session,
+            )
+            AcikKalemService.belge_kalemlerini_sil(
+                session, belge, cari_id, neden=neden_t
+            )
+            _belge_no_rezerve_et(session, belge, evrak_turu="CARI_DEKONT", neden=neden_t)
+            sonuc = {
+                "silindi": True,
+                "islem_id": int(islem.id),
+                "belge_no": belge,
+                "cari_id": cari_id,
+                "tutar": tutar,
+            }
+            session.delete(islem)
+            session.flush()
+            return sonuc

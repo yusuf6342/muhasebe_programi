@@ -522,7 +522,7 @@ class BankaHareketleriService:
                 "kaynak_tur": "finans_hareketi",
                 "hesap_id": int(hesap.id),
                 "tarih": har.tarih,
-                "islem_saati": None,  # FinansHareketi'nde saat yok
+                "islem_saati": None,  # tahsilat saati belge kimliğiyle sonra doldurulur
                 "yansima_tarihi": None,
                 "vade_tarihi": None,
                 "islem_grubu": grup,
@@ -919,6 +919,10 @@ def _kaynak_bagla(session, satirlar: list[dict]) -> None:
             r["gelir_grup"] = grup[1]
             r["gelir_alt_grup"] = grup[2]
             r["grup_var"] = True
+
+    from database.tahsilat_saati import satirlara_saat_ekle
+
+    satirlara_saat_ekle(session, satirlar)
 
 
 # Sütun kimliği → satır alanı (UI filtreleri bu eşlemeyi kullanır)

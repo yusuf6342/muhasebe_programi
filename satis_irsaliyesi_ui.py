@@ -458,28 +458,17 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
             tk_buton(ust, "Satırı Çoğalt", self.satir_cogalt, rol="duzenle"),
             tk_buton(ust, "Araya Satır Ekle", self.araya_satir_ekle, rol="duzenle"),
         ]
+        tk_buton(ust, "Kolon Ayarları", self.kolon_ayarlari_ac, rol="ikincil").pack(side="right", padx=3)
         for b in reversed(self._satir_butonlari):
             b.pack(side="right", padx=3)
 
         tablo_alan = tk.Frame(frame, bg=BEYAZ)
         tablo_alan.pack(fill="both", expand=True)
-        kolonlar = (
-            "sira", "kod", "ad", "miktar", "birim", "fiyat", "iskonto", "kdv", "toplam",
-            "siparis", "fatura", "kalan", "lot", "aciklama",
-        )
-        basliklar = (
-            "#", "Ürün Kodu", "Ürün Adı", "Miktar", "Birim", "Birim Fiyat", "İsk%", "KDV%",
-            "Tutar", "Sipariş", "Faturalanan", "Fatura Kalanı", "Lot", "Açıklama",
-        )
-        genislikler = (40, 110, 240, 80, 70, 100, 55, 55, 110, 110, 90, 90, 80, 150)
-        self.satir_tablosu = ttk.Treeview(
-            tablo_alan, columns=kolonlar, show="headings", height=10, selectmode="browse"
-        )
+        from fatura_satir_kolon_prefs import EKRAN_SATIS_IRSALIYE, evrak_kolonlari_kur
+
+        self.satir_tablosu = ttk.Treeview(tablo_alan, show="headings", height=10, selectmode="browse")
         treeview_stil(self.satir_tablosu)
-        for col, label, gen in zip(kolonlar, basliklar, genislikler):
-            self.satir_tablosu.heading(col, text=label)
-            anchor = "e" if col in ("miktar", "fiyat", "toplam", "fatura", "kalan") else "w"
-            self.satir_tablosu.column(col, width=gen, minwidth=40, anchor=anchor, stretch=(col == "ad"))
+        evrak_kolonlari_kur(self, self.satir_tablosu, EKRAN_SATIS_IRSALIYE)
         yatay = ttk.Scrollbar(tablo_alan, orient="horizontal", command=self.satir_tablosu.xview)
         dikey = ttk.Scrollbar(tablo_alan, orient="vertical", command=self.satir_tablosu.yview)
         self.satir_tablosu.configure(xscrollcommand=yatay.set, yscrollcommand=dikey.set)
@@ -488,6 +477,11 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
         yatay.grid(row=1, column=0, sticky="ew")
         tablo_alan.rowconfigure(0, weight=1)
         tablo_alan.columnconfigure(0, weight=1)
+        # Kolon toplamı pencereyi genişletmez; fazlası tablonun kendi yatay kaydırmasındadır
+        tablo_alan.configure(
+            width=600, height=max(self.satir_tablosu.winfo_reqheight(), 220) + yatay.winfo_reqheight()
+        )
+        tablo_alan.grid_propagate(False)
         self.satir_tablosu.bind("<Delete>", lambda _e: self.satir_kaldir())
         self._satir_ici_kur()
 
@@ -518,6 +512,7 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
                            deger=lambda i: _sayi(self.satirlar[i].get("kdv_orani") or 0)),
                 HucreAlani("lot", "metin", deger=lambda i: self.satirlar[i].get("lot_no") or ""),
                 HucreAlani("aciklama", "metin", deger=lambda i: self.satirlar[i].get("aciklama") or ""),
+                HucreAlani("toplam", deger=lambda i: _sayi(self._satir_kdv_dahil_tutar(i))),
             ],
             uygula=self.satir_hucre_uygula,
             satir_sayisi=lambda: len(self.satirlar),
@@ -935,10 +930,37 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
             yeni["lot_no"] = metin
         elif kolon == "aciklama":
             yeni["aciklama"] = metin
+        elif kolon == "toplam":
+            from fiyat_esas_ui import satir_net_tutar_uygula
+
+            satir_net_tutar_uygula(self, idx, metin)
+            return
         else:
             return
         self.satirlar[idx] = yeni
         self.satir_listesini_yenile()
+
+    def kolon_ayarlari_ac(self):
+        from fatura_satir_kolon_prefs import EKRAN_SATIS_IRSALIYE, evrak_kolon_ayarlari_ac
+
+        return evrak_kolon_ayarlari_ac(self, self.satir_tablosu, EKRAN_SATIS_IRSALIYE, "Satış İrsaliyesi")
+
+    @staticmethod
+    def _satir_matrah_kdv(veri: dict) -> tuple[Decimal, Decimal]:
+        """Satır matrahı ve KDV'si; belge altı toplam da buradan üretilir."""
+        from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+        miktar = decimal(veri.get("miktar") or 0, "Miktar")
+        fiyat = haric_birim_fiyat(
+            veri.get("birim_fiyat") or 0, veri.get("kdv_orani") or 0, fiyat_kdv_dahil_mi(veri)
+        )
+        iskonto = decimal(veri.get("iskonto_orani") or 0, "İskonto")
+        kdv = decimal(veri.get("kdv_orani") or 0, "KDV")
+        net = miktar * fiyat * (Decimal(1) - iskonto / Decimal(100))
+        return net, net * kdv / Decimal(100)
+
+    def _satir_kdv_dahil_tutar(self, idx: int):
+        return sum(self._satir_matrah_kdv(self.satirlar[idx]))
 
     def _secili_index(self) -> int | None:
         from satir_ici_urun_giris import satir_indeksi
@@ -1017,23 +1039,29 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
             pass
 
     def satir_listesini_yenile(self):
+        from fatura_satir_kolon_prefs import degerleri_sirala, mali_metinler
+
         self.satir_tablosu.delete(*self.satir_tablosu.get_children())
         for index, veri in enumerate(self.satirlar):
             miktar = decimal(veri.get("miktar") or 0, "Miktar")
             fiyat = decimal(veri.get("birim_fiyat") or 0, "Birim fiyat")
             iskonto = decimal(veri.get("iskonto_orani") or 0, "İskonto")
             kdv = decimal(veri.get("kdv_orani") or 0, "KDV")
-            net = miktar * fiyat * (Decimal(1) - iskonto / Decimal(100))
-            toplam = net * (Decimal(1) + kdv / Decimal(100))
+            matrah, kdv_tutar = self._satir_matrah_kdv(veri)
             fatura = decimal(veri.get("faturalanan_miktar") or 0, "Faturalanan")
             self.satir_tablosu.insert(
                 "", "end", iid=str(index), tags=("cift" if index % 2 else "tek",),
-                values=(
-                    index + 1, veri.get("urun_kodu", ""), veri.get("urun_adi", ""), _sayi(miktar),
-                    veri.get("birim") or "Adet", _fiyat(fiyat), f"{_sayi(iskonto)}%", f"{_sayi(kdv)}%",
-                    _para(toplam), veri.get("siparis_no") or "", _sayi(fatura), _sayi(miktar - fatura),
-                    veri.get("lot_no") or "", veri.get("aciklama") or "",
-                ),
+                values=degerleri_sirala(self.satir_tablosu, {
+                    "sira": index + 1, "kod": veri.get("urun_kodu", ""), "ad": veri.get("urun_adi", ""),
+                    "miktar": _sayi(miktar), "birim": veri.get("birim") or "Adet",
+                    "fiyat": _fiyat(fiyat) + (" dahil" if veri.get("fiyat_kdv_dahil") else " +KDV"),
+                    "iskonto": f"{_sayi(iskonto)}%", "kdv": f"{_sayi(kdv)}%", "toplam": _para(matrah + kdv_tutar),
+                    "siparis": veri.get("siparis_no") or "", "fatura": _sayi(fatura), "kalan": _sayi(miktar - fatura),
+                    "lot": veri.get("lot_no") or "", "aciklama": veri.get("aciklama") or "",
+                    **mali_metinler(
+                        veri, matrah=matrah, kdv=kdv_tutar, para=_para, birim_fiyat=_fiyat, tek_iskonto=True,
+                    ),
+                }),
             )
         self._satir_ici_giris.tabloya_ekle()
         self._siparis_var.set(
@@ -1044,13 +1072,9 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
     def toplam_guncelle(self):
         ara = kdv_toplam = Decimal("0")
         for veri in self.satirlar:
-            miktar = decimal(veri.get("miktar") or 0, "Miktar")
-            fiyat = decimal(veri.get("birim_fiyat") or 0, "Birim fiyat")
-            iskonto = decimal(veri.get("iskonto_orani") or 0, "İskonto")
-            kdv = decimal(veri.get("kdv_orani") or 0, "KDV")
-            net = miktar * fiyat * (Decimal(1) - iskonto / Decimal(100))
+            net, kdv_tutar = self._satir_matrah_kdv(veri)
             ara += net
-            kdv_toplam += net * kdv / Decimal(100)
+            kdv_toplam += kdv_tutar
         self.toplam.configure(
             text=(
                 f"Kalem: {len(self.satirlar)}   |   Toplam Miktar: {toplam_miktar_ozeti(self.satirlar)}   |   "
@@ -1217,6 +1241,7 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
                     "birim_fiyat": s.get("birim_fiyat") or 0,
                     "iskonto_orani": s.get("iskonto_orani") or 0,
                     "kdv_orani": s.get("kdv_orani") if s.get("kdv_orani") not in (None, "") else 20,
+                    "fiyat_kdv_dahil": bool(s.get("fiyat_kdv_dahil")),
                     "lot_no": s.get("lot_no") or "",
                     "siparis_miktar": s.get("siparis_miktar"),
                     "onceki_sevk": s.get("onceki_sevk"),
@@ -1315,6 +1340,7 @@ class SatisIrsaliyesiDialog(tk.Toplevel):
                     "birim_fiyat": satir.birim_fiyat,
                     "iskonto_orani": satir.iskonto_orani,
                     "kdv_orani": satir.kdv_orani,
+                    "fiyat_kdv_dahil": bool(getattr(satir, "fiyat_kdv_dahil", False)),
                     "faturalanan_miktar": satir.faturalanan_miktar,
                     "siparis_miktar": getattr(satir, "siparis_miktar", None),
                     "onceki_sevk": getattr(satir, "onceki_sevk", None),

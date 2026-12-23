@@ -609,6 +609,9 @@ def sistem_altyapisini_baslat() -> dict:
 
 def kasa_makbuz_schemasini_guncelle(hedef_engine) -> None:
     """Makbuz kart satırı sütunları ve makbuz no benzersizliği (yalnız ekleme; veri değişmez)."""
+    from database.makbuz_kayit_bilgisi import schema_guncelle as kayit_bilgisi_semasi
+
+    kayit_bilgisi_semasi(hedef_engine)
     insp = inspect(hedef_engine)
     if insp.has_table("kasa_makbuz_satirlari"):
         sutunlar = {s["name"] for s in insp.get_columns("kasa_makbuz_satirlari")}
@@ -629,6 +632,19 @@ def kasa_makbuz_schemasini_guncelle(hedef_engine) -> None:
     if not insp.has_table("kasa_makbuzlari"):
         return
     makbuz_sutunlar = {s["name"] for s in insp.get_columns("kasa_makbuzlari")}
+    if "islem_saati" not in makbuz_sutunlar:
+        with hedef_engine.begin() as connection:
+            connection.execute(
+                text('ALTER TABLE "kasa_makbuzlari" ADD COLUMN "islem_saati" VARCHAR(8)')
+            )
+        makbuz_sutunlar.add("islem_saati")
+    if insp.has_table("cari_islemleri"):
+        cari_sutunlar = {s["name"] for s in insp.get_columns("cari_islemleri")}
+        if "islem_saati" not in cari_sutunlar:
+            with hedef_engine.begin() as connection:
+                connection.execute(
+                    text('ALTER TABLE "cari_islemleri" ADD COLUMN "islem_saati" VARCHAR(8)')
+                )
     if "istek_anahtari" not in makbuz_sutunlar:
         with hedef_engine.begin() as connection:
             connection.execute(
@@ -1710,6 +1726,18 @@ def cari_kart_schemasini_guncelle() -> None:
     except Exception:
         pass
     try:
+        from database.fiyat_esas_service import semayi_hazirla
+
+        semayi_hazirla(engine)
+    except Exception:
+        logging.getLogger(__name__).exception("fiyat_kdv_dahil schema")
+    try:
+        from database.satis_iade_odeme_service import semayi_hazirla as iade_odeme_semasi
+
+        iade_odeme_semasi(engine)
+    except Exception:
+        logging.getLogger(__name__).exception("satis_iade_odemeleri schema")
+    try:
         from database.lot_barkod_service import LotBarkodService
 
         LotBarkodService.ensure_schema()
@@ -1998,6 +2026,7 @@ def doviz_schema_guncelle() -> None:
         {
             "kur_farki": "NUMERIC(18, 2) DEFAULT 0 NOT NULL",
             "odeme_kuru": "NUMERIC(18, 6) DEFAULT 0 NOT NULL",
+            "islem_saati": "VARCHAR(8)",
         },
     )
     _ekle(
@@ -2017,6 +2046,7 @@ def doviz_schema_guncelle() -> None:
             "doviz_alacak": "NUMERIC(18, 2) DEFAULT 0 NOT NULL",
             "kur": "NUMERIC(18, 6) DEFAULT 1 NOT NULL",
             "borc_esasi": "VARCHAR(20) DEFAULT 'TL_SABIT' NOT NULL",
+            "islem_saati": "VARCHAR(8)",
         },
     )
 

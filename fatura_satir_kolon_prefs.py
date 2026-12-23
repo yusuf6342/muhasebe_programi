@@ -21,12 +21,20 @@ logger = logging.getLogger(__name__)
 EKRAN_SATIS = "satis_faturasi_satirlari"
 EKRAN_SATIS_IADE = "satis_iade_faturasi_satirlari"
 EKRAN_ALIS = "alis_faturasi_satirlari"
+EKRAN_ALIS_IADE = "alis_iade_faturasi_satirlari"
+# İç maliyet yetkisi olan kullanıcı; yetkisizde kolon ayar listesinde de görünmez.
+EKRAN_ALIS_IADE_MALIYET = "alis_iade_faturasi_satirlari_maliyetli"
+EKRAN_ALIS_IRSALIYE = "alis_irsaliyesi_satirlari"
+EKRAN_SATIS_IRSALIYE = "satis_irsaliyesi_satirlari"
+EKRAN_ALIS_SIPARIS = "alis_siparisi_satirlari"
+EKRAN_SATIS_SIPARIS = "satis_siparisi_satirlari"
 EKRAN_TALEP = "satin_alma_talep_satirlari"
 EKRAN_STOK_UYARI = "stok_uyari_ihtiyac_listesi"
 EKRAN_KK_HAREKET = "kredi_karti_hareket_listesi"
 EKRAN_MEVDUAT_HAREKET = "mevduat_kmh_hareket_listesi"
 EKRAN_KREDI_HAREKET = "banka_kredi_hareket_listesi"
 EKRAN_POS_HAREKET = "pos_hareket_listesi"
+EKRAN_IADE_GECMIS = "satis_iade_gecmis_satislar"
 
 _SATIS_KOLONLARI: tuple[tuple[str, str, int, int, int, bool, bool], ...] = (
     ("sec", "☐", 36, 32, 48, True, True),
@@ -37,15 +45,57 @@ _SATIS_KOLONLARI: tuple[tuple[str, str, int, int, int, bool, bool], ...] = (
     ("miktar", "Miktar", 78, 65, 140, True, False),
     ("birim", "Birim", 70, 50, 120, True, False),
     ("fiyat", "Birim Fiyat", 100, 70, 200, True, False),
+    ("fiyat_tl", "Birim Fiyat (TL)", 120, 80, 220, False, False),
+    ("fiyat_esasi", "Fiyat Esası", 95, 70, 160, False, False),
     ("para_birimi", "PB", 50, 40, 80, True, False),
     ("kur", "Kur", 70, 50, 120, True, False),
-    ("iskonto", "İskonto %", 160, 100, 280, True, False),
-    ("iskonto_tutar", "İskonto Tutarı (TL)", 110, 90, 200, True, False),
-    ("kdv", "KDV %", 80, 72, 120, True, False),
-    ("kdv_tutar", "KDV Tutarı (TL)", 90, 70, 180, True, False),
-    ("net_birim", "Net Birim Fiyat (TL)", 120, 90, 200, True, False),
-    ("toplam", "Net Tutar (TL)", 110, 90, 220, True, False),
+    ("iskonto", "İskonto (%)", 160, 100, 280, True, False),
+    ("iskonto_tutar", "İskonto Tutarı (KDV Hariç) (TL)", 210, 90, 320, True, False),
+    ("iskonto_tutar_dahil", "İskonto Tutarı (KDV Dahil) (TL)", 210, 90, 320, False, False),
+    ("matrah", "Satır Matrahı (TL)", 130, 90, 240, True, False),
+    ("kdv", "KDV (%)", 80, 72, 120, True, False),
+    ("kdv_tutar", "KDV Tutarı (TL)", 120, 70, 180, True, False),
+    ("net_birim_haric", "Net Birim Fiyat (KDV Hariç) (TL)", 215, 90, 320, False, False),
+    ("net_birim", "Net Birim Fiyat (KDV Dahil) (TL)", 215, 90, 320, True, False),
+    ("toplam", "Satır Toplamı (KDV Dahil) (TL)", 205, 90, 320, True, False),
     ("aciklama", "Açıklama", 140, 120, 400, True, False),
+)
+
+_FIYAT_EK = (("fiyat_esasi", "Fiyat Esası", 95, 70, 160, False, False),)
+_DOVIZ_EK = (
+    ("para_birimi", "Para Birimi", 90, 40, 140, False, False),
+    ("kur", "Kur", 80, 50, 140, False, False),
+    ("fiyat_doviz", "Birim Fiyat (Belge Dövizi)", 180, 80, 280, False, False),
+)
+_ISKONTO_MATRAH = (
+    ("iskonto_tutar", "İskonto Tutarı (KDV Hariç)", 185, 90, 300, True, False),
+    ("iskonto_tutar_dahil", "İskonto Tutarı (KDV Dahil)", 185, 90, 300, False, False),
+    ("matrah", "Satır Matrahı", 115, 90, 240, True, False),
+)
+_KDV_TUTAR = ("kdv_tutar", "KDV Tutarı", 105, 70, 200, True, False)
+_NET_HARIC = ("net_birim_haric", "Net Birim Fiyat (KDV Hariç)", 190, 90, 300, False, False)
+_NET_DAHIL = ("net_birim", "Net Birim Fiyat (KDV Dahil)", 190, 90, 300, False, False)
+
+_ALIS_IADE_KOLONLARI = (
+    ("kod", "Kod", 90, 60, 220, True, False),
+    ("barkod", "Barkod", 100, 60, 220, True, False),
+    ("ad", "Ürün", 200, 140, 500, True, True),
+    ("aciklama", "Açıklama", 140, 80, 400, False, False),
+    ("miktar", "Miktar", 64, 50, 140, True, False),
+    ("birim", "Birim", 56, 45, 120, True, False),
+    ("temel", "Temel Karş.", 90, 60, 180, True, False),
+    ("fiyat", "Birim Fiyat", 100, 70, 200, True, False),
+    *_FIYAT_EK,
+    *_DOVIZ_EK,
+    ("isk", "İskonto (%)", 85, 60, 200, True, False),
+    *_ISKONTO_MATRAH[:2],
+    ("net_fiyat", "Net Birim Fiyat (KDV Hariç)", 190, 90, 300, True, False),
+    _NET_DAHIL,
+    ("net_tutar", "Satır Matrahı", 115, 90, 240, True, False),
+    ("kdv", "KDV (%)", 65, 50, 120, True, False),
+    _KDV_TUTAR,
+    ("toplam", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
+    ("kaynak", "Kaynak", 190, 100, 360, True, False),
 )
 
 # id, baslik, genislik, min_w, max_w, gorunur, zorunlu
@@ -61,15 +111,104 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
         ("miktar", "Miktar", 78, 65, 140, True, False),
         ("birim", "Birim", 70, 50, 120, True, False),
         ("fiyat", "Alış Fiyatı", 100, 70, 200, True, False),
-        ("iskonto", "İskonto", 160, 100, 280, True, False),
-        ("kdv", "KDV %", 80, 72, 120, True, False),
-        ("net_birim", "Net Birim Fiyat", 110, 90, 200, True, False),
+        *_FIYAT_EK,
+        *_DOVIZ_EK,
+        ("iskonto", "İskonto (%)", 160, 100, 280, True, False),
+        *_ISKONTO_MATRAH,
+        ("kdv", "KDV (%)", 80, 72, 120, True, False),
+        _KDV_TUTAR,
+        _NET_HARIC,
+        ("net_birim", "Net Birim Fiyat (KDV Dahil)", 190, 90, 300, True, False),
         ("lot", "Lot No", 90, 60, 160, True, False),
         ("lot_girisi", "Lot Girişi", 90, 60, 160, True, False),
-        ("toplam", "Net Tutar", 110, 90, 220, True, False),
+        ("toplam", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
         ("siparis_miktar", "Sipariş Miktarı", 100, 70, 160, True, False),
         ("irsaliye_miktar", "İrsaliye Miktarı", 100, 70, 160, True, False),
         ("fatura_miktar", "Fatura Miktarı", 100, 70, 160, True, False),
+    ),
+    EKRAN_ALIS_IADE: _ALIS_IADE_KOLONLARI,
+    EKRAN_ALIS_IADE_MALIYET: _ALIS_IADE_KOLONLARI + (("maliyet", "İç Maliyet", 95, 60, 200, True, False),),
+    EKRAN_ALIS_IRSALIYE: (
+        ("kod", "Ürün Kodu", 100, 60, 220, True, False),
+        ("ad", "Ürün Adı", 220, 140, 500, True, True),
+        ("aciklama", "Açıklama", 140, 80, 400, False, False),
+        ("miktar", "Miktar", 80, 55, 140, True, False),
+        ("birim", "Birim", 70, 45, 120, True, False),
+        ("fiyat", "Alış Fiyatı", 130, 70, 200, True, False),
+        *_FIYAT_EK,
+        ("isk", "İskonto (%)", 85, 60, 160, True, False),
+        *_ISKONTO_MATRAH,
+        ("kdv", "KDV (%)", 65, 50, 120, True, False),
+        _KDV_TUTAR,
+        _NET_HARIC,
+        _NET_DAHIL,
+        ("tutar", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
+    ),
+    EKRAN_SATIS_IRSALIYE: (
+        ("sira", "#", 40, 36, 80, True, False),
+        ("kod", "Ürün Kodu", 110, 60, 220, True, False),
+        ("ad", "Ürün Adı", 240, 140, 500, True, True),
+        ("miktar", "Miktar", 80, 55, 140, True, False),
+        ("birim", "Birim", 70, 45, 120, True, False),
+        ("fiyat", "Birim Fiyat", 125, 70, 200, True, False),
+        *_FIYAT_EK,
+        ("iskonto", "İskonto (%)", 85, 60, 160, True, False),
+        *_ISKONTO_MATRAH,
+        ("kdv", "KDV (%)", 65, 50, 120, True, False),
+        _KDV_TUTAR,
+        _NET_HARIC,
+        _NET_DAHIL,
+        ("toplam", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
+        ("siparis", "Sipariş", 110, 60, 200, True, False),
+        ("fatura", "Faturalanan", 90, 60, 160, True, False),
+        ("kalan", "Fatura Kalanı", 105, 60, 160, True, False),
+        ("lot", "Lot", 80, 50, 200, True, False),
+        ("aciklama", "Açıklama", 150, 80, 400, True, False),
+    ),
+    EKRAN_ALIS_SIPARIS: (
+        ("kod", "Ürün Kodu", 100, 60, 220, True, False),
+        ("ad", "Ürün Adı", 220, 140, 500, True, True),
+        ("aciklama", "Açıklama", 140, 80, 400, False, False),
+        ("miktar", "Miktar", 80, 55, 140, True, False),
+        ("birim", "Birim", 70, 45, 120, True, False),
+        ("fiyat", "Alış Fiyatı", 130, 70, 200, True, False),
+        *_FIYAT_EK,
+        ("isk", "İskonto (%) (10+5+2)", 165, 100, 280, True, False),
+        *_ISKONTO_MATRAH,
+        ("kdv", "KDV (%)", 65, 50, 120, True, False),
+        _KDV_TUTAR,
+        _NET_HARIC,
+        _NET_DAHIL,
+        ("tutar", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
+        ("irsaliye", "İrsaliyelenen", 95, 60, 160, False, False),
+        ("fatura", "Faturalanan", 90, 60, 160, False, False),
+    ),
+    EKRAN_SATIS_SIPARIS: (
+        ("sira", "#", 36, 36, 80, True, False),
+        ("kod", "Ürün Kodu", 100, 60, 220, True, False),
+        ("ad", "Ürün Adı", 200, 140, 500, True, True),
+        ("stok_durumu", "Stok Durumu", 100, 72, 160, True, False),
+        ("depolar_toplami", "Depolar Toplamı", 125, 80, 200, True, False),
+        ("miktar", "Miktar", 70, 50, 140, True, False),
+        ("birim", "Birim", 60, 45, 120, True, False),
+        ("fiyat", "Birim Fiyat", 150, 70, 200, True, False),
+        *_FIYAT_EK,
+        *_DOVIZ_EK[:2],
+        ("iskonto", "İskonto (%)", 90, 70, 280, True, False),
+        *_ISKONTO_MATRAH[:2],
+        ("net", "Satır Matrahı", 115, 90, 240, True, False),
+        ("kdv", "KDV (%)", 65, 45, 120, True, False),
+        _KDV_TUTAR,
+        _NET_HARIC,
+        _NET_DAHIL,
+        ("toplam", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
+        ("toplam_tl", "Satır Toplamı (TL Karşılığı)", 185, 90, 300, False, False),
+        ("termin", "Termin", 80, 60, 140, True, False),
+        ("sevk", "Sevk Edilen", 95, 60, 160, True, False),
+        ("fatura", "Faturalanan", 95, 60, 160, True, False),
+        ("kalan_sevk", "Kalan Sevk", 90, 60, 160, True, False),
+        ("kalan_fatura", "Kalan Fatura", 100, 60, 160, True, False),
+        ("aciklama", "Açıklama", 140, 80, 400, True, False),
     ),
     EKRAN_TALEP: (
         ("kod", "Stok Kodu", 90, 70, 200, True, False),
@@ -187,20 +326,85 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
         ("bakiye", "Bakiye", 105, 80, 180, True, False),
         ("aciklama", "Açıklama", 180, 100, 400, True, False),
     ),
+    # Satıştan iade ekranındaki «Geçmiş Satış Bilgisi» (belge satır tablosundan bağımsız)
+    EKRAN_IADE_GECMIS: (
+        ("tarih", "Tarih", 85, 70, 140, True, False),
+        ("fatura", "Fatura No", 130, 90, 240, True, True),
+        ("odeme", "Ödeme Şekli", 200, 90, 380, True, False),
+        ("miktar", "Satılan Miktar", 110, 70, 180, True, False),
+        ("net_fiyat", "Net Birim Fiyat (KDV Hariç)", 180, 90, 300, True, False),
+        ("net_tutar", "Net Satır Tutarı (KDV Hariç)", 180, 90, 300, True, False),
+        ("kdv_dahil", "Satır Tutarı (KDV Dahil)", 160, 90, 280, True, False),
+        ("iade", "Önceki İade", 95, 70, 180, True, False),
+        ("kalan", "Kalan İade Edilebilir", 140, 80, 220, True, False),
+        ("durum", "İade Durumu", 125, 80, 220, True, False),
+    ),
 }
 
+_BELGE_DOVIZI_NOTU = " Tutar siparişin para birimindedir; dövizli siparişte hücrede döviz kodu yazar."
+_TL_NOTU = " Tutar TL'dir."
+_MALI_KOLONLAR = frozenset({
+    "iskonto_tutar", "iskonto_tutar_dahil", "matrah", "net", "net_tutar", "kdv_tutar",
+    "net_birim_haric", "net_fiyat", "net_birim", "toplam", "tutar",
+})
+KOLON_ACIKLAMALARI: dict[str, str] = {
+    "fiyat": "Yazılan birim fiyat; yanında dahil / +KDV esası görünür.",
+    "fiyat_tl": "Yazılan birim fiyatın TL karşılığı.",
+    "fiyat_esasi": "Yazılan birim fiyat KDV dahil mi, +KDV mi.",
+    "fiyat_doviz": "Yazılan birim fiyat, belgenin para biriminde.",
+    "iskonto": "Satır iskontosu oranı. Birden çok oran sırayla uygulanır, toplanmaz.",
+    "isk": "Satır iskontosu oranı. Birden çok oran sırayla uygulanır, toplanmaz.",
+    "iskonto_tutar": "Satır iskontosunun KDV hariç tutarı. Belge altı genel indirim dahil değildir.",
+    "iskonto_tutar_dahil": "Aynı satır iskontosunun KDV dahil karşılığı; ayrı bir indirim değildir.",
+    "matrah": "Satır iskontosu düşüldükten sonra KDV hesaplanan tutar.",
+    "net": "Satır iskontosu düşüldükten sonra KDV hesaplanan tutar.",
+    "net_tutar": "Satır iskontosu düşüldükten sonra KDV hesaplanan tutar.",
+    "kdv": "Satırın KDV oranı.",
+    "kdv_tutar": "Satırın KDV tutarı.",
+    "net_birim_haric": "İskonto sonrası birim fiyat, KDV hariç.",
+    "net_fiyat": "İskonto sonrası birim fiyat, KDV hariç.",
+    "net_birim": "İskonto sonrası birim fiyat, KDV dahil.",
+    "toplam": "Satırın son tutarı: matrah + KDV.",
+    "tutar": "Satırın son tutarı: matrah + KDV.",
+    "toplam_tl": "Satır toplamının belge kuruyla TL karşılığı.",
+    "kur": "Belge para biriminin TL kuru.",
+}
+MALI_EKRANLAR = frozenset({
+    EKRAN_SATIS, EKRAN_SATIS_IADE, EKRAN_ALIS, EKRAN_ALIS_IADE, EKRAN_ALIS_IADE_MALIYET,
+    EKRAN_ALIS_IRSALIYE, EKRAN_SATIS_IRSALIYE, EKRAN_ALIS_SIPARIS, EKRAN_SATIS_SIPARIS,
+})
+
+
+def kolon_aciklamasi(ekran_kodu: str, kolon: str) -> str:
+    """Başlık araç ipucu: açık başlık + anlamı + para birimi."""
+    baslik = kolon_tanim_map(ekran_kodu).get(kolon, {}).get("baslik", "")
+    if ekran_kodu not in MALI_EKRANLAR:
+        return baslik
+    metin = KOLON_ACIKLAMALARI.get(kolon, "")
+    if metin and kolon in _MALI_KOLONLAR:
+        metin += _BELGE_DOVIZI_NOTU if ekran_kodu == EKRAN_SATIS_SIPARIS else _TL_NOTU
+    return f"{baslik} — {metin}" if metin else baslik
+
+
 _SAG_HIZA = frozenset(
-    {"fiyat", "toplam", "miktar", "iskonto_tutar", "kdv_tutar", "kur", "net_birim",
+    {"kdv_dahil", "fiyat_tl", "fiyat_doviz", "iskonto_tutar_dahil", "matrah", "net_birim_haric", "net", "net_fiyat",
+     "net_tutar", "toplam_tl", "temel", "maliyet", "sevk", "fatura", "irsaliye", "kalan_sevk",
+     "kalan_fatura", "depolar_toplami", "siparis_miktar", "irsaliye_miktar", "fatura_miktar",
+     "fiyat", "toplam", "miktar", "iskonto_tutar", "kdv_tutar", "kur", "net_birim",
      "stok", "diger", "bekleyen", "tutar", "siparis", "teslim", "iade", "iptal", "kalan",
      "fiziksel", "rezerve", "satilabilir", "beklenen", "minimum", "hedef", "oneri_temel",
      "son_alis_fiyat", "son_satis_fiyat", "donem_alis", "donem_alis_iade", "donem_satis", "donem_satis_iade",
      "donem_net_satis", "musteri_talebi", "diger_depo", "tahmini_fiyat", "tahmini_bedel",
      "giris", "cikis", "bakiye"}
 )
-_ORTA_HIZA = frozenset({"sec", "sira", "birim", "para_birimi", "kdv", "pb", "termin", "ihtiyac",
+_ORTA_HIZA = frozenset({"fiyat_esasi", "stok_durumu", "sec", "sira", "birim", "para_birimi", "kdv", "pb", "termin", "ihtiyac",
                         "son_alis_tarih", "son_satis_tarih", "donem_son_alis", "donem_son_satis",
                         "tukendigi_tarih", "tarih", "islem_tarihi", "kesim", "son_odeme", "vade",
                         "taksit", "yon"})
+
+
+# Satış irsaliyesinde «Sipariş» miktar değil sipariş numarasıdır.
+_SOL_HIZA_ISTISNA = frozenset({(EKRAN_SATIS_IRSALIYE, "siparis"), (EKRAN_IADE_GECMIS, "fatura")})
 
 
 def _ayar_kimlik() -> tuple[str, str]:
@@ -496,7 +700,9 @@ def tabloya_uygula(tree: ttk.Treeview, ekran_kodu: str, ayarlar: dict | None = N
         except (TypeError, ValueError):
             w = meta["genislik"]
         w = max(meta["min_width"], min(w, meta["max_width"]))
-        if anahtar in _SAG_HIZA:
+        if (ekran_kodu, anahtar) in _SOL_HIZA_ISTISNA:
+            anchor = "w"
+        elif anahtar in _SAG_HIZA:
             anchor = "e"
         elif anahtar in _ORTA_HIZA:
             anchor = "center"
@@ -649,8 +855,8 @@ class FaturaSatirKolonAyarDialog(tk.Toplevel):
         self._zorunlu = zorunlu_kolonlar(ekran_kodu)
         self._bilinen = kolon_tanim_map(ekran_kodu)
         self.title(baslik or "Kolon Ayarları")
-        self.geometry("540x580")
-        self.minsize(460, 440)
+        self.geometry("660x620")
+        self.minsize(600, 440)
         self.transient(parent)
         self.grab_set()
 
@@ -671,7 +877,7 @@ class FaturaSatirKolonAyarDialog(tk.Toplevel):
         baslik_f = ttk.Frame(liste)
         baslik_f.pack(fill="x")
         ttk.Label(baslik_f, text="Görünür", width=8).pack(side="left")
-        ttk.Label(baslik_f, text="Kolon", width=22).pack(side="left")
+        ttk.Label(baslik_f, text="Kolon", width=36).pack(side="left")
         ttk.Label(baslik_f, text="Genişlik", width=10).pack(side="left")
         ttk.Label(baslik_f, text="Sıra", width=8).pack(side="left")
 
@@ -683,6 +889,10 @@ class FaturaSatirKolonAyarDialog(tk.Toplevel):
         canvas.configure(yscrollcommand=kaydir.set)
         canvas.pack(side="left", fill="both", expand=True)
         kaydir.pack(side="right", fill="y")
+        self.bind(
+            "<MouseWheel>",
+            lambda e: None if isinstance(e.widget, ttk.Spinbox) else canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"),
+        )
 
         self._satirlar: dict = {}
         self._sira = list(self.ayarlar.get("sira") or list(self._bilinen))
@@ -712,7 +922,7 @@ class FaturaSatirKolonAyarDialog(tk.Toplevel):
                     cb.state(["disabled"])
                 except tk.TclError:
                     pass
-            ttk.Label(satir, text=meta.get("baslik") or anahtar, width=22).pack(side="left")
+            ttk.Label(satir, text=meta.get("baslik") or anahtar, width=36).pack(side="left")
             mn = int(meta.get("min_width", 40))
             mx = int(meta.get("max_width", 600))
             ttk.Spinbox(satir, from_=mn, to=mx, textvariable=genislik, width=8).pack(
@@ -782,3 +992,144 @@ class FaturaSatirKolonAyarDialog(tk.Toplevel):
         if self.on_uygula:
             self.on_uygula(self.ayarlar)
         self.destroy()
+
+
+# ─── evrak satır tabloları: ortak bağlama ─────────────────────────
+
+
+def degerleri_sirala(tree: ttk.Treeview, degerler: dict[str, Any]) -> tuple:
+    """Kolon kimliği → değer sözlüğünü tablonun gerçek kolon sırasına çevirir."""
+    return tuple(degerler.get(k, "") for k in tree["columns"])
+
+
+def mali_metinler(
+    satir: dict, *, matrah, kdv, para: Callable, birim_fiyat: Callable, iskonto=None, tek_iskonto: bool = False,
+) -> dict[str, str]:
+    """Salt okunur mali kolonlar. Matrah / KDV / iskonto ekranın belge motorundan gelir."""
+    from database.fiyat_esas_service import fiyat_esas_etiketi, fiyat_kdv_dahil_mi
+    from database.iskonto_hesap_service import satir_gosterim_alanlari
+
+    g = satir_gosterim_alanlari(satir, tek_iskonto=tek_iskonto)
+    return {
+        "fiyat_esasi": fiyat_esas_etiketi(fiyat_kdv_dahil_mi(satir)),
+        "iskonto_tutar": para(g["iskonto_haric"] if iskonto is None else iskonto),
+        "iskonto_tutar_dahil": para(g["iskonto_dahil"]),
+        "matrah": para(matrah),
+        "kdv_tutar": para(kdv),
+        "net_birim_haric": birim_fiyat(g["net_birim_haric"]),
+        "net_birim": birim_fiyat(g["net_birim_dahil"]),
+    }
+
+
+def baslik_ipucu_bagla(tree: ttk.Treeview, ekran_kodu: str) -> None:
+    """Kolon başlığının üzerinde açık adını ve anlamını gösterir (dar kolonda başlık kesilebilir)."""
+    if getattr(tree, "_kolon_baslik_ipucu", None) is not None:
+        return
+    pencere = tree.winfo_toplevel()
+    tip = tk.Label(
+        pencere, text="", bg="#FFF8DC", fg="#1F2933", font=("Segoe UI", 9), relief="solid", bd=1,
+        padx=6, pady=2, justify="left", wraplength=420,
+    )
+    tree._kolon_baslik_ipucu = tip
+
+    def _gizle(_e=None):
+        try:
+            tip.place_forget()
+        except tk.TclError:
+            pass
+
+    def _hareket(event):
+        try:
+            if tree.identify_region(event.x, event.y) != "heading":
+                _gizle()
+                return
+            kolon = str(tree.column(tree.identify_column(event.x), "id"))
+            metin = kolon_aciklamasi(ekran_kodu, kolon)
+            if not metin:
+                _gizle()
+                return
+            tip.configure(text=metin)
+            tip.update_idletasks()
+            x = event.x_root - pencere.winfo_rootx() + 12
+            x = max(2, min(x, pencere.winfo_width() - tip.winfo_reqwidth() - 4))
+            tip.place(x=x, y=event.y_root - pencere.winfo_rooty() + 20)
+            tip.lift()
+        except (tk.TclError, KeyError):
+            _gizle()
+
+    tree.bind("<Motion>", _hareket, add="+")
+    tree.bind("<Leave>", _gizle, add="+")
+    tree.bind("<ButtonPress-1>", _gizle, add="+")
+
+
+def izgara_yenile(tree: ttk.Treeview) -> None:
+    ov = getattr(tree, "_excel_izgara_overlay", None)
+    if ov is not None:
+        try:
+            ov.yenile()
+        except tk.TclError:
+            pass
+
+
+def evrak_kolonlari_kur(dialog, tree: ttk.Treeview, ekran_kodu: str) -> None:
+    """Kayıtlı düzeni uygular; elle sürüklenen genişliği kaydeder."""
+    dialog._evrak_kolon_ayar = tabloya_uygula(tree, ekran_kodu, ayarlari_yukle(ekran_kodu))
+    resize_bagla(
+        tree, ekran_kodu,
+        ayar_getter=lambda: dialog._evrak_kolon_ayar,
+        ayar_setter=lambda a: setattr(dialog, "_evrak_kolon_ayar", a),
+        parent=dialog,
+    )
+    baslik_ipucu_bagla(tree, ekran_kodu)
+
+
+def gorunumu_tazele(dialog, tree: ttk.Treeview) -> None:
+    """Kolonlar değişince tablo üstündeki parçalar (giriş kutusu, + düğmeleri, çizgiler) yeni yerine oturur."""
+    giris = getattr(dialog, "_satir_ici_giris", None)
+    if giris is not None:
+        giris.tabloya_ekle()
+
+    def _yerlestir():
+        try:
+            if not tree.winfo_exists():
+                return
+            if giris is not None and giris.acik_mi():
+                giris._yeniden_yerlestir()
+            from fatura_satir_yeni_urun import arti_butonlarini_yenile
+
+            arti_butonlarini_yenile(dialog)
+        except (tk.TclError, AttributeError):
+            pass
+        izgara_yenile(tree)
+
+    tree.after_idle(_yerlestir)
+
+
+def acik_hucreyi_birak(dialog) -> bool:
+    """Kolonlar yer değiştirmeden önce açık hücredeki değer satıra yazılır; geçersizse False."""
+    hucre = getattr(dialog, "_hucre", None)
+    if hucre is not None and hucre.acik_mi() and not hucre.bekleyeni_uygula():
+        return False
+    if getattr(dialog, "_satir_hucre_editor", None) is not None:
+        from fatura_satir_hucre_edit import editoru_birak
+
+        return editoru_birak(dialog)
+    return True
+
+
+def evrak_kolon_ayarlari_ac(
+    dialog, tree: ttk.Treeview, ekran_kodu: str, belge_adi: str, sonra: Callable[[], None] | None = None,
+) -> FaturaSatirKolonAyarDialog | None:
+    """Ortak Kolon Ayarları penceresi; yalnız görünüm tercihini değiştirir."""
+    if not acik_hucreyi_birak(dialog):
+        return None
+
+    def _uygula(ayar):
+        dialog._evrak_kolon_ayar = tabloya_uygula(tree, ekran_kodu, ayar)
+        if sonra is not None:
+            sonra()
+        gorunumu_tazele(dialog, tree)
+
+    return FaturaSatirKolonAyarDialog(
+        dialog, ekran_kodu, dialog._evrak_kolon_ayar, on_uygula=_uygula, baslik=f"{belge_adi} — Kolon Ayarları",
+    )

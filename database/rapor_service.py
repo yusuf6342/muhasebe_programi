@@ -19,6 +19,7 @@ from database.satis_faturasi_service import SatisFaturasiService
 from database.satis_iade_faturasi_service import SatisIadeFaturasiService
 from database.alis_faturasi_service import AlisFaturasiService
 from database.alis_iade_faturasi_service import AlisIadeFaturasiService
+from database.fiyat_esas_service import hesap_birim_fiyati
 from database.turkce_normalize import turkce_normalize
 
 MALIYET_YONTEMLERI_RAPOR = (
@@ -101,6 +102,7 @@ class RaporService:
                 "tarih": h["tarih"],
                 "tur": h["tur"],
                 "belge_no": h["belge_no"],
+                "islem_saati": h.get("islem_saati"),
                 "aciklama": h.get("aciklama") or "",
                 "borc": borc,
                 "alacak": alacak,
@@ -148,7 +150,7 @@ class RaporService:
             for fatura in faturalar:
                 stok_satirlari = []
                 for satir in fatura.satirlar:
-                    net = satir.miktar * satir.birim_fiyat * (
+                    net = satir.miktar * hesap_birim_fiyati(satir, satir.birim_fiyat, satir.kdv_orani) * (
                         Decimal("1") - (satir.iskonto_orani or 0) / Decimal("100")
                     )
                     kdv = net * (satir.kdv_orani or 0) / Decimal("100")
@@ -207,7 +209,7 @@ class RaporService:
                 toplam = SatisIadeFaturasiService.toplam(iade.satirlar)
                 stok_satirlari = []
                 for satir in iade.satirlar:
-                    net = satir.miktar * satir.birim_fiyat * (
+                    net = satir.miktar * hesap_birim_fiyati(satir, satir.birim_fiyat, satir.kdv_orani) * (
                         Decimal("1") - (satir.iskonto_orani or 0) / Decimal("100")
                     )
                     kdv = net * (satir.kdv_orani or 0) / Decimal("100")
@@ -249,7 +251,7 @@ class RaporService:
                 toplam = AlisFaturasiService.toplam(fatura.satirlar)
                 stok_satirlari = []
                 for satir in fatura.satirlar:
-                    net = satir.miktar * satir.birim_fiyat * (
+                    net = satir.miktar * hesap_birim_fiyati(satir, satir.birim_fiyat, satir.kdv_orani) * (
                         Decimal("1") - (satir.iskonto_orani or 0) / Decimal("100")
                     )
                     kdv = net * (satir.kdv_orani or 0) / Decimal("100")
@@ -292,7 +294,7 @@ class RaporService:
                 toplam = AlisIadeFaturasiService.toplam(iade.satirlar)
                 stok_satirlari = []
                 for satir in iade.satirlar:
-                    net = satir.miktar * satir.birim_fiyat * (
+                    net = satir.miktar * hesap_birim_fiyati(satir, satir.birim_fiyat, satir.kdv_orani) * (
                         Decimal("1") - (satir.iskonto_orani or 0) / Decimal("100")
                     )
                     kdv = net * (satir.kdv_orani or 0) / Decimal("100")
@@ -394,6 +396,16 @@ class RaporService:
                     return 1
                 return 2
 
+            from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
+
+            saatler = belge_saatleri(
+                session,
+                [b.get("belge_no") for b in belgeler if tahsilat_belgesi_mi(b.get("belge_no"), b.get("tur"))],
+            )
+            for belge in belgeler:
+                if tahsilat_belgesi_mi(belge.get("belge_no"), belge.get("tur")):
+                    belge["islem_saati"] = saatler.get((belge.get("belge_no") or "").strip())
+
             belgeler.sort(key=lambda b: (b["tarih"], _sira_tur(b["tur"]), b["sira"]))
             calisan = Decimal("0")
             for belge in belgeler:
@@ -442,9 +454,11 @@ class RaporService:
                 cari = session.get(Cari, islem.cari_id)
                 karsi = session.get(Cari, islem.karsi_cari_id) if islem.karsi_cari_id else None
                 kayit = {
+                    "id": int(islem.id),
                     "tarih": islem.tarih,
                     "tur": islem.islem_turu,
                     "belge_no": islem.belge_no,
+                    "islem_saati": None,
                     "cari_kodu": cari.cari_kodu if cari else "",
                     "cari_unvan": cari.unvan if cari else "",
                     "karsi_kodu": karsi.cari_kodu if karsi else "",
@@ -464,6 +478,24 @@ class RaporService:
                     satirlar.append(kayit)
                 elif tur == "hepsi":
                     satirlar.append(kayit)
+            from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
+
+            saatler = belge_saatleri(
+                session,
+                [s["belge_no"] for s in satirlar if tahsilat_belgesi_mi(s.get("belge_no"), s.get("tur"))],
+            )
+            for s in satirlar:
+                if tahsilat_belgesi_mi(s.get("belge_no"), s.get("tur")):
+                    s["islem_saati"] = saatler.get((s.get("belge_no") or "").strip())
+            satirlar.sort(
+                key=lambda s: (
+                    s["tarih"] or date.min,
+                    0 if s.get("islem_saati") else 1,
+                    s.get("islem_saati") or "",
+                    int(s.get("id") or 0),
+                ),
+                reverse=True,
+            )
             return {
                 "satirlar": satirlar,
                 "toplam_tahsilat": toplam_tahsilat,

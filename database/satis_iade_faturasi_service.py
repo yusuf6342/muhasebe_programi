@@ -153,6 +153,11 @@ class SatisIadeFaturasiService:
             for satir in satirlar:
                 miktar = Decimal(str(satir.miktar or 0))
                 fiyat = Decimal(str(satir.birim_fiyat or 0))
+                from database.fiyat_esas_service import haric_birim_fiyat
+
+                fiyat = haric_birim_fiyat(
+                    fiyat, satir.kdv_orani, bool(getattr(satir, "fiyat_kdv_dahil", False))
+                )
                 _, _, net_toplam = SatisFaturasiService._satir_net(
                     miktar,
                     fiyat,
@@ -392,13 +397,22 @@ class SatisIadeFaturasiService:
             raise ValueError("İade tarihi gelecek bir tarih olamaz.")
         if not satir_verileri:
             raise ValueError("En az bir iade satırı ekleyin.")
+        from database import satis_iade_odeme_service as odeme_servisi
+
         with get_session() as session:
+            iade_odemeleri = []
             if iade_id:
                 iade = session.get(SatisIadeFaturasi, iade_id)
                 if not iade:
                     raise ValueError("İade faturası bulunamadı.")
                 if iade.durum == "İPTAL":
                     raise ValueError("İptal edilmiş iade düzenlenemez.")
+                iade_odemeleri = odeme_servisi.duzenleme_oncesi(session, iade, veriler, satir_verileri)
+                if iade_odemeleri:
+                    # Kaydedilmiş para iadeleri ekrandaki eski değerle ezilmez
+                    veriler = {**veriler, "iade_odeme_tutari": iade.iade_odeme_tutari,
+                               "iade_odeme_sekli": iade.iade_odeme_sekli,
+                               "iade_odeme_hesabi": iade.iade_odeme_hesabi}
                 SatisIadeFaturasiService._iade_girislerini_geri_al(session, iade.iade_no)
                 session.execute(delete(FinansHareketi).where(FinansHareketi.belge_no == iade.iade_no))
                 eski_alacak = sum(
@@ -531,6 +545,7 @@ class SatisIadeFaturasiService:
                     birim_fiyat=birim_fiyat,
                     iskonto_orani=decimal(veri.get("iskonto_orani", 0), "İskonto", Decimal("0")),
                     kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV", Decimal("0")),
+                    fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                     onceki_alis_fiyati=decimal(onceki, "Önceki alış", Decimal("0")) if onceki not in (None, "") else None,
                     onceki_fatura_no=veri.get("onceki_fatura_no") or None,
                     fifo_birim_maliyeti=stok_sonuc["fifo_birim_maliyeti"],
@@ -602,9 +617,13 @@ class SatisIadeFaturasiService:
                 dagitim=dagitim,
                 fazla=fazla,
             )
-            if iade.iade_odeme_tutari > 0:
+            odeme_servisi.duzenleme_sonrasi(session, iade, iade_odemeleri)
+            # Ayrı belgesi olan para iadeleri yeniden yazılmaz; yalnız bağsız (tek satırlı) kısım yazılır
+            tek_satirli = iade.iade_odeme_tutari - sum(
+                (Decimal(str(o.tutar)) for o in iade_odemeleri), Decimal("0"))
+            if tek_satirli > 0:
                 FinansService.hareket_ekle(
-                    session, iade.iade_no, tarih, iade.iade_odeme_tutari,
+                    session, iade.iade_no, tarih, tek_satirli,
                     "SATIŞ İADE ÖDEMESİ", iade.iade_odeme_hesabi, iade.iade_odeme_sekli,
                 )
             session.flush()
@@ -629,6 +648,9 @@ class SatisIadeFaturasiService:
                 return
             toplam = (SatisIadeFaturasiService.toplam(iade.satirlar)["genel_toplam"]
                       + SatisIadeFaturasiService.ek_fon_bedeli_toplami(iade))
+            from database.satis_iade_odeme_service import iade_iptalinde_kaldir
+
+            iade_iptalinde_kaldir(session, iade, f"İade iptal {iade.iade_no}")
             CariService._aciklara_geri_al(session, iade.cari_id, toplam, iade.iade_no)
             SatisIadeFaturasiService._iade_girislerini_geri_al(session, iade.iade_no)
             session.execute(delete(FinansHareketi).where(FinansHareketi.belge_no == iade.iade_no))
@@ -718,6 +740,9 @@ class SatisIadeFaturasiService:
                     "birim_fiyat": getattr(s, "birim_fiyat", s.get("birim_fiyat") if isinstance(s, dict) else 0),
                     "iskonto_orani": getattr(s, "iskonto_orani", s.get("iskonto_orani", 0) if isinstance(s, dict) else 0),
                     "kdv_orani": getattr(s, "kdv_orani", s.get("kdv_orani", 20) if isinstance(s, dict) else 20),
+                    "fiyat_kdv_dahil": getattr(
+                        s, "fiyat_kdv_dahil", s.get("fiyat_kdv_dahil", False) if isinstance(s, dict) else False
+                    ),
                 }
                 for s in satirlar
             ]

@@ -566,6 +566,28 @@ class FaturaSatirHucreEditTest(unittest.TestCase):
         self.assertEqual(self._editor_kolonu(), "iskonto")
         self.assertEqual(self._editor_satiri(), 1)
 
+    def test_acik_birim_listesiyle_pencere_kapanir_ve_kilit_kalmaz(self):
+        import tkinter as tk
+
+        from fatura_satir_hucre_edit import birim_hucre_duzenle
+        from satir_klavye import combobox_listesini_ac
+
+        birim_hucre_duzenle(self.dlg, idx=0)
+        self._pompala()
+        combobox_listesini_ac(self._editor())
+        self._pompala()
+        self.assertIn("popdown", str(self.root.tk.call("grab", "current")))
+        self.dlg.destroy()
+        self.assertFalse(self.root.winfo_children())
+        self.assertFalse(self.root.tk.splitlist(self.root.tk.call("grab", "current")))
+        diger = tk.Tk()
+        try:
+            pencere = tk.Toplevel(diger)
+            diger.update()
+            pencere.grab_set()  # önceki pencere kilidi tutsaydı TclError
+        finally:
+            diger.destroy()
+
     def test_urun_hucresine_cift_tik_stok_f2_duzenler(self):
         from fatura_satir_hucre_edit import aktif_hucre_ayarla, fatura_satir_hucre_etkilesim
 
@@ -578,6 +600,8 @@ class FaturaSatirHucreEditTest(unittest.TestCase):
             bb = tablo.bbox("0", kolon)
             if not bb:
                 continue
+            # Aynı satırda 0,8 sn içinde ikinci kart açılmaz (bilinçli); kolonlar ayrı denenir.
+            self.dlg._stok_karti_son_acilis = None
             with patch("stok_ui.StokKartiDialog") as kart:
                 cift_tik(tablo, bb[0] + bb[2] // 2, bb[1] + bb[3] // 2)
                 self._bekle()

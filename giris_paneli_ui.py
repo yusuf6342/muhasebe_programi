@@ -68,7 +68,7 @@ AYRINTI_KOLONLARI = (
     ("kaynak", "Belge türü", 110, "w", True),
     ("belge_no", "Belge / hesap", 118, "w", True),
     ("tarih", "Tarih", 82, "w", True),
-    ("islem_saati", "İşlem Saati", 78, "w", True),
+    ("islem_saati", "İşlem Saati", 118, "w", True),
     ("cari", "Cari / banka", 148, "w", True),
     ("tutar", "Tutar", 100, "e", True),
     ("kapanan_tutar", "Kapanan Tutar", 100, "e", True),
@@ -100,11 +100,11 @@ def _tarih_tr(t) -> str:
 
 
 def _islem_saati_goster(saat) -> str:
-    """Boş / geçersiz kaynakta em dash; tahmini saat yazılmaz."""
+    """Boş / geçersiz kaynakta saat bilinmiyor; tahmini saat yazılmaz."""
     if saat is None:
-        return "—"
+        return "Saati bilinmiyor"
     metin = str(saat).strip()
-    return metin if metin else "—"
+    return metin if metin else "Saati bilinmiyor"
 
 
 def tarih_oku(metin: str) -> date:
@@ -534,6 +534,15 @@ class AyrintiPenceresi(tk.Toplevel):
         vade = _tarih_tr(k.get("vade")) or ("Vadesiz" if "vade" in k and k.get("satir") else "")
         kapanan = k.get("kapanan_tutar")
         acik = k.get("acik_kalan_tutar")
+        yontem = k.get("yontem", "")
+        if (
+            self._odeme_listesi_mi(self._baslik)
+            and not k.get("odenmis")
+            and k.get("vade") is not None
+            and k.get("vade") < self._rapor_tarihi()
+            and go.odeme_acik_tutari(k) > 0
+        ):
+            yontem = "Gecikmiş"
         return {
             "kaynak": k.get("kaynak", ""),
             "belge_no": k.get("belge_no", ""),
@@ -544,7 +553,7 @@ class AyrintiPenceresi(tk.Toplevel):
             "kapanan_tutar": para_tr(kapanan) if kapanan is not None else "—",
             "acik_kalan_tutar": para_tr(acik) if acik is not None else "—",
             "vade": vade,
-            "yontem": k.get("yontem", ""),
+            "yontem": yontem,
             "aciklama": aciklama,
             "hesap_bakiye": para_tr(k["hesap_bakiye"]) if k.get("hesap_bakiye") is not None else "—",
             "likit_katki": para_tr(k["likit_katki"]) if k.get("likit_katki") is not None else "—",
@@ -629,6 +638,7 @@ class AyrintiPenceresi(tk.Toplevel):
                 "odeme",
                 "vadesi geçmiş",
                 "vadesiz",
+                "taksit",
             )
         )
 
@@ -639,7 +649,27 @@ class AyrintiPenceresi(tk.Toplevel):
         v = k.get("vade")
         if v is None:
             return (1, _date.max, "", (k.get("cari") or "").casefold(), k.get("belge_no") or "")
-        return (0, v, k.get("islem_saati") or "", (k.get("cari") or "").casefold(), k.get("belge_no") or "")
+        saat = k.get("islem_saati") or ""
+        return (0, v, 0 if saat else 1, saat, k.get("id") or 0, (k.get("cari") or "").casefold(), k.get("belge_no") or "")
+
+    def _tahsilat_saat_listesi_mi(self) -> bool:
+        baslik = (getattr(self, "_baslik", "") or "").casefold()
+        return "tahsilat" in baslik and not self._odeme_listesi_mi(baslik)
+
+    @staticmethod
+    def _tahsilat_saat_anahtar(k: dict):
+        from datetime import date as _date
+
+        tarih = k.get("tarih")
+        if not isinstance(tarih, _date):
+            tarih = _date.min
+        saat = (k.get("islem_saati") or "").strip()
+        kimlik = k.get("belge_id") or k.get("id") or 0
+        try:
+            kimlik = int(kimlik)
+        except (TypeError, ValueError):
+            kimlik = 0
+        return (-tarih.toordinal(), 0 if saat else 1, saat, kimlik, k.get("belge_no") or "")
 
     def _sirala_ve_doldur(self) -> None:
         secili = None
@@ -668,6 +698,8 @@ class AyrintiPenceresi(tk.Toplevel):
                 key=self._vade_sira_anahtar,
                 reverse=self._vade_yon == "desc",
             )
+        elif self._tahsilat_saat_listesi_mi():
+            self._kalemler.sort(key=self._tahsilat_saat_anahtar)
         self._satirlari_doldur()
         if secili is not None:
             for iid, k in self._iid_kalem.items():
@@ -857,15 +889,25 @@ class AyrintiPenceresi(tk.Toplevel):
             with open(yol, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f, delimiter=";")
                 w.writerow([basliklar[k] for k in sira])
+                from database.islem_saati import saat_csv
+
                 if self._likit_liste:
                     for k in self._kalemler:
                         soz = self._satir_sozluk(k)
                         for alan in ("tutar", "hesap_bakiye", "likit_katki", "kapanan_tutar", "acik_kalan_tutar"):
                             if k.get(alan) is not None:
                                 soz[alan] = f"{Decimal(str(k[alan])):.2f}"
+                        if "islem_saati" in soz:
+                            soz["islem_saati"] = saat_csv(soz.get("islem_saati"))
                         w.writerow([soz.get(c, "") for c in sira])
                 else:
-                    w.writerows(self._satirlar())
+                    for satir in self._satirlar():
+                        hucreler = list(satir)
+                        if "islem_saati" in sira:
+                            i = sira.index("islem_saati")
+                            if i < len(hucreler):
+                                hucreler[i] = saat_csv(hucreler[i])
+                        w.writerow(hucreler)
                 toplam_satir = [""] * len(sira)
                 toplam_satir[0] = "Likit varlığa dahil toplam" if self._likit_liste else "Toplam"
                 if "tutar" in sira:
@@ -1171,7 +1213,7 @@ class AyrintiPenceresi(tk.Toplevel):
                     return [], bolum.get("mesaj") or "Ödeme yükü yüklenemedi", []
                 acik = go.sutun_kalemleri(bolum.get("kalemler") or [], sonuc["tarih"], "ay1")
                 odenmis = go.sutun_kalemleri(
-                    bolum.get("odenmis_kredi_kalemleri") or [], sonuc["tarih"], "ay1"
+                    bolum.get("odenmis_kredi_kalemleri") or [], sonuc["tarih"], "ay1", yalniz_acik=False
                 )
                 return acik, None, odenmis
             bk = baslik.casefold()
@@ -2553,6 +2595,7 @@ class GirisPaneli(tk.Frame):
         self._govde()
         self._imza = None
         self._imza_sorgusu = False
+        self._ayrinti_pencereleri: list[AyrintiPenceresi] = []
         self._yokla_after = None
         self._boyut_after = None
         self.after(50, lambda: self.yenile())
@@ -3468,7 +3511,7 @@ class GirisPaneli(tk.Frame):
                     if not_metin
                     else NET_SATIS_AYRINTI_ACIKLAMA
                 )
-        AyrintiPenceresi(
+        pencere = AyrintiPenceresi(
             self,
             baslik,
             liste,
@@ -3476,6 +3519,35 @@ class GirisPaneli(tk.Frame):
             panel=self,
             odenmis_kalemler=odenmis_kalemler,
         )
+        self._ayrinti_pencereleri.append(pencere)
+
+        def _unut(event, p=pencere):
+            if event.widget is not p:
+                return
+            try:
+                self._ayrinti_pencereleri.remove(p)
+            except ValueError:
+                pass
+
+        pencere.bind("<Destroy>", _unut, add="+")
+
+    def _acik_ayrintilari_yenile(self, sonuc: dict) -> None:
+        """Panel yenilenince açık net satış ayrıntısı eski kapanan/kalan satırını tutmasın."""
+        for pencere in list(self._ayrinti_pencereleri):
+            try:
+                if not pencere.winfo_exists():
+                    continue
+            except tk.TclError:
+                continue
+            paket = pencere._kalemleri_sonuctan(sonuc)
+            if paket is None:
+                continue
+            if len(paket) == 3:
+                kalemler, hata, odenmis = paket
+            else:
+                kalemler, hata = paket
+                odenmis = None
+            pencere.kalemleri_yenile(kalemler, hata=hata, odenmis_kalemler=odenmis)
 
     def _hucre(self, tutar, baslik, kalemler, *, kalin=False, aciklama="", renk=None):
         h = {"m": _tl(tutar), "kalin": kalin}
@@ -3548,6 +3620,7 @@ class GirisPaneli(tk.Frame):
             self._alis_ciz(s.get("alis") or {"durum": go.HATA, "mesaj": "Alış özeti yok"}, d)
         if self.k_odeme is not None and not (s.get("odeme") or {}).get("yuklenmedi"):
             self._odeme_ciz(s.get("odeme") or {"durum": go.HATA, "mesaj": "Ödeme özeti yok"}, d)
+        self._acik_ayrintilari_yenile(s)
         self._not_hizala()
         self._borc_ciz()
         self._mutabakat_ciz(s.get("mutabakat") or {})
@@ -3880,7 +3953,7 @@ class GirisPaneli(tk.Frame):
                 rozet.append("Bilinen ödemeler — eksik kapsam")
             borc_kal = go.sutun_kalemleri(b["kalemler"], d, "ay1")
             odenmis_kal = go.sutun_kalemleri(
-                b.get("odenmis_kredi_kalemleri") or [], d, "ay1"
+                b.get("odenmis_kredi_kalemleri") or [], d, "ay1", yalniz_acik=False
             )
             self._kart_yaz(
                 4,

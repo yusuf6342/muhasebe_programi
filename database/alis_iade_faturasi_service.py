@@ -400,6 +400,7 @@ class AlisIadeFaturasiService:
                     "iskonto_orani_2": _d(getattr(satir, "iskonto_orani_2", 0)),
                     "iskonto_orani_3": _d(getattr(satir, "iskonto_orani_3", 0)),
                     "net_fiyat": net, "kdv_orani": _d(satir.kdv_orani),
+                    "fiyat_kdv_dahil": bool(getattr(satir, "fiyat_kdv_dahil", False)),
                     "para_birimi": fatura.para_birimi or "TRY", "kur": _d(fatura.kur or 1),
                     "birim_fiyat_doviz": _d(getattr(satir, "birim_fiyat_doviz", 0)),
                     "fifo_birim_maliyeti": _d(satir.fifo_birim_maliyeti), "lot": satir.lot_girisi,
@@ -600,6 +601,7 @@ class AlisIadeFaturasiService:
                     iskonto_orani_3=decimal(veri.get("iskonto_orani_3", 0) or 0, "İskonto 3", SIFIR),
                     kdv_orani=decimal(veri.get("kdv_orani", 20) if veri.get("kdv_orani") not in (None, "")
                                       else 20, "KDV", SIFIR),
+                    fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                     onceki_alis_fiyati=_d(veri["onceki_alis_fiyati"]) if veri.get("onceki_alis_fiyati")
                     not in (None, "") else None,
                     onceki_fatura_no=veri.get("onceki_fatura_no") or None,
@@ -1345,6 +1347,9 @@ class AlisIadeFaturasiService:
                 "iskonto_orani_3": (s.get("iskonto_orani_3", 0) if isinstance(s, dict)
                                     else getattr(s, "iskonto_orani_3", 0)) or 0,
                 "kdv_orani": (s.get("kdv_orani", 20) if isinstance(s, dict) else getattr(s, "kdv_orani", 20)),
+                "fiyat_kdv_dahil": (
+                    s.get("fiyat_kdv_dahil", False) if isinstance(s, dict) else getattr(s, "fiyat_kdv_dahil", False)
+                ),
             }
             for s in satirlar
         ])

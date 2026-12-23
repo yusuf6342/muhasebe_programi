@@ -94,6 +94,15 @@ def _tarih_yazi(t) -> str:
     return t.strftime("%d.%m.%Y") if hasattr(t, "strftime") else str(t or "")
 
 
+def _makbuz_liste_saati(makbuz) -> str:
+    from database.islem_saati import BILINMIYOR, saat_sec
+
+    if getattr(makbuz, "virman", False) or getattr(makbuz, "kk_cekimi", False):
+        return ""
+    saat = saat_sec(getattr(makbuz, "islem_saati", None)) or saat_sec(getattr(makbuz, "_gosterilen_saat", None))
+    return saat or BILINMIYOR
+
+
 def _tarih_oku(metin: str, alan: str = "Tarih") -> date:
     try:
         return datetime.strptime((metin or "").strip(), "%d.%m.%Y").date()
@@ -546,6 +555,8 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.makbuz_id: int | None = None
         self.makbuz = None
         self.mod = "yeni"
+        # Arayüz kurulurken kurucu parametresi kullanılmaz; kayıtlı açılışa bugünün saati yazılmaz.
+        self._yeni_makbuz_acilisi = makbuz_id is None and not virman_id
         self.bakiye_ozeti = None
         self.satirlar: list[dict] = []
         self._kayitli_satirlar: list[dict] = []
@@ -576,8 +587,15 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.configure(bg=ACIK_BG)
         self._pencereyi_boyutlandir()
 
-        self._cari_kayitlarini_hazirla()
-        self._arayuzu_kur()
+        try:
+            self._cari_kayitlarini_hazirla()
+            self._arayuzu_kur()
+        except Exception:
+            try:
+                self.destroy()
+            except tk.TclError:
+                pass
+            raise
 
         self.protocol("WM_DELETE_WINDOW", self.kapat)
         # Yalnız bu makbuz penceresi — cari kartı F1/Ctrl+S'sine taşmasın
@@ -867,6 +885,7 @@ class KasaMakbuzDialog(tk.Toplevel):
             self._dugme_kutusu, "Kalıcı Sil", self.kalici_sil, rol="tehlike"
         )
         self.btn_yazdir = tk_buton(self._dugme_kutusu, "Yazdır / PDF / Word", self.yazdir, rol="ikincil")
+        self.btn_saat = tk_buton(self._dugme_kutusu, "Saati tamamla", self.saat_tamamla, rol="ikincil")
         self.btn_yeni = tk_buton(self._dugme_kutusu, "Yeni Makbuz", self._yeni_pencere, rol="ikincil")
         self.btn_muhasebe = tk_buton(self._dugme_kutusu, "Muhasebe Fişi", self._muhasebe_fisi, rol="ikincil")
         self.btn_kapat = tk_buton(self._dugme_kutusu, "Kapat", self.kapat, rol="ikincil")
@@ -958,6 +977,25 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.tarih_entry.pack(side="left")
         self.tarih_takvim = takvim_butonu(tarih_kutu, self.tarih_entry)
         self.tarih_takvim.configure(takefocus=0)
+        tk.Label(tarih_kutu, text="İşlem Saati", bg=BEYAZ).pack(side="left", padx=(10, 4))
+        self.saat_var = tk.StringVar()
+        self.saat_entry = ttk.Entry(tarih_kutu, textvariable=self.saat_var, width=10)
+        self.saat_entry.pack(side="left")
+        self.btn_kayit_bilgisi = ttk.Button(
+            tarih_kutu, text="Kayıt Bilgisi", command=self.kayit_bilgisi_ac, takefocus=0
+        )
+        self.btn_kayit_bilgisi.pack(side="left", padx=(8, 0))
+        if self._yeni_makbuz_acilisi:
+            from database.islem_saati import simdi_istanbul
+
+            self.saat_var.set(simdi_istanbul().strftime("%H:%M:%S"))
+        self._saat_otomatik = self.saat_var.get()
+        self.tarih_var.trace_add("write", self._saat_tarihe_gore)
+        # Satır tarihleri son geçerli makbuz tarihini izler
+        self._makbuz_tarihi = _tarih_oku(self.tarih_var.get())
+        self.tarih_var.trace_add("write", self._tarih_yazildi)
+        for olay in ("<FocusOut>", "<Return>", "<KP_Enter>"):
+            self.tarih_entry.bind(olay, self._tarih_onaylandi, add="+")
 
         self.cari_etiket_lbl = self._etiket(p, "Cari hesap *" + (" (ödeyen)" if self.tahsilat else " (alacaklı)"), 2, 0)
         cari_kutu = tk.Frame(p, bg=BEYAZ)
@@ -1099,11 +1137,12 @@ class KasaMakbuzDialog(tk.Toplevel):
         self._etiket(p, "Satır tarihi", 2, 0)
         satir_tarih_kutu = tk.Frame(p, bg=BEYAZ)
         satir_tarih_kutu.grid(row=2, column=1, sticky="w", pady=5)
-        self.satir_tarih_var = tk.StringVar(value=date.today().strftime("%d.%m.%Y"))
-        self.satir_tarih_entry = ttk.Entry(satir_tarih_kutu, textvariable=self.satir_tarih_var, width=12)
+        # Salt okunur: satır tarihi makbuz tarihinden gelir
+        self.satir_tarih_var = tk.StringVar(value=_tarih_yazi(self._makbuz_tarihi))
+        self.satir_tarih_entry = ttk.Entry(
+            satir_tarih_kutu, textvariable=self.satir_tarih_var, width=12, state="readonly", takefocus=0
+        )
         self.satir_tarih_entry.pack(side="left")
-        self.satir_takvim = takvim_butonu(satir_tarih_kutu, self.satir_tarih_entry)
-        self.satir_takvim.configure(takefocus=0)
 
         self._etiket(p, "Tutar (TL) *", 2, 2)
         self.tutar_var = tk.StringVar()
@@ -1178,7 +1217,7 @@ class KasaMakbuzDialog(tk.Toplevel):
         self.hesap_ozet_lbl.grid(row=6, column=0, columnspan=6, sticky="ew", pady=(4, 0))
         tk.Frame(parent, bg=ACIK_BG, height=10).pack(fill="x")
 
-        for entry in (self.satir_tarih_entry, self.tutar_entry, self.satir_aciklama_entry):
+        for entry in (self.tutar_entry, self.satir_aciklama_entry):
             entry.bind("<Return>", lambda _e: (self.satir_ekle(), "break")[1], add="+")
         for w in (self.sekil_cb, self.hesap_cb, self.kart_tipi_cb, self.taksit_sb):
             w.bind("<Return>", self._sonraki_alan, add="+")
@@ -1534,15 +1573,20 @@ class KasaMakbuzDialog(tk.Toplevel):
 
         acik = self._duzenlenebilir()
         durum = "normal" if acik else "disabled"
-        for w in (self.tarih_entry, self.aciklama_entry, self.satir_tarih_entry, self.tutar_entry, self.satir_aciklama_entry):
+        for w in (self.tarih_entry, self.saat_entry, self.aciklama_entry, self.tutar_entry, self.satir_aciklama_entry):
             w.configure(state=durum)
+        self.satir_tarih_entry.configure(state="readonly" if acik else "disabled")
+        from database.access import yetki_var as _saat_yetki
+
+        if self.mod == "goruntule" and not self.virman and _saat_yetki("finans_duzenleme"):
+            self.saat_entry.configure(state="normal")
         self.cari_entry.configure(
             state="disabled" if (not acik or self._sabit_cari_id or self._fatura_ozet) else "normal"
         )
         for cb in (self.sekil_cb, self.hesap_cb, self.kart_tipi_cb, self.sube):
             cb.configure(state="readonly" if acik else "disabled")
         self.taksit_sb.configure(state="normal" if acik else "disabled")
-        # tarih_takvim / satir_takvim: takvim_butonu artık ttk.Frame yer tutucu
+        # tarih_takvim: takvim_butonu artık ttk.Frame yer tutucu
         # (state desteklemez); tarih entry state yeterli.
         for b in (self.btn_satir_duzenle, self.btn_satir_sil):
             b.configure(state=durum)
@@ -1582,6 +1626,8 @@ class KasaMakbuzDialog(tk.Toplevel):
         else:
             if not iptal and not self._kilit_nedeni and yazabilir:
                 sag_dugmeler.append(self.btn_duzenle)
+            if not iptal and yazabilir and not self.virman:
+                sag_dugmeler.append(self.btn_saat)
             sag_dugmeler.append(self.btn_yazdir)
             if not iptal and not self._kilit_nedeni and silebilir:
                 sag_dugmeler.append(self.btn_iptal)  # Sil = iptal (listede IPTAL kalır)
@@ -1773,6 +1819,104 @@ class KasaMakbuzDialog(tk.Toplevel):
         if hesap.hesap_adi in self._hesap_secenekleri:
             self.hesap_var.set(hesap.hesap_adi)
 
+    def _tarih_yazildi(self, *_a):
+        # Yazım sürerken eksik metin uygulanmaz; takvim seçimi ve tam yazılmış tarih hemen uygulanır
+        if len((self.tarih_var.get() or "").strip()) == 10:
+            self._makbuz_tarihini_uygula()
+
+    def _tarih_onaylandi(self, _event=None):
+        if not self._makbuz_tarihini_uygula() and self._duzenlenebilir():
+            self._mesaj(
+                f"Makbuz tarihi geçersiz; satır tarihleri {_tarih_yazi(self._makbuz_tarihi)} olarak duruyor.", UYARI
+            )
+
+    def _makbuz_tarihini_uygula(self) -> bool:
+        """Geçerli makbuz tarihi değiştiyse satır alanını ve bütün taslak satırları eşitler.
+
+        Yalnız formu değiştirir. Tarih değişmediyse kayıtlı satır tarihlerine dokunulmaz.
+        """
+        try:
+            tarih = _tarih_oku(self.tarih_var.get())
+        except ValueError:
+            return False
+        if self._yukleniyor or not self._duzenlenebilir() or tarih == self._makbuz_tarihi:
+            return True
+        self._makbuz_tarihi = tarih
+        self.satir_tarih_var.set(_tarih_yazi(tarih))
+        if any(s.get("tarih") != tarih for s in self.satirlar):
+            for s in self.satirlar:
+                s["tarih"] = tarih
+            self._satir_listesini_yenile()
+        self._kk_plan_onizle()
+        return True
+
+    def kayit_bilgisi_ac(self):
+        """Sisteme ilk kayıt ve son değişiklik bilgisi; yalnız okur."""
+        from makbuz_kayit_bilgisi_ui import KayitBilgisiDialog
+
+        return KayitBilgisiDialog(self, self.makbuz_id, virman=self.virman)
+
+    def _saat_tarihe_gore(self, *_a):
+        if getattr(self, "_yukleniyor", False) or self.mod != "yeni":
+            return
+        try:
+            tarih = _tarih_oku(self.tarih_var.get())
+        except Exception:
+            return
+        mevcut = (self.saat_var.get() or "").strip()
+        otomatik = getattr(self, "_saat_otomatik", None)
+        from database.islem_saati import bugun_istanbul
+
+        if tarih == bugun_istanbul():
+            if not mevcut or mevcut == otomatik:
+                from database.islem_saati import simdi_istanbul
+
+                yeni = simdi_istanbul().strftime("%H:%M:%S")
+                self._saat_otomatik = yeni
+                self.saat_var.set(yeni)
+            return
+        if mevcut and mevcut == otomatik:
+            self.saat_var.set("")
+            self._saat_otomatik = None
+
+    def _kayit_saati(self) -> str:
+        """Kaynakta görünen saati açıklama kaydı makbuza yazmaz; yetkili tamamlama ayrıdır."""
+        saat = (self.saat_var.get() or "").strip()
+        kaynak = getattr(self, "_saat_kaynak_gosterim", None)
+        if self.mod == "duzenle" and kaynak and saat == kaynak:
+            from database.islem_saati import saat_sec
+
+            if not saat_sec(getattr(self.makbuz, "islem_saati", None)):
+                return ""
+        return saat
+
+    def _makbuz_saat_metni(self, makbuz) -> str:
+        from database.islem_saati import saat_sec
+        from database.tahsilat_saati import belge_saatleri
+        from database.database import get_session
+
+        kendi = saat_sec(getattr(makbuz, "islem_saati", None))
+        if kendi:
+            return kendi
+        try:
+            with get_session() as s:
+                return belge_saatleri(s, [makbuz.belge_no]).get((makbuz.belge_no or "").strip()) or ""
+        except Exception:
+            return ""
+
+    def saat_tamamla(self):
+        if self.virman or not self.makbuz_id:
+            return
+        saat = (self.saat_var.get() or "").strip()
+        try:
+            makbuz = FinansService.kasa_makbuz_saat_tamamla(self.makbuz_id, saat)
+        except (ValueError, PermissionError) as hata:
+            messagebox.showerror(self._pencere_basligi(), str(hata), parent=self)
+            return
+        self._makbuzu_yukle(makbuz)
+        if self._on_kayit:
+            self._on_kayit(makbuz)
+
     def _makbuzu_yukle(self, makbuz):
         if getattr(makbuz, "virman", False):
             self._virmani_yukle(makbuz)
@@ -1787,7 +1931,16 @@ class KasaMakbuzDialog(tk.Toplevel):
             self._makbuz_no_manuel = False
             self._kayitli_no = (makbuz.makbuz_no or "").strip() or None
             self.makbuz_no_var.set(self._kayitli_no or "")
+            self._makbuz_tarihi = makbuz.tarih
             self.tarih_var.set(_tarih_yazi(makbuz.tarih))
+            self._saat_otomatik = None
+            gosterilen = self._makbuz_saat_metni(makbuz)
+            self.saat_var.set(gosterilen)
+            from database.islem_saati import saat_sec
+
+            self._saat_kaynak_gosterim = (
+                gosterilen if not saat_sec(getattr(makbuz, "islem_saati", None)) else None
+            )
             self.aciklama_var.set(makbuz.aciklama or "")
             self._cari_ekle_yoksa(int(makbuz.cari_id))
             self._cari_arama.kayitlar = self._cari_kayitlari
@@ -1850,6 +2003,7 @@ class KasaMakbuzDialog(tk.Toplevel):
             self._makbuz_no_manuel = False
             self._kayitli_no = (kayit.makbuz_no or "").strip() or None
             self.makbuz_no_var.set(self._kayitli_no or "")
+            self._makbuz_tarihi = kayit.tarih
             self.tarih_var.set(_tarih_yazi(kayit.tarih))
             self.aciklama_var.set(kayit.aciklama or "")
             if kayit.sube_id:
@@ -1883,6 +2037,10 @@ class KasaMakbuzDialog(tk.Toplevel):
 
     def _satirlari_oku(self, makbuz) -> list[dict]:
         satirlar = []
+        ilk_vadeler = FinansService.makbuz_ilk_taksit_tarihleri(
+            [s.kk_odeme_id for s in getattr(makbuz, "satirlar", None) or []
+             if s.kk_odeme_id and (s.taksit_sayisi or 1) > 1]
+        )
         for s in getattr(makbuz, "satirlar", None) or []:
             h = getattr(s, "finans_hesap", None)
             if s.kredi_karti_id:
@@ -1901,6 +2059,7 @@ class KasaMakbuzDialog(tk.Toplevel):
                     "kart_tipi": s.kart_tipi,
                     "taksit_sayisi": s.taksit_sayisi or 1,
                     "kredi_karti_id": s.kredi_karti_id,
+                    "ilk_taksit_tarihi": ilk_vadeler.get(s.kk_odeme_id),
                 }
             )
         if not satirlar and makbuz.finans_hesap is not None:
@@ -2453,7 +2612,7 @@ class KasaMakbuzDialog(tk.Toplevel):
         self._duzenlenen_satir = None
         self.tutar_var.set("")
         self.satir_aciklama_var.set("")
-        self.satir_tarih_var.set(self.tarih_var.get() or date.today().strftime("%d.%m.%Y"))
+        self.satir_tarih_var.set(_tarih_yazi(self._makbuz_tarihi))
         self.taksit_var.set("1")
         self.kart_tipi_var.set("Kredi Kartı")
         if getattr(self, "cekim_turu_var", None) is not None:
@@ -2523,6 +2682,7 @@ class KasaMakbuzDialog(tk.Toplevel):
     def satir_ekle(self):
         if not self._duzenlenebilir():
             return False
+        self._makbuz_tarihini_uygula()
         try:
             satir = self._satir_panelinden_oku()
         except ValueError as hata:
@@ -2651,6 +2811,8 @@ class KasaMakbuzDialog(tk.Toplevel):
                 "kart_tipi": s.get("kart_tipi"),
                 "taksit_sayisi": s.get("taksit_sayisi") or 1,
                 "kredi_karti_id": s.get("kredi_karti_id"),
+                # Vade makbuz tarihinden ayrıdır; tarih eşitlemesi seçilmiş ilk taksit tarihini değiştirmez
+                "ilk_taksit_tarihi": s.get("ilk_taksit_tarihi"),
             }
             for s in self.satirlar
         ]
@@ -2664,6 +2826,7 @@ class KasaMakbuzDialog(tk.Toplevel):
             "sube_id": self._sube_map.get(self.sube.get()),
             "satirlar": satirlar,
             "fatura_id": self._fatura_ozet["fatura_id"] if self._fatura_ozet else None,
+            "islem_saati": self._kayit_saati(),
         }
 
     def _kapatma_uygun(self, veriler: dict) -> bool:
@@ -2755,6 +2918,7 @@ class KasaMakbuzDialog(tk.Toplevel):
     def kaydet(self) -> bool:
         if not self._duzenlenebilir() or self._kaydediliyor:
             return False
+        self._makbuz_tarihini_uygula()  # Ctrl+S / F1: odak hâlâ tarih alanında olabilir
         if not self.virman and self.tutar_var.get().strip():
             cevap = messagebox.askyesnocancel(
                 "Eklenmemiş satır",
@@ -3275,7 +3439,7 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
 
     cerceve = ttk.Frame(govde)
     cerceve.pack(fill="both", expand=True)
-    sutunlar = ("makbuz_no", "belge", "tarih", "cari", "odeme", "hesap", "tutar", "durum", "muhasebe", "aciklama")
+    sutunlar = ("makbuz_no", "belge", "tarih", "saat", "cari", "odeme", "hesap", "tutar", "durum", "muhasebe", "aciklama")
     tablo = ttk.Treeview(cerceve, columns=sutunlar, show="headings", selectmode="extended")
     _tablo_stili(tablo)
     tablo.tag_configure("iptal", foreground=UYARI)
@@ -3283,6 +3447,7 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
         ("makbuz_no", "Makbuz No", 110, "w"),
         ("belge", "Belge No", 110, "w"),
         ("tarih", "Tarih", 85, "w"),
+        ("saat", "İşlem Saati", 110, "w"),
         ("cari", "Cari", 230, "w"),
         ("odeme", "Ödeme yöntemi", 300, "w"),
         ("hesap", "Hesap", 150, "w"),
@@ -3342,8 +3507,23 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
                 ekler += KkCekimiService.makbuz_listesi(limit=500, **kriter)
             if ekler:
                 makbuzlar += ekler
-                makbuzlar.sort(key=lambda m: (m.tarih, (m.makbuz_no or "").upper(), m.belge_no), reverse=True)
                 makbuzlar = makbuzlar[:500]
+            from database.database import get_session
+            from database.tahsilat_saati import belge_saatleri
+
+            with get_session() as s:
+                saatler = belge_saatleri(s, [getattr(m, "belge_no", "") for m in makbuzlar])
+            for m in makbuzlar:
+                m._gosterilen_saat = saatler.get((getattr(m, "belge_no", None) or "").strip())
+            makbuzlar.sort(
+                key=lambda m: (
+                    m.tarih or date.min,
+                    0 if getattr(m, "_gosterilen_saat", None) or getattr(m, "islem_saati", None) else 1,
+                    getattr(m, "_gosterilen_saat", None) or getattr(m, "islem_saati", None) or "",
+                    int(getattr(m, "id", 0) or 0),
+                ),
+                reverse=True,
+            )
             from muhasebe_durum_ui import toplu_durum
 
             makbuz_d = toplu_durum("kasa_makbuzu", [m.id for m in makbuzlar
@@ -3397,6 +3577,7 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
                         m.makbuz_no or "—",
                         m.belge_no,
                         _tarih_yazi(m.tarih),
+                        _makbuz_liste_saati(m),
                         cari_yazi,
                         odeme_yazi,
                         hesap_yazi,

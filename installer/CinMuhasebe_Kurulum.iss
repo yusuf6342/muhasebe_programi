@@ -18,6 +18,17 @@
 #ifndef BuildDate
   #error BuildDate tanimli degil.
 #endif
+#ifndef CiktiAdi
+  #define CiktiAdi "CinMuhasebe_Setup_" + AppVersion + "_" + BuildDate
+#endif
+; Guncelleme oncesi alinip dogrulanan ortak PostgreSQL yedeginin zamani ve veritabani ozeti
+; (SHA256 "firma_db|sistem_db"). Adres, ad ve parola pakete yazilmaz.
+#ifndef YedekZamani
+  #define YedekZamani ""
+#endif
+#ifndef YedekOzeti
+  #define YedekOzeti ""
+#endif
 
 #define AppName "Cin Muhasebe"
 #define AppExe "CinMuhasebe.exe"
@@ -34,7 +45,10 @@ DefaultGroupName={param:GRUP|{#AppName}}
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
 PrivilegesRequired=lowest
-OutputBaseFilename=CinMuhasebe_Setup_{#AppVersion}_{#BuildDate}
+OutputBaseFilename={#CiktiAdi}
+; /IZOLE=1: paketi ayri klasorde deneme; kisayol, Baslat menusu ve kaldirma kaydi yazilmaz
+Uninstallable=not IzoleDeneme
+CreateUninstallRegKey=not IzoleDeneme
 SetupIconFile=..\assets\branding\CinLogo.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
@@ -62,11 +76,11 @@ Source: "..\scripts\veri_paketle.ps1"; DestDir: "{app}\scripts"; Flags: ignoreve
 Source: "..\scripts\ilk_kurulum_veri_yukle.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Check: not IzoleDeneme
 Name: "{group}\Veri Paketinden Yükle (ilk kurulum)"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\ilk_kurulum_veri_yukle.ps1"" -HedefKlasor ""{code:VeriKlasoru}"""; WorkingDir: "{app}"; Check: IlkKurulumIkonlari
-Name: "{group}\Veri Paketi Oluştur (yedek)"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\scripts\veri_paketle.ps1"" -Kaynak ""{code:VeriKlasoru}"""; WorkingDir: "{app}"
-Name: "{group}\Kurulum ve ilk giriş"; Filename: "{app}\KURULUM_VE_ILK_GIRIS.txt"
-Name: "{group}\{#AppName} Kaldır"; Filename: "{uninstallexe}"
+Name: "{group}\Veri Paketi Oluştur (yedek)"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\scripts\veri_paketle.ps1"" -Kaynak ""{code:VeriKlasoru}"""; WorkingDir: "{app}"; Check: not IzoleDeneme
+Name: "{group}\Kurulum ve ilk giriş"; Filename: "{app}\KURULUM_VE_ILK_GIRIS.txt"; Check: not IzoleDeneme
+Name: "{group}\{#AppName} Kaldır"; Filename: "{uninstallexe}"; Check: not IzoleDeneme
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExe}"; Check: MasaustuKisayoluYazilsin
 
 [Run]
@@ -86,6 +100,11 @@ var
   MevcutKurulumKaynak: String;
   ProgramYedekDir: String;
   BaglantiYedekDosya: String;
+
+function IzoleDeneme(): Boolean;
+begin
+  Result := ExpandConstant('{param:IZOLE|0}') = '1';
+end;
 
 function ProgramAcik(): Boolean;
 var
@@ -196,7 +215,7 @@ end;
 
 function IlkKurulumIkonlari(): Boolean;
 begin
-  Result := not GuncellemeModu;
+  Result := (not GuncellemeModu) and (not IzoleDeneme());
 end;
 
 function ExeKlasoruMu(Klasor: String): Boolean;
@@ -400,10 +419,10 @@ end;
 
 function MasaustuKisayoluYazilsin(): Boolean;
 begin
-  Result := WizardIsTaskSelected('desktopicon') or
+  Result := (not IzoleDeneme()) and (WizardIsTaskSelected('desktopicon') or
     FileExists(ExpandConstant('{autodesktop}\{#AppName}.lnk')) or
     FileExists(ExpandConstant('{userdesktop}\{#AppName}.lnk')) or
-    GuncellemeModu;
+    GuncellemeModu);
 end;
 
 procedure KisayolYaz(Yol, Exe, Calisma: String);
@@ -484,6 +503,8 @@ var
   Exe, Calisma, Ad, Yol, AppDir: String;
   MevcutHedef: Boolean;
 begin
+  if IzoleDeneme() then
+    exit;
   Exe := ExpandConstant('{app}\{#AppExe}');
   Calisma := ExpandConstant('{app}');
   AppDir := RemoveBackslashUnlessRoot(Calisma);
@@ -572,6 +593,8 @@ begin
       '(' + MevcutKurulumKaynak + ')' + #13#10#13#10 +
       'Önerilen: program dosyalarını güncelleyin. Firma verileri, baglanti_ayari.json ' +
       've PostgreSQL bağlantısı korunur. Boş firma / yedekten yükleme adımı atlanır.';
+  if GuncellemeModu and ('{#YedekZamani}' <> '') then
+    Ozet := Ozet + #13#10#13#10 + 'Ortak veritabanının doğrulanmış yedeği: {#YedekZamani}';
 
   { InfoBefore'dan sonra, klasor seciminden once }
   GuncellemeSayfasi := CreateInputOptionPage(wpInfoBefore, 'Kurulum türü',
@@ -801,6 +824,89 @@ begin
     Log('Guncelleme oncesi veri yedegi: ' + Yol);
 end;
 
+{ baglanti_ayari.json icinden duz metin degeri: "anahtar": "deger" }
+function JsonMetni(const S, Anahtar: String): String;
+var
+  P: Integer;
+  K: String;
+begin
+  Result := '';
+  P := Pos('"' + Anahtar + '"', S);
+  if P = 0 then
+    exit;
+  K := Copy(S, P + Length(Anahtar) + 2, Length(S));
+  P := Pos(':', K);
+  if P = 0 then
+    exit;
+  K := Trim(Copy(K, P + 1, Length(K)));
+  if (K = '') or (K[1] <> '"') then
+    exit;
+  Delete(K, 1, 1);
+  P := Pos('"', K);
+  if P > 0 then
+    Result := Copy(K, 1, P - 1);
+end;
+
+{ Bu bilgisayarda bugun programin kendi Yedek Al islemiyle alinmis, ayni firmaya ait yedek }
+function BugunkuYerelYedek(const FirmaDb: String): Boolean;
+var
+  B: TFindRec;
+  Kok: String;
+  Icerik: AnsiString;
+begin
+  Result := False;
+  if FirmaDb = '' then
+    exit;
+  Kok := ExpandConstant('{localappdata}\CinMuhasebe\yedekler\');
+  if FindFirst(Kok + '*' + GetDateTimeString('yyyymmdd', '-', ':') + '*', B) then
+  try
+    repeat
+      if LoadStringFromFile(Kok + B.Name + '\YEDEK_BILGI.json', Icerik) then
+        if CompareText(JsonMetni(String(Icerik), 'firma_db'), FirmaDb) = 0 then
+        begin
+          Log('Bugunku yerel yedek bulundu: ' + B.Name);
+          Result := True;
+        end;
+    until Result or not FindNext(B);
+  finally
+    FindClose(B);
+  end;
+end;
+
+{ Ag kipinde guncellemeden once yedek denetimi. Bos sonuc: devam. Veritabanina baglanmaz. }
+function YedekDenetimi(AppDir: String): String;
+var
+  Icerik: AnsiString;
+  S, Firma, Sistem: String;
+begin
+  Result := '';
+  if not LoadStringFromFile(AddBackslash(AppDir) + 'baglanti_ayari.json', Icerik) then
+    exit;
+  S := String(Icerik);
+  if CompareText(JsonMetni(S, 'kipi'), 'yerel_ag_postgres') <> 0 then
+    exit;
+  Firma := JsonMetni(S, 'firma_db');
+  Sistem := JsonMetni(S, 'sistem_db');
+  if ('{#YedekOzeti}' <> '') and
+     (CompareText(GetSHA256OfString(AnsiString(Lowercase(Firma + '|' + Sistem))), '{#YedekOzeti}') = 0) then
+  begin
+    Log('Yedek denetimi: ortak veritabani, dogrulanmis yedek {#YedekZamani}');
+    exit;
+  end;
+  if BugunkuYerelYedek(Firma) then
+    exit;
+  Log('Yedek denetimi: bu veritabani icin dogrulanmis yedek bilinmiyor');
+  if not WizardSilent then
+    if MsgBox('Bu bilgisayarın bağlandığı veritabanı için doğrulanmış güncel yedek bulunamadı.' + #13#10#13#10 +
+        'Programdaki Yedek Al işlemiyle bugün, bu veritabanının yedeğini aldınız mı?' + #13#10 +
+        'Hayır derseniz hiçbir dosya değiştirilmez.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    begin
+      Log('Yedek denetimi: kullanici yedek aldigini onayladi');
+      exit;
+    end;
+  Result := 'Güncelleme yapılmadı: önce programdaki Yedek Al işlemiyle güncel yedek alın, sonra kurulumu yeniden çalıştırın.';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Veri, Yol, AppDir, Mesaj: String;
@@ -833,6 +939,9 @@ begin
 
   if ExeKlasoruMu(AppDir) then
   begin
+    Result := YedekDenetimi(AppDir);
+    if Result <> '' then
+      exit;
     if not BaglantiyiKenaraAl(AppDir) then
     begin
       Result := 'baglanti_ayari.json korunamadı. Kurulum durduruldu.';

@@ -7,8 +7,35 @@ Saniye yoksa saniye üretilmez.
 from __future__ import annotations
 
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 OTOMATIK = object()
+ISTANBUL = ZoneInfo("Europe/Istanbul")
+BILINMIYOR = "Saati bilinmiyor"
+
+
+def simdi_istanbul() -> datetime:
+    """Kayıt anı Türkiye saati; makine saat diliminden gün kayması olmasın."""
+    return datetime.now(ISTANBUL).replace(tzinfo=None)
+
+
+def bugun_istanbul() -> date:
+    """İşlem günü Europe/Istanbul takvimine göre."""
+    return simdi_istanbul().date()
+
+
+def saat_csv(ham) -> str:
+    """CSV hücresi: saat metin kalır, Excel tarih/saat sanmasın."""
+    metin = "" if ham is None else str(ham).strip()
+    if not metin:
+        return ""
+    try:
+        saat = saat_ayikla(metin)
+    except SaatHatasi:
+        saat = None
+    if saat:
+        return f"\t{saat}"
+    return metin
 
 
 class SaatHatasi(ValueError):
@@ -22,7 +49,7 @@ def saat_ayikla(ham) -> str | None:
     if isinstance(ham, datetime):
         return ham.strftime("%H:%M:%S")
     metin = str(ham).strip()
-    if not metin or metin in {"—", "-", "Saat bilgisi yok"}:
+    if not metin or metin in {"—", "-", "Saat bilgisi yok", BILINMIYOR}:
         return None
     for bicim, cikti in (("%H:%M:%S", "%H:%M:%S"), ("%H:%M", "%H:%M")):
         try:
@@ -38,7 +65,7 @@ def saat_goster(ham, *, evrak: bool = False) -> str:
     except SaatHatasi:
         deger = None
     if not deger:
-        return "Saat bilgisi yok" if evrak else "—"
+        return BILINMIYOR
     return deger
 
 
@@ -73,9 +100,8 @@ def kayit_saati_belirle(*, tarih: date, girilen, simdi: datetime, guncelleme: bo
     except SaatHatasi as hata:
         raise ValueError(str(hata)) from hata
     if deger is None:
+        # Boş metin kullanıcının saati bilmediğini gösterir; bugünün saati yazılmaz.
         if guncelleme:
             return False, None
-        if tarih == simdi.date():
-            return True, simdi.strftime("%H:%M:%S")
         return True, None
     return True, deger

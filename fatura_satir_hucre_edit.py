@@ -41,6 +41,7 @@ DUZENLENEBILIR_KOLONLAR = (
     "iskonto",
     "iskonto_tutar",
     "kdv",
+    "toplam",
     "aciklama",
 )
 
@@ -54,6 +55,7 @@ EDITABLE_COLUMN_ORDER = (
     "iskonto",
     "iskonto_tutar",
     "kdv",
+    "toplam",
     "aciklama",
 )
 
@@ -367,6 +369,8 @@ def _kolonu_gorunur_kaydir(tablo: ttk.Treeview, kolon: str) -> None:
             tablo.xview_moveto(sol / toplam)
         elif sag / toplam > son:
             tablo.xview_moveto(max(0.0, sag / toplam - (son - bas)))
+        else:
+            return  # zaten görünür: bekleyen pencere işleri erken çalıştırılmaz
         tablo.update_idletasks()
     except (tk.TclError, ValueError, TypeError):
         pass
@@ -659,6 +663,8 @@ def hucre_duzenle(
             iskonto_tutar_hucre(dialog, idx=idx, event=event, on_done=on_done)
         elif kolon == "kdv":
             kdv_hucre_duzenle(dialog, idx=idx, event=event, on_done=on_done)
+        elif kolon == "toplam":
+            toplam_hucre_duzenle(dialog, idx=idx, event=event, on_done=on_done)
         elif kolon == "aciklama":
             aciklama_hucre_duzenle(dialog, idx=idx, event=event, on_done=on_done)
     finally:
@@ -1077,6 +1083,130 @@ def fiyat_hucre_duzenle(dialog, *, idx: int, event=None, on_done=None) -> None:
     editor.bind("<Tab>", lambda e: _kaydet(tab=True))
     editor.bind("<Shift-Tab>", lambda e: _kaydet(tab=True, geri=True))
     _ok_gezinme_bagla(editor, _kaydet)
+    _fiyat_komut_bagla(dialog, editor, var, idx, doviz_giris, on_done)
+    from fiyat_esas_ui import esas_etiketi_koy
+
+    esas_etiketi_koy(editor, satir)
+
+
+def toplam_hucre_duzenle(dialog, *, idx: int, event=None, on_done=None) -> None:
+    if getattr(dialog, "_fatura_kilitli", False):
+        messagebox.showwarning("Net Tutar", "Onaylı faturada tutar değiştirilemez.", parent=dialog)
+        return
+    if not (0 <= idx < len(dialog.satirlar)):
+        return
+    tablo = dialog.satir_tablosu
+    iid = str(idx)
+    satir = dialog.satirlar[idx]
+    _, _, net, kdv, _, _, _ = dialog._satir_hesapla(satir)
+    mevcut = str(net + kdv).replace(".", ",")
+    editor, var = _overlay_entry(dialog, tablo, iid, "toplam", mevcut, justify="right")
+    if editor is None:
+        return
+
+    def _iptal(_e=None):
+        _editor_kapat(dialog)
+        return "break"
+
+    def _kaydet(_e=None, tab=False, geri=False, satir_yon=0):
+        from fiyat_esas_ui import satir_net_tutar_uygula
+
+        try:
+            satir_net_tutar_uygula(dialog, idx, var.get())
+        except ValueError as hata:
+            messagebox.showwarning("Net Tutar", str(hata), parent=dialog)
+            return "break"
+        _editor_kapat(dialog)
+        if tab:
+            _tab_ilerle(dialog, idx, "toplam", geri=geri, satir_yon=satir_yon)
+        if on_done:
+            on_done()
+        return "break"
+
+    editor.bind("<Return>", lambda e: _kaydet(tab=True))
+    editor._uygula_fn = lambda: _kaydet()
+    editor.bind("<KP_Enter>", lambda e: _kaydet(tab=True))
+    editor.bind("<Shift-Return>", lambda e: _kaydet(tab=True, geri=True))
+    editor.bind("<Escape>", _iptal)
+    editor.bind("<Tab>", lambda e: _kaydet(tab=True))
+    editor.bind("<Shift-Tab>", lambda e: _kaydet(tab=True, geri=True))
+    _ok_gezinme_bagla(editor, _kaydet)
+
+
+def _fiyat_komut_bagla(dialog, editor, var, idx, doviz_giris: bool, on_done=None) -> None:
+    # Kilit pencerededir: komut editörü kapatır, tuş bırakma olayı tabloya/pencereye düşer.
+    kilit = getattr(dialog, "_fiyat_komut_kilidi", None)
+    if kilit is None:
+        kilit = {"basili": False}
+        dialog._fiyat_komut_kilidi = kilit
+        dialog.bind("<KeyRelease>", lambda _e: kilit.update(basili=False), add="+")
+
+    def _birak(_e=None):
+        kilit["basili"] = False
+
+    def _uyar(hata):
+        messagebox.showwarning("Fiyat", str(hata), parent=dialog)
+        # Tuş uyarı kutusu açıkken bırakılmış olabilir; sonraki basış yutulmasın.
+        kilit["basili"] = False
+
+    def _yeniden_ac(ham=None):
+        # Aynı hücrede kal: odak tabloya düşerse basılı tuşun tekrarı başka alana yazılır.
+        fiyat_hucre_duzenle(dialog, idx=idx, on_done=on_done)
+        yeni = getattr(dialog, "_satir_hucre_editor", None)
+        if ham is not None and yeni is not None:
+            yeni.delete(0, "end")
+            yeni.insert(0, ham)
+            yeni.selection_range(0, "end")
+
+    def _bas(event):
+        from fiyat_esas_ui import komut_harfi, satir_fiyat_komutu
+
+        harf = komut_harfi(event)
+        if not harf:
+            return None
+        if kilit["basili"]:
+            return "break"
+        kilit["basili"] = True
+        ham = var.get()
+        satir = dialog.satirlar[idx]
+        if doviz_giris:
+            kur = _satir_kuru(satir)
+            try:
+                from database.fiyat_esas_service import b_miktara_bol, h_ciplak_fiyat, sayi_coz
+
+                if harf == "b":
+                    yeni = b_miktara_bol(ham, satir.get("miktar"))
+                    satir["fiyat_kdv_dahil"] = bool(satir.get("fiyat_kdv_dahil"))
+                elif harf == "h":
+                    yeni = h_ciplak_fiyat(ham, satir.get("kdv_orani") or 0)
+                    satir["fiyat_kdv_dahil"] = False
+                else:
+                    yeni = sayi_coz(ham, "Fiyat")
+                    satir["fiyat_kdv_dahil"] = True
+                satir["birim_fiyat_doviz"] = str(yeni)
+                satir["birim_satis_fiyati"] = str(_tl_fiyat(yeni, satir))
+                satir["manuel_fiyat"] = True
+                dialog._satir_listesini_yenile()
+            except ValueError as hata:
+                _uyar(hata)
+                _editor_kapat(dialog)
+                _yeniden_ac(ham)
+                return "break"
+            _editor_kapat(dialog)
+            _yeniden_ac()
+            return "break"
+        _editor_kapat(dialog)
+        try:
+            satir_fiyat_komutu(dialog, idx, harf, ham)
+        except ValueError as hata:
+            _uyar(hata)
+            _yeniden_ac(ham)
+            return "break"
+        _yeniden_ac()
+        return "break"
+
+    editor.bind("<KeyPress>", _bas)
+    editor.bind("<KeyRelease>", _birak)
 
 
 def pb_hucre_duzenle(dialog, *, idx: int, event=None, on_done=None) -> None:
@@ -1388,7 +1518,13 @@ def iskonto_tutar_hucre(dialog, *, idx: int, event=None, on_done=None) -> None:
     iid = str(idx)
     satir = dialog.satirlar[idx]
     miktar = _d(satir.get("miktar"))
-    fiyat = _d(satir.get("birim_satis_fiyati"))
+    from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+    fiyat = haric_birim_fiyat(
+        satir.get("birim_satis_fiyati"),
+        satir.get("kdv_orani") or 0,
+        fiyat_kdv_dahil_mi(satir),
+    )
     brut = miktar * fiyat
     # Mevcut indirim
     from database.satis_faturasi_service import SatisFaturasiService
@@ -1673,6 +1809,14 @@ def fatura_satir_hucre_etkilesim(dialog) -> None:
             pass
         if kolon == "iskonto":
             tip.configure(text="Tıkla — iskonto 1 / 2 / 3 (Enter ile sıradaki)")
+        elif kolon == "fiyat":
+            from database.fiyat_esas_service import FIYAT_KOMUT_IPUCU
+
+            tip.configure(text=FIYAT_KOMUT_IPUCU)
+        elif kolon == "toplam":
+            from database.fiyat_esas_service import NET_TUTAR_IPUCU
+
+            tip.configure(text=NET_TUTAR_IPUCU)
         else:
             tip.configure(text=f"Tıkla — {kolon} düzenle")
         try:

@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Date, DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database.database import Base
@@ -66,6 +66,7 @@ class AlisIrsaliyesiSatiri(Base):
     birim_fiyat: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     iskonto_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     kdv_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=20)
+    fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     faturalanan_miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
     fatura_belge_baglantisi: Mapped[str | None] = mapped_column(String(100), nullable=True)
 

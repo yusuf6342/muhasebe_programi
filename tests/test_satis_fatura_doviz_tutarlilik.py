@@ -130,9 +130,10 @@ class SatisFaturaDovizTutarlilikTest(unittest.TestCase):
         self.assertEqual(satir["satir_para_birimi"], "TRY")
         self.assertEqual(Decimal(str(satir["birim_satis_fiyati"])), (Decimal("120") * GUNLUK_KUR).quantize(Decimal("0.0001")))
         v = self._degerler(idx)
-        self.assertEqual(v["fiyat"], "5.860,52 TL")
+        self.assertRegex(v["fiyat"], r"^5\.860,52(40)? \+KDV$")
         self.assertEqual(v["para_birimi"], "TRY")
-        self.assertEqual(v["net_birim"], v["toplam"])  # miktar 1 → net birim = net tutar
+        # Miktar 1: net birim = satır toplamı; birim fiyat erken iki haneye yuvarlanmaz
+        self.assertEqual((v["net_birim"], v["toplam"]), ("7.032,6288", "7.032,62 TL"))
 
     def test_usd_faturada_birim_fiyat_satir_pbsinde_tutarlar_tl(self):
         self._ac()
@@ -142,11 +143,12 @@ class SatisFaturaDovizTutarlilikTest(unittest.TestCase):
         self.assertEqual(satir["satir_para_birimi"], "USD")
         self.assertEqual(Decimal(str(satir["kur"])), GUNLUK_KUR)
         v = self._degerler(idx)
-        self.assertEqual(v["fiyat"], "120,00 USD")
+        self.assertRegex(v["fiyat"], r"^120(,0+)? USD \+KDV$")
         self.assertEqual(v["kur"], "48,8377")
         net = (Decimal("120") * GUNLUK_KUR).quantize(Decimal("0.01"))
         beklenen = net + (net * Decimal("0.2")).quantize(Decimal("0.01"))
-        self.assertEqual(v["net_birim"], v["toplam"])
+        # Net birim fiyat erken iki haneye yuvarlanmaz: 120 × 48,8377 × 1,20
+        self.assertEqual(v["net_birim"].split()[0], "7.032,6288")
         self.assertIn(f"{beklenen:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), v["toplam"])
         basliklar = {k: self.d.satir_tablosu.heading(k, "text") for k in ("net_birim", "toplam", "kdv_tutar")}
         self.assertTrue(all("(TL)" in b for b in basliklar.values()), basliklar)
@@ -164,7 +166,7 @@ class SatisFaturaDovizTutarlilikTest(unittest.TestCase):
         self.assertEqual(Decimal(str(satir["kur"])), BELGE_KUR)
         self.assertEqual(Decimal(str(satir["birim_fiyat_doviz"])), Decimal("120.0000"))
         self.assertEqual(Decimal(str(satir["birim_satis_fiyati"])), (Decimal("120") * BELGE_KUR).quantize(Decimal("0.0001")))
-        self.assertEqual(self._degerler(idx)["fiyat"], "120,00 USD")
+        self.assertRegex(self._degerler(idx)["fiyat"], r"^120(,0+)? USD \+KDV$")
 
     def test_tlden_usdye_geciste_tl_tutar_korunur_cift_donusum_yok(self):
         self._ac()

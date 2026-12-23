@@ -157,6 +157,36 @@ def satir_iskonto_hesapla(
     }
 
 
+def satir_gosterim_alanlari(satir: Any, *, fiyat=None, tek_iskonto: bool = False) -> dict[str, Decimal]:
+    """Satır kolonları için iskontonun KDV dahil karşılığı ve net birim fiyatlar.
+
+    Matrah, KDV ve toplam burada üretilmez; onlar ekranın kendi belge motorundan gelir.
+    Birim fiyatlar yuvarlanmadan döner.
+    """
+    from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat, kdv_katsayisi
+
+    oku = satir.get if isinstance(satir, dict) else lambda ad, v=None: getattr(satir, ad, v)
+    if fiyat is None:
+        for alan in ("birim_satis_fiyati", "birim_fiyat", "birim_alis_fiyati"):
+            if oku(alan) not in (None, ""):
+                fiyat = oku(alan)
+                break
+    fiyat = decimal(fiyat if fiyat not in (None, "") else 0, "Birim fiyat", Decimal("0"))
+    miktar = decimal(oku("miktar") or 0, "Miktar", Decimal("0"))
+    kdv = oku("kdv_orani") or 0
+    dahil = fiyat_kdv_dahil_mi(satir)
+    ek = (0, 0) if tek_iskonto else (oku("iskonto_orani_2") or 0, oku("iskonto_orani_3") or 0)
+    carp = iskonto_carpani(oku("iskonto_orani") or 0, *ek)
+    haric_birim = haric_birim_fiyat(fiyat, kdv, dahil)
+    dahil_birim = fiyat if dahil else haric_birim * kdv_katsayisi(kdv)
+    return {
+        "iskonto_haric": yuvarla_kurus(miktar * haric_birim * (_BIR - carp)),
+        "iskonto_dahil": yuvarla_kurus(miktar * dahil_birim * (_BIR - carp)),
+        "net_birim_haric": haric_birim * carp,
+        "net_birim_dahil": dahil_birim * carp,
+    }
+
+
 def iskonto_oran_metin(deger) -> str:
     """Oranı Entry için metne çevir; 10→1 kırpma YOK (rstrip('0') kullanılmaz)."""
     try:

@@ -87,6 +87,8 @@ class AlisFaturasiSatiri(Base):
     iskonto_orani_2: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     iskonto_orani_3: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     kdv_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=20)
+    # Satır fiyat esası: False = KDV hariç (+KDV), True = KDV dahil. Eski satırlar hariç.
+    fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     fifo_birim_maliyeti: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
     # Belge birimi → temel birim katsayısı (kayıt anında; kart sonradan değişse de eski belge değişmez)
     birim_carpani: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)

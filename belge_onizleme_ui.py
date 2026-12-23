@@ -888,10 +888,40 @@ def pos_fisi_sil(
     return True
 
 
-def cari_islem_onizle(parent, belge_no: str, tur: str = "") -> bool:
+def cari_islem_onizle(
+    parent, belge_no: str, tur: str = "", *, islem_id: int | None = None
+) -> bool:
     from database.cari_service import CariService
 
-    kayitlar = CariService.islemler_belge_no_ile(belge_no)
+    if islem_id is not None:
+        from database.database import get_session
+        from database.models.cari import CariIslem
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+
+        with get_session() as session:
+            kayit = session.scalar(
+                select(CariIslem)
+                .options(selectinload(CariIslem.cari))
+                .where(CariIslem.id == int(islem_id))
+            )
+            if kayit is None:
+                return False
+            bulunan = (kayit.belge_no or "").strip()
+            istenen = (belge_no or "").strip()
+            if istenen and bulunan and istenen != bulunan:
+                raise ValueError(
+                    f"Seçilen evrak {istenen} ile cari hareket {int(kayit.id)} "
+                    f"({bulunan}) aynı belge değil. Başka evrak açılmadı."
+                )
+            session.expunge(kayit)
+            if kayit.cari is not None:
+                session.expunge(kayit.cari)
+            kayitlar = [kayit]
+            belge_no = bulunan or istenen
+            tur = tur or (kayit.islem_turu or "")
+    else:
+        kayitlar = CariService.islemler_belge_no_ile(belge_no)
     if not kayitlar:
         return False
     duzenle_komut = None
@@ -2105,6 +2135,34 @@ def hareket_belgeyi_ac(
             hedef_id = int(aday[0])
         return acilis_evragi_ac(parent, hedef_id)
 
+    from database.cari_dekont_service import CariDekontService, dekont_mi
+
+    dekont_hedef = None
+    if kayit_id and (kaynak or "") == "cari_islem":
+        try:
+            kayit = CariDekontService.dekont_getir(int(kayit_id))
+            dekont_hedef = int(kayit["id"])
+        except ValueError:
+            if dekont_mi(tur):
+                messagebox.showerror(
+                    "Dekont",
+                    f"{belge_no} seçilen cari hareket dekontu değil. Başka evrak açılmadı.",
+                    parent=parent,
+                )
+                return True
+    elif dekont_mi(tur):
+        try:
+            dekont_hedef = CariDekontService.dekont_id_bul(
+                belge_no=belge_no, cari_id=cari_id, islem_turu=tur
+            )
+        except ValueError as exc:
+            messagebox.showerror("Dekont", str(exc), parent=parent)
+            return True
+    if dekont_hedef is not None:
+        from cari_dekont_ui import dekont_evragi_ac
+
+        return dekont_evragi_ac(parent, dekont_hedef, duzenle=False)
+
     if finans_belge_ac(parent, tur, belge_no):
         return True
 
@@ -2204,19 +2262,26 @@ def hareket_belgeyi_ac(
         parent.wait_window(dialog)
         return True
 
-    # Hizmet alış/satış (HAG/HSG/…) — etiket veya önek
+    # Hizmet alış/satış — önek, etiket veya kaynak faturası (EVB-GG / Gider satırı dahil)
     tur_cf = (tur or "").casefold()
-    if (
+    from database.evrak_kimlik import hizmet_fatura_kaynak_id
+
+    hizmet_aday = (
         belge_no.upper().startswith(("HAG", "HSG", "HAI", "HSI"))
         or "hizmet" in tur_cf
-    ):
+    )
+    fatura_id = None
+    if hizmet_aday or belge_no:
+        try:
+            fatura_id = hizmet_fatura_kaynak_id(belge_no, cari_id=cari_id)
+        except ValueError:
+            if hizmet_aday:
+                raise
+            fatura_id = None
+    if fatura_id:
         from database.hizmet_faturasi_service import HizmetFaturasiService
-        from database.models.hizmet_faturasi import HizmetFaturasi
         from hizmet_fatura_ui import HizmetFaturaDialog
 
-        fatura_id = _id_bul(HizmetFaturasi, "fatura_no", belge_no)
-        if not fatura_id:
-            return False
         fatura = HizmetFaturasiService.getir(fatura_id)
         if not fatura:
             raise ValueError("Hizmet faturası bulunamadı.")
@@ -2227,6 +2292,8 @@ def hareket_belgeyi_ac(
         )
         parent.wait_window(dialog)
         return True
+    if hizmet_aday:
+        return False
 
     from database.models.cari import CariIslem
     from sqlalchemy import select as _select
@@ -2247,5 +2314,14 @@ def hareket_belgeyi_ac(
 
         kapatma_detayi_ac(parent, belge_no, cariler.pop())
         return True
+
+    # Aktarılmış veya ayrı formu olmayan cari hareket: kaynak kayıt kimliğiyle aç
+    from database.evrak_kimlik import cari_islem_kaynak_id
+
+    kaynak_id = cari_islem_kaynak_id(
+        belge_no, cari_id=cari_id, kayit_id=kayit_id, kaynak=kaynak
+    )
+    if kaynak_id is not None:
+        return cari_islem_onizle(parent, belge_no, tur=tur, islem_id=kaynak_id)
 
     return False

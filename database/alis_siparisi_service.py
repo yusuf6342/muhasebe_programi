@@ -170,6 +170,7 @@ class AlisSiparisiService:
                     iskonto_orani_2=decimal(veri.get("iskonto_orani_2", 0) or 0, "İskonto 2", Decimal("0")),
                     iskonto_orani_3=decimal(veri.get("iskonto_orani_3", 0) or 0, "İskonto 3", Decimal("0")),
                     kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV oranı", Decimal("0")),
+                    fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                 )
                 satir.irsaliyelenen_miktar = decimal(
                     veri.get("irsaliyelenen_miktar", 0), "İrsaliyelenen miktar", Decimal("0")
@@ -252,13 +253,22 @@ class AlisSiparisiService:
         kdv = Decimal("0")
         for satir in satirlar:
             # Ardışık (3 kademeli) iskonto — UI ile aynı motor (kuruş yuvarlamalı)
+            from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+            # Dahil fiyat önce hariç birime çevrilir; KDV ikinci kez eklenmez.
+            fiyat = haric_birim_fiyat(
+                satir.birim_alis_fiyati,
+                satir.kdv_orani or 0,
+                fiyat_kdv_dahil_mi(satir),
+            )
             h = satir_iskonto_hesapla(
                 miktar=satir.miktar,
-                brut_birim_fiyat=satir.birim_alis_fiyati,
+                brut_birim_fiyat=fiyat,
                 iskonto1=satir.iskonto_orani or 0,
                 iskonto2=getattr(satir, "iskonto_orani_2", 0) or 0,
                 iskonto3=getattr(satir, "iskonto_orani_3", 0) or 0,
                 kdv_orani=satir.kdv_orani or 0,
+                kdv_dahil=False,
             )
             ara += h["brut_satir"]
             iskonto += h["iskonto_tutari"]

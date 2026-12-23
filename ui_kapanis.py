@@ -82,9 +82,17 @@ def ust_pencereyi_geri_yukle(
 
 
 def grab_guvenli_birak(win: tk.Misc) -> None:
+    """Pencerenin veya içindeki açık listenin grab'ini bırakır; başka pencereninkine dokunmaz.
+
+    Combobox listesi (``...popdown``) Tkinter'da kayıtlı olmadığından ``grab_current()``
+    KeyError verir ve kapanış yarıda kalırdı; bu yüzden Tk yolu ile karşılaştırılır.
+    """
     try:
-        if win.grab_current() == win:
-            win.grab_release()
+        yol = str(win)
+        for tutan in win.tk.splitlist(win.tk.call("grab", "current")):
+            tutan = str(tutan)
+            if tutan == yol or tutan.startswith(yol + "."):
+                win.tk.call("grab", "release", tutan)
     except tk.TclError:
         pass
 

@@ -501,8 +501,10 @@ class AlinanSiparisEkranTest(_SiparisEkranTemel):
         sp = self._kaydet(onayla=True)
         self._irsaliye(sp, 4)
         d = self._kart(siparis=SatisSiparisiService.getir(sp.id))
-        degerler = d.satir_tablosu.item("0", "values")
-        self.assertEqual(degerler[11:15], ("4", "0", "6", "10"))
+        degerler = tuple(
+            str(d.satir_tablosu.set("0", k)) for k in ("sevk", "fatura", "kalan_sevk", "kalan_fatura")
+        )
+        self.assertEqual(degerler, ("4", "0", "6", "10"))
         self.assertEqual(str(d.musteri.cget("state")), "disabled")
         self.assertEqual(str(d.btn["sil"].cget("state")), "disabled")
         self.assertEqual(d._satir_birimleri(0), ["Paket"])

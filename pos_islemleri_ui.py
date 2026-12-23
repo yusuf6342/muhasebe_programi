@@ -1175,6 +1175,10 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             ws.append(basliklar)
             for s in kayitlar:
                 ws.append(list(_degerler(s)))
+            if "islem_saati" in gorunur:
+                saat_kolon = list(gorunur).index("islem_saati") + 1
+                for satir_no in range(2, ws.max_row + 1):
+                    ws.cell(row=satir_no, column=saat_kolon).number_format = "@"
             wb.save(yol)
             messagebox.showinfo("Excel", f"Kaydedildi:\n{yol}", parent=app)
         except Exception as hata:

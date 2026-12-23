@@ -5133,29 +5133,29 @@ class TeklifDialog(tk.Toplevel):
         except tk.TclError:
             pass
 
-        dialog = CariDialog(self, cari_turu="Müşteri")
-        try:
-            if "musteri_grubu" in getattr(dialog, "degerler", {}):
-                dialog.musteri_grubu_secimini_hazirla()
-                dialog.degerler["musteri_grubu"].set(grup)
-            if aday and "unvan" in dialog.degerler:
-                w = dialog.degerler["unvan"]
-                w.delete(0, "end")
-                w.insert(0, aday)
-            if telefon and "telefon" in dialog.degerler:
-                w = dialog.degerler["telefon"]
-                w.delete(0, "end")
-                w.insert(0, telefon)
-            if email and "email" in dialog.degerler:
-                w = dialog.degerler["email"]
-                w.delete(0, "end")
-                w.insert(0, email)
-            if hasattr(dialog, "_baslik_rozetlerini_guncelle"):
-                dialog._baslik_rozetlerini_guncelle()
-        except Exception:
-            pass
-        self.wait_window(dialog)
-        yeni = dialog.result
+        from cari_kart_ui import yeni_cari_karti_ac
+
+        def _hazirla(dialog):
+            try:
+                if "musteri_grubu" in getattr(dialog, "degerler", {}):
+                    dialog.musteri_grubu_secimini_hazirla()
+                    dialog.degerler["musteri_grubu"].set(grup)
+                if telefon and "telefon" in dialog.degerler:
+                    w = dialog.degerler["telefon"]
+                    w.delete(0, "end")
+                    w.insert(0, telefon)
+                if email and "email" in dialog.degerler:
+                    w = dialog.degerler["email"]
+                    w.delete(0, "end")
+                    w.insert(0, email)
+                if hasattr(dialog, "_baslik_rozetlerini_guncelle"):
+                    dialog._baslik_rozetlerini_guncelle()
+            except Exception:
+                pass
+
+        yeni = yeni_cari_karti_ac(
+            self, cari_turu="Müşteri", unvan=aday, secim_icin=True, hazirla=_hazirla
+        )
         if not yeni:
             return
         self._musteri_listesini_yenile()

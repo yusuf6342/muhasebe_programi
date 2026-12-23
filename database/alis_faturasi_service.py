@@ -117,6 +117,12 @@ class AlisFaturasiService:
     def _schema_hazirla() -> None:
         """Alış satır şeması (konsinye kolonu vb.) — eksik ALTER sessiz uygulanır."""
         try:
+            from database.fiyat_esas_service import semayi_hazirla
+
+            semayi_hazirla()
+        except Exception:
+            pass
+        try:
             from database.konsinye_service import KonsinyeService
 
             KonsinyeService.ensure_schema()
@@ -197,6 +203,8 @@ class AlisFaturasiService:
                     Decimal(str(satir.iskonto_orani or 0)),
                     getattr(satir, "iskonto_orani_2", 0) or 0,
                     getattr(satir, "iskonto_orani_3", 0) or 0,
+                    getattr(satir, "kdv_orani", 0) or 0,
+                    getattr(satir, "fiyat_kdv_dahil", False),
                 )
                 cari = satir.fatura.cari if satir.fatura else None
                 kayitlar.append({
@@ -451,11 +459,15 @@ class AlisFaturasiService:
             return list(session.scalars(q).all())
 
     @staticmethod
-    def _net_birim_maliyet(birim_fiyat: Decimal, iskonto_orani: Decimal, iskonto2=0, iskonto3=0) -> Decimal:
+    def _net_birim_maliyet(
+        birim_fiyat: Decimal, iskonto_orani: Decimal, iskonto2=0, iskonto3=0, kdv_orani=0, fiyat_kdv_dahil=False
+    ) -> Decimal:
         """İskonto sonrası (KDV öncesi) birim maliyet — üç kademeli."""
+        from database.fiyat_esas_service import haric_birim_fiyat
         from database.iskonto_hesap_service import iskonto_carpani
 
-        return Decimal(str(birim_fiyat or 0)) * iskonto_carpani(
+        haric = haric_birim_fiyat(birim_fiyat, kdv_orani, bool(fiyat_kdv_dahil))
+        return Decimal(str(haric or 0)) * iskonto_carpani(
             iskonto_orani, iskonto2, iskonto3
         )
 
@@ -625,7 +637,12 @@ class AlisFaturasiService:
                     kaynak.fatura_belge_baglantisi = fatura.fatura_no
 
                 birim_maliyet = AlisFaturasiService._net_birim_maliyet(
-                    birim_fiyat, iskonto_orani, iskonto_orani_2, iskonto_orani_3
+                    birim_fiyat,
+                    iskonto_orani,
+                    iskonto_orani_2,
+                    iskonto_orani_3,
+                    veri.get("kdv_orani", 0),
+                    veri.get("fiyat_kdv_dahil", False),
                 )
                 # Stok kartı ALIŞ FİYATI: flush sonrası merkezi alis_stok_fiyat_service
                 stok_maliyeti = birim_maliyet
@@ -676,6 +693,7 @@ class AlisFaturasiService:
                         iskonto_orani_2=iskonto_orani_2,
                         iskonto_orani_3=iskonto_orani_3,
                         kdv_orani=decimal(veri.get("kdv_orani", 0), "KDV", Decimal("0")),
+                        fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                         fifo_birim_maliyeti=fifo_maliyet,
                         birim_carpani=carpan,
                         birim_fiyat_doviz=birim_fiyat_doviz,
@@ -1096,7 +1114,12 @@ class AlisFaturasiService:
             if carpan <= 0:
                 carpan = Decimal("1")
             net_birim = AlisFaturasiService._net_birim_maliyet(
-                birim_fiyat, iskonto_orani, iskonto_orani_2, iskonto_orani_3
+                birim_fiyat,
+                iskonto_orani,
+                iskonto_orani_2,
+                iskonto_orani_3,
+                kdv_orani,
+                v.get("fiyat_kdv_dahil", getattr(s, "fiyat_kdv_dahil", False)),
             )
             temel_maliyet = (net_birim / carpan).quantize(Decimal("0.0001"))
             s.birim_fiyat = birim_fiyat
@@ -1105,6 +1128,7 @@ class AlisFaturasiService:
             s.iskonto_orani_2 = iskonto_orani_2
             s.iskonto_orani_3 = iskonto_orani_3
             s.kdv_orani = kdv_orani
+            s.fiyat_kdv_dahil = bool(v.get("fiyat_kdv_dahil", getattr(s, "fiyat_kdv_dahil", False)))
             s.tl_birim_fiyat = net_birim
             s.tl_tutar = (s.miktar * net_birim).quantize(Decimal("0.01"))
             s.fifo_birim_maliyeti = temel_maliyet
@@ -1451,6 +1475,9 @@ class AlisFaturasiService:
             get = satir.get if isinstance(satir, dict) else lambda a, d=0: getattr(satir, a, d)
             miktar = decimal(get("miktar"), "Miktar")
             fiyat = decimal(get("birim_fiyat", get("birim_alis_fiyati", 0)), "Birim fiyat")
+            from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+            fiyat = haric_birim_fiyat(fiyat, get("kdv_orani", 0), fiyat_kdv_dahil_mi(satir))
             brut, indirim, net = satir_net_brut_indirim(
                 miktar,
                 fiyat,

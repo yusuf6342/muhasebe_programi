@@ -128,6 +128,8 @@ class SatisFaturasiSatiri(Base):
     iskonto_orani_2: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     iskonto_orani_3: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     kdv_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=20)
+    # Satır fiyat esası: False = KDV hariç (+KDV), True = KDV dahil. Eski satırlar hariç.
+    fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     fifo_birim_maliyeti: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
     # Belge birimi → temel birim katsayısı (kayıt anında; kart sonradan değişse de eski belge değişmez)
     birim_carpani: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
@@ -162,6 +164,8 @@ class SatisFaturasiTahsilati(Base):
     aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
     kur_farki: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     odeme_kuru: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=0)
+    # Bu tahsilat satırının kendi saati. NULL = bilinmiyor. Fatura saati yerine geçmez.
+    islem_saati: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
     fatura: Mapped["SatisFaturasi"] = relationship("SatisFaturasi", back_populates="tahsilatlar")
 

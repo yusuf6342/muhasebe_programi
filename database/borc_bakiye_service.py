@@ -60,6 +60,7 @@ def kredi_kalan_anapara_banka_haritasi(
     *,
     session=None,
     yalniz_kullandirildi: bool = True,
+    banka_karti_id: int | None = None,
 ) -> tuple[dict[int, Decimal], set[int]]:
     """``(banka_id → pozitif kalan anapara, kredi kaydı olan banka id seti)``.
 
@@ -71,9 +72,14 @@ def kredi_kalan_anapara_banka_haritasi(
         q = select(BankaKredisi).options(selectinload(BankaKredisi.taksitler))
         if yalniz_kullandirildi:
             q = q.where(BankaKredisi.durum == "KULLANDIRILDI")
+        if banka_karti_id is not None:
+            q = q.where(BankaKredisi.banka_karti_id == int(banka_karti_id))
         krediler = list(s.scalars(q).all())
         # kredi_olan: bankada tanım var mı (ledger yedeği için tüm kayıtlar)
-        tum = list(s.scalars(select(BankaKredisi.banka_karti_id)).all())
+        tum_q = select(BankaKredisi.banka_karti_id)
+        if banka_karti_id is not None:
+            tum_q = tum_q.where(BankaKredisi.banka_karti_id == int(banka_karti_id))
+        tum = list(s.scalars(tum_q).all())
         kredi_olan = {int(bid) for bid in tum if bid is not None}
         harita: dict[int, Decimal] = {}
         for k in krediler:
@@ -126,6 +132,50 @@ def kart_donem_borclari(
 
     if session is not None:
         return _hesapla(session)
+    with get_session() as s:
+        return _hesapla(s)
+
+
+def banka_kart_donem_borcu(
+    banka_karti_id: int,
+    tarih: date | None = None,
+    *,
+    session=None,
+) -> Decimal:
+    """Tek bankanın kart dönemi borcu (pozitif). Formül tüm banka haritasıyla aynıdır."""
+    from database.kredi_karti_ekstre_service import KrediKartiEkstreService
+
+    def _hesapla(s) -> Decimal:
+        kart_ids = [
+            int(kid)
+            for kid in s.scalars(
+                select(KrediKartiTanimi.id).where(
+                    KrediKartiTanimi.banka_karti_id == int(banka_karti_id)
+                )
+            ).all()
+        ]
+        if not kart_ids:
+            return SIFIR
+        donem = KrediKartiEkstreService.donem_borclari(
+            s, tarih=tarih, kart_ids=kart_ids, sema_hazirla=False
+        )
+        toplam = SIFIR
+        for kv in donem.values():
+            kart = kv["kart"]
+            kalan = _q2(
+                sum((_q2(g.get("kalan")) for g in (kv.get("donemler") or {}).values()), SIFIR)
+                + _q2(kv.get("belirsiz"))
+            )
+            pb = (getattr(kart, "para_birimi", None) or "TRY").upper()
+            if pb not in ("TRY", "TL"):
+                continue
+            if kalan > 0:
+                toplam += kalan
+        return _q2(toplam)
+
+    if session is not None:
+        return _hesapla(session)
+    KrediKartiEkstreService.schema_hazirla()
     with get_session() as s:
         return _hesapla(s)
 

@@ -175,7 +175,7 @@ class NakitAvansDialog(tk.Toplevel):
 
         self.geri_lbl = ttk.Label(
             self,
-            text="Geri Ödenecek Toplam: 0,00 TL",
+            text="Geri Ödenecek Toplam: 0,00",
             font=("", 10, "bold"),
             foreground="#0f172a",
         )
@@ -313,11 +313,11 @@ class NakitAvansDialog(tk.Toplevel):
         oz = a.get("plan_ozeti") or {}
         self.ozet_lbl.configure(
             text=(
-                f"Belge {a['belge_no']} · Net giriş {_para(a['net_giris'])} TL · "
-                f"Kalan anapara {_para(a['kalan_anapara'])} TL "
+                f"Belge {a['belge_no']} · Net giriş {_para(a['net_giris'])} · "
+                f"Kalan anapara {_para(a['kalan_anapara'])} "
                 f"(ödenen {_para(a.get('odenen_anapara') or 0)} · "
                 f"karta {_para(a.get('karta_aktarilan_anapara') or 0)}) · "
-                f"Plan toplam {_para(oz.get('toplam_taksit') or oz.get('geri_odenecek_toplam'))} TL"
+                f"Plan toplam {_para(oz.get('toplam_taksit') or oz.get('geri_odenecek_toplam'))}"
             )
         )
         self._geri_odeme_guncelle()
@@ -411,7 +411,7 @@ class NakitAvansDialog(tk.Toplevel):
                 net = oz["anapara"]
             self.ozet_lbl.configure(
                 text=(
-                    f"Net hesaba geçecek: {_para(net)} TL · "
+                    f"Net hesaba geçecek: {_para(net)} · "
                     f"Plan anapara {_para(oz['plan_anapara'])} "
                     f"(fark {_para(oz['anapara_fark'])}) · "
                     f"Faiz {_para(oz['toplam_faiz'])} · "
@@ -461,7 +461,7 @@ class NakitAvansDialog(tk.Toplevel):
                 top += Decimal(str(p.get("toplam") or 0))
             except (InvalidOperation, TypeError):
                 pass
-        self.geri_lbl.configure(text=f"Geri Ödenecek Toplam: {_para(top)} TL")
+        self.geri_lbl.configure(text=f"Geri Ödenecek Toplam: {_para(top)}")
 
     def _kaydet(self):
         # Mevcut kaynak evrakta yeniden kaydet = mükerrer NAV/giriş riski
@@ -530,7 +530,7 @@ class NakitAvansDialog(tk.Toplevel):
             )
             messagebox.showinfo(
                 "Nakit Avans",
-                f"Kaydedildi.\nBelge: {a['belge_no']}\nNet giriş: {_para(a['net_giris'])} TL",
+                f"Kaydedildi.\nBelge: {a['belge_no']}\nNet giriş: {_para(a['net_giris'])}",
                 parent=self,
             )
             self._avans_yukle(a)
@@ -618,7 +618,7 @@ class NakitAvansDialog(tk.Toplevel):
         dlg.title(f"Taksit tutarını değiştir — T{p.get('taksit_no')}")
         dlg.transient(self)
         dlg.grab_set()
-        ttk.Label(dlg, text=f"Mevcut toplam: {_para(eski_top)} TL").grid(
+        ttk.Label(dlg, text=f"Mevcut toplam: {_para(eski_top)}").grid(
             row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(10, 4)
         )
         ttk.Label(dlg, text="Yeni taksit tutarı (TL)").grid(row=1, column=0, sticky="w", padx=10, pady=4)
@@ -689,7 +689,7 @@ class NakitAvansDialog(tk.Toplevel):
         oz_s = oniz.get("plan_ozeti_sonra") or {}
         mesaj = (
             f"Belge {oniz.get('belge_no')} · kapsam={oniz.get('kapsam')}\n"
-            f"Yeni tutar: {_para(oniz.get('yeni_tutar'))} TL\n"
+            f"Yeni tutar: {_para(oniz.get('yeni_tutar'))}\n"
             f"Değişecek: {len(degisecek)} taksit (sayı/vadeler korunur)\n"
             f"Plan toplam: {_para(oz_o.get('toplam_taksit'))} → {_para(oz_s.get('toplam_taksit'))}\n"
             f"Plan anapara (bileşen): {_para(oz_o.get('plan_anapara'))} → {_para(oz_s.get('plan_anapara'))}\n\n"

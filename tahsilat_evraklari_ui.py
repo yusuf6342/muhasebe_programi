@@ -26,6 +26,7 @@ from database.models.finans import (
 TOLERANS = Decimal("0.01")
 KOLONLAR = (
     "tarih",
+    "saat",
     "belge",
     "cari",
     "kaynak",
@@ -37,6 +38,7 @@ KOLONLAR = (
 )
 BASLIKLAR = {
     "tarih": "Tarih",
+    "saat": "İşlem Saati",
     "belge": "Belge / Makbuz No",
     "cari": "Cari Kod / Adı",
     "kaynak": "Kaynak Türü / Hesap",
@@ -222,7 +224,23 @@ def tahsilat_evraklarini_oku(session) -> list[dict]:
                 "islem": islem or "—",
             }
         )
-    satirlar.sort(key=lambda s: (s["tarih"] or date.min, s["belge"]), reverse=True)
+    from database.islem_saati import BILINMIYOR
+    from database.tahsilat_saati import belge_saatleri
+
+    saatler = belge_saatleri(session, [s["belge"] for s in satirlar])
+    for satir in satirlar:
+        saat = saatler.get(satir["belge"])
+        satir["saat"] = saat or ""
+        satir["saat_goster"] = saat or BILINMIYOR
+    satirlar.sort(
+        key=lambda s: (
+            s["tarih"] or date.min,
+            0 if s.get("saat") else 1,
+            s.get("saat") or "",
+            s["belge"],
+        ),
+        reverse=True,
+    )
     return satirlar
 
 
@@ -300,7 +318,7 @@ def tahsilat_evraklari_sayfasi_goster(app):
     cerceve.pack(fill="both", expand=True, pady=4)
     tablo = ttk.Treeview(cerceve, columns=KOLONLAR, show="headings", selectmode="browse")
     for kolon, gen in (
-        ("tarih", 90), ("belge", 150), ("cari", 220), ("kaynak", 220),
+        ("tarih", 90), ("saat", 110), ("belge", 150), ("cari", 220), ("kaynak", 220),
         ("odeme", 110), ("kullanilan", 110), ("kalan", 110), ("durum", 80), ("islem", 160),
     ):
         tablo.heading(kolon, text=BASLIKLAR[kolon])
@@ -351,6 +369,7 @@ def tahsilat_evraklari_sayfasi_goster(app):
                 iid=iid,
                 values=(
                     _tarih(satir["tarih"]),
+                    satir.get("saat_goster") or "Saati bilinmiyor",
                     satir["belge"],
                     satir["cari"],
                     satir["kaynak"],
@@ -416,7 +435,7 @@ def tahsilat_evraklari_sayfasi_goster(app):
             ],
             [
                 (
-                    s["tarih"], s["belge"], s["cari"], s["kaynak"],
+                    s["tarih"], s.get("saat_goster") or s.get("saat") or "", s["belge"], s["cari"], s["kaynak"],
                     float(s["odeme"]), float(s["kullanilan"]), float(s["kalan"]),
                     s["durum"], s["islem"],
                 )

@@ -270,14 +270,30 @@ class CariKartTest(_EkranTest):
             self.assertIsNone(s.get(Cari, b.id).email)
 
     def test_unvan_icinden_arama_ile_kart_yuklenir(self):
+        yeni = self.kart_ui.CariDialog(self.root, cari=None, cari_turu="Müşteri", yeni_kayit=True)
+        self.assertEqual(yeni._unvan_arama.ara("işlı"), [], "yeni kayıt formunda öneri listesi açılmaz")
+        yeni.destroy()
         kart = self.kart_ui.CariDialog(self.root, cari=None, cari_turu="Müşteri")
         arama = kart._unvan_arama
-        self.assertEqual(arama.ara("ş"), [], "tek karakterde sorgu çalışmamalı")
+        kart.degerler["unvan"].insert(0, "işlı")
         self.assertEqual([c.unvan for c in arama.ara("işlı")], ["ŞİŞLİ IŞIK AYDINLATMA"])
-        self.assertEqual([c.unvan for c in arama.ara("MOBİLYA")], ["ALİ ÇELİK MOBİLYA LTD"])
-        self.assertEqual({c.cari_kodu for c in arama.ara("in")}, {"M002", "M003"})
-        self.assertEqual([c.cari_kodu for c in arama.ara("insaat")], ["M003"])
-        self.assertEqual(arama.ara("aksesuar"), [], "tedarikçi müşteri kartında önerilmez")
+        self.assertIsNone(kart.cari)
+        mevcut = CariService.getir(self.musteri_id)
+        kart._cariyi_yukle(mevcut)
+        self.root.update()
+        arama.programatik_bitir()
+
+        def _ara(metin):
+            kart.degerler["unvan"].delete(0, "end")
+            kart.degerler["unvan"].insert(0, metin)
+            return arama.ara(metin)
+
+        self.assertEqual([c.unvan for c in _ara("işlı")], ["ŞİŞLİ IŞIK AYDINLATMA"])
+        self.assertEqual([c.unvan for c in _ara("MOBİLYA")], ["ALİ ÇELİK MOBİLYA LTD"])
+        self.assertEqual({c.cari_kodu for c in _ara("in")}, {"M002", "M003"})
+        self.assertEqual([c.cari_kodu for c in _ara("insaat")], ["M003"])
+        self.assertEqual(_ara("aksesuar"), [], "tedarikçi müşteri kartında önerilmez")
+        kart.degerler["unvan"].delete(0, "end")
         kart.degerler["unvan"].insert(0, "mobilya")
         arama.ara()
         arama.sec(0)

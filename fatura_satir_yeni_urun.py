@@ -235,6 +235,28 @@ def _stok_kartini_satira_yaz(
     return True
 
 
+def _yatay_kaydirmayi_izle(dialog, tablo) -> None:
+    """Tablo sağa/sola kayınca «+» düğmeleri Ürün Adı kolonuyla birlikte taşınır."""
+    if getattr(tablo, "_arti_yatay_izleniyor", False):
+        return
+    tablo._arti_yatay_izleniyor = True
+    onceki = str(tablo.cget("xscrollcommand") or "")
+    durum = {"konum": None}
+
+    def _kaydi(bas, son):
+        if onceki:
+            try:
+                tablo.tk.call(*tablo.tk.splitlist(onceki), bas, son)
+            except tk.TclError:
+                pass
+        konum = (str(bas), str(son))
+        if durum["konum"] not in (None, konum):
+            arti_butonlarini_yenile(dialog)
+        durum["konum"] = konum
+
+    tablo.configure(xscrollcommand=_kaydi)
+
+
 def yeni_urun_arti_butonlarini_ciz(dialog) -> None:
     """Ürün Adı hücresinin sağında «+» — ürün listesi (ipucu: Ürün seç / değiştir)."""
     tablo = getattr(dialog, "satir_tablosu", None)
@@ -248,6 +270,7 @@ def yeni_urun_arti_butonlarini_ciz(dialog) -> None:
             return
     except tk.TclError:
         return
+    _yatay_kaydirmayi_izle(dialog, tablo)
     for w in getattr(dialog, "_yeni_urun_btnler", []) or []:
         try:
             w.destroy()

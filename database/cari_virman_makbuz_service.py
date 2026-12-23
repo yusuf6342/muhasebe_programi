@@ -257,13 +257,17 @@ class CariVirmanMakbuzService:
                 if engel:
                     raise ValueError(engel)
 
+            from database.makbuz_kayit_bilgisi import damgala, kayit_durumu
+
             kayit = None
+            eski_durum = None
             if virman_id:
                 kayit = session.get(CariVirmanMakbuzu, int(virman_id))
                 if kayit is None:
                     raise ValueError("Cari virman makbuzu bulunamadı.")
                 if kayit.durum == "IPTAL":
                     raise ValueError("İptal edilmiş cari virman düzenlenemez.")
+                eski_durum = kayit_durumu(kayit)
                 cls._cari_etkilerini_geri_al(session, kayit)
 
             if otomatik:
@@ -299,6 +303,7 @@ class CariVirmanMakbuzService:
             from database.muhasebe_entegrasyon import muhasebe_hook
 
             muhasebe_hook("cari_virman_makbuzu_fisi", int(kayit.id), yeniden=bool(virman_id), session=session)
+            damgala(session, kayit, "duzenle" if virman_id else "kaydet", eski=eski_durum, yeni=kayit_durumu(kayit))
             return int(kayit.id)
 
     @staticmethod
@@ -402,6 +407,9 @@ class CariVirmanMakbuzService:
                           session=session)
             cls._cari_etkilerini_geri_al(session, kayit)
             kayit.durum = "IPTAL"
+            from database.makbuz_kayit_bilgisi import damgala
+
+            damgala(session, kayit, "iptal", detay="Makbuz iptal edildi")
             from database.odeme_sozu_service import OdemeSozuService
 
             for belge in (kayit.tahsilat_belge_no, kayit.odeme_belge_no):

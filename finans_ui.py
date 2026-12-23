@@ -41,7 +41,7 @@ def _kredi_taksit_tutari_hucre(det: dict | None) -> str:
     etiket = (det.get("taksit_tutari_etiket") or "").strip()
     if tutar is None:
         return etiket or "Plan yok"
-    metin = _para(tutar)
+    metin = _para_ekran(tutar)
     if det.get("taksit_tutari_degisken") and etiket:
         return f"{metin} ({etiket})"
     return metin
@@ -55,6 +55,18 @@ def _para(tutar, pb: str | None = "TRY", *, isaretli: bool = False):
 def _para_bakiye(tutar, pb: str | None = "TRY"):
     """Hesap bakiyesi / varlık-borç özeti: 1.234,56 TL | -1.234,56 TL | 0,00 TL (artı yok)."""
     return FinansService.para_metni(tutar, pb, isaretli=True)
+
+
+def _para_ekran(tutar, pb: str | None = "TRY", *, isaretli: bool = False, birim: bool | None = None):
+    """Banka/kart ekranı: TL yazılmaz. PB sütunu yoksa yabancı para kodu kalır."""
+    kod = (pb or "TRY").strip().upper() or "TRY"
+    if birim is None:
+        birim = kod not in {"TRY", "TL"}
+    return FinansService.para_metni(tutar, pb, isaretli=isaretli, birim=birim)
+
+
+def _para_bakiye_ekran(tutar, pb: str | None = "TRY", *, birim: bool | None = None):
+    return _para_ekran(tutar, pb, isaretli=True, birim=birim)
 
 
 def _kur_metin(kur) -> str:
@@ -80,34 +92,34 @@ def _kart_limit_metni(kk) -> str:
     genel = kesilmis + gelecek
     net = oz.get("hesap_borc")
     metin = (
-        f"Kart Limiti: {_para(oz['limit']) if oz.get('limit_tanimli') else 'Tanımlanmamış'} · "
-        f"Net defter bakiyesi: {_para(net) if net is not None else '—'} · "
-        f"Genel kart borcu: {_para(genel)} · "
-        f"Kesilmiş ekstre kalanı: {_para(kesilmis)} · "
-        f"Gecikmiş borç: {_para(gecikmis)} · "
-        f"Gelecek taksit: {_para(gelecek)} · "
-        f"Kullanılmamış ödeme: {_para(uygulanmamis)} · "
-        f"Kullanılan limit: {_para(oz['kullanilan'])}"
+        f"Kart Limiti: {_para_ekran(oz['limit']) if oz.get('limit_tanimli') else 'Tanımlanmamış'} · "
+        f"Net defter bakiyesi: {_para_ekran(net) if net is not None else '—'} · "
+        f"Genel kart borcu: {_para_ekran(genel)} · "
+        f"Kesilmiş ekstre kalanı: {_para_ekran(kesilmis)} · "
+        f"Gecikmiş borç: {_para_ekran(gecikmis)} · "
+        f"Gelecek taksit: {_para_ekran(gelecek)} · "
+        f"Kullanılmamış ödeme: {_para_ekran(uygulanmamis)} · "
+        f"Kullanılan limit: {_para_ekran(oz['kullanilan'])}"
     )
     if not oz["limit_tanimli"]:
         metin += " · Limit tanımlanmamış"
     else:
         etiket = oz.get("etiket_kullanilabilir") or "Hesaplanan kullanılabilir limit"
-        metin += f" · {etiket}: {_para(oz['kullanilabilir'])}"
+        metin += f" · {etiket}: {_para_ekran(oz['kullanilabilir'])}"
         if (oz.get("limit_asimi") or 0) > 0:
-            metin += f" · Limit aşımı: {_para(oz['limit_asimi'])}"
+            metin += f" · Limit aşımı: {_para_ekran(oz['limit_asimi'])}"
         elif oz.get("kullanilabilir") is not None and oz["kullanilabilir"] < 0:
-            metin += f" · Limit aşımı: {_para(-oz['kullanilabilir'])}"
+            metin += f" · Limit aşımı: {_para_ekran(-oz['kullanilabilir'])}"
     if oz.get("fazla_odeme"):
-        metin += f" · Fazla ödeme: {_para(oz['fazla_odeme'])}"
+        metin += f" · Fazla ödeme: {_para_ekran(oz['fazla_odeme'])}"
     if oz.get("eslesme_bekleyen"):
         metin += (
-            f" · Bankada ödendi, harcama eşleştirmesi bekleyen: {_para(oz['eslesme_bekleyen'])}"
+            f" · Bankada ödendi, harcama eşleştirmesi bekleyen: {_para_ekran(oz['eslesme_bekleyen'])}"
             " — ikinci borç veya alacak değildir"
         )
     if uygulanmamis:
         belgeler = ", ".join(
-            f"{x.get('belge_no')} {_para(x.get('tutar'))}"
+            f"{x.get('belge_no')} {_para_ekran(x.get('tutar'))}"
             for x in (oz.get("kullanilmayan_odeme") or [])
         )
         if belgeler:
@@ -881,6 +893,7 @@ def _hareket_listesi_belge_bagla(tablo, parent, yenile=None, *, belge_alan="belg
 
 _MEV_BASLIK = {
     "tarih": "İşlem tarihi",
+    "saat": "İşlem Saati",
     "tur": "Hareket / Evrak",
     "belge": "Belge No",
     "cari": "Cari / Banka",
@@ -892,6 +905,7 @@ _MEV_BASLIK = {
 _MEV_KOLON_TIP = {"tarih": "tarih", "giris": "sayi", "cikis": "sayi", "bakiye": "sayi"}
 _MEV_EXCEL_SUTUN = (
     ("İşlem tarihi", "tarih"),
+    ("İşlem Saati", "metin"),
     ("Hareket / Evrak", "metin"),
     ("Belge No", "metin"),
     ("Cari / Banka", "metin"),
@@ -900,6 +914,51 @@ _MEV_EXCEL_SUTUN = (
     ("Bakiye", "sayi"),
     ("Açıklama", "metin"),
 )
+
+
+def _saat_alani_tarihe_gore(tarih_w, saat_w, sahip) -> None:
+    """Yeni kayıtta geçmiş tarihe geçilince otomatik gelen bugünün saatini siler."""
+    if getattr(sahip, "_mevcut", None) or getattr(sahip, "belge_no", None):
+        return
+    try:
+        tarih = datetime.strptime(tarih_w.get().strip(), "%d.%m.%Y").date()
+    except ValueError:
+        return
+    mevcut = (saat_w.get() or "").strip()
+    otomatik = getattr(sahip, "_saat_otomatik", None)
+    from database.islem_saati import bugun_istanbul
+
+    if tarih == bugun_istanbul():
+        if not mevcut or mevcut == otomatik:
+            from database.islem_saati import simdi_istanbul
+
+            yeni = simdi_istanbul().strftime("%H:%M:%S")
+            sahip._saat_otomatik = yeni
+            saat_w.delete(0, "end")
+            saat_w.insert(0, yeni)
+        return
+    if mevcut and mevcut == otomatik:
+        saat_w.delete(0, "end")
+        sahip._saat_otomatik = None
+
+
+def _hareket_saat_hucre(har) -> str:
+    from database.islem_saati import BILINMIYOR, saat_sec
+    from database.tahsilat_saati import tahsilat_belgesi_mi
+
+    saat = saat_sec(har.get("islem_saati") if isinstance(har, dict) else getattr(har, "islem_saati", None))
+    belge = har.get("belge_no") if isinstance(har, dict) else getattr(har, "belge_no", None)
+    tur = None
+    hareket = ""
+    if isinstance(har, dict):
+        tur = har.get("hareket_turu") or har.get("tur")
+        hareket = (har.get("hareket_turu") or "").strip().upper()
+    tahsilat = tahsilat_belgesi_mi(belge, tur) or hareket in {
+        "TAHSİLAT MAKBUZU", "CARİ TAHSİLAT", "ALINAN HAVALE", "POS TAHSİLAT", "FATURA TAHSİLATI",
+    }
+    if not tahsilat:
+        return saat or ""
+    return saat or BILINMIYOR
 
 
 def _mevduat_ham_satir(har: dict) -> dict:
@@ -911,16 +970,18 @@ def _mevduat_ham_satir(har: dict) -> dict:
         "id": har.get("id"),
         "values": (
             _tarih(har["tarih"]),
+            _hareket_saat_hucre(har),
             har["hareket_turu"],
             har["belge_no"],
             har.get("cari") or "—",
-            _para(giris) if giris else "",
-            _para(cikis) if cikis else "",
-            _para_bakiye(bakiye),
+            _para_ekran(giris) if giris else "",
+            _para_ekran(cikis) if cikis else "",
+            _para_bakiye_ekran(bakiye),
             har["aciklama"],
         ),
         "raw": (
             har["tarih"],
+            _hareket_saat_hucre(har),
             har["hareket_turu"],
             har["belge_no"],
             har.get("cari") or "",
@@ -955,13 +1016,13 @@ def _mevduat_hareket_tabloyu_ciz(dlg) -> None:
             tags=_hareket_satir_tags(sira, giris=s["giris"], cikis=s["cikis"]),
         )
     metin = (
-        f"{len(gorunen)} hareket · Toplam giriş: {_para(toplam_giris)} · "
-        f"Toplam çıkış: {_para(toplam_cikis)}"
+        f"{len(gorunen)} hareket · Toplam giriş: {_para_ekran(toplam_giris)} · "
+        f"Toplam çıkış: {_para_ekran(toplam_cikis)}"
     )
     if ctrl and ctrl["aktif_adet"]():
         metin = (
             f"Gösterilen: {len(gorunen)} / {len(ham)} hareket (filtreli) · "
-            f"Toplam giriş: {_para(toplam_giris)} · Toplam çıkış: {_para(toplam_cikis)}"
+            f"Toplam giriş: {_para_ekran(toplam_giris)} · Toplam çıkış: {_para_ekran(toplam_cikis)}"
         )
     dlg.ozet.configure(text=metin)
     if ctrl:
@@ -1149,10 +1210,10 @@ def _kk_hareket_tabloyu_ciz(dlg) -> None:
         para = f"{toplam:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
         if filtreli:
             lbl.configure(
-                text=f"Filtreli liste: {n_gor} / {n_ham} satır · Filtreli tutar toplamı: {para} TL"
+                text=f"Filtreli liste: {n_gor} / {n_ham} satır · Filtreli tutar toplamı: {para}"
             )
         else:
-            lbl.configure(text=f"Satır: {n_gor} · Tutar toplamı: {para} TL")
+            lbl.configure(text=f"Satır: {n_gor} · Tutar toplamı: {para}")
 
 
 def _kk_sutunlar_ac(dlg) -> None:
@@ -1281,6 +1342,7 @@ _KRE_HAR_BASLIK = {
 _KRE_HAR_KOLON_TIP = {"tarih": "tarih", "giris": "sayi", "cikis": "sayi"}
 _POS_HAR_BASLIK = {
     "tarih": "İşlem tarihi",
+    "saat": "İşlem Saati",
     "tur": "Hareket",
     "belge": "Belge",
     "cari": "Cari",
@@ -1393,6 +1455,7 @@ def _pos_hareket_araclari_kur(dlg, ust) -> None:
             "POS Hareketleri",
             (
                 ("İşlem tarihi", "tarih"),
+                ("İşlem Saati", "metin"),
                 ("Hareket", "metin"),
                 ("Belge", "metin"),
                 ("Cari", "metin"),
@@ -1456,6 +1519,19 @@ class KasadanBankayaYatirDialog(tk.Toplevel):
         self.tarih.pack(side="left")
         self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
         takvim_butonu(tarih_c, self.tarih)
+        if tur == "ahv":
+            ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
+            self.saat = ttk.Entry(tarih_c, width=10)
+            self.saat.pack(side="left")
+            from database.islem_saati import simdi_istanbul
+
+            self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
+            self._saat_otomatik = self.saat.get()
+            self.tarih.bind(
+                "<FocusOut>",
+                lambda _e: _saat_alani_tarihe_gore(self.tarih, self.saat, self),
+                add="+",
+            )
 
         row = 1
         kasalar = FinansService.hesaplar(hesap_turu="KASA")
@@ -1929,7 +2005,7 @@ def bankadan_cekilen_sayfasi_goster(app):
                 kayit["belge_no"],
                 kayit["banka_hesap"],
                 kayit["kasa"],
-                _para(kayit["tutar"]),
+                _para_ekran(kayit["tutar"]),
                 muhasebe.get(kayit["belge_no"], ""),
                 kayit["aciklama"],
             ),
@@ -2033,7 +2109,7 @@ class BankadanCekilenDialog(tk.Toplevel):
         kasa_etiketleri = []
         for h in kasalar:
             bak = FinansService.bakiye(h)
-            etiket = f"{h.hesap_adi}  ({_para(bak)})"
+            etiket = f"{h.hesap_adi}  ({_para_ekran(bak)})"
             self._kasa_map[etiket] = h.id
             kasa_etiketleri.append(etiket)
         self.kasa.configure(values=kasa_etiketleri)
@@ -2112,7 +2188,7 @@ class BankadanCekilenDialog(tk.Toplevel):
             return
         h = FinansService.hesap_getir(kid)
         if h:
-            self.kasa_bilgi.configure(text=f"Kasa bakiyesi: {_para(FinansService.bakiye(h))}")
+            self.kasa_bilgi.configure(text=f"Kasa bakiyesi: {_para_ekran(FinansService.bakiye(h))}")
 
     def _hesaplari_doldur(self):
         self._hesap_map = {}
@@ -2128,9 +2204,9 @@ class BankadanCekilenDialog(tk.Toplevel):
             alt = (h.alt_hesap_turu or "").upper() or "BANKA"
             tip = self.ALT_ETIKET.get(alt, alt.title())
             bak = FinansService.bakiye(h)
-            etiket = f"{tip} — {_para(bak)}"
+            etiket = f"{tip} — {_para_ekran(bak)}"
             if etiket in self._hesap_map:
-                etiket = f"{h.hesap_adi} ({_para(bak)})"
+                etiket = f"{h.hesap_adi} ({_para_ekran(bak)})"
             self._hesap_map[etiket] = h.id
             etiketler.append(etiket)
         self.hesap.configure(values=etiketler)
@@ -2161,7 +2237,7 @@ class BankadanCekilenDialog(tk.Toplevel):
         alt = (h.alt_hesap_turu or "").upper() or "—"
         tip = self.ALT_ETIKET.get(alt, alt)
         self.hesap_bilgi.configure(
-            text=f"{h.hesap_adi} · Tür: {tip} · Bakiye: {_para(FinansService.bakiye(h))}"
+            text=f"{h.hesap_adi} · Tür: {tip} · Bakiye: {_para_ekran(FinansService.bakiye(h))}"
         )
 
     def kaydet(self):
@@ -2263,12 +2339,13 @@ def _havale_sayfasi_goster(app, baslik, aciklama, tur, liste_fn, cari_kolon):
     cerceve.pack(fill="both", expand=True)
     tablo = ttk.Treeview(
         cerceve,
-        columns=("tarih", "belge", "cari", "banka", "tutar", "muhasebe", "aciklama"),
+        columns=("tarih", "saat", "belge", "cari", "banka", "tutar", "muhasebe", "aciklama"),
         show="headings",
         selectmode="browse",
     )
     for k, b, w in (
         ("tarih", "Tarih", 90),
+        ("saat", "İşlem Saati", 110),
         ("belge", "Belge No", 120),
         ("cari", cari_kolon, 220),
         ("banka", "Banka hesabı", 200),
@@ -2293,10 +2370,11 @@ def _havale_sayfasi_goster(app, baslik, aciklama, tur, liste_fn, cari_kolon):
             iid=kayit["belge_no"],
             values=(
                 _tarih(kayit["tarih"]),
+                _hareket_saat_hucre(kayit),
                 kayit["belge_no"],
                 kayit["cari"],
                 kayit["banka_hesap"],
-                _para(kayit["tutar"]),
+                _para_ekran(kayit["tutar"]),
                 muhasebe.get(kayit["belge_no"], ""),
                 kayit["aciklama"],
             ),
@@ -2343,6 +2421,15 @@ class HavaleFisDialog(tk.Toplevel):
         self.tarih.pack(side="left")
         self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
         takvim_butonu(tarih_c, self.tarih)
+        if alinan:
+            ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
+            self.saat = ttk.Entry(tarih_c, width=10)
+            self.saat.pack(side="left")
+            from database.islem_saati import simdi_istanbul
+
+            self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
+            self._saat_otomatik = self.saat.get()
+            self.tarih.bind("<FocusOut>", lambda _e: self._saat_tarihe_gore(), add="+")
 
         row = 1
         cari_etiket = "Gönderen cari *" if alinan else "Alıcı cari *"
@@ -2463,12 +2550,44 @@ class HavaleFisDialog(tk.Toplevel):
         if lbl is not None:
             lbl.configure(text="")
 
+    def _saat_tarihe_gore(self):
+        if getattr(self, "saat", None) is None or self.belge_no:
+            return
+        try:
+            tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
+        except ValueError:
+            return
+        mevcut = (self.saat.get() or "").strip()
+        otomatik = getattr(self, "_saat_otomatik", None)
+        from database.islem_saati import bugun_istanbul
+
+        if tarih == bugun_istanbul():
+            if not mevcut or mevcut == otomatik:
+                from database.islem_saati import simdi_istanbul
+
+                yeni = simdi_istanbul().strftime("%H:%M:%S")
+                self._saat_otomatik = yeni
+                self.saat.delete(0, "end")
+                self.saat.insert(0, yeni)
+            return
+        if mevcut and mevcut == otomatik:
+            self.saat.delete(0, "end")
+            self._saat_otomatik = None
+
     def _mevcutu_yukle(self):
         m = self._mevcut
         if not m:
             return
         self.tarih.delete(0, "end")
         self.tarih.insert(0, m["tarih"].strftime("%d.%m.%Y"))
+        if getattr(self, "saat", None) is not None:
+            from database.islem_saati import saat_sec
+
+            self.saat.delete(0, "end")
+            saat = saat_sec(m.get("islem_saati"))
+            if saat:
+                self.saat.insert(0, saat)
+            self._saat_otomatik = None
         self.tutar.delete(0, "end")
         self.tutar.insert(0, str(m["tutar"]))
         if m.get("dekont_no"):
@@ -2512,9 +2631,9 @@ class HavaleFisDialog(tk.Toplevel):
             alt = (h.alt_hesap_turu or "").upper() or "BANKA"
             tip = self.ALT_ETIKET.get(alt, alt.title())
             bak = FinansService.bakiye(h)
-            etiket = f"{tip} — {_para(bak)}"
+            etiket = f"{tip} — {_para_ekran(bak)}"
             if etiket in self._hesap_map:
-                etiket = f"{h.hesap_adi} ({_para(bak)})"
+                etiket = f"{h.hesap_adi} ({_para_ekran(bak)})"
             self._hesap_map[etiket] = h.id
             etiketler.append(etiket)
         self.hesap.configure(values=etiketler)
@@ -2545,7 +2664,7 @@ class HavaleFisDialog(tk.Toplevel):
         alt = (h.alt_hesap_turu or "").upper() or "—"
         tip = self.ALT_ETIKET.get(alt, alt)
         self.hesap_bilgi.configure(
-            text=f"{h.hesap_adi} · Tür: {tip} · Bakiye: {_para(FinansService.bakiye(h))}"
+            text=f"{h.hesap_adi} · Tür: {tip} · Bakiye: {_para_ekran(FinansService.bakiye(h))}"
         )
 
     def kaydet(self):
@@ -2575,6 +2694,7 @@ class HavaleFisDialog(tk.Toplevel):
                 belge_no=self.belge_no,
             )
             if self.tur == "ahv":
+                kwargs["islem_saati"] = (self.saat.get() or "").strip()
                 belge = FinansService.alinan_havale(**kwargs)
             else:
                 belge = FinansService.gonderilen_havale(**kwargs)
@@ -2676,8 +2796,8 @@ def bankalar_arasi_virman_sayfasi_goster(app):
                 kayit["belge_turu"],
                 kayit["cikis_hesap"],
                 kayit["giris_hesap"],
-                _para(kayit["tutar"]),
-                _para(masraf) if masraf else "—",
+                _para_ekran(kayit["tutar"]),
+                _para_ekran(masraf) if masraf else "—",
                 muhasebe.get(kayit["belge_no"], ""),
                 kayit["aciklama"],
             ),
@@ -3133,7 +3253,7 @@ class BankalarArasiVirmanDialog(tk.Toplevel):
         bilgi.configure(
             text=(
                 f"{h.hesap_adi} · Tür: {tip} · PB: {pb} · "
-                f"Bakiye: {_para(gosterilen, pb)}"
+                f"Bakiye: {_para_ekran(gosterilen, pb)}"
                 + (
                     " · Kart hesabına virman ekstre ödemesidir; ödenecek ekstreyi seçin."
                     if kart_girisi
@@ -3186,11 +3306,11 @@ class BankalarArasiVirmanDialog(tk.Toplevel):
             f"İşlem türü: {belge_turu}\n"
             f"Para birimi: {c_pb}\n"
             f"Kaynak: {c_h.hesap_adi}\n"
-            f"  Güncel: {_para(c_bak, c_pb)} → Sonra: {_para(c_sonra, c_pb)}\n"
+            f"  Güncel: {_para_ekran(c_bak, c_pb)} → Sonra: {_para_ekran(c_sonra, c_pb)}\n"
             f"Hedef: {g_h.hesap_adi}\n"
-            f"  Güncel: {_para(g_bak, g_pb)} → Sonra: {_para(g_sonra, g_pb)}\n"
-            f"Transfer tutarı: {_para(t, c_pb)}\n"
-            f"Masraf: {_para(m, c_pb) if m else '—'}\n\n"
+            f"  Güncel: {_para_ekran(g_bak, g_pb)} → Sonra: {_para_ekran(g_sonra, g_pb)}\n"
+            f"Transfer tutarı: {_para_ekran(t, c_pb)}\n"
+            f"Masraf: {_para_ekran(m, c_pb) if m else '—'}\n\n"
             f"Bu program içi kayıttır; bankaya para gönderilmez.\n"
             f"Kaydedilsin mi?"
         )
@@ -3342,7 +3462,7 @@ def kredi_karti_odeme_sayfasi_goster(app):
                 kayit["banka"],
                 kayit["kart"],
                 cekim,
-                _para(kayit["tutar"]),
+                _para_ekran(kayit["tutar"]),
                 muhasebe.get(kayit["belge_no"], ""),
                 kayit["aciklama"],
             ),
@@ -3602,7 +3722,7 @@ class BankaIslemKkOdemeDialog(tk.Toplevel):
                 values=(
                     satir["taksit_no"],
                     _tarih(satir["vade_tarihi"]),
-                    _para(satir["tutar"]),
+                    _para_ekran(satir["tutar"]),
                 ),
             )
 
@@ -3761,6 +3881,10 @@ class BankaIslemPosTahsilatDialog(tk.Toplevel):
         ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
         self.saat = ttk.Entry(tarih_c, width=10)
         self.saat.pack(side="left")
+        from database.islem_saati import simdi_istanbul
+
+        self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
+        self._saat_otomatik = self.saat.get()
 
         row = 1
         cariler = CariService.listele(hizli=True)
@@ -4175,6 +4299,8 @@ class BankaIslemPosTahsilatDialog(tk.Toplevel):
             self._valor_tarih_elle = True
 
     def _tarih_degisti(self):
+        if not self._yukle_modu and getattr(self, "saat", None) is not None:
+            _saat_alani_tarihe_gore(self.tarih, self.saat, self)
         if self._yukle_modu or self._valor_tarih_elle:
             return
         self._valor_tarih_hesapla_yaz()
@@ -4289,8 +4415,8 @@ class BankaIslemPosTahsilatDialog(tk.Toplevel):
         except Exception:
             oran_g = Decimal("0")
         self.net_lbl.configure(
-            text=f"Efektif oran %{oran_g:g} · Komisyon {_para(komisyon)} · "
-            f"Kesinti {_para(kesinti)} · Beklenen net {_para(net)}"
+            text=f"Efektif oran %{oran_g:g} · Komisyon {_para_ekran(komisyon)} · "
+            f"Kesinti {_para_ekran(kesinti)} · Beklenen net {_para_ekran(net)}"
         )
 
     def _mevcutu_yukle(self):
@@ -4425,8 +4551,8 @@ class BankaIslemPosTahsilatDialog(tk.Toplevel):
                     if not messagebox.askyesno(
                         "Banka aktarımı",
                         (
-                            f"Beklenen net {_para(eski_net)} → {_para(yeni_net)} değişiyor.\n"
-                            f"Gerçekleşmiş banka aktarımı şu an {_para(akt)} "
+                            f"Beklenen net {_para_ekran(eski_net)} → {_para_ekran(yeni_net)} değişiyor.\n"
+                            f"Gerçekleşmiş banka aktarımı şu an {_para_ekran(akt)} "
                             f"(belge: {pva_no}).\n\n"
                             "Bağlı banka fişinde yalnızca bu POS payı yeni nete çekilsin mi?\n"
                             "Hayır: müşteri tahsilatı / komisyon güncellenir; "
@@ -4452,9 +4578,9 @@ class BankaIslemPosTahsilatDialog(tk.Toplevel):
         messagebox.showinfo(
             "Kaydedildi" if not self.belge_no else "Güncellendi",
             f"Belge: {self.result}\n"
-            f"Brüt: {_para(sonuc['brut'])} · Komisyon %{sonuc['komisyon_orani']:g}: "
-            f"{_para(sonuc['komisyon'])} · Kesinti {_para(sonuc.get('diger_kesinti'))} · "
-            f"Net: {_para(sonuc['net'])}\n"
+            f"Brüt: {_para_ekran(sonuc['brut'])} · Komisyon %{sonuc['komisyon_orani']:g}: "
+            f"{_para_ekran(sonuc['komisyon'])} · Kesinti {_para_ekran(sonuc.get('diger_kesinti'))} · "
+            f"Net: {_para_ekran(sonuc['net'])}\n"
             f"Valör: {sonuc['valor_tarihi'].strftime('%d.%m.%Y')} → {sonuc.get('hedef_hesap_adi') or 'hedef'}",
             parent=self,
         )
@@ -4489,7 +4615,7 @@ class PosAktarimBelgeDialog(tk.Toplevel):
             self,
             text=(
                 f"Belge: {detay['belge_no']}  ·  Tarih: {_tarih(detay['tarih'])}"
-                f"  ·  PVA toplam: {_para(detay.get('pva_toplam'))}"
+                f"  ·  PVA toplam: {_para_ekran(detay.get('pva_toplam'))}"
             ),
             font=("Segoe UI Semibold", 11),
         ).pack(anchor="w", padx=12, pady=(10, 4))
@@ -4515,7 +4641,7 @@ class PosAktarimBelgeDialog(tk.Toplevel):
             tablo.insert(
                 "",
                 "end",
-                values=(h["hesap_adi"], h["hareket_turu"], _para(h["tutar"]), h["aciklama"]),
+                values=(h["hesap_adi"], h["hareket_turu"], _para_ekran(h["tutar"]), h["aciklama"]),
             )
         ttk.Label(self, text="Bağlı POS işlemleri", foreground="#555").pack(anchor="w", padx=12)
         self._pt = ttk.Treeview(
@@ -4565,8 +4691,8 @@ class PosAktarimBelgeDialog(tk.Toplevel):
                 "end",
                 values=(
                     p["belge_no"],
-                    _para(p["net"]),
-                    _para(p["aktarilan"]),
+                    _para_ekran(p["net"]),
+                    _para_ekran(p["aktarilan"]),
                     p["durum"],
                     p.get("aktarim_yontemi") or "—",
                     teyit,
@@ -4650,7 +4776,7 @@ def kk_cekimi_sayfasi_goster(app):
                     _tarih(kayit["tarih"]),
                     f"{kayit['musteri_kodu']} - {kayit['musteri_unvan']}",
                     f"{kayit['tedarikci_kodu']} - {kayit['tedarikci_unvan']}",
-                    _para(kayit["tutar"]),
+                    _para_ekran(kayit["tutar"]),
                     kayit["banka"],
                     kayit["cekim_turu"],
                     kayit["taksit_sayisi"],
@@ -4965,7 +5091,7 @@ class AltHesapIslemDialog(tk.Toplevel):
             return
         bak = FinansService.isletme_bakiyesi(hesap)
         self.bakiye_lbl.configure(
-            text=f"{hesap.hesap_adi}  ·  Bakiye: {_para_bakiye(bak)}",
+            text=f"{hesap.hesap_adi}  ·  Bakiye: {_para_bakiye_ekran(bak)}",
             fg=_bakiye_renk(bak),
         )
         evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
@@ -4980,8 +5106,8 @@ class AltHesapIslemDialog(tk.Toplevel):
                     _tarih(har.tarih),
                     har.hareket_turu,
                     har.belge_no,
-                    _para(har.tutar) if isaret > 0 else "",
-                    _para(har.tutar) if isaret < 0 else "",
+                    _para_ekran(har.tutar) if isaret > 0 else "",
+                    _para_ekran(har.tutar) if isaret < 0 else "",
                     har.aciklama or "",
                 ),
                 tags=_hareket_satir_tags(sira, isaret=isaret),
@@ -5288,9 +5414,9 @@ class MevduatEvrakDialog(tk.Toplevel):
             f"Tarih: {tarih}\n"
             f"Kaynak hesap → Hedef hesap\n"
             f"{kaynak_ad} → {hedef_ad}\n"
-            f"Tutar: {_para(tutar, k_pb)}\n"
-            f"Kaynak: {_para(k_bak, k_pb)} → {_para(k_bak - tutar, k_pb)}\n"
-            f"Hedef: {_para(h_bak, h_pb)} → {_para(h_bak + tutar, h_pb)}"
+            f"Tutar: {_para_ekran(tutar, k_pb)}\n"
+            f"Kaynak: {_para_ekran(k_bak, k_pb)} → {_para_ekran(k_bak - tutar, k_pb)}\n"
+            f"Hedef: {_para_ekran(h_bak, h_pb)} → {_para_ekran(h_bak + tutar, h_pb)}"
         )
 
     def kaydet(self):
@@ -5320,6 +5446,7 @@ class MevduatEvrakDialog(tk.Toplevel):
                     self.tutar.get(),
                     cari_id=self._cari_id,
                     aciklama=acik,
+                    islem_saati=(self.saat.get() or "").strip() if getattr(self, "saat", None) else None,
                 )
             elif self.tur == "ghv":
                 if self._cari_id is None:
@@ -5464,13 +5591,14 @@ class MevduatIslemleriDialog(tk.Toplevel):
         cerceve.pack(fill="both", expand=True)
         self.tablo = ttk.Treeview(
             cerceve,
-            columns=("tarih", "tur", "belge", "cari", "giris", "cikis", "bakiye", "aciklama"),
+            columns=("tarih", "saat", "tur", "belge", "cari", "giris", "cikis", "bakiye", "aciklama"),
             show="headings",
         )
         _hareket_kolonlari_ayarla(
             self.tablo,
             (
                 ("tarih", "İşlem tarihi", 95),
+                ("saat", "İşlem Saati", 110),
                 ("tur", "Hareket / Evrak", 150),
                 ("belge", "Belge No", 110),
                 ("cari", "Cari / Banka", 240),
@@ -5533,7 +5661,7 @@ class MevduatIslemleriDialog(tk.Toplevel):
         for h in adaylar:
             pb = FinansService.hesap_pb(h)
             bak = FinansService.isletme_bakiyesi(h)
-            et = f"{h.hesap_adi} · {pb} · {_para_bakiye(bak, pb)}"
+            et = f"{h.hesap_adi} · {pb} · {_para_bakiye_ekran(bak, pb)}"
             self._hesap_map[et] = int(h.id)
             etiketler.append(et)
         self.hesap_sec.configure(values=etiketler)
@@ -5602,17 +5730,17 @@ class MevduatIslemleriDialog(tk.Toplevel):
             asim = abs(kullanilabilir)
             kullanilabilir = Decimal("0")
         limit_metin = (
-            f"  ·  Limit: {_para(limit)}"
-            f"  ·  Kullanılan KMH: {_para(kullanilan)}"
-            f"  ·  Kalan: {_para(kalan)}"
-            f"  ·  Kullanılabilir: {_para(kullanilabilir)}"
+            f"  ·  Limit: {_para_ekran(limit)}"
+            f"  ·  Kullanılan KMH: {_para_ekran(kullanilan)}"
+            f"  ·  Kalan: {_para_ekran(kalan)}"
+            f"  ·  Kullanılabilir: {_para_ekran(kullanilabilir)}"
         )
         if asim > 0:
-            limit_metin += f"  ·  Limit aşımı: {_para(asim)}"
+            limit_metin += f"  ·  Limit aşımı: {_para_ekran(asim)}"
         self.bakiye_lbl.configure(
             text=(
-                f"{hesap.hesap_adi}  ·  {pb}  ·  Bakiye: {_para_bakiye(bak, pb)}"
-                f"  ·  TL defter: {_para_bakiye(tl)}"
+                f"{hesap.hesap_adi}  ·  {pb}  ·  Bakiye: {_para_bakiye_ekran(bak, pb)}"
+                f"  ·  TL defter: {_para_bakiye_ekran(tl)}"
                 f"{limit_metin}"
             ),
             fg=_bakiye_renk(bak),
@@ -5812,7 +5940,7 @@ class MevduatIslemleriDialog(tk.Toplevel):
             kalan = t.get("kalan")
             if kalan is None:
                 kalan = t.get("toplam")
-            et = f"{sira}/{adet} · vade {vade} · kalan {_para(kalan)} (#{tid})"
+            et = f"{sira}/{adet} · vade {vade} · kalan {_para_ekran(kalan)} (#{tid})"
             taksit_etiket[et] = tid
         taksit_id = self._mevduat_liste_sec(
             baslik="Taksit seçin",
@@ -6038,7 +6166,7 @@ class PosIslemleriDialog(tk.Toplevel):
             ("belge", "Belge", 110),
             ("tahsilat", "Tahsilat", 85),
             ("valor", "Valör", 85),
-            ("saat", "Saat", 55),
+            ("saat", "İşlem Saati", 110),
             ("kart", "Kart", 90),
             ("brut", "Brüt", 80),
             ("kom", "Komisyon", 80),
@@ -6065,13 +6193,14 @@ class PosIslemleriDialog(tk.Toplevel):
         cerceve.pack(fill="both", expand=True)
         self.tablo = ttk.Treeview(
             cerceve,
-            columns=("tarih", "tur", "belge", "cari", "giris", "cikis", "bakiye", "aciklama"),
+            columns=("tarih", "saat", "tur", "belge", "cari", "giris", "cikis", "bakiye", "aciklama"),
             show="headings",
         )
         _hareket_kolonlari_ayarla(
             self.tablo,
             (
                 ("tarih", "İşlem tarihi", 95),
+                ("saat", "İşlem Saati", 110),
                 ("tur", "Hareket", 150),
                 ("belge", "Belge", 110),
                 ("cari", "Cari", 160),
@@ -6139,17 +6268,28 @@ class PosIslemleriDialog(tk.Toplevel):
         self.bakiye_lbl.configure(
             text=(
                 f"{pos.hesap_adi}  ·  "
-                f"Açık POS alacağı (net): {_para_bakiye(alacak['net'])}  "
+                f"Açık POS alacağı (net): {_para_bakiye_ekran(alacak['net'])}  "
                 f"({alacak['adet']} açık)  ·  "
-                f"Brüt {_para(alacak['brut'])} / kom. {_para(alacak['komisyon'])}  ·  "
-                f"Hareket/ekstre bakiyesi (tarihî toplam): {_para_bakiye(hareket_bak)}  ·  {ozet}"
+                f"Brüt {_para_ekran(alacak['brut'])} / kom. {_para_ekran(alacak['komisyon'])}  ·  "
+                f"Hareket/ekstre bakiyesi (tarihî toplam): {_para_bakiye_ekran(hareket_bak)}  ·  {ozet}"
             ),
             foreground=_bakiye_renk(alacak["net"]),
         )
-        for kayit in FinansService.pos_valor_bekleyenler(
+        bekleyenler = FinansService.pos_valor_bekleyenler(
             banka_karti_id=self.kart_id, pos_hesap_id=int(pos.id)
-        ):
+        )
+        saatler = {}
+        try:
+            from database.database import get_session
+            from database.tahsilat_saati import belge_saatleri
+
+            with get_session() as session:
+                saatler = belge_saatleri(session, [k.belge_no for k in bekleyenler])
+        except Exception:
+            saatler = {}
+        for kayit in bekleyenler:
             tip = dict(POS_KART_TIPLERI).get(kayit.kart_tipi, kayit.kart_tipi)
+            saat = (kayit.islem_saati or "").strip() or saatler.get((kayit.belge_no or "").strip())
             self.valor_tablo.insert(
                 "",
                 "end",
@@ -6157,11 +6297,11 @@ class PosIslemleriDialog(tk.Toplevel):
                     kayit.belge_no,
                     _tarih(kayit.tahsilat_tarihi),
                     _tarih(kayit.valor_tarihi),
-                    kayit.valor_saati,
+                    (saat or "Saati bilinmiyor"),
                     tip,
-                    _para(kayit.brut_tutar),
-                    _para(kayit.komisyon_tutari),
-                    _para(kayit.net_tutar),
+                    _para_ekran(kayit.brut_tutar),
+                    _para_ekran(kayit.komisyon_tutari),
+                    _para_ekran(kayit.net_tutar),
                     kayit.durum,
                 ),
             )
@@ -6178,16 +6318,18 @@ class PosIslemleriDialog(tk.Toplevel):
                     "cikis": cikis,
                     "values": (
                         _tarih(har["tarih"]),
+                        _hareket_saat_hucre(har),
                         har["hareket_turu"],
                         har["belge_no"],
                         har.get("cari") or "—",
-                        _para(giris) if giris else "",
-                        _para(cikis) if cikis else "",
-                        _para_bakiye(bakiye),
+                        _para_ekran(giris) if giris else "",
+                        _para_ekran(cikis) if cikis else "",
+                        _para_bakiye_ekran(bakiye),
                         har["aciklama"],
                     ),
                     "raw": (
                         har["tarih"],
+                        _hareket_saat_hucre(har),
                         har["hareket_turu"],
                         har["belge_no"],
                         har.get("cari") or "",
@@ -6287,9 +6429,14 @@ class PosTahsilatDialog(tk.Toplevel):
         self.tarih.pack(side="left")
         self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
         takvim_butonu(tarih_c, self.tarih)
+        self.tarih.bind("<FocusOut>", lambda _e: self._saat_tarihe_gore(), add="+")
         ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
         self.saat = ttk.Entry(tarih_c, width=10)
         self.saat.pack(side="left")
+        from database.islem_saati import simdi_istanbul
+
+        self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
+        self._saat_otomatik = self.saat.get()
 
         ttk.Label(self, text="Kart tipi").grid(row=2, column=0, padx=12, pady=6, sticky="w")
         self.kart_tipi = ttk.Combobox(
@@ -6324,6 +6471,9 @@ class PosTahsilatDialog(tk.Toplevel):
         ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
         ttk.Button(butonlar, text="Kaydet", command=self.kaydet).pack(side="right")
 
+    def _saat_tarihe_gore(self):
+        _saat_alani_tarihe_gore(self.tarih, self.saat, self)
+
     def kaydet(self):
         try:
             tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
@@ -6350,7 +6500,7 @@ class PosTahsilatDialog(tk.Toplevel):
         messagebox.showinfo(
             "Kaydedildi",
             f"Belge: {r['belge_no']}\n"
-            f"Brüt: {_para(r['brut'])} · Komisyon: {_para(r['komisyon'])} · Net: {_para(r['net'])}\n"
+            f"Brüt: {_para_ekran(r['brut'])} · Komisyon: {_para_ekran(r['komisyon'])} · Net: {_para_ekran(r['net'])}\n"
             f"Valör: {r['valor_tarihi'].strftime('%d.%m.%Y')} {r['valor_saati']} → KMH",
             parent=self,
         )
@@ -6425,8 +6575,8 @@ class PosHesaplariDialog(tk.Toplevel):
                 iid=str(h.id),
                 values=(
                     h.hesap_adi or "—",
-                    _para_bakiye(FinansService.bakiye(h)),
-                    _para_bakiye(alacak["net"]),
+                    _para_bakiye_ekran(FinansService.bakiye(h)),
+                    _para_bakiye_ekran(alacak["net"]),
                     "Aktif" if h.aktif else "Pasif",
                 ),
             )
@@ -6540,13 +6690,13 @@ class YatirimHesaplariDialog(tk.Toplevel):
                 iid=str(h.id),
                 values=(
                     h.hesap_adi or "—",
-                    _para_bakiye(bak),
+                    _para_bakiye_ekran(bak),
                     getattr(h, "para_birimi", None) or "TRY",
                     "Aktif" if h.aktif else "Pasif",
                 ),
             )
         self.ozet_lbl.configure(
-            text=f"Yatırım hesapları toplamı: {_para_bakiye(toplam)}",
+            text=f"Yatırım hesapları toplamı: {_para_bakiye_ekran(toplam)}",
             foreground=_bakiye_renk(toplam),
         )
         self._hareketleri_yenile()
@@ -6571,8 +6721,8 @@ class YatirimHesaplariDialog(tk.Toplevel):
                     _tarih(har.tarih),
                     har.hareket_turu,
                     har.belge_no,
-                    _para(har.tutar) if isaret > 0 else "",
-                    _para(har.tutar) if isaret < 0 else "",
+                    _para_ekran(har.tutar) if isaret > 0 else "",
+                    _para_ekran(har.tutar) if isaret < 0 else "",
                     har.aciklama or "",
                 ),
                 tags=_hareket_satir_tags(sira, isaret=isaret),
@@ -6794,14 +6944,17 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._kapat)
         self.listeyi_yenile()
         if self._acilis_kk_id and self.kart_tablo.exists(str(self._acilis_kk_id)):
-            self._kart_dolduruyor = True
-            try:
-                self.kart_tablo.selection_set(str(self._acilis_kk_id))
+            if self._secim != self._acilis_kk_id:
+                self._kart_dolduruyor = True
+                try:
+                    self.kart_tablo.selection_set(str(self._acilis_kk_id))
+                    self.kart_tablo.see(str(self._acilis_kk_id))
+                    self._secim = self._acilis_kk_id
+                finally:
+                    self._kart_dolduruyor = False
+                self._detay_yenile()
+            else:
                 self.kart_tablo.see(str(self._acilis_kk_id))
-                self._secim = self._acilis_kk_id
-            finally:
-                self._kart_dolduruyor = False
-            self._detay_yenile()
         self._limit_poll_baslat()
 
     def _kapat(self):
@@ -6926,12 +7079,14 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
                 return
 
             bakiyeler = FinansService.banka_bakiyeler_varlik(kart)
+            self._bakiye_onbellek = bakiyeler
+            self._bakiye_taze = True
             banka_toplam = bakiyeler.get("KREDI_KARTI", Decimal("0"))
             hesap_adet = len(FinansService.kk_alt_hesaplari(kart, yer_tutucu_dahil=True))
             gercek_adet = len(FinansService.kk_alt_hesaplari(kart))
             self.banka_toplam_lbl.configure(
                 text=(
-                    f"Banka kredi kartları toplamı: {_para_bakiye(banka_toplam)}  ·  "
+                    f"Banka kredi kartları toplamı: {_para_bakiye_ekran(banka_toplam)}  ·  "
                     f"{gercek_adet} hesap"
                     + (
                         f" (+{hesap_adet - gercek_adet} yer tutucu)"
@@ -6972,8 +7127,11 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             kartlar = FinansService.kredi_kartlari(
                 banka_karti_id=self.kart_id, aktif_only=False
             )
+            self._kk_ozet = KrediKartiEkstreService.kart_borc_ozetleri(
+                [int(kk.id) for kk in kartlar]
+            )
             for kk in kartlar:
-                oz = KrediKartiEkstreService.kart_borc_ozeti(int(kk.id))
+                oz = self._kk_ozet.get(int(kk.id)) or KrediKartiEkstreService.kart_borc_ozeti(int(kk.id))
                 kullanilan = oz.get("kullanilan")
                 limit_ok = bool(oz.get("limit_tanimli"))
                 limit = Decimal(str(oz.get("limit") or 0)) if limit_ok else Decimal("0")
@@ -6992,9 +7150,9 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
                         kk.kart_markasi or "—",
                         maske,
                         kk.son_kullanim or "—",
-                        _para(limit) if limit_ok else "Limit tanımsız",
-                        _para(kullanilan) if kullanilan is not None else "—",
-                        _para(kalan) if limit_ok and kalan is not None else "—",
+                        _para_ekran(limit) if limit_ok else "Limit tanımsız",
+                        _para_ekran(kullanilan) if kullanilan is not None else "—",
+                        _para_ekran(kalan) if limit_ok and kalan is not None else "—",
                         tarihler["son_kesim_metin"],
                         tarihler["sonraki_kesim_metin"],
                         tarihler["son_odeme_metin"],
@@ -7075,10 +7233,15 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             self.bakiye_lbl.configure(text="Banka kartı bulunamadı.", fg=_bakiye_renk(0))
             return
 
-        bakiyeler = FinansService.banka_bakiyeler_varlik(kart)
+        if getattr(self, "_bakiye_taze", False) and getattr(self, "_bakiye_onbellek", None):
+            bakiyeler = self._bakiye_onbellek
+            self._bakiye_taze = False
+        else:
+            bakiyeler = FinansService.banka_bakiyeler_varlik(kart)
+            self._bakiye_onbellek = bakiyeler
         banka_toplam = bakiyeler.get("KREDI_KARTI", Decimal("0"))
         self.banka_toplam_lbl.configure(
-            text=f"Banka kredi kartları toplamı: {_para_bakiye(banka_toplam)}",
+            text=f"Banka kredi kartları toplamı: {_para_bakiye_ekran(banka_toplam)}",
             fg=_bakiye_renk(banka_toplam),
         )
 
@@ -7097,14 +7260,16 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
                 text="Tüm kartlar — KK hesap hareketleri (tarihî dahil) — çift tık belge"
             )
             self.bakiye_lbl.configure(
-                text=f"Tüm kartlar · Banka KK toplamı: {_para_bakiye(banka_toplam)}",
+                text=f"Tüm kartlar · Banka KK toplamı: {_para_bakiye_ekran(banka_toplam)}",
                 fg=_bakiye_renk(banka_toplam),
             )
         else:
             kk_filtre = int(secim)
             from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
-            lim = KrediKartiEkstreService.kart_borc_ozeti(kk_filtre)
+            lim = (getattr(self, "_kk_ozet", None) or {}).get(kk_filtre)
+            if not lim:
+                lim = KrediKartiEkstreService.kart_borc_ozeti(kk_filtre)
             oz = FinansService.kredi_karti_isletme_bakiyesi(kk_filtre)
             ad = lim.get("kart_adi") or oz.get("kart_adi") or f"Kart #{kk_filtre}"
             bak = oz.get("bakiye")
@@ -7113,23 +7278,23 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             )
             # Üst özet: Kart Limiti / Kullanılan / Kullanılabilir (büyük-koyu)
             if lim.get("limit_tanimli"):
-                kul_metin = _para(lim.get("kullanilabilir"))
+                kul_metin = _para_ekran(lim.get("kullanilabilir"))
                 asim = lim.get("limit_asimi") or 0
                 if asim > 0:
-                    kul_metin += f"  |  Limit aşımı: {_para(asim)}"
+                    kul_metin += f"  |  Limit aşımı: {_para_ekran(asim)}"
                 limit_blok = (
-                    f"Kart Limiti: {_para(lim['limit'])}   ·   "
-                    f"Kullanılan Limit: {_para(lim['kullanilan'])}   ·   "
+                    f"Kart Limiti: {_para_ekran(lim['limit'])}   ·   "
+                    f"Kullanılan Limit: {_para_ekran(lim['kullanilan'])}   ·   "
                     f"Hesaplanan kullanılabilir limit: {kul_metin}"
                 )
             else:
                 limit_blok = (
                     f"Kart Limiti: Tanımlanmamış   ·   "
-                    f"Kullanılan Limit: {_para(lim.get('kullanilan'))}   ·   "
+                    f"Kullanılan Limit: {_para_ekran(lim.get('kullanilan'))}   ·   "
                     f"Kullanılabilir: Tanımlanmamış"
                 )
             bak_metin = (
-                f"Hesap bakiyesi: {_para_bakiye(bak)}"
+                f"Hesap bakiyesi: {_para_bakiye_ekran(bak)}"
                 if bak is not None
                 else "Bağlı KK hesabı yok"
             )
@@ -7222,7 +7387,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
                         tk_metin or "—",
                         _tarih(har.get("ekstre_kesim_tarihi")) or "—",
                         _tarih(har.get("son_odeme_tarihi")) or "—",
-                        _para(har["tutar"]),
+                        _para_ekran(har["tutar"]),
                         yon,
                         durum_metin,
                         (har.get("aciklama") or "")[:80],
@@ -7377,16 +7542,16 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             f"Belge: {h.get('belge_no') or '—'}",
             f"Tarih: {_tarih(h.get('tarih'))}",
             f"Tür: {h.get('hareket_turu') or '—'}",
-            f"Tutar: {_para(h.get('tutar'))}",
+            f"Tutar: {_para_ekran(h.get('tutar'))}",
         ]
         for b in oniz.get("bagli") or []:
             if b.get("tur") == "denge_iptal":
                 satirlar.append(
-                    f"Birlikte silinecek IPTAL: id={b.get('id')} · {b.get('belge_no')} · {_para(b.get('tutar'))}"
+                    f"Birlikte silinecek IPTAL: id={b.get('id')} · {b.get('belge_no')} · {_para_ekran(b.get('tutar'))}"
                 )
             elif b.get("tur") == "denge_odeme":
                 satirlar.append(
-                    f"Birlikte silinecek ÖDEME: id={b.get('id')} · {b.get('belge_no')} · {_para(b.get('tutar'))}"
+                    f"Birlikte silinecek ÖDEME: id={b.get('id')} · {b.get('belge_no')} · {_para_ekran(b.get('tutar'))}"
                 )
             elif b.get("tur") == "taksit":
                 satirlar.append(
@@ -7795,7 +7960,7 @@ class KartTarihleriDegistirDialog(tk.Toplevel):
                 values=(
                     _tarih(s["kesim_tarihi"]),
                     _tarih(s["son_odeme_tarihi"]),
-                    _para(s["kalan"]),
+                    _para_ekran(s["kalan"]),
                     s.get("aciklama") or "—",
                 ),
             )
@@ -8234,21 +8399,21 @@ class KrediKartiTanimDialog(tk.Toplevel):
                 FinansService.kredi_karti_getir(self.kart_id)
             )
             if oz.get("limit_tanimli"):
-                lim = _para(oz.get("limit"))
-                kul = _para(oz.get("kullanilan"))
-                kal = _para(oz.get("kullanilabilir"))
+                lim = _para_ekran(oz.get("limit"))
+                kul = _para_ekran(oz.get("kullanilan"))
+                kal = _para_ekran(oz.get("kullanilabilir"))
             else:
                 lim = kul = kal = "Tanımlanmadı"
             self.ozet_lbl.configure(
                 text=(
                     f"Kart limiti: {lim}   ·   Kullanılan limit: {kul}   ·   "
                     f"Kullanılabilir limit: {kal}\n"
-                    f"Net defter bakiyesi: {_para(oz.get('hesap_borc'))}   ·   "
-                    f"Genel kart borcu: {_para(Decimal(str(oz.get('kesilmis_kalan') or 0)) + Decimal(str(oz.get('kesilmemis') or 0)))}   ·   "
-                    f"Kesilmiş ekstre kalanı: {_para(oz.get('kesilmis_kalan'))}   ·   "
-                    f"Gecikmiş borç: {_para(oz.get('gecikmis'))}   ·   "
-                    f"Gelecek taksit: {_para(oz.get('kesilmemis'))}   ·   "
-                    f"Kullanılmamış ödeme: {_para(oz.get('kullanilmayan_odeme_toplam'))}"
+                    f"Net defter bakiyesi: {_para_ekran(oz.get('hesap_borc'))}   ·   "
+                    f"Genel kart borcu: {_para_ekran(Decimal(str(oz.get('kesilmis_kalan') or 0)) + Decimal(str(oz.get('kesilmemis') or 0)))}   ·   "
+                    f"Kesilmiş ekstre kalanı: {_para_ekran(oz.get('kesilmis_kalan'))}   ·   "
+                    f"Gecikmiş borç: {_para_ekran(oz.get('gecikmis'))}   ·   "
+                    f"Gelecek taksit: {_para_ekran(oz.get('kesilmemis'))}   ·   "
+                    f"Kullanılmamış ödeme: {_para_ekran(oz.get('kullanilmayan_odeme_toplam'))}"
                 )
             )
             asg = oz.get("asgari_tutar")
@@ -8265,7 +8430,7 @@ class KrediKartiTanimDialog(tk.Toplevel):
             else:
                 kalan_asg = max(Decimal(str(asg)) - Decimal(str(asg_od or 0)), Decimal("0"))
                 asg_metin = (
-                    f"Dönem asgari: {_para(asg)}   ·   Kalan asgari: {_para(kalan_asg)}\n"
+                    f"Dönem asgari: {_para_ekran(asg)}   ·   Kalan asgari: {_para_ekran(kalan_asg)}\n"
                     f"Son ödeme: {tarihler.get('son_odeme_metin') or '—'}"
                 )
             self.asgari_ozet_lbl.configure(text=asg_metin)
@@ -8436,7 +8601,7 @@ class KrediKartiTanimDialog(tk.Toplevel):
             id_map.append(int(o["id"]))
             lb.insert(
                 "end",
-                f"{o.get('belge_no')} · {_tarih(o.get('tarih'))} · {_para(o.get('tutar'))} · "
+                f"{o.get('belge_no')} · {_tarih(o.get('tarih'))} · {_para_ekran(o.get('tutar'))} · "
                 f"{o.get('taksit_sayisi')} taksit",
             )
         if id_map:
@@ -8815,8 +8980,8 @@ class _KkMevcutGiderSecDialog(tk.Toplevel):
                     _tarih(s["tarih"]),
                     s.get("tur") or "",
                     s.get("hizmet") or "",
-                    _para(s["tutar"]),
-                    _para(s["kalan"]),
+                    _para_ekran(s["tutar"]),
+                    _para_ekran(s["kalan"]),
                 ),
             )
 
@@ -9291,7 +9456,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
             self._gider_ozet_lbl.configure(
                 text=(
                     f"Taslak gider · hizmet #{t.get('hizmet_id')} · "
-                    f"tarih {_tarih(t.get('tarih'))} · tutar {_para(t.get('tutar'))} · KDV %0. "
+                    f"tarih {_tarih(t.get('tarih'))} · tutar {_para_ekran(t.get('tutar'))} · KDV %0. "
                     "Ödeme kaydıyla birlikte kaydedilecek (henüz mali hareket yok)."
                 ),
                 foreground="#b45309",
@@ -9312,8 +9477,8 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                 self._gider_ozet_lbl.configure(
                     text=(
                         f"Gider {oz['belge_no']} · {_tarih(oz['tarih'])} · {oz['tur']} · "
-                        f"toplam {_para(oz['toplam'])} · mahsup {_para(oz['mahsup'])} · "
-                        f"kalan {_para(oz['kalan'])} · {oz['durum']}"
+                        f"toplam {_para_ekran(oz['toplam'])} · mahsup {_para_ekran(oz['mahsup'])} · "
+                        f"kalan {_para_ekran(oz['kalan'])} · {oz['durum']}"
                         + (
                             " · Ödeme kaydıyla birlikte bağlanacak"
                             if self._gider_modu == "MEVCUT" and not oz.get("gider_kart_odeme_id")
@@ -9425,7 +9590,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                     raise ValueError("Gider fişi bulunamadı.")
                 metin = (
                     f"Belge: {fis.belge_no}\nTarih: {_tarih(fis.tarih)}\n"
-                    f"Tutar: {_para(fis.tutar)}\nDurum: {fis.durum}\n"
+                    f"Tutar: {_para_ekran(fis.tutar)}\nDurum: {fis.durum}\n"
                     f"Açıklama: {(fis.aciklama or '—')}"
                 )
             messagebox.showinfo("Bağlı gider", metin, parent=self)
@@ -9550,12 +9715,12 @@ class KrediKartiOdemeDialog(tk.Toplevel):
         parcalar = [
             f"Alıcı: {alici}",
             f"Kart: {kart}",
-            f"Tutar: {_para(tutar)}" if tutar > 0 else "Tutar: —",
+            f"Tutar: {_para_ekran(tutar)}" if tutar > 0 else "Tutar: —",
             f"Taksit: {n}",
         ]
         if self._cari_bakiye is not None and tutar > 0:
             kalan = Decimal(str(self._cari_bakiye)) - tutar
-            parcalar.append(f"Cari bakiye → kalan ~ {_para(kalan)}")
+            parcalar.append(f"Cari bakiye → kalan ~ {_para_ekran(kalan)}")
             if tutar > abs(Decimal(str(self._cari_bakiye))) and Decimal(str(self._cari_bakiye)) > 0:
                 parcalar.append("Kısmi/fazla ödeme: cari bakiyeyi aşabilir (avans etkisi).")
         self.etki_lbl.configure(text=" · ".join(parcalar))
@@ -9599,9 +9764,9 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                         "—",
                         _tarih(satir["ekstre_kesim_tarihi"]) if satir.get("ekstre_kesim_tarihi") else "—",
                         _tarih(satir["banka_vade_tarihi"]) if satir.get("banka_vade_tarihi") else "—",
-                        _para(satir.get("anapara") or satir["tutar"]),
-                        _para(satir.get("faiz_ucret") or 0),
-                        _para(satir["tutar"]),
+                        _para_ekran(satir.get("anapara") or satir["tutar"]),
+                        _para_ekran(satir.get("faiz_ucret") or 0),
+                        _para_ekran(satir["tutar"]),
                     ),
                 )
             return
@@ -9622,9 +9787,9 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                     _tarih(satir["donem_baslangic"]) if satir.get("donem_baslangic") else "—",
                     _tarih(satir["ekstre_kesim_tarihi"]) if satir.get("ekstre_kesim_tarihi") else "—",
                     _tarih(satir["banka_vade_tarihi"]) if satir.get("banka_vade_tarihi") else "—",
-                    _para(satir.get("anapara") or satir["tutar"]),
-                    _para(satir.get("faiz_ucret") or 0),
-                    _para(satir["tutar"]),
+                    _para_ekran(satir.get("anapara") or satir["tutar"]),
+                    _para_ekran(satir.get("faiz_ucret") or 0),
+                    _para_ekran(satir["tutar"]),
                 ),
             )
 
@@ -9660,7 +9825,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                 )
                 messagebox.showinfo(
                     "Kaydedildi",
-                    f"{self.result.get('belge_no')} taksit tutarı {_para(self.result.get('tutar'))} korundu.",
+                    f"{self.result.get('belge_no')} taksit tutarı {_para_ekran(self.result.get('tutar'))} korundu.",
                     parent=self,
                 )
                 self.destroy()
@@ -9690,7 +9855,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                     f"Mevcut ödeme güncellenecek (aynı belge no).\n"
                     f"Ödeme: {self._odeme_belge_no}\n"
                     f"Kart: {self.kart.get()}\n"
-                    f"Tutar: {_para(tutar)} · Taksit: {n}\n"
+                    f"Tutar: {_para_ekran(tutar)} · Taksit: {n}\n"
                     f"{cari_satir}"
                     f"İkinci ödeme / ikinci gider üretilmez.\n"
                     f"Gider fişi tutarı bu ekrandan değişmez.\n\n"
@@ -9713,7 +9878,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                     )
                 messagebox.showinfo(
                     "Güncellendi",
-                    f"{self.result.get('belge_no')} — {_para(self.result.get('tutar'))} "
+                    f"{self.result.get('belge_no')} — {_para_ekran(self.result.get('tutar'))} "
                     f"(kimlik korundu){ek}",
                     parent=self,
                 )
@@ -9729,7 +9894,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                     ozet = (
                         f"Mevcut kart ödemesine gider bağlanacak.\n"
                         f"Ödeme: {self._odeme_belge_no}\n"
-                        f"Gider tutarı: {_para(tutar)} (kart yükü / taksit yeniden yazılmaz)\n"
+                        f"Gider tutarı: {_para_ekran(tutar)} (kart yükü / taksit yeniden yazılmaz)\n"
                         f"{cari_ozet}\n"
                         f"Kaydedilsin mi?"
                     )
@@ -9737,9 +9902,9 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                     ozet = (
                         f"Gider + kart ödemesi birlikte kaydedilecek.\n"
                         f"Kart: {self.kart.get()}\n"
-                        f"Gider/ödeme tutarı: {_para(tutar)} (KDV eklenmez)\n"
+                        f"Gider/ödeme tutarı: {_para_ekran(tutar)} (KDV eklenmez)\n"
                         f"Taksit: {n}\n"
-                        f"Kart borcu +{_para(tutar)}; kasa/mevduat çıkışı yok.\n"
+                        f"Kart borcu +{_para_ekran(tutar)}; kasa/mevduat çıkışı yok.\n"
                         f"{cari_ozet}\n"
                         f"Kaydedilsin mi?"
                     )
@@ -9747,7 +9912,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                 ozet = (
                     f"Alıcı: {self._secili_cari_ad}\n"
                     f"Kart: {self.kart.get()}\n"
-                    f"Tutar: {_para(tutar)}\n"
+                    f"Tutar: {_para_ekran(tutar)}\n"
                     f"Taksit: {n} · Kanal: {self.kanal.get()}\n"
                     f"Yansıma (1.): {_tarih(tarih)}\n"
                     + (
@@ -9810,15 +9975,15 @@ class KrediKartiOdemeDialog(tk.Toplevel):
                 "Muhasebe kaydı oluşturuldu",
                 f"Gider: {r.get('gider_fisi')}\n"
                 f"Kart ödeme: {r.get('kart_odeme') or r.get('belge_no')}\n"
-                f"Gider tutarı: {_para(r.get('gider_tutari') or r.get('tutar'))}\n"
-                f"Kart toplamı: {_para(r.get('kart_toplami') or r.get('tutar'))}\n"
+                f"Gider tutarı: {_para_ekran(r.get('gider_tutari') or r.get('tutar'))}\n"
+                f"Kart toplamı: {_para_ekran(r.get('kart_toplami') or r.get('tutar'))}\n"
                 f"Durum: gider borcu kapandı (eşit tutarda).\n\n"
                 f"(Banka dekontu doğrulanmadan gerçek ödeme teyidi verilmez.)",
                 parent=self,
             )
         else:
             plan_ozet = "\n".join(
-                f"  {s['taksit_no']}. {_tarih(s['vade_tarihi'])}  {_para(s['tutar'])}"
+                f"  {s['taksit_no']}. {_tarih(s['vade_tarihi'])}  {_para_ekran(s['tutar'])}"
                 for s in (r.get("plan") or [])[:6]
             )
             if len(r.get("plan") or []) > 6:
@@ -9826,7 +9991,7 @@ class KrediKartiOdemeDialog(tk.Toplevel):
             messagebox.showinfo(
                 "Muhasebe kaydı oluşturuldu",
                 f"Belge: {r['belge_no']}\n"
-                f"{r.get('cekim_turu') or ''} · {_para(r['tutar'])}\n"
+                f"{r.get('cekim_turu') or ''} · {_para_ekran(r['tutar'])}\n"
                 f"Vade (1.): {_tarih(r.get('vade_tarihi'))}\n"
                 f"Taksit planı:\n{plan_ozet}\n\n"
                 f"(Banka dekontu doğrulanmadan gerçek ödeme teyidi verilmez.)",
@@ -10175,7 +10340,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
         gercek = FinansService.kredi_alt_hesaplari(kart)
         self.bakiye_lbl.configure(
             text=(
-                f"Krediler borcu (kalan anapara): {_para_bakiye(goster)}  ·  "
+                f"Krediler borcu (kalan anapara): {_para_bakiye_ekran(goster)}  ·  "
                 f"{len(gercek)} hesap"
             ),
             fg=_bakiye_renk(goster),
@@ -10221,12 +10386,12 @@ class KredilerIslemleriDialog(tk.Toplevel):
                     k.kredi_adi,
                     tur_map.get(k.kredi_turu, k.kredi_turu),
                     _tarih(k.kullandirim_tarihi),
-                    _para(k.ana_para),
-                    _para(k.toplam_faiz),
-                    _para(k.toplam_masraf),
+                    _para_ekran(k.ana_para),
+                    _para_ekran(k.toplam_faiz),
+                    _para_ekran(k.toplam_masraf),
                     k.taksit_sayisi,
                     tutar_goster,
-                    _para(kalan),
+                    _para_ekran(kalan),
                     k.durum or "—",
                     plan,
                 ),
@@ -10276,7 +10441,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
         self.detay_ozet.configure(
             text=(
                 f"Seçili: {det.get('belge_no') or '—'} — {det.get('kredi_adi') or '—'}  ·  "
-                f"Kalan anapara {_para(det.get('kalan_anapara') or 0)} TL  ·  "
+                f"Kalan anapara {_para_ekran(det.get('kalan_anapara') or 0)}  ·  "
                 f"Plan {'yok' if det.get('plan_eksik') else str(det.get('taksit_sayisi')) + ' taksit'}"
             )
         )
@@ -10306,10 +10471,10 @@ class KredilerIslemleriDialog(tk.Toplevel):
                     t["kredi_adi"],
                     f"{sira}/{adet}",
                     _tarih(t["vade_tarihi"]),
-                    _para(t["anapara"]),
-                    _para(t["faiz"]),
-                    _para(t["masraf"]),
-                    _para(t["toplam"]),
+                    _para_ekran(t["anapara"]),
+                    _para_ekran(t["faiz"]),
+                    _para_ekran(t["masraf"]),
+                    _para_ekran(t["toplam"]),
                     t.get("durum") or "—",
                 ),
             )
@@ -10365,8 +10530,8 @@ class KredilerIslemleriDialog(tk.Toplevel):
                         har.get("belge_no") or "—",
                         har.get("hesap_adi") or "—",
                         har.get("kredi") or "—",
-                        _para(giris) if giris else "",
-                        _para(cikis) if cikis else "",
+                        _para_ekran(giris) if giris else "",
+                        _para_ekran(cikis) if cikis else "",
                         esleme,
                         (har.get("aciklama") or "")[:80],
                     ),
@@ -10418,7 +10583,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
             (
                 f"{det['kredi_adi']}\nBelge: {belge or '—'}\n"
                 f"Kayıt id: {det.get('id') or secim[0]}\n"
-                f"Durum: {det['durum']}\nKalan anapara: {_para(det['kalan_anapara'])}\n"
+                f"Durum: {det['durum']}\nKalan anapara: {_para_ekran(det['kalan_anapara'])}\n"
                 f"Plan: {'eksik' if det.get('plan_eksik') else str(det['taksit_sayisi']) + ' taksit'}\n"
                 f"Bağlı hesap id: {det.get('bagli_hesap_id') or '—'}"
             ),
@@ -10836,10 +11001,10 @@ class BankaKrediKullandirDialog(tk.Toplevel):
                 values=(
                     s["taksit_no"],
                     _tarih(s["vade_tarihi"]),
-                    _para(s["anapara"]),
-                    _para(s["faiz"]),
-                    _para(s["masraf"]),
-                    _para(s["toplam"]),
+                    _para_ekran(s["anapara"]),
+                    _para_ekran(s["faiz"]),
+                    _para_ekran(s["masraf"]),
+                    _para_ekran(s["toplam"]),
                 ),
             )
         self._maliyet_ozetini_guncelle()
@@ -10850,8 +11015,8 @@ class BankaKrediKullandirDialog(tk.Toplevel):
         faiz_t = sum((Decimal(str(s["faiz"])) for s in self._plan), Decimal("0"))
         masraf_t = sum((Decimal(str(s["masraf"])) for s in self._plan), Decimal("0"))
         self.plan_ozet.configure(
-            text=f"{len(self._plan)} taksit · Toplam: {_para(toplam)} · "
-            f"Faiz: {_para(faiz_t)} · Masraf: {_para(masraf_t)}"
+            text=f"{len(self._plan)} taksit · Toplam: {_para_ekran(toplam)} · "
+            f"Faiz: {_para_ekran(faiz_t)} · Masraf: {_para_ekran(masraf_t)}"
         )
 
     def _maliyet_ozetini_guncelle(self):
@@ -10864,7 +11029,7 @@ class BankaKrediKullandirDialog(tk.Toplevel):
         faiz = sum((Decimal(str(s["faiz"])) for s in self._plan), Decimal("0"))
         masraf = sum((Decimal(str(s["masraf"])) for s in self._plan), Decimal("0"))
         yekun = ana + faiz + masraf
-        self.yekun_lbl.configure(text=_para(yekun))
+        self.yekun_lbl.configure(text=_para_ekran(yekun))
         if ana <= 0:
             self.aylik_faiz_lbl.configure(text="—")
             return
@@ -11136,10 +11301,10 @@ class BankaKrediKullandirDialog(tk.Toplevel):
             "Kullandırıldı",
             f"Belge: {r['belge_no']}\n"
             f"{r['kredi_adi']}\n"
-            f"Ana para (kredi borcu): {_para(r['ana_para'])}\n"
-            f"Faiz: {_para(r['toplam_faiz'])} · Masraf: {_para(r['toplam_masraf'])}\n"
+            f"Ana para (kredi borcu): {_para_ekran(r['ana_para'])}\n"
+            f"Faiz: {_para_ekran(r['toplam_faiz'])} · Masraf: {_para_ekran(r['toplam_masraf'])}\n"
             f"Yıllık maliyet (valör): {maliyet_metin}\n"
-            f"Yekün geri ödenecek: {_para(yekun)}\n"
+            f"Yekün geri ödenecek: {_para_ekran(yekun)}\n"
             f"{r['taksit_sayisi']} taksit — faiz/masraf ödeme gününde gider fişi kesilecek.",
             parent=self,
         )
@@ -11246,20 +11411,20 @@ class BankaKrediTaksitOdemeDialog(tk.Toplevel):
         bilgiler = [
             ("Vade", _tarih(b["vade_tarihi"])),
             ("Durum", durum),
-            ("Anapara (kalan)", _para(b["anapara"])),
-            ("Faiz (kalan / gider fişi)", _para(b["faiz"])),
-            ("Masraf (kalan / gider fişi)", _para(b["masraf"])),
-            ("Ödenecek kalan", _para(toplam)),
+            ("Anapara (kalan)", _para_ekran(b["anapara"])),
+            ("Faiz (kalan / gider fişi)", _para_ekran(b["faiz"])),
+            ("Masraf (kalan / gider fişi)", _para_ekran(b["masraf"])),
+            ("Ödenecek kalan", _para_ekran(toplam)),
             ("Ödeme hesabı", odeme_hesap_metin),
         ]
         if odenen > 0:
             bilgiler.insert(
                 2,
-                ("Daha önce ödenen", _para(odenen)),
+                ("Daha önce ödenen", _para_ekran(odenen)),
             )
             plan_toplam = b.get("plan_toplam")
             if plan_toplam is not None:
-                bilgiler.insert(3, ("Plan toplamı", _para(plan_toplam)))
+                bilgiler.insert(3, ("Plan toplamı", _para_ekran(plan_toplam)))
         for i, (etiket, deger) in enumerate(bilgiler, start=1):
             ttk.Label(self, text=etiket).grid(row=i, column=0, padx=14, pady=3, sticky="w")
             ttk.Label(self, text=deger, font=("Segoe UI", 9, "bold")).grid(
@@ -11317,10 +11482,10 @@ class BankaKrediTaksitOdemeDialog(tk.Toplevel):
             "Ödendi",
             f"Ödeme belgesi: {r['odeme_belge_no']}\n"
             f"Gider fişi: {gider}\n"
-            f"Anapara: {_para(r['anapara'])}\n"
-            f"Faiz gideri: {_para(r['faiz'])}\n"
-            f"Masraf gideri: {_para(r['masraf'])}\n"
-            f"Toplam: {_para(r['toplam'])}{ekstra}",
+            f"Anapara: {_para_ekran(r['anapara'])}\n"
+            f"Faiz gideri: {_para_ekran(r['faiz'])}\n"
+            f"Masraf gideri: {_para_ekran(r['masraf'])}\n"
+            f"Toplam: {_para_ekran(r['toplam'])}{ekstra}",
             parent=self,
         )
         self.destroy()
@@ -11699,7 +11864,7 @@ class BankaAnaKartDialog(tk.Toplevel):
             ttk.Label(satir, text=etiket, width=20).pack(side="left")
             lbl = tk.Label(
                 satir,
-                text=_para_bakiye(0),
+                text=_para_bakiye_ekran(0),
                 font=("Segoe UI", 10, "bold"),
                 width=18,
                 anchor="e",
@@ -12307,8 +12472,8 @@ class BankaAnaKartDialog(tk.Toplevel):
                     sube,
                     hesap_no,
                     iban,
-                    _para_bakiye(varlik, pb),
-                    _para_bakiye(tl_def, "TRY"),
+                    _para_bakiye_ekran(varlik, pb),
+                    _para_bakiye_ekran(tl_def, "TRY"),
                     "Aktif" if h.aktif else "Pasif",
                 ),
                 tags=(kod,),
@@ -12449,8 +12614,9 @@ class BankaAnaKartDialog(tk.Toplevel):
         pb_ekstre: dict[str, Decimal] = {}
         pb_gelecek: dict[str, Decimal] = {}
         pb_gecikmis: dict[str, Decimal] = {}
+        ozetler = KrediKartiEkstreService.kart_borc_ozetleri([int(kk.id) for kk in kartlar])
         for kk in kartlar:
-            oz = KrediKartiEkstreService.kart_borc_ozeti(int(kk.id))
+            oz = ozetler.get(int(kk.id)) or KrediKartiEkstreService.kart_borc_ozeti(int(kk.id))
             tarihler = KrediKartiEkstreService.kart_tarih_ozeti(kk)
             pb = (oz.get("para_birimi") or getattr(kk, "para_birimi", None) or "TRY").upper()
             borc = Decimal(str(oz.get("toplam_borc") or 0))
@@ -12472,12 +12638,12 @@ class BankaAnaKartDialog(tk.Toplevel):
                     kk.kart_markasi or "—",
                     maske,
                     pb,
-                    _para(limit, pb) if limit else "Limit tanımsız",
-                    _para(borc, pb),
-                    _para(ekstre, pb),
-                    _para(gelecek, pb),
-                    _para(gecikmis, pb),
-                    _para(oz["kullanilabilir"], pb) if oz.get("limit_tanimli") else "—",
+                    _para_ekran(limit, pb) if limit else "Limit tanımsız",
+                    _para_ekran(borc, pb),
+                    _para_ekran(ekstre, pb),
+                    _para_ekran(gelecek, pb),
+                    _para_ekran(gecikmis, pb),
+                    _para_ekran(oz["kullanilabilir"], pb) if oz.get("limit_tanimli") else "—",
                     tarihler.get("son_kesim_metin", "—"),
                     tarihler.get("sonraki_kesim_metin", "—"),
                     tarihler.get("son_odeme_metin", "—"),
@@ -12485,7 +12651,7 @@ class BankaAnaKartDialog(tk.Toplevel):
             )
 
         def _pb_parca(etiket, sozluk):
-            return " · ".join(f"{p}: {_para(t, p)}" for p, t in sorted(sozluk.items()) if t)
+            return " · ".join(f"{p}: {_para_ekran(t, p)}" for p, t in sorted(sozluk.items()) if t)
 
         parcalar = [
             x
@@ -12590,17 +12756,17 @@ class BankaAnaKartDialog(tk.Toplevel):
                     k.kredi_adi or "—",
                     tur_map.get(k.kredi_turu, k.kredi_turu or "—"),
                     _tarih(k.kullandirim_tarihi),
-                    _para(k.ana_para),
-                    _para(k.toplam_faiz),
+                    _para_ekran(k.ana_para),
+                    _para_ekran(k.toplam_faiz),
                     "—" if det.get("plan_eksik") else k.taksit_sayisi,
                     _kredi_taksit_tutari_hucre(det),
-                    _para(kalan),
+                    _para_ekran(kalan),
                     k.durum or "—",
                 ),
             )
         ekstra = f"  ·  {plan_eksik_n} planı eksik" if plan_eksik_n else ""
         self.kredi_ozet_lbl.configure(
-            text=f"{len(krediler)} kredi  ·  Kalan anapara: {_para(kalan_toplam)}{ekstra}"
+            text=f"{len(krediler)} kredi  ·  Kalan anapara: {_para_ekran(kalan_toplam)}{ekstra}"
         )
 
     def _mutabakati_yenile(self):
@@ -12625,10 +12791,10 @@ class BankaAnaKartDialog(tk.Toplevel):
             if kod == "POS":
                 goster = FinansService.pos_hesap_gosterim_bakiyesi(h)
                 not_metin = (
-                    f"Bekleyen brüt {_para(pos_alacak['brut'], pb)} · "
-                    f"kom. {_para(pos_alacak['komisyon'], pb)} · "
+                    f"Bekleyen brüt {_para_ekran(pos_alacak['brut'], pb)} · "
+                    f"kom. {_para_ekran(pos_alacak['komisyon'], pb)} · "
                     f"{pos_alacak['adet']} açık · "
-                    f"Hareket bakiyesi {_para_bakiye(ham_tur.get('POS', 0), pb)}"
+                    f"Hareket bakiyesi {_para_bakiye_ekran(ham_tur.get('POS', 0), pb)}"
                 )
             else:
                 goster = FinansService.isletme_bakiyesi(h)
@@ -12641,7 +12807,7 @@ class BankaAnaKartDialog(tk.Toplevel):
                     pb,
                     (getattr(h, "hesap_no", None) or "").strip() or "—",
                     (h.iban or "").strip() or "—",
-                    _para_bakiye(goster, pb),
+                    _para_bakiye_ekran(goster, pb),
                     not_metin or "—",
                 ),
             )
@@ -12650,20 +12816,20 @@ class BankaAnaKartDialog(tk.Toplevel):
             elif goster < 0:
                 pb_borc[pb] = pb_borc.get(pb, Decimal("0")) + (-goster)
         varlik_m = (
-            " · ".join(f"{p}: {_para_bakiye(t, p)}" for p, t in sorted(pb_varlik.items()))
+            " · ".join(f"{p}: {_para_bakiye_ekran(t, p)}" for p, t in sorted(pb_varlik.items()))
             or "—"
         )
         borc_m = (
             " · ".join(
-                f"{p}: {_para_bakiye(-t, p)}" for p, t in sorted(pb_borc.items())
+                f"{p}: {_para_bakiye_ekran(-t, p)}" for p, t in sorted(pb_borc.items())
             )
             or "—"
         )
         ekstra = (
             f"  ·  POS bekleyen: {pos_alacak['adet']} / "
-            f"brüt {_para(pos_alacak['brut'])} · "
-            f"kom. {_para(pos_alacak['komisyon'])} · "
-            f"net {_para_bakiye(pos_alacak['net'])}"
+            f"brüt {_para_ekran(pos_alacak['brut'])} · "
+            f"kom. {_para_ekran(pos_alacak['komisyon'])} · "
+            f"net {_para_bakiye_ekran(pos_alacak['net'])}"
         )
         self.mutabakat_ozet.configure(
             text=f"Varlıklar: {varlik_m}  ·  Borçlar: {borc_m}{ekstra}"
@@ -12707,8 +12873,8 @@ class BankaAnaKartDialog(tk.Toplevel):
                     h.hesap_adi or "—",
                     har.hareket_turu or "—",
                     har.belge_no or "—",
-                    _para(tutar) if isaret > 0 else "",
-                    _para(tutar) if isaret < 0 else "",
+                    _para_ekran(tutar) if isaret > 0 else "",
+                    _para_ekran(tutar) if isaret < 0 else "",
                     har.aciklama or "",
                 ),
                 tags=_hareket_satir_tags(i, isaret=isaret),
@@ -12760,7 +12926,7 @@ class BankaAnaKartDialog(tk.Toplevel):
     def bakiyeleri_yenile(self):
         if not self.kart:
             for lbl in self.bakiye_etiketleri.values():
-                lbl.configure(text=_para_bakiye(0), fg=_bakiye_renk(0))
+                lbl.configure(text=_para_bakiye_ekran(0), fg=_bakiye_renk(0))
             if self.kmh_limit_lbl:
                 self.kmh_limit_lbl.configure(text="KMH limiti: —")
             if getattr(self, "ozet_varlik_lbl", None):
@@ -12780,7 +12946,7 @@ class BankaAnaKartDialog(tk.Toplevel):
         bakiyeler = ozet["bakiyeler"]
         for kod, lbl in self.bakiye_etiketleri.items():
             tutar = bakiyeler.get(kod, 0)
-            lbl.configure(text=_para_bakiye(tutar, "TRY"), fg=_bakiye_renk(tutar))
+            lbl.configure(text=_para_bakiye_ekran(tutar, "TRY"), fg=_bakiye_renk(tutar))
         if self.kmh_limit_lbl:
             limit = FinansService.kmh_limiti(kart)
             mk_bak = Decimal(
@@ -12798,11 +12964,11 @@ class BankaAnaKartDialog(tk.Toplevel):
             else:
                 asimi = Decimal("0")
             metin = (
-                f"Limit: {_para(limit)} · Kullanılan KMH: {_para(kullanilan)} · "
-                f"Kalan: {_para(kalan_limit)} · Kullanılabilir: {_para_bakiye(kullanilabilir)}"
+                f"Limit: {_para_ekran(limit)} · Kullanılan KMH: {_para_ekran(kullanilan)} · "
+                f"Kalan: {_para_ekran(kalan_limit)} · Kullanılabilir: {_para_bakiye_ekran(kullanilabilir)}"
             )
             if asimi > 0:
-                metin += f" · Limit aşımı: {_para(asimi)}"
+                metin += f" · Limit aşımı: {_para_ekran(asimi)}"
             self.kmh_limit_lbl.configure(text=metin, foreground="#555")
         if getattr(self, "pb_kirilim_lbl", None):
             parcalar = []
@@ -12812,7 +12978,7 @@ class BankaAnaKartDialog(tk.Toplevel):
                         continue
                     if pb == "TRY":
                         continue
-                    parcalar.append(f"{tur}: {_para_bakiye(tut, pb)}")
+                    parcalar.append(f"{tur}: {_para_bakiye_ekran(tut, pb)}")
             self.pb_kirilim_lbl.configure(
                 text=("Döviz: " + " · ".join(parcalar)) if parcalar else "Döviz alt hesap: —"
             )
@@ -12821,15 +12987,15 @@ class BankaAnaKartDialog(tk.Toplevel):
             borc_g = ozet["borc_gosterim"]
             net = ozet["net"]
             self.ozet_varlik_lbl.configure(
-                text=f"Varlıklar (TL defter): {_para_bakiye(varlik)}",
+                text=f"Varlıklar (TL defter): {_para_bakiye_ekran(varlik)}",
                 fg=_bakiye_renk(varlik if varlik else 0),
             )
             self.ozet_borc_lbl.configure(
-                text=f"Borçlar (TL defter): {_para_bakiye(borc_g)}",
+                text=f"Borçlar (TL defter): {_para_bakiye_ekran(borc_g)}",
                 fg=_bakiye_renk(borc_g if borc_g else 0),
             )
             self.ozet_net_lbl.configure(
-                text=f"Net (TL defter): {_para_bakiye(net)}",
+                text=f"Net (TL defter): {_para_bakiye_ekran(net)}",
                 fg=_bakiye_renk(net),
             )
 
@@ -13030,9 +13196,10 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
     if hesap_turu != "KASA":
         hareket_cerceve.pack(fill="both", expand=True, pady=(4, 0))
     if hesap_turu == "KASA":
-        hareket_kolonlar = ("tarih", "tur", "belge", "cari", "giris", "cikis", "kur", "tl", "aciklama")
+        hareket_kolonlar = ("tarih", "saat", "tur", "belge", "cari", "giris", "cikis", "kur", "tl", "aciklama")
         hareket_kolon_tanim = (
             ("tarih", "Tarih", 85),
+            ("saat", "İşlem Saati", 110),
             ("tur", "Hareket", 120),
             ("belge", "Belge No", 110),
             ("cari", "Cari Hesap Adı", 200),
@@ -13043,9 +13210,10 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             ("aciklama", "Açıklama", 180),
         )
     else:
-        hareket_kolonlar = ("tarih", "tur", "belge", "giris", "cikis", "aciklama")
+        hareket_kolonlar = ("tarih", "saat", "tur", "belge", "giris", "cikis", "aciklama")
         hareket_kolon_tanim = (
             ("tarih", "Tarih", 90),
+            ("saat", "İşlem Saati", 110),
             ("tur", "Hareket", 140),
             ("belge", "Belge No", 120),
             ("giris", "Giriş", 110),
@@ -13108,7 +13276,8 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 return False
             if not belge_f:
                 return True
-            adaylar = [deger[2] if len(deger) > 2 else "", satir.get("makbuz") or ""]
+            belge_idx = hareket_kolonlar.index("belge") if "belge" in hareket_kolonlar else 2
+            adaylar = [deger[belge_idx] if len(deger) > belge_idx else "", satir.get("makbuz") or ""]
             return any(operator_filtre_eslesir(a, belge_f) for a in adaylar)
 
         def _hareket_ekrani_doldur():
@@ -13150,6 +13319,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             hareket_kolonlar,
             kolon_tipleri={
                 "tarih": TIP_TARIH,
+                "saat": TIP_METIN,
                 "tur": TIP_METIN,
                 "belge": TIP_METIN,
                 "cari": TIP_METIN,
@@ -13279,10 +13449,10 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                     values=(
                         s["ad"],
                         pb,
-                        _para(s["devir"], pb),
-                        _para(s["tahsilat"], pb),
-                        _para(s["odeme"], pb),
-                        _para_bakiye(s["bakiye"], pb),
+                        _para_ekran(s["devir"], pb),
+                        _para_ekran(s["tahsilat"], pb),
+                        _para_ekran(s["odeme"], pb),
+                        _para_bakiye_ekran(s["bakiye"], pb),
                         s["durum"],
                     ),
                     tags=_bakiye_satir_tag(s["bakiye"]),
@@ -13296,10 +13466,10 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                     values=(
                         "TOPLAM",
                         pb,
-                        _para(pb_devir.get(pb, Decimal("0")), pb),
-                        _para(pb_tahsilat.get(pb, Decimal("0")), pb),
-                        _para(pb_odeme.get(pb, Decimal("0")), pb),
-                        _para_bakiye(pb_toplam.get(pb, Decimal("0")), pb),
+                        _para_ekran(pb_devir.get(pb, Decimal("0")), pb),
+                        _para_ekran(pb_tahsilat.get(pb, Decimal("0")), pb),
+                        _para_ekran(pb_odeme.get(pb, Decimal("0")), pb),
+                        _para_bakiye_ekran(pb_toplam.get(pb, Decimal("0")), pb),
                         "",
                     ),
                     tags=("toplam_satir",),
@@ -13308,13 +13478,13 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 text=(
                     f"Aktif kasa: {len(ozet['satirlar'])} · "
                     f"{gun.strftime('%d.%m.%Y')} · "
-                    f"Dış tahsilat {_para(ozet['dis_giris'])} · "
-                    f"Dış ödeme {_para(ozet['dis_cikis'])}"
+                    f"Dış tahsilat {_para_ekran(ozet['dis_giris'])} · "
+                    f"Dış ödeme {_para_ekran(ozet['dis_cikis'])}"
                 )
             )
             if len(pb_toplam) > 1 or (len(pb_toplam) == 1 and next(iter(pb_toplam)) != "TRY"):
                 parcalar = " · ".join(
-                    f"{pb}: {_para_bakiye(t, pb)}" for pb, t in sorted(pb_toplam.items())
+                    f"{pb}: {_para_bakiye_ekran(t, pb)}" for pb, t in sorted(pb_toplam.items())
                 )
                 ozet_bakiye.configure(
                     text=f"PB ara toplam — {parcalar} (farklı PB toplanmaz)",
@@ -13322,7 +13492,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 )
             else:
                 ozet_bakiye.configure(
-                    text=f"Toplam bakiye: {_para_bakiye(ozet['toplam_bakiye'])}",
+                    text=f"Toplam bakiye: {_para_bakiye_ekran(ozet['toplam_bakiye'])}",
                     fg=_bakiye_renk(ozet["toplam_bakiye"]),
                 )
             return
@@ -13341,14 +13511,14 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 iid=str(h.id),
                 values=(
                     h.hesap_adi,
-                    _para(h.acilis_bakiyesi),
-                    _para(bak),
+                    _para_ekran(h.acilis_bakiyesi),
+                    _para_ekran(bak),
                     (h.aciklama or "")[:60],
                     "Aktif" if h.aktif else "Pasif",
                 ),
             )
         ozet_say.configure(text=f"Aktif hesap: {aktif_say}")
-        ozet_bakiye.configure(text=f"· Toplam bakiye: {_para(toplam)}")
+        ozet_bakiye.configure(text=f"· Toplam bakiye: {_para_ekran(toplam)}")
 
     def hareketleri_goster(hesap_id=None):
         hareket_ham.clear()
@@ -13366,9 +13536,9 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         pb = FinansService.hesap_pb(hesap)
         bak = FinansService.bakiye(hesap)
         tl_kayit = FinansService.tl_kayit_bakiyesi(hesap)
-        baslik_h = f"Hareketler — {hesap.hesap_adi} (bakiye: {_para(bak, pb)}"
+        baslik_h = f"Hareketler — {hesap.hesap_adi} (bakiye: {_para_ekran(bak, pb)}"
         if pb != "TRY":
-            baslik_h += f", TL kayıt: {_para(tl_kayit, 'TRY')}"
+            baslik_h += f", TL kayıt: {_para_ekran(tl_kayit, 'TRY')}"
         hareket_cerceve.configure(text=baslik_h + ")")
         hareket_kapsam["ad"] = hesap.hesap_adi
         hareket_kapsam["id"] = int(hesap.id)
@@ -13408,6 +13578,17 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 hareket_kapsam["hata"] = f"Hareketler yüklenemedi: {hata}"
                 _hareket_ekrani_doldur()
                 return
+        saatler = {}
+        if hareket_listesi:
+            from database.database import get_session
+            from database.tahsilat_saati import belge_saatleri
+
+            try:
+                with get_session() as session:
+                    saatler = belge_saatleri(session, [h.belge_no for h in hareket_listesi if h.belge_no])
+            except Exception:
+                saatler = {}
+        hareketleri_goster._saatler = saatler
         evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
         for sira, har in enumerate(hareket_listesi):
             isaret = FinansService.defter_isareti(
@@ -13416,24 +13597,27 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             har_pb = (getattr(har, "para_birimi", None) or pb).upper()
             if hesap_turu == "KASA":
                 tl = getattr(har, "tl_karsiligi", None)
+                saatler = getattr(hareketleri_goster, "_saatler", {})
                 values = (
                     _tarih(har.tarih),
+                    _hareket_saat_hucre({"belge_no": har.belge_no, "hareket_turu": har.hareket_turu, "islem_saati": saatler.get(har.belge_no)}),
                     har.hareket_turu,
                     har.belge_no,
                     cari_adlari.get(har.id, "—"),
-                    _para(har.tutar, har_pb) if isaret > 0 else "",
-                    _para(har.tutar, har_pb) if isaret < 0 else "",
+                    _para_ekran(har.tutar, har_pb) if isaret > 0 else "",
+                    _para_ekran(har.tutar, har_pb) if isaret < 0 else "",
                     _kur_metin(getattr(har, "kur", None)),
-                    _para(tl, "TRY") if tl is not None else "",
+                    _para_ekran(tl, "TRY") if tl is not None else "",
                     har.aciklama or "",
                 )
             else:
                 values = (
                     _tarih(har.tarih),
+                    _hareket_saat_hucre({"belge_no": har.belge_no, "hareket_turu": har.hareket_turu, "islem_saati": saatler.get(har.belge_no)}),
                     har.hareket_turu,
                     har.belge_no,
-                    _para(har.tutar, har_pb) if isaret > 0 else "",
-                    _para(har.tutar, har_pb) if isaret < 0 else "",
+                    _para_ekran(har.tutar, har_pb) if isaret > 0 else "",
+                    _para_ekran(har.tutar, har_pb) if isaret < 0 else "",
                     har.aciklama or "",
                 )
             etiket = _hareket_satir_tags(sira, isaret=isaret)
@@ -13859,7 +14043,7 @@ def mevduat_kmh_hesaplari_sayfasi_goster(app):
             tablo.selection_set(onceki)
             tablo.focus(onceki)
             tablo.see(onceki)
-        parcalar = [f"{pb}: {_para_bakiye(t)}" for pb, t in sorted(pb_toplam.items())]
+        parcalar = [f"{pb}: {_para_bakiye_ekran(t)}" for pb, t in sorted(pb_toplam.items())]
         if hctrl["aktif_adet"]():
             sayim = f"Gösterilen: {len(gorunen)} / {len(ham_hesaplar)} hesap (filtreli)"
         else:
@@ -13941,14 +14125,14 @@ def mevduat_kmh_hesaplari_sayfasi_goster(app):
             if mevduat_kmh_turu_mu(alt):
                 limit = FinansService.kmh_limiti(h)
                 kullanilabilir = max(Decimal("0"), Decimal(str(bak)) + limit)
-                limit_metin = _para(limit)
-                kul_metin = _para_bakiye(kullanilabilir)
+                limit_metin = _para_ekran(limit)
+                kul_metin = _para_bakiye_ekran(kullanilabilir)
                 limit_raw = Decimal(str(limit))
                 kul_raw = Decimal(str(kullanilabilir))
             else:
                 # Vadeli: KMH limiti uygulanmaz; kullanılabilir = bakiye
                 limit_metin = "Uygulanmaz"
-                kul_metin = _para_bakiye(bak)
+                kul_metin = _para_bakiye_ekran(bak)
             metin = f"{banka} {h.hesap_adi} {iban} {sube}".casefold()
             if q and q not in metin:
                 continue
@@ -13992,7 +14176,7 @@ def mevduat_kmh_hesaplari_sayfasi_goster(app):
                         s["pb"],
                         s["sube"],
                         s["iban"],
-                        _para_bakiye(s["bak"]),
+                        _para_bakiye_ekran(s["bak"]),
                         s["limit_metin"],
                         s["kul_metin"],
                         "Aktif" if h.aktif else "Pasif",
@@ -14087,6 +14271,81 @@ def mevduat_kmh_hesaplari_sayfasi_goster(app):
         app.nav_sayfa_isaretle(lambda: mevduat_kmh_hesaplari_sayfasi_goster(app))
 
 
+def firma_kk_grup_toplamlari(kartlar: list[dict]) -> list[dict]:
+    """Görünen kart satırlarından banka+PB alt toplam ve genel toplam üretir.
+
+    Alt toplam satırları genel toplama ikinci kez girmez. Aynı bağlı hesap
+    birden fazla kartta görünürse limit, kullanılan ve kullanılabilir bir kez sayılır.
+    Genel kart borcu ekstre kalan + gelecek taksit olarak kalır; gecikmiş ayrıca eklenmez.
+    """
+    gruplar: dict[tuple[str, str], list[dict]] = {}
+    for s in kartlar:
+        anahtar = (str(s.get("banka") or "—"), str(s.get("pb") or "TRY").upper())
+        gruplar.setdefault(anahtar, []).append(s)
+
+    def _topla(satirlar: list[dict]) -> dict[str, Decimal]:
+        toplam = {
+            "limit": Decimal("0"),
+            "kullanilan": Decimal("0"),
+            "ekstre": Decimal("0"),
+            "gelecek": Decimal("0"),
+            "gecikmis": Decimal("0"),
+            "uygulanmamis": Decimal("0"),
+            "genel": Decimal("0"),
+            "kalan": Decimal("0"),
+        }
+        limit_gorulen: set[int] = set()
+        kalan_var = False
+        for s in satirlar:
+            hesap = s.get("bagli_hesap_id")
+            limit_anahtar = int(hesap) if hesap else None
+            ortak_atla = limit_anahtar is not None and limit_anahtar in limit_gorulen
+            if limit_anahtar is not None:
+                limit_gorulen.add(limit_anahtar)
+            if not ortak_atla:
+                if s.get("limit") is not None:
+                    toplam["limit"] += Decimal(str(s["limit"]))
+                toplam["kullanilan"] += Decimal(str(s.get("kullanilan") or 0))
+                if s.get("kalan") is not None:
+                    toplam["kalan"] += Decimal(str(s["kalan"]))
+                    kalan_var = True
+            toplam["ekstre"] += Decimal(str(s.get("ekstre") or 0))
+            toplam["gelecek"] += Decimal(str(s.get("gelecek") or 0))
+            toplam["gecikmis"] += Decimal(str(s.get("gecikmis") or 0))
+            toplam["uygulanmamis"] += Decimal(str(s.get("uygulanmamis") or 0))
+            toplam["genel"] += Decimal(str(s.get("genel") or 0))
+        toplam["kalan_var"] = kalan_var
+        toplam["ortak"] = len(limit_gorulen) < sum(1 for s in satirlar if s.get("bagli_hesap_id"))
+        return toplam
+
+    sonuc = []
+    for banka, pb in sorted(gruplar, key=lambda x: (x[0].casefold(), x[1])):
+        satirlar = gruplar[(banka, pb)]
+        sonuc.append(
+            {
+                "tur": "alt",
+                "banka": banka,
+                "pb": pb,
+                "kartlar": satirlar,
+                "toplam": _topla(satirlar),
+            }
+        )
+    pb_kart: dict[str, list[dict]] = {}
+    for s in kartlar:
+        pb_kart.setdefault(str(s.get("pb") or "TRY").upper(), []).append(s)
+    for pb in sorted(pb_kart):
+        sonuc.append(
+            {
+                "tur": "genel",
+                "banka": "",
+                "pb": pb,
+                "kartlar": pb_kart[pb],
+                "toplam": _topla(pb_kart[pb]),
+            }
+        )
+    return sonuc
+
+
 def firma_kredi_kartlari_sayfasi_goster(app):
     """Finans > Firma Kredi Kartları — tüm bankaların kartları (aynı kayıt kaynağı)."""
     app._icerigi_temizle()
@@ -14112,44 +14371,144 @@ def firma_kredi_kartlari_sayfasi_goster(app):
 
     cerceve = ttk.Frame(app.icerik)
     cerceve.pack(fill="both", expand=True, pady=4)
+    cerceve.rowconfigure(0, weight=1)
+    cerceve.columnconfigure(0, weight=1)
     kolonlar = (
         "banka", "ad", "son4", "pb", "limit", "kullanilan", "ekstre", "gelecek",
         "gecikmis", "uygulanmamis", "ekstre_taksit", "kalan", "son_kesim",
         "sonraki_kesim", "son_odeme", "durum",
     )
-    tablo = ttk.Treeview(cerceve, columns=kolonlar, show="headings", selectmode="browse")
-    for k, b, w in (
-        ("banka", "Banka", 110),
-        ("ad", "Kart adı", 120),
-        ("son4", "Son 4", 50),
-        ("pb", "PB", 40),
-        ("limit", "Kart Limiti", 95),
-        ("kullanilan", "Kullanılan limit", 110),
-        ("ekstre", "Ekstre kalan", 90),
-        ("gelecek", "Gelecek taksit", 95),
-        ("gecikmis", "Gecikmiş", 80),
-        ("uygulanmamis", "Uygulanmamış ödeme", 120),
-        ("ekstre_taksit", "Genel kart borcu", 120),
-        ("kalan", "Kullanılabilir Limit", 120),
-        ("son_kesim", "Son kesim", 90),
-        ("sonraki_kesim", "Sonraki kesim", 105),
-        ("son_odeme", "Son ödeme", 90),
-        ("durum", "Durum", 55),
-    ):
-        tablo.heading(k, text=b)
-        tablo.column(k, width=w, anchor="w")
+    para_kolon = {
+        "limit", "kullanilan", "ekstre", "gelecek", "gecikmis",
+        "uygulanmamis", "ekstre_taksit", "kalan",
+    }
+    stil = ttk.Style(app.icerik)
+    stil.configure(
+        "FirmaKK.Treeview",
+        rowheight=30,
+        font=("Segoe UI", 11),
+        foreground="#111827",
+        background="#FFFFFF",
+        fieldbackground="#FFFFFF",
+    )
+    stil.configure("FirmaKK.Treeview.Heading", font=("Segoe UI", 11, "bold"))
+    stil.map(
+        "FirmaKK.Treeview",
+        background=[("selected", "#1D4ED8")],
+        foreground=[("selected", "#FFFFFF")],
+    )
+    stil.configure(
+        "FirmaKKToplam.Treeview",
+        rowheight=30,
+        font=("Segoe UI", 11, "bold"),
+        foreground="#0F172A",
+        background="#C9D9EA",
+        fieldbackground="#C9D9EA",
+    )
+    tablo = ttk.Treeview(
+        cerceve,
+        columns=kolonlar,
+        show="tree headings",
+        selectmode="browse",
+        style="FirmaKK.Treeview",
+    )
+    tablo.heading("#0", text="")
+    tablo.column("#0", width=58, minwidth=52, stretch=False, anchor="w")
+    basliklar = {
+        "banka": "Banka",
+        "ad": "Kart adı",
+        "son4": "Son 4",
+        "pb": "PB",
+        "limit": "Kart Limiti",
+        "kullanilan": "Kullanılan limit",
+        "ekstre": "Ekstre kalan",
+        "gelecek": "Gelecek taksit",
+        "gecikmis": "Gecikmiş",
+        "uygulanmamis": "Kullanılmamış ödeme",
+        "ekstre_taksit": "Genel kart borcu",
+        "kalan": "Kullanılabilir Limit",
+        "son_kesim": "Son kesim",
+        "sonraki_kesim": "Sonraki kesim",
+        "son_odeme": "Son ödeme",
+        "durum": "Durum",
+    }
+    genislik = {
+        "banka": 150, "ad": 150, "son4": 56, "pb": 46, "limit": 110,
+        "kullanilan": 120, "ekstre": 110, "gelecek": 115, "gecikmis": 100,
+        "uygulanmamis": 140, "ekstre_taksit": 130, "kalan": 130,
+        "son_kesim": 100, "sonraki_kesim": 115, "son_odeme": 100, "durum": 64,
+    }
+    for k in kolonlar:
+        tablo.heading(k, text=basliklar[k])
+        tablo.column(
+            k,
+            width=genislik[k],
+            anchor="e" if k in para_kolon else "w",
+            stretch=False,
+        )
+    toplam_tablo = ttk.Treeview(
+        cerceve,
+        columns=kolonlar,
+        show="tree headings",
+        height=1,
+        selectmode="none",
+        style="FirmaKKToplam.Treeview",
+    )
+    toplam_tablo.heading("#0", text="")
+    toplam_tablo.column("#0", width=58, minwidth=52, stretch=False)
+    for k in kolonlar:
+        toplam_tablo.heading(k, text="")
+        toplam_tablo.column(
+            k,
+            width=genislik[k],
+            anchor="e" if k in para_kolon else "w",
+            stretch=False,
+        )
+    toplam_tablo.tag_configure("genel", background="#C9D9EA", foreground="#0F172A", font=("Segoe UI", 11, "bold"))
+
+    def _yatay(*args):
+        tablo.xview(*args)
+        toplam_tablo.xview(*args)
+
+    def _yatay_gor(*args):
+        kaydir_x.set(*args)
+        if args:
+            toplam_tablo.xview_moveto(args[0])
+
     kaydir = ttk.Scrollbar(cerceve, orient="vertical", command=tablo.yview)
-    tablo.configure(yscrollcommand=kaydir.set)
-    tablo.pack(side="left", fill="both", expand=True)
-    kaydir.pack(side="right", fill="y")
-    _tablo_izgara(app, tablo, bag_adi="firma_kk_liste")
-    ozet = ttk.Label(app.icerik, text="")
+    kaydir_x = ttk.Scrollbar(cerceve, orient="horizontal", command=_yatay)
+    tablo.configure(yscrollcommand=kaydir.set, xscrollcommand=_yatay_gor)
+    tablo.grid(row=0, column=0, sticky="nsew")
+    kaydir.grid(row=0, column=1, sticky="ns")
+    toplam_tablo.grid(row=1, column=0, sticky="ew")
+    kaydir_x.grid(row=2, column=0, sticky="ew")
+
+    def _toplam_tik(_e=None):
+        return "break"
+
+    toplam_tablo.bind("<Button-1>", _toplam_tik)
+    toplam_tablo.bind("<Double-1>", _toplam_tik)
+
+    def _sutun_esitle(_e=None):
+        for col in ("#0",) + kolonlar:
+            try:
+                toplam_tablo.column(col, width=int(tablo.column(col, "width")))
+            except (tk.TclError, TypeError, ValueError):
+                pass
+
+    tablo.bind("<ButtonRelease-1>", _sutun_esitle, add="+")
+    tablo.bind("<Configure>", _sutun_esitle, add="+")
+
+    tablo.tag_configure("tek", background="#EAF3FB", foreground="#111827")
+    tablo.tag_configure("cift", background="#FFFFFF", foreground="#111827")
+    tablo.tag_configure("alt", background="#D5E3F0", foreground="#0F172A", font=("Segoe UI", 11, "bold"))
+    bos_logo = tk.PhotoImage(master=tablo, width=48, height=22)
+    tablo._banka_logolari = [bos_logo]
+
+    ozet = ttk.Label(app.icerik, text="", font=("Segoe UI", 10))
     ozet.pack(anchor="w", pady=4)
 
-    # iid → banka_karti_id
     _banka_map: dict[str, int] = {}
-
-    # Kolon filtreleri (operatörlü) + Excel: yalnız ekran listesi, mali kayıt üretmez
     from banka_hareket_araclar_ui import (
         hareket_arac_cubugu_ekle,
         hareket_tablosuna_filtre_bagla,
@@ -14157,8 +14516,39 @@ def firma_kredi_kartlari_sayfasi_goster(app):
 
     ham_kartlar: list[dict] = []
 
+    def _arama_ham():
+        q = (ara.get() or "").strip().casefold()
+        if not q:
+            return list(ham_kartlar)
+        return [s for s in ham_kartlar if q in s.get("arama", "")]
+
+    def _para_hucre(tutar, pb):
+        return _para_ekran(tutar, pb, birim=False)
+
+    def _toplam_degerleri(toplam, pb, etiket):
+        return (
+            etiket,
+            "",
+            "",
+            pb,
+            _para_hucre(toplam["limit"], pb),
+            _para_hucre(toplam["kullanilan"], pb),
+            _para_hucre(toplam["ekstre"], pb),
+            _para_hucre(toplam["gelecek"], pb),
+            _para_hucre(toplam["gecikmis"], pb),
+            _para_hucre(toplam["uygulanmamis"], pb),
+            _para_hucre(toplam["genel"], pb),
+            _para_hucre(toplam["kalan"], pb) if toplam.get("kalan_var") else "—",
+            "",
+            "",
+            "",
+            "",
+        )
+
     def _kartlari_ciz(_e=None):
-        gorunen = kctrl["filtrele"](ham_kartlar)
+        from bank_logo import get_bank_logo
+
+        gorunen = kctrl["filtrele"](_arama_ham())
         secili_onceki = None
         try:
             sec = tablo.selection()
@@ -14167,66 +14557,78 @@ def firma_kredi_kartlari_sayfasi_goster(app):
             pass
         for item in tablo.get_children():
             tablo.delete(item)
-        pb_borc: dict[str, Decimal] = {}
-        pb_ekstre: dict[str, Decimal] = {}
-        pb_gelecek: dict[str, Decimal] = {}
-        pb_gecikmis: dict[str, Decimal] = {}
-        pb_uygulanmamis: dict[str, Decimal] = {}
-        pb_ekstre_taksit: dict[str, Decimal] = {}
-        aktif_n = 0
-        for s in gorunen:
-            tablo.insert("", "end", iid=s["iid"], values=s["values"])
-            if s["aktif"]:
-                pb = s["pb"]
-                aktif_n += 1
-                pb_borc[pb] = pb_borc.get(pb, Decimal("0")) + s["borc"]
-                pb_ekstre[pb] = pb_ekstre.get(pb, Decimal("0")) + s["ekstre"]
-                pb_gelecek[pb] = pb_gelecek.get(pb, Decimal("0")) + s["gelecek"]
-                pb_gecikmis[pb] = pb_gecikmis.get(pb, Decimal("0")) + s["gecikmis"]
-                pb_uygulanmamis[pb] = pb_uygulanmamis.get(pb, Decimal("0")) + s["uygulanmamis"]
-                pb_ekstre_taksit[pb] = pb_ekstre_taksit.get(pb, Decimal("0")) + s["ekstre_taksit"]
-        if secili_onceki and secili_onceki in tablo.get_children():
+        for item in toplam_tablo.get_children():
+            toplam_tablo.delete(item)
+        tablo._banka_logolari[:] = [bos_logo]
+        gruplar = firma_kk_grup_toplamlari(gorunen)
+        sira = 0
+        genel_say = 0
+        for grup in gruplar:
+            if grup["tur"] != "alt":
+                continue
+            banka = grup["banka"]
+            logo = get_bank_logo(banka, max_height=22, max_width=48)
+            if logo is not None:
+                tablo._banka_logolari.append(logo)
+            for s in grup["kartlar"]:
+                etiket = "tek" if sira % 2 == 0 else "cift"
+                sira += 1
+                tablo.insert(
+                    "",
+                    "end",
+                    iid=s["iid"],
+                    text="",
+                    image=logo if logo is not None else bos_logo,
+                    values=s["values"],
+                    tags=(etiket,),
+                )
+            pb = grup["pb"]
+            alt_yazi = f"{banka} — Alt toplam"
+            if grup["toplam"].get("ortak"):
+                alt_yazi += " (ortak limit)"
+            tablo.insert(
+                "",
+                "end",
+                iid=f"alt-{grup['kartlar'][0]['banka_id']}-{pb}",
+                text="",
+                image=logo if logo is not None else bos_logo,
+                values=_toplam_degerleri(grup["toplam"], pb, alt_yazi),
+                tags=("alt",),
+            )
+        for grup in gruplar:
+            if grup["tur"] != "genel":
+                continue
+            genel_say += 1
+            etiket = "Genel toplam" if len([g for g in gruplar if g["tur"] == "genel"]) == 1 else f"Genel toplam {grup['pb']}"
+            toplam_tablo.insert(
+                "",
+                "end",
+                iid=f"genel-{grup['pb']}",
+                values=_toplam_degerleri(grup["toplam"], grup["pb"], etiket),
+                tags=("genel",),
+            )
+        try:
+            toplam_tablo.configure(height=max(1, genel_say))
+        except tk.TclError:
+            pass
+        if secili_onceki and tablo.exists(secili_onceki) and secili_onceki in _banka_map:
             tablo.selection_set(secili_onceki)
             tablo.focus(secili_onceki)
-
-        def _pb_satir(sozluk):
-            return " · ".join(f"{p}: {_para(t, p)}" for p, t in sorted(sozluk.items()) if t)
-
-        ozet_parca = []
-        if pb_borc:
-            ozet_parca.append(f"kullanılan limit {_pb_satir(pb_borc)}")
-        if any(pb_ekstre.values()):
-            ozet_parca.append(f"ekstre {_pb_satir(pb_ekstre)}")
-        if any(pb_gelecek.values()):
-            ozet_parca.append(f"gelecek {_pb_satir(pb_gelecek)}")
-        if any(pb_gecikmis.values()):
-            ozet_parca.append(f"gecikmiş {_pb_satir(pb_gecikmis)}")
-        if any(pb_uygulanmamis.values()):
-            ozet_parca.append(f"uygulanmamış {_pb_satir(pb_uygulanmamis)}")
-        if any(pb_ekstre_taksit.values()):
-            ozet_parca.append(f"genel kart borcu {_pb_satir(pb_ekstre_taksit)}")
+        _sutun_esitle()
+        aktif_n = sum(1 for s in gorunen if s.get("aktif"))
         metin = f"{aktif_n} aktif kart"
-        if kctrl["aktif_adet"]():
-            metin = f"Gösterilen: {len(gorunen)} / {len(ham_kartlar)} kart (filtreli) · {aktif_n} aktif"
-        if ozet_parca:
-            metin += " · " + " | ".join(ozet_parca)
-            if len(pb_borc) > 1:
-                metin += " (farklı PB toplanmaz)"
+        if kctrl["aktif_adet"]() or (ara.get() or "").strip():
+            metin = f"Gösterilen: {len(gorunen)} / {len(ham_kartlar)} kart · {aktif_n} aktif"
+        if len({s.get("pb") for s in gorunen}) > 1:
+            metin += " · farklı para birimleri ayrı toplanır"
         ozet.configure(text=metin)
         kctrl["guncelle_basliklar"]()
 
     kctrl = hareket_tablosuna_filtre_bagla(
         app.icerik,
         tablo,
-        {
-            "banka": "Banka", "ad": "Kart adı", "son4": "Son 4", "pb": "PB",
-            "limit": "Kart Limiti", "kullanilan": "Kullanılan limit",
-            "ekstre": "Ekstre kalan", "gelecek": "Gelecek taksit", "gecikmis": "Gecikmiş",
-            "uygulanmamis": "Kullanılmamış ödeme", "ekstre_taksit": "Genel kart borcu",
-            "kalan": "Kullanılabilir Limit", "son_kesim": "Son kesim",
-            "sonraki_kesim": "Sonraki kesim", "son_odeme": "Son ödeme", "durum": "Durum",
-        },
-        lambda: ham_kartlar,
+        basliklar,
+        _arama_ham,
         _kartlari_ciz,
         kolon_tipleri={
             "limit": "sayi", "kullanilan": "sayi", "ekstre": "sayi", "gelecek": "sayi",
@@ -14238,18 +14640,13 @@ def firma_kredi_kartlari_sayfasi_goster(app):
     def listeyi_yenile(_e=None):
         from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
-        for item in tablo.get_children():
-            tablo.delete(item)
         _banka_map.clear()
         ham_kartlar.clear()
-        q = (ara.get() or "").strip().casefold()
         kartlar = FinansService.kredi_kartlari(aktif_only=False)
+        ozetler = KrediKartiEkstreService.kart_borc_ozetleri([int(kk.id) for kk in kartlar])
         for kk in kartlar:
             banka = getattr(kk.banka_karti, "banka_adi", None) or "—"
-            metin = f"{banka} {kk.kart_adi} {kk.son_dort_hane or ''}".casefold()
-            if q and q not in metin:
-                continue
-            oz = KrediKartiEkstreService.kart_borc_ozeti(int(kk.id))
+            oz = ozetler.get(int(kk.id)) or {}
             pb = (oz.get("para_birimi") or getattr(kk, "para_birimi", None) or "TRY").upper()
             borc = Decimal(str(
                 oz.get("kullanilan") if oz.get("kullanilan") is not None else oz.get("toplam_borc") or 0
@@ -14258,7 +14655,7 @@ def firma_kredi_kartlari_sayfasi_goster(app):
             gelecek = Decimal(str(oz.get("kesilmemis") or 0))
             gecikmis = Decimal(str(oz.get("gecikmis") or 0))
             uygulanmamis = Decimal(str(oz.get("kullanilmayan_odeme_toplam") or 0))
-            ekstre_taksit = ekstre + gelecek
+            genel = ekstre + gelecek
             limit = Decimal(str(kk.kart_limiti or 0))
             tarihler = KrediKartiEkstreService.kart_tarih_ozeti(kk)
             iid = str(kk.id)
@@ -14273,25 +14670,31 @@ def firma_kredi_kartlari_sayfasi_goster(app):
                     "iid": iid,
                     "aktif": bool(kk.aktif),
                     "pb": pb,
-                    "borc": borc,
+                    "banka": banka,
+                    "banka_id": int(kk.banka_karti_id),
+                    "bagli_hesap_id": int(kk.bagli_hesap_id) if kk.bagli_hesap_id else None,
+                    "limit": limit if limit else None,
+                    "kullanilan": borc,
                     "ekstre": ekstre,
                     "gelecek": gelecek,
                     "gecikmis": gecikmis,
                     "uygulanmamis": uygulanmamis,
-                    "ekstre_taksit": ekstre_taksit,
+                    "genel": genel,
+                    "kalan": kul_raw,
+                    "arama": f"{banka} {kk.kart_adi} {kk.son_dort_hane or ''}".casefold(),
                     "values": (
                         banka,
                         kk.kart_adi,
                         kk.son_dort_hane or "—",
                         pb,
-                        _para(limit, pb) if limit else "—",
-                        _para(borc, pb),
-                        _para(ekstre, pb),
-                        _para(gelecek, pb),
-                        _para(gecikmis, pb),
-                        _para(uygulanmamis, pb),
-                        _para(ekstre_taksit, pb),
-                        _para(oz["kullanilabilir"], pb) if oz.get("limit_tanimli") else "—",
+                        _para_hucre(limit, pb) if limit else "—",
+                        _para_hucre(borc, pb),
+                        _para_hucre(ekstre, pb),
+                        _para_hucre(gelecek, pb),
+                        _para_hucre(gecikmis, pb),
+                        _para_hucre(uygulanmamis, pb),
+                        _para_hucre(genel, pb),
+                        _para_hucre(oz["kullanilabilir"], pb) if oz.get("limit_tanimli") else "—",
                         tarihler["son_kesim_metin"],
                         tarihler["sonraki_kesim_metin"],
                         tarihler["son_odeme_metin"],
@@ -14308,7 +14711,7 @@ def firma_kredi_kartlari_sayfasi_goster(app):
                         gelecek,
                         gecikmis,
                         uygulanmamis,
-                        ekstre_taksit,
+                        genel,
                         kul_raw,
                         tarihler["son_kesim_metin"],
                         tarihler["sonraki_kesim_metin"],
@@ -14317,48 +14720,41 @@ def firma_kredi_kartlari_sayfasi_goster(app):
                     ),
                 }
             )
-
         _kartlari_ciz()
 
-    def ac_calisma(_e=None):
-        """Çift tık / Kart çalışma — eski Kredi Kartı İşlemleri (bağımsız panel değil)."""
+    def _secili_kart_id():
         secim = tablo.selection()
         if not secim:
-            return
-        banka_id = _banka_map.get(secim[0])
-        if not banka_id:
-            return
-        kart = FinansService.banka_karti_getir(banka_id)
-        if not kart:
-            return
-        dialog = KrediKartiIslemleriDialog(
-            app, kart, kredi_karti_id=int(secim[0])
-        )
-        app.wait_window(dialog)
-        listeyi_yenile()
+            return None
+        iid = secim[0]
+        if iid not in _banka_map:
+            return None
+        try:
+            return int(iid)
+        except (TypeError, ValueError):
+            return None
 
-    def ac_islem(_e=None):
-        secim = tablo.selection()
-        if not secim:
+    def ac_calisma(_e=None):
+        """Çift tık / Kart çalışma — mevcut Kredi Kartı İşlemleri ekranı."""
+        kid = _secili_kart_id()
+        if kid is None:
             return
-        banka_id = _banka_map.get(secim[0])
+        banka_id = _banka_map.get(str(kid))
         if not banka_id:
             return
         kart = FinansService.banka_karti_getir(banka_id)
         if not kart:
             return
-        dialog = KrediKartiIslemleriDialog(
-            app, kart, kredi_karti_id=int(secim[0])
-        )
+        dialog = KrediKartiIslemleriDialog(app, kart, kredi_karti_id=kid)
         app.wait_window(dialog)
         listeyi_yenile()
 
     def tarihleri_degistir(_e=None):
-        secim = tablo.selection()
-        if not secim:
+        kid = _secili_kart_id()
+        if kid is None:
             messagebox.showinfo("Kart", "Tarihleri değiştirmek için bir kart seçin.", parent=app)
             return
-        dialog = KartTarihleriDegistirDialog(app, int(secim[0]))
+        dialog = KartTarihleriDegistirDialog(app, kid)
         app.wait_window(dialog)
         if dialog.result:
             listeyi_yenile()
@@ -14366,22 +14762,19 @@ def firma_kredi_kartlari_sayfasi_goster(app):
     def faiz_tanim_ac(_e=None):
         from faiz_urun_tanim_ui import faiz_urun_tanim_goster
 
-        secim = tablo.selection()
-        kid = int(secim[0]) if secim else 1
-        faiz_urun_tanim_goster(app, urun_turu="KK", urun_id=kid)
+        kid = _secili_kart_id()
+        faiz_urun_tanim_goster(app, urun_turu="KK", urun_id=kid or 1)
 
-    ara.bind("<KeyRelease>", lambda _e: listeyi_yenile())
-    tablo.bind("<Double-1>", ac_calisma)
     def sil_kk(_e=None):
-        secim = tablo.selection()
-        if not secim:
+        kid = _secili_kart_id()
+        if kid is None:
             messagebox.showinfo("Kart", "Silmek için bir kart seçin.", parent=app)
             return
-        _kullanilmayan_karti_sil(app, "KREDI_KARTI", int(secim[0]), listeyi_yenile)
+        _kullanilmayan_karti_sil(app, "KREDI_KARTI", kid, listeyi_yenile)
 
     def nakit_avans_ac(_e=None):
-        secim = tablo.selection()
-        if not secim:
+        kid = _secili_kart_id()
+        if kid is None:
             messagebox.showinfo(
                 "Taksitli Nakit Avans",
                 "İşlem yapılacak kredi kartını listeden seçin.",
@@ -14390,19 +14783,17 @@ def firma_kredi_kartlari_sayfasi_goster(app):
             return
         from nakit_avans_ui import NakitAvansDialog
 
-        kid = int(secim[0])
         kart = FinansService.kredi_karti_getir(kid)
-        dlg = NakitAvansDialog(
-            app,
-            kid,
-            kart_adi=(kart.kart_adi if kart else ""),
-        )
+        dlg = NakitAvansDialog(app, kid, kart_adi=(kart.kart_adi if kart else ""))
         app.wait_window(dlg)
         listeyi_yenile()
 
+    ara.bind("<KeyRelease>", lambda _e: _kartlari_ciz())
+    tablo.bind("<Double-1>", ac_calisma)
+
     ttk.Button(filtre, text="Yenile", command=listeyi_yenile).pack(side="left", padx=8)
     ttk.Button(filtre, text="Kredi Kartı İşlemleri", command=ac_calisma).pack(side="left", padx=4)
-    ttk.Button(filtre, text="Kart işlemleri (banka)", command=ac_islem).pack(side="left", padx=4)
+    ttk.Button(filtre, text="Kart işlemleri (banka)", command=ac_calisma).pack(side="left", padx=4)
     ttk.Button(filtre, text="Taksitli Nakit Avans", command=nakit_avans_ac).pack(side="left", padx=4)
     ttk.Button(filtre, text="Tarihleri değiştir", command=tarihleri_degistir).pack(side="left")
     ttk.Button(filtre, text="Sil", command=sil_kk).pack(side="left", padx=4)
@@ -14422,6 +14813,8 @@ def firma_kredi_kartlari_sayfasi_goster(app):
                 ("Ekstre kalan", "sayi"),
                 ("Gelecek taksit", "sayi"),
                 ("Gecikmiş", "sayi"),
+                ("Kullanılmamış ödeme", "sayi"),
+                ("Genel kart borcu", "sayi"),
                 ("Kullanılabilir Limit", "sayi"),
                 ("Son kesim", "tarih"),
                 ("Sonraki kesim", "tarih"),
@@ -14445,7 +14838,6 @@ def firma_kredi_kartlari_sayfasi_goster(app):
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: firma_kredi_kartlari_sayfasi_goster(app))
 
-
 def bankalar_sayfasi_goster(app):
     app._icerigi_temizle()
     _finans_menu_isaretle(app)
@@ -14462,7 +14854,7 @@ def bankalar_sayfasi_goster(app):
 
     ttk.Label(
         app.icerik,
-        text="Banka ana kartları. Çift tık veya Düzenle ile kartı açın — sağda bakiyeler, altta işlem menüleri.",
+        text="Banka ana kartları. Tutarlar TL defter bakiyesidir. Çift tık veya Düzenle ile kartı açın — sağda bakiyeler, altta işlem menüleri.",
     ).pack(anchor="w", pady=(10, 4))
 
     cerceve = ttk.Frame(app.icerik)
@@ -14555,7 +14947,7 @@ def bankalar_sayfasi_goster(app):
         "end",
         iid="TOPLAM",
         text=logo_pay + "TOPLAM",
-        values=("", "", "", "0,00 TL", "0,00 TL", "0,00 TL", "0,00 TL"),
+        values=("", "", "", "0,00", "0,00", "0,00", "0,00"),
     )
     toplam.tag_configure("toplam", background="#E8EEF4", font=("Segoe UI", 11, "bold"))
     toplam.item("TOPLAM", tags=("toplam",))
@@ -14673,7 +15065,7 @@ def bankalar_sayfasi_goster(app):
             ozet.configure(text=f"Banka listesi yüklenemedi: {hata}")
             toplam.item(
                 "TOPLAM",
-                values=("", "", "", "0,00 TL", "0,00 TL", "0,00 TL", "0,00 TL"),
+                values=("", "", "", "0,00", "0,00", "0,00", "0,00"),
             )
             # DetachedInstance / sorgu hatası ≠ şema eksikliği; yanıltıcı mesaj verme
             messagebox.showerror(
@@ -14705,7 +15097,7 @@ def bankalar_sayfasi_goster(app):
             for anahtar in ham_anahtar:
                 ham = satir.get(anahtar, satir.get("MEVDUAT", 0) if anahtar == "MEVDUAT_KMH" else 0)
                 toplamlar[len(degerler)] += Decimal(str(ham or 0))
-                degerler.append(_para_bakiye(ham))
+                degerler.append(_para_bakiye_ekran(ham, birim=False))
             iid = str(satir["id"])
             tablo._banka_tam_metin[iid] = {"#0": ad, "#3": satir["iban"] or ""}  # type: ignore[attr-defined]
             tablo.insert(
@@ -14724,7 +15116,7 @@ def bankalar_sayfasi_goster(app):
         toplam.item(
             "TOPLAM",
             text=logo_pay + "TOPLAM",
-            values=("", "", "", *(_para_bakiye(t) for t in toplamlar)),
+            values=("", "", "", *(_para_bakiye_ekran(t, birim=False) for t in toplamlar)),
         )
         _sutun_esitle()
         aktif = paket["aktif"]

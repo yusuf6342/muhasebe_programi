@@ -39,6 +39,7 @@ KAYNAK_SATIS_TAHSILAT = "satis_fatura_tahsilat"
 KAYNAK_ALIS_FATURA = "alis_faturasi"
 KAYNAK_ALIS_ODEME = "alis_fatura_odeme"
 KAYNAK_SATIS_IADE = "satis_iade"
+KAYNAK_SATIS_IADE_ODEME = "satis_iade_odeme"
 KAYNAK_ALIS_IADE = "alis_iade"
 KAYNAK_ALIS_IADE_TAHSILAT = "alis_iade_tahsilat"
 KAYNAK_HIZMET_FATURA = "hizmet_faturasi"
@@ -77,7 +78,7 @@ EVRAKLAR: dict[str, dict] = {
     "satis_iade": {
         "ad": "Satış iade faturası",
         "fn": "satis_iade_fisi",
-        "kaynaklar": (KAYNAK_SATIS_IADE,),
+        "kaynaklar": (KAYNAK_SATIS_IADE, KAYNAK_SATIS_IADE_ODEME),
         "kesinlesme": "Kaydet (cari ve stok hareketi kayıtta oluşur)",
     },
     "alis_faturasi": {
@@ -887,6 +888,11 @@ class MuhasebeEntegrasyonService:
             f = s.get(SatisIadeFaturasi, int(iade_id))
             if f is None or f.durum == "İPTAL":
                 return None
+            if not yeniden:
+                mevcut = H.mevcut_fis_id(KAYNAK_SATIS_IADE, int(iade_id), session=s)
+                if mevcut:  # yalnız para iadesi eklendi: iade fişi aynen kalır
+                    H._satis_iade_odeme_fisi(f, session=s)
+                    return mevcut
             t = SatisIadeFaturasiService.toplam(f.satirlar)
             matrah = decimal(t["ara_toplam"] - t["iskonto"])
             kdv = decimal(t["kdv"])
@@ -917,7 +923,7 @@ class MuhasebeEntegrasyonService:
                     satirlar.append(H._satir(smm, alacak=maliyet, aciklama=f"SMM iadesi {no}"))
                 except ValueError:
                     pass
-            return H._olustur(
+            fis_id = H._olustur(
                 kaynak_turu=KAYNAK_SATIS_IADE,
                 kaynak_id=iade_id,
                 fis_tarihi=tarih,
@@ -928,6 +934,46 @@ class MuhasebeEntegrasyonService:
                 yeniden=yeniden,
                 session=s,
             )
+            H._satis_iade_odeme_fisi(f, session=s)
+            return fis_id
+
+    @staticmethod
+    def _satis_iade_odeme_fisi(f, *, session) -> int | None:
+        """Müşteriye para iadesi: alıcılar borç / kasa-banka-POS alacak. Ayrı belgeli ödemeler içindir.
+
+        Toplam değişmediyse mevcut fiş korunur; değiştiyse eski fiş ters kayıtla kapanıp yenisi yazılır.
+        """
+        from database.models.finans import FinansHesabi
+        from database.satis_iade_odeme_service import odemeler_oturum
+
+        H = MuhasebeEntegrasyonService
+        odemeler = odemeler_oturum(session, int(f.id))
+        mevcut = H.mevcut_fis_id(KAYNAK_SATIS_IADE_ODEME, int(f.id), session=session)
+        if not odemeler:
+            if mevcut:
+                H.iptal_kaynak(KAYNAK_SATIS_IADE_ODEME, int(f.id), "İade ödemesi kaldırıldı", session=session)
+            return None
+        toplam = sum((decimal(o.tutar) for o in odemeler), SIFIR)
+        if mevcut:
+            fis = session.get(MuhasebeFisi, mevcut)
+            if sum((decimal(x.borc or 0) for x in getattr(fis, "satirlar", []) or []), SIFIR) == toplam:
+                return mevcut
+        musteri = H._hesap("musteriler", session=session)
+        satirlar = [H._satir(musteri, borc=toplam, aciklama=f"Müşteriye iade ödemesi {f.iade_no}")]
+        for o in odemeler:
+            hesap = H._finans_karsiligi_ayarli(session.get(FinansHesabi, int(o.hesap_id)), session)
+            satirlar.append(H._satir(hesap, alacak=decimal(o.tutar), aciklama=f"İade ödemesi {o.belge_no}"))
+        return H._olustur(
+            kaynak_turu=KAYNAK_SATIS_IADE_ODEME,
+            kaynak_id=int(f.id),
+            fis_tarihi=max(o.tarih for o in odemeler),
+            fis_turu="Tediye Fişi",
+            aciklama=f"Otomatik: Satış iade ödemesi {f.iade_no}",
+            belge_no=f.iade_no,
+            satirlar=satirlar,
+            yeniden=True,
+            session=session,
+        )
 
     @staticmethod
     def _satis_iade_maliyeti(s, f) -> tuple[Decimal, str | None]:

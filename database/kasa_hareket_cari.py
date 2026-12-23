@@ -7,6 +7,8 @@ Virman ve kasa-banka aktarımında cari yoktur. Kart bulunamazsa ünvan uydurulm
 
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import bindparam, inspect, select, text
 from sqlalchemy.orm import Session
 
@@ -193,10 +195,12 @@ def _iade_carileri(session: Session, gruplar: dict, kaydet) -> None:
         return
     belgeler = {(getattr(h, "belge_no", None) or "").strip() for h in satirlar}
     belgeler.discard("")
-    iade = _no_cari(session, SatisIadeFaturasi.iade_no, SatisIadeFaturasi.cari_id, belgeler)
+    # Ayrı iade ödeme belgesi: «iade no-O1» → iade no
+    ana = {b: re.sub(r"-O\d+$", "", b) for b in belgeler}
+    iade = _no_cari(session, SatisIadeFaturasi.iade_no, SatisIadeFaturasi.cari_id, belgeler | set(ana.values()))
     for har in satirlar:
         belge = (getattr(har, "belge_no", None) or "").strip()
-        kaydet(har.id, iade.get(belge, set()))
+        kaydet(har.id, iade.get(belge) or iade.get(ana.get(belge, ""), set()))
 
 
 def _gider_carileri(session: Session, gruplar: dict, kaydet) -> None:

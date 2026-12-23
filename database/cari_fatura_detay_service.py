@@ -397,7 +397,7 @@ class CariFaturaDetayService:
                     iskonto2=isk2,
                     iskonto3=isk3,
                     kdv_orani=kdv_o,
-                    kdv_dahil=False,
+                    kdv_dahil=bool(getattr(satir, "fiyat_kdv_dahil", False)),
                 )
                 net = getattr(satir, "tl_tutar", None)
                 if net is None or Decimal(str(net or 0)) == 0:

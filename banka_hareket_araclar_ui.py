@@ -144,6 +144,8 @@ def excel_yaz(
                 h.number_format = TARIH_FORMAT
             elif tip == TIP_SAYI:
                 h.number_format = TUTAR_FORMAT
+            elif tip == TIP_METIN:
+                h.number_format = "@"
 
     # Kenarlıkları en sonda uygula (fill/font sonrası kaybolmasın)
     if kolonlar:

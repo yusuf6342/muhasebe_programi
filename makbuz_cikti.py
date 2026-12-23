@@ -364,6 +364,10 @@ def fatura_ici_tahsilat_cikti_verisi(
         tarih_metin = tarih.strftime("%d.%m.%Y")
     else:
         tarih_metin = str(tarih or "")
+    from database.islem_saati import BILINMIYOR, saat_sec
+
+    saat = saat_sec(tahsilat.get("islem_saati"))
+    tarih_metin = f"{tarih_metin} {saat or BILINMIYOR}".strip()
     tutar = Decimal(str(tahsilat.get("tutar") or 0))
     tid = tahsilat.get("id")
     kimlik = f"FT{int(tid)}" if tid else f"F{int(fatura_id or 0)}"
@@ -437,6 +441,18 @@ def makbuz_cikti_verileri(makbuz_ids, firma: dict | None = None) -> list[dict]:
 def _makbuz_verisi(m, satirlar, firma: dict, kk_adlari: dict) -> dict:
     tahsilat = (m.makbuz_turu or "").upper() == "TAHSILAT"
     tarih = m.tarih.strftime("%d.%m.%Y") if m.tarih else ""
+    from database.islem_saati import BILINMIYOR, saat_sec
+    from database.tahsilat_saati import belge_saatleri
+    from database.database import get_session
+
+    saat = saat_sec(getattr(m, "islem_saati", None))
+    if not saat and m.belge_no:
+        try:
+            with get_session() as s:
+                saat = belge_saatleri(s, [m.belge_no]).get((m.belge_no or "").strip())
+        except Exception:
+            saat = None
+    tarih = f"{tarih} {saat or BILINMIYOR}".strip()
     odemeler = []
     for s in satirlar:
         h = s.finans_hesap

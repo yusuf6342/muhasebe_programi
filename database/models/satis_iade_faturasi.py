@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database.database import Base
@@ -66,6 +66,7 @@ class SatisIadeFaturasiSatiri(Base):
     birim_fiyat: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     iskonto_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     kdv_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=20)
+    fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     onceki_alis_fiyati: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     onceki_fatura_no: Mapped[str | None] = mapped_column(String(30), nullable=True)
     fifo_birim_maliyeti: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
@@ -80,3 +81,42 @@ class SatisIadeFaturasiSatiri(Base):
     kaynak_yok_tarih: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     iade: Mapped["SatisIadeFaturasi"] = relationship("SatisIadeFaturasi", back_populates="satirlar")
+
+class SatisIadeOdemesi(Base):
+    """Müşteriye para iadesi ↔ kaynak satış, kaynak ödeme ve iade belgesi bağı.
+
+    Her satır tek yöntem / tek hesaptır; kendi belge numarasıyla (iade no + «-O1») bir kasa/banka/POS
+    hareketi ve bir cari borç yazar. Kimlikler bilinçli olarak FK değildir: kaynak kayıt sonradan
+    yeniden yazılsa da iz kalır. ``kaynak_satir_idleri`` satış satırı kimlikleridir (iade düzenlenince
+    iade satırları yeniden yazılır, satış satırı kimliği değişmez).
+    """
+
+    __tablename__ = "satis_iade_odemeleri"
+    __table_args__ = (UniqueConstraint("islem_kimligi", "sira", name="uq_satis_iade_odeme_islem"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    islem_kimligi: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    sira: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    iade_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    iade_no: Mapped[str] = mapped_column(String(30), nullable=False)
+    belge_no: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
+    kaynak_fatura_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    kaynak_satir_idleri: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    kaynak_odeme_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    kaynak_kanal_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    kaynak_referans: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    kaynak_yontem: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    kaynak_hesap_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    yontem: Mapped[str] = mapped_column(String(20), nullable=False)  # NAKIT | KART | HAVALE
+    hesap_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    hesap_adi: Mapped[str] = mapped_column(String(100), nullable=False)
+    tutar: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    tarih: Mapped[date] = mapped_column(Date, nullable=False)
+    aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Program kaydı bankadaki gerçek işlem değildir: kart/havalede TEYİT BEKLİYOR
+    banka_durumu: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    iptal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    iptal_zamani: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    iptal_nedeni: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    kullanici_adi: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    olusturma: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)

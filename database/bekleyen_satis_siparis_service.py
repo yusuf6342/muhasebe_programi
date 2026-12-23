@@ -102,6 +102,7 @@ def _satir_tutar(satir, miktar) -> Decimal:
         getattr(satir, "iskonto_orani_2", 0) or 0,
         getattr(satir, "iskonto_orani_3", 0) or 0,
         satir.kdv_orani,
+        bool(getattr(satir, "fiyat_kdv_dahil", False)),
     )["toplam"]
 
 

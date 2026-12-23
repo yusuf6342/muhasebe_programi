@@ -102,6 +102,44 @@ class UrunGrubuBelirsizKapsamTest(unittest.TestCase):
             self.assertNotIn("özet dağıtım farkı", u["urun_adi"])
 
     # —— testler ——
+    def test_silinen_grup_acilista_dirilmez_ve_panelde_gorunmez(self):
+        """09.12'de silinen gruplar 21.12 açılışında seçenek adından yeniden oluşmuştu."""
+        from datetime import datetime
+
+        from database.models.stok import StokSecenek
+        from database.stok_grup_service import StokGrupService
+
+        silinecek = StokGrupService.ekle(seviye=SEVIYE_ANA, ad="VİDA VE UÇ GRUBU")
+        elle = StokGrupService.ekle(seviye=SEVIYE_ANA, ad="YENİ BOŞ GRUP")
+        StokGrupService.sil(silinecek["id"])
+        with get_session() as s:
+            self.assertIn("VİDA VE UÇ GRUBU", list(s.scalars(StokSecenek.__table__.select().with_only_columns(
+                StokSecenek.ad))))
+        self.assertEqual(StokGrupService.migration_rapor_grubundan()["olusan_ana_grup"], 0)
+        # Eski sürümün canlıda bıraktığı kabuk
+        with get_session() as s:
+            kabuk = StokGrubu(kod="VİDAVEUÇGRUBU", ad="VİDA VE UÇ GRUBU", seviye=SEVIYE_ANA, sira_no=0,
+                              aktif=True, olusturma_tarihi=datetime.now())
+            s.add(kabuk)
+            s.flush()
+            kabuk_id = int(kabuk.id)
+        self._satis(GUN, [_satir("U001", 1, 100)])
+        ilk = self._kok()
+        go.onbellegi_temizle()
+        for kok in (ilk, self._kok()):
+            idler = [x["id"] for x in kok["satirlar"]]
+            self.assertNotIn(kabuk_id, idler)
+            self.assertIn(elle["id"], idler)  # tutarı sıfır diye elle açılmış grup gizlenmez
+            self.assertEqual(sum((x["aylik_net"] for x in kok["satirlar"]), D("0")), kok["genel"]["aylik"])
+        with get_session() as s:
+            self.assertTrue(s.get(StokGrubu, kabuk_id).aktif)  # kayıt silinmez, pasife alınmaz
+            s.scalar(StokKarti.__table__.select().with_only_columns(StokKarti.id))
+            k = s.get(StokKarti, s.scalar(StokKarti.__table__.select().with_only_columns(StokKarti.id).where(
+                StokKarti.stok_kodu == "U004")))
+            k.ana_grup_id = kabuk_id
+        go.onbellegi_temizle()
+        self.assertIn(kabuk_id, [x["id"] for x in self._kok()["satirlar"]])  # kart bağlanırsa kullanımdadır
+
     def test_pasif_grup_belirsize_dusmez_gercek_grup_satiri_olur(self):
         self._satis(GUN, [_satir("U001", 1, 100), _satir("U002", 2, 100), _satir("U003", 1, 50)])
         kok = self._kok()

@@ -48,6 +48,7 @@ def _pragma(dbapi_connection, _record):
     cur = dbapi_connection.cursor()
     cur.execute("PRAGMA foreign_keys=ON")
     cur.execute("PRAGMA busy_timeout=5000")
+    cur.execute("PRAGMA synchronous=OFF")  # yalnız geçici test dosyası; kurulum süresi
     cur.close()
 
 
@@ -622,7 +623,7 @@ class TahsilatMakbuzuTest(unittest.TestCase):
         m = self._kk_odeme()
         self.assertEqual(m.makbuz_turu, "ODEME")
         self.assertTrue(m.belge_no.startswith("OMK-"))
-        # Makbuz belgesinde kart hareketi yok; 1. taksit {odeme}-T1 ile yazılır
+        # Makbuz belgesinde kart hareketi yok; bütün taksitler {odeme}-Tn ile, kendi vadesinde yazılır
         self.assertEqual(self._hareketler(m.belge_no), [])
         with get_session() as s:
             islem = s.scalar(select(CariIslem).where(CariIslem.belge_no == m.belge_no))
@@ -635,18 +636,19 @@ class TahsilatMakbuzuTest(unittest.TestCase):
                 durumlar,
                 [
                     (1, "KARTA_ISLENDI", Decimal("1000.00")),
-                    (2, "BEKLIYOR", Decimal("1000.00")),
-                    (3, "BEKLIYOR", Decimal("1000.00")),
+                    (2, "KARTA_ISLENDI", Decimal("1000.00")),
+                    (3, "KARTA_ISLENDI", Decimal("1000.00")),
                 ],
             )
-            t1_har = self._hareketler(f"{ko.belge_no}-T1")
-            self.assertEqual(
-                [(h.hesap_id, h.hareket_turu, h.tutar) for h in t1_har],
-                [(self.kk_hesap_id, "KK ÖDEME", Decimal("1000.00"))],
-            )
+            for t in ko.taksitler:
+                self.assertEqual(
+                    [(h.hesap_id, h.hareket_turu, h.tutar, h.tarih)
+                     for h in self._hareketler(f"{ko.belge_no}-T{t.taksit_no}")],
+                    [(self.kk_hesap_id, "KK ÖDEME", Decimal("1000.00"), t.vade_tarihi)],
+                )
             kk_hesap = s.get(FinansHesabi, self.kk_hesap_id)
-            # Ledger'da yalnız işlenen 1. taksit; kalan plan-only
-            self.assertEqual(FinansService.bakiye(kk_hesap), Decimal("1000.00"))
+            # Kart borcu taksitlerin toplamı = makbuz tutarı (eksik ya da çift yazım yok)
+            self.assertEqual(FinansService.bakiye(kk_hesap), Decimal("3000.00"))
         ozet = self._bakiye(self.tedarikci_id)
         self.assertEqual((ozet["tutar"], ozet["yon"]), (Decimal("2000.00"), "Alacaklı"))
 

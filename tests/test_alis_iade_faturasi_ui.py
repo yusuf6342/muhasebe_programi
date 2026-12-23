@@ -362,7 +362,7 @@ class SatirIslemleriTest(_UITaban):
         with patch("alis_iade_ui.SatirDuzenleDialog", Duzenle), patch.object(p, "wait_window"):
             p.satir_duzenle()
         self.assertIsNone(p.satirlar[0].get("kaynak_durumu"))
-        self.assertIn("SEÇİLMEDİ", p.tablo.item("0", "values")[11])
+        self.assertIn("SEÇİLMEDİ", p.tablo.set("0", "kaynak"))
         p.destroy()
 
 
@@ -401,6 +401,7 @@ class KlavyeTest(_UITaban):
         ekle.assert_not_called()
 
         # Çift tık: ürün adında stok kartı, miktarda satır düzenleme
+        p._stok_karti_son_acilis = None  # aynı satırda 0,8 sn içindeki ikinci açılış bilinçli yutulur
         bb = p.tablo.bbox("0", "ad")
         self.assertTrue(bb)
         with patch("stok_ui.StokKartiDialog") as kart, patch.object(p, "satir_duzenle") as duzenle:

@@ -418,6 +418,14 @@ def satir_silme_sonrasi_temizle(dialog, tablo) -> None:
     silme_sonrasi_odakla(dialog)
 
 
+def _kolonu_goster(tablo: ttk.Treeview, kolon: str) -> None:
+    """Kolon yatayda ekran dışındaysa kaydırır; dışarıdaki hücrede editör açılamaz."""
+    from fatura_satir_hucre_edit import _kolonu_gorunur_kaydir
+
+    if tablo.winfo_viewable():
+        _kolonu_gorunur_kaydir(tablo, kolon)
+
+
 class SatirHucreDuzenleyici:
     """Satır hücrelerini yerinde düzenler; Enter/Tab sırayla ilerler, son alanda giriş satırına geçer."""
 
@@ -444,6 +452,7 @@ class SatirHucreDuzenleyici:
         self._var: tk.StringVar | None = None
         self._konum: tuple[int, str] | None = None
         self._isleniyor = False
+        self._komut_kilit = False
         tablo.bind("<Double-1>", self._cift_tik, add="+")
         tablo.bind("<F2>", self._f2, add="+")
         tablo.bind("<Return>", self._enter_tablo, add="+")
@@ -451,6 +460,15 @@ class SatirHucreDuzenleyici:
         tablo.bind("<Right>", lambda _e: self._ok_tablo(geri=False), add="+")
         tablo.bind("<Left>", lambda _e: self._ok_tablo(geri=True), add="+")
         tablo.bind("<Button-1>", self._tek_tik, add="+")
+        tablo.bind("<Motion>", self._fiyat_ipucu, add="+")
+        tablo.bind("<Leave>", self._fiyat_ipucu_gizle, add="+")
+        # Editör komuttan sonra kapanınca KeyRelease tabloya/pencereye düşer.
+        tablo.bind("<KeyRelease>", self._fiyat_komut_birak, add="+")
+        try:
+            dialog.bind("<KeyRelease>", self._fiyat_komut_birak, add="+")
+        except tk.TclError:
+            pass
+        self._ipucu = None
 
     # -- durum
     def acik_mi(self) -> bool:
@@ -627,6 +645,7 @@ class SatirHucreDuzenleyici:
             self.tablo.selection_set(iid)
             self.tablo.see(iid)
             self.dialog.update_idletasks()
+            _kolonu_goster(self.tablo, kolon)
             box = self.tablo.bbox(iid, kolon)
         except tk.TclError:
             box = None
@@ -704,8 +723,87 @@ class SatirHucreDuzenleyici:
 
             ed.bind("<Alt-Down>", lambda _e: (combobox_listesini_ac(ed), "break")[1])
         ed.bind("<FocusOut>", self._odak_cikti)
+        if kolon == "fiyat":
+            from fiyat_esas_ui import esas_etiketi_koy
+
+            ed.bind("<KeyPress>", self._fiyat_komut)
+            ed.bind("<KeyRelease>", self._fiyat_komut_birak)
+            esas_etiketi_koy(ed, self.dialog.satirlar[idx])
         self.editor = ed
         self._konum = (idx, kolon)
+
+    def _fiyat_ipucu_gizle(self, _e=None):
+        tip = self._ipucu
+        if tip is not None:
+            try:
+                tip.place_forget()
+            except tk.TclError:
+                pass
+
+    def _fiyat_ipucu(self, event):
+        from database.fiyat_esas_service import FIYAT_KOMUT_IPUCU, NET_TUTAR_IPUCU
+
+        try:
+            kolon_id = self.tablo.identify_column(event.x)
+            sira = int(str(kolon_id).replace("#", "")) - 1
+            kolonlar = self.tablo["displaycolumns"]
+            if not kolonlar or kolonlar == ("#all",):
+                kolonlar = self.tablo["columns"]
+            kolon = kolonlar[sira]
+        except (tk.TclError, ValueError, IndexError, TypeError):
+            self._fiyat_ipucu_gizle()
+            return
+        if kolon == "fiyat":
+            metin = FIYAT_KOMUT_IPUCU
+        elif kolon in ("tutar", "toplam"):
+            metin = NET_TUTAR_IPUCU
+        else:
+            self._fiyat_ipucu_gizle()
+            return
+        if self._ipucu is None:
+            self._ipucu = tk.Label(
+                self.dialog, text=metin, bg="#FFF8DC", fg="#1F2933",
+                font=("Segoe UI", 9), relief="solid", bd=1, padx=6, pady=2,
+            )
+        else:
+            self._ipucu.configure(text=metin)
+        try:
+            self._ipucu.place(
+                x=event.x_root - self.dialog.winfo_rootx() + 12,
+                y=event.y_root - self.dialog.winfo_rooty() + 18,
+            )
+        except tk.TclError:
+            pass
+
+    def _fiyat_komut_birak(self, _e=None):
+        self._komut_kilit = False
+
+    def _fiyat_komut(self, event):
+        from fiyat_esas_ui import komut_harfi, komut_uyar, satir_fiyat_komutu
+
+        harf = komut_harfi(event)
+        if not harf or not self._konum or self._konum[1] != "fiyat":
+            return None
+        if getattr(self, "_komut_kilit", False):
+            return "break"
+        self._komut_kilit = True
+        idx = self._konum[0]
+        ham = self._var.get() if self._var is not None else ""
+        self.kapat()
+        hatali = False
+        try:
+            satir_fiyat_komutu(self.dialog, idx, harf, ham)
+        except ValueError as hata:
+            hatali = True
+            komut_uyar(self.dialog, hata)
+            # Tuş uyarı kutusu açıkken bırakılmış olabilir; sonraki basış yutulmasın.
+            self._komut_kilit = False
+        # Aynı hücrede kal: odak tabloya düşerse basılı tuşun tekrarı giriş satırına yazılır.
+        self.duzenle(idx, "fiyat")
+        if hatali and self.editor is not None and self._konum == (idx, "fiyat"):
+            self._var.set(ham)
+            self.editor.selection_range(0, "end")
+        return "break"
 
     def _odak_cikti(self, _e=None):
         editor = self.editor
@@ -726,6 +824,7 @@ class SatirHucreDuzenleyici:
         self.dialog.after(120, _kontrol)
 
     def kapat(self) -> None:
+        # Kilit, tuş bırakılana kadar kalır; basılı tutma fiyatı ikinci kez değiştirmez.
         ed, self.editor = self.editor, None
         if ed is not None:
             try:
@@ -1018,6 +1117,8 @@ class SatirIciUrunGirisi:
         if iid is not None:
             try:
                 self.tablo.see(iid)
+                if odakla:
+                    _kolonu_goster(self.tablo, kolon)
                 box = self.tablo.bbox(iid, kolon)
             except tk.TclError:
                 box = None

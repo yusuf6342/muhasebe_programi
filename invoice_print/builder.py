@@ -84,9 +84,16 @@ def _kdv_dokum(satirlar_dict: list[dict], pb: str) -> list[InvoicePrintKdvSatir]
         lambda: {"matrah": Decimal("0"), "kdv": Decimal("0")}
     )
     for s in satirlar_dict:
+        from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+        fiyat_hesap = haric_birim_fiyat(
+            _d(s.get("birim_fiyat", s.get("birim_satis_fiyati", 0))),
+            s.get("kdv_orani", 0),
+            fiyat_kdv_dahil_mi(s),
+        )
         _, _, net = SatisFaturasiService._satir_net(
             _d(s.get("miktar")),
-            _d(s.get("birim_fiyat", s.get("birim_satis_fiyati", 0))),
+            fiyat_hesap,
             s.get("iskonto_orani", 0),
             s.get("iskonto_orani_2", 0),
             s.get("iskonto_orani_3", 0),
@@ -121,9 +128,12 @@ def _satirlari_satir_model(
     for i, s in enumerate(satirlar_dict, start=1):
         miktar = _d(s.get("miktar"))
         fiyat = _d(s.get("birim_fiyat", s.get("birim_satis_fiyati", 0)))
+        from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+        fiyat_hesap = haric_birim_fiyat(fiyat, s.get("kdv_orani", 0), fiyat_kdv_dahil_mi(s))
         brut, indirim, net = SatisFaturasiService._satir_net(
             miktar,
-            fiyat,
+            fiyat_hesap,
             s.get("iskonto_orani", 0),
             s.get("iskonto_orani_2", 0),
             s.get("iskonto_orani_3", 0),
@@ -420,6 +430,7 @@ def build_invoice_print_model(
                 "iskonto_orani_2": s.iskonto_orani_2,
                 "iskonto_orani_3": s.iskonto_orani_3,
                 "kdv_orani": s.kdv_orani,
+                "fiyat_kdv_dahil": bool(getattr(s, "fiyat_kdv_dahil", False)),
                 "barkod": s.barkod,
                 "lot_no": s.lot_no,
                 "lot_cikisi": s.lot_cikisi,

@@ -719,8 +719,8 @@ class SatisSiparisiKarti(tk.Toplevel):
         kur.pack(side="left", ipady=_ipady)
         kur.insert(0, "1")
         self.girdiler["kur"] = kur
-        kur.bind("<KeyRelease>", lambda _e: self.toplam_guncelle(), add="+")
-        kur.bind("<FocusOut>", lambda _e: self.toplam_guncelle(), add="+")
+        kur.bind("<KeyRelease>", lambda _e: (self._kur_kolonlarini_yenile(), self.toplam_guncelle()), add="+")
+        kur.bind("<FocusOut>", lambda _e: (self._kur_kolonlarini_yenile(), self.toplam_guncelle()), add="+")
 
         ttk.Label(p3, text="Açıklama", style="FaturaUst.TLabel").grid(
             row=2, column=0, sticky="nw", padx=(0, 4), pady=py
@@ -909,6 +909,7 @@ class SatisSiparisiKarti(tk.Toplevel):
             tk_buton(ust, "Satırı Çoğalt", self.satir_cogalt, rol="duzenle"),
             tk_buton(ust, "Araya Satır Ekle", self.araya_satir_ekle, rol="duzenle"),
         ]
+        tk_buton(ust, "Kolon Ayarları", self.kolon_ayarlari_ac, rol="ikincil").pack(side="right", padx=3)
         for b in reversed(self._satir_butonlari):
             b.pack(side="right", padx=3)
 
@@ -942,18 +943,10 @@ class SatisSiparisiKarti(tk.Toplevel):
         tablo_alan.pack(fill="both", expand=True)
         self._satir_tablo_alan = tablo_alan
         # Ürün Adı → Stok Durumu → Depolar Toplamı → Miktar (yalnız ekran; PDF/yazıcıya gitmez)
-        kolonlar = (
-            "sira", "kod", "ad", "stok_durumu", "depolar_toplami", "miktar", "birim", "fiyat", "iskonto", "kdv",
-            "net", "toplam", "termin", "sevk", "fatura", "kalan_sevk", "kalan_fatura", "aciklama",
-        )
-        basliklar = (
-            "#", "Ürün Kodu", "Ürün Adı", "Stok Durumu", "Depolar Toplamı", "Miktar", "Birim", "Birim Fiyat",
-            "İskonto", "KDV%", "Tutar (KDV Hariç)", "Tutar (KDV Dahil)", "Termin", "Sevk Edilen", "Faturalanan",
-            "Kalan Sevk", "Kalan Fatura", "Açıklama",
-        )
-        genislikler = (36, 100, 200, 88, 100, 70, 60, 95, 90, 45, 115, 115, 80, 80, 80, 80, 80, 140)
+        from fatura_satir_kolon_prefs import EKRAN_SATIS_SIPARIS, evrak_kolonlari_kur
+
         # height düşük: gerçek yükseklik pack expand ile gelir; kaydırma Treeview içinde
-        self.satir_tablosu = ttk.Treeview(tablo_alan, columns=kolonlar, show="headings", height=6, selectmode="browse")
+        self.satir_tablosu = ttk.Treeview(tablo_alan, show="headings", height=6, selectmode="browse")
         try:
             import siparis_tema as stema
 
@@ -961,19 +954,7 @@ class SatisSiparisiKarti(tk.Toplevel):
             self.satir_tablosu.configure(style="SiparisSatir.Treeview")
         except Exception:
             treeview_stil(self.satir_tablosu)
-        sag = {"miktar", "fiyat", "net", "toplam", "sevk", "fatura", "kalan_sevk", "kalan_fatura", "depolar_toplami"}
-        for col, label, gen in zip(kolonlar, basliklar, genislikler):
-            if col == "stok_durumu":
-                self.satir_tablosu.heading(col, text=label, anchor="center")
-                self.satir_tablosu.column(col, width=gen, minwidth=72, anchor="center", stretch=False)
-            elif col == "depolar_toplami":
-                self.satir_tablosu.heading(col, text=label, anchor="e")
-                self.satir_tablosu.column(col, width=gen, minwidth=80, anchor="e", stretch=False)
-            else:
-                self.satir_tablosu.heading(col, text=label)
-                self.satir_tablosu.column(
-                    col, width=gen, minwidth=36, anchor="e" if col in sag else "w", stretch=(col == "ad"),
-                )
+        evrak_kolonlari_kur(self, self.satir_tablosu, EKRAN_SATIS_SIPARIS)
         self.satir_tablosu.tag_configure("tamam", foreground=YESIL)
         try:
             from database.siparis_stok_durumu import RENK_UYARI_BG, RENK_UYARI_FG
@@ -1049,6 +1030,7 @@ class SatisSiparisiKarti(tk.Toplevel):
                            deger=lambda i: _sayi(self.satirlar[i].get("kdv_orani") or 0)),
                 HucreAlani("termin", "metin", deger=lambda i: _tarih(self.satirlar[i].get("termin"))),
                 HucreAlani("aciklama", "metin", deger=lambda i: self.satirlar[i].get("aciklama") or ""),
+                HucreAlani("toplam", deger=lambda i: _sayi(self._satir_kdv_dahil_tutar(i))),
             ],
             uygula=self.satir_hucre_uygula,
             satir_sayisi=lambda: len(self.satirlar),
@@ -1157,6 +1139,7 @@ class SatisSiparisiKarti(tk.Toplevel):
             veri.get("iskonto_orani_2") or 0,
             veri.get("iskonto_orani_3") or 0,
             veri.get("kdv_orani") or 0,
+            bool(veri.get("fiyat_kdv_dahil")),
         )
         return kurus(h["toplam"])
 
@@ -1848,6 +1831,7 @@ class SatisSiparisiKarti(tk.Toplevel):
             h = satir_hesapla(
                 miktar, veri.get("birim_fiyat") or 0, veri.get("iskonto_orani") or 0,
                 veri.get("iskonto_orani_2") or 0, veri.get("iskonto_orani_3") or 0, veri.get("kdv_orani") or 0,
+                bool(veri.get("fiyat_kdv_dahil")),
             )
             toplam += (h["toplam"] * kalan / miktar)
         return toplam.quantize(Decimal("0.01"))
@@ -2241,10 +2225,50 @@ class SatisSiparisiKarti(tk.Toplevel):
             yeni["termin"] = _tarih_coz(metin, "Satır termini", zorunlu=False)
         elif kolon == "aciklama":
             yeni["aciklama"] = metin
+        elif kolon == "toplam":
+            from fiyat_esas_ui import satir_net_tutar_uygula
+
+            satir_net_tutar_uygula(self, idx, metin)
+            return
         else:
             return
         self.satirlar[idx] = yeni
         self.satir_listesini_yenile()
+
+    def kolon_ayarlari_ac(self):
+        from fatura_satir_kolon_prefs import EKRAN_SATIS_SIPARIS, evrak_kolon_ayarlari_ac
+
+        return evrak_kolon_ayarlari_ac(self, self.satir_tablosu, EKRAN_SATIS_SIPARIS, "Satış Siparişi")
+
+    def _kur_kolon_metinleri(self, toplam: Decimal) -> dict:
+        """Belge para birimi, kuru ve satır toplamının TL karşılığı."""
+        pb = self.para_birimi.get() or "TRY"
+        kur = self._kur_degeri()
+        return {
+            "para_birimi": pb,
+            "kur": _sayi(kur) if kur > 0 else "",
+            "toplam_tl": para_metni(self._belge_tutarini_tl(toplam), "TRY") if kur > 0 else "",
+        }
+
+    def _kur_kolonlarini_yenile(self) -> None:
+        """Kur elle değişince yalnız kur / TL karşılığı hücreleri yazılır."""
+        for idx in range(len(self.satirlar)):
+            iid = str(idx)
+            if self.satir_tablosu.exists(iid):
+                for kolon, metin in self._kur_kolon_metinleri(self._satir_kdv_dahil_tutar(idx)).items():
+                    self.satir_tablosu.set(iid, kolon, metin)
+
+    def _satir_kdv_dahil_tutar(self, idx: int):
+        veri = self.satirlar[idx]
+        return satir_hesapla(
+            veri.get("miktar") or 0,
+            veri.get("birim_fiyat") or 0,
+            veri.get("iskonto_orani") or 0,
+            veri.get("iskonto_orani_2") or 0,
+            veri.get("iskonto_orani_3") or 0,
+            veri.get("kdv_orani") or 0,
+            bool(veri.get("fiyat_kdv_dahil")),
+        )["toplam"]
 
     def _secili_index(self) -> int | None:
         from satir_ici_urun_giris import satir_indeksi
@@ -2383,6 +2407,8 @@ class SatisSiparisiKarti(tk.Toplevel):
         self.toplam_guncelle()
 
     def satir_listesini_yenile(self):
+        from fatura_satir_kolon_prefs import degerleri_sirala, mali_metinler
+
         pb = self.para_birimi.get() or "TRY"
         self.satir_tablosu.delete(*self.satir_tablosu.get_children())
         stok_bilgileri: list[dict] = []
@@ -2408,6 +2434,7 @@ class SatisSiparisiKarti(tk.Toplevel):
             h = satir_hesapla(
                 miktar, veri.get("birim_fiyat") or 0, veri.get("iskonto_orani") or 0,
                 veri.get("iskonto_orani_2") or 0, veri.get("iskonto_orani_3") or 0, veri.get("kdv_orani") or 0,
+                bool(veri.get("fiyat_kdv_dahil")),
             )
             sevk = decimal(veri.get("irsaliyelenen") or 0, "S")
             fat = decimal(veri.get("faturalanan") or 0, "F")
@@ -2426,13 +2453,23 @@ class SatisSiparisiKarti(tk.Toplevel):
                 ad = f"{ad}  [stokta yok]"
             self.satir_tablosu.insert(
                 "", "end", iid=str(index), tags=tuple(etiketler),
-                values=(
-                    index + 1, veri.get("urun_kodu", ""), ad, durum, depo_top, _sayi(miktar),
-                    veri.get("birim") or "Adet",
-                    fiyat_birim_metni(veri.get("birim_fiyat") or 0, pb), _iskonto_metni(veri), f"{_sayi(veri.get('kdv_orani') or 0)}%",
-                    para_metni(h["net"], pb), para_metni(h["toplam"], pb), _tarih(veri.get("termin")),
-                    _sayi(sevk), _sayi(fat), _sayi(miktar - sevk), _sayi(miktar - fat), veri.get("aciklama") or "",
-                ),
+                values=degerleri_sirala(self.satir_tablosu, {
+                    "sira": index + 1, "kod": veri.get("urun_kodu", ""), "ad": ad,
+                    "stok_durumu": durum, "depolar_toplami": depo_top,
+                    "miktar": _sayi(miktar), "birim": veri.get("birim") or "Adet",
+                    "fiyat": fiyat_birim_metni(veri.get("birim_fiyat") or 0, pb)
+                    + (" dahil" if veri.get("fiyat_kdv_dahil") else " +KDV"),
+                    "iskonto": _iskonto_metni(veri), "kdv": f"{_sayi(veri.get('kdv_orani') or 0)}%",
+                    "net": para_metni(h["net"], pb), "toplam": para_metni(h["toplam"], pb),
+                    "termin": _tarih(veri.get("termin")), "sevk": _sayi(sevk), "fatura": _sayi(fat),
+                    "kalan_sevk": _sayi(miktar - sevk), "kalan_fatura": _sayi(miktar - fat),
+                    "aciklama": veri.get("aciklama") or "",
+                    **self._kur_kolon_metinleri(h["toplam"]),
+                    **mali_metinler(
+                        veri, matrah=h["net"], kdv=h["kdv"], iskonto=h["iskonto"],
+                        para=lambda t: para_metni(t, pb), birim_fiyat=lambda f: fiyat_birim_metni(f, pb),
+                    ),
+                }),
             )
         self._satir_ici_giris.tabloya_ekle()
         self.toplam_guncelle()
@@ -2687,6 +2724,7 @@ class SatisSiparisiKarti(tk.Toplevel):
                 "iskonto_orani_2": s.get("iskonto_orani_2") or 0,
                 "iskonto_orani_3": s.get("iskonto_orani_3") or 0,
                 "kdv_orani": s.get("kdv_orani") if s.get("kdv_orani") not in (None, "") else 20,
+                "fiyat_kdv_dahil": bool(s.get("fiyat_kdv_dahil")),
                 "is_manual_item": bool(s.get("is_manual_item")),
                 "line_type": "MANUAL_PRODUCT" if s.get("is_manual_item") else "STOCK_PRODUCT",
                 "product_id": s.get("product_id"),
@@ -2877,6 +2915,7 @@ class SatisSiparisiKarti(tk.Toplevel):
                 "iskonto_orani_2": getattr(s, "iskonto_orani_2", 0) or 0,
                 "iskonto_orani_3": getattr(s, "iskonto_orani_3", 0) or 0,
                 "kdv_orani": s.kdv_orani if s.kdv_orani is not None else 20,
+                "fiyat_kdv_dahil": bool(getattr(s, "fiyat_kdv_dahil", False)),
                 "termin": getattr(s, "estimated_delivery_date", None),
                 "is_manual_item": bool(getattr(s, "is_manual_item", False)),
                 "product_id": getattr(s, "product_id", None),
@@ -3234,6 +3273,7 @@ class SatisSiparisiKarti(tk.Toplevel):
                             s.get("iskonto_orani_2") or 0,
                             s.get("iskonto_orani_3") or 0,
                             s.get("kdv_orani") or 0,
+                            bool(s.get("fiyat_kdv_dahil")),
                         )["toplam"]
                         for s in satir_override
                     ),

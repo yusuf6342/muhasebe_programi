@@ -1,9 +1,12 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+import threading
 import unicodedata
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+import hashlib
+
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -18,7 +21,120 @@ from database.models.satis_faturasi import SatisFaturasi
 from database.turkce_normalize import turkce_normalize
 
 
+_CARI_AD_YAZMA_KILIDI = threading.RLock()
+
+
+class AyniCariAdiHatasi(ValueError):
+    """Aynı normalleştirilmiş ünvanla ikinci kart açılamaz."""
+
+    def __init__(self, adaylar: list[dict[str, Any]]):
+        super().__init__("Bu isimde cari hesap zaten var.")
+        self.adaylar = list(adaylar or [])
+
+
 class CariService:
+    @staticmethod
+    def cari_ad_anahtari(ad: str | None) -> str:
+        """Kayıt karşılaştırması: Unicode, Türkçe harf ve boşluk. Görünen ünvan değişmez."""
+        return CariService._grup_anahtari(ad or "")
+
+    @staticmethod
+    def _cari_ad_kilidi(session, anahtar: str) -> None:
+        if not anahtar:
+            return
+        bind = session.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return
+        ham = hashlib.sha256(anahtar.encode("utf-8")).digest()
+        kilit = int.from_bytes(ham[:8], "big", signed=True)
+        session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": kilit})
+
+    @staticmethod
+    def _cari_ad_adaylari(session, unvan: str, *, haric_id: int | None = None) -> tuple[bool, list[dict[str, Any]]]:
+        """Aktif firmadaki silinmemiş kartlar. Dönüş: kesin aynı ad var mı, en fazla 5 aday."""
+        from difflib import SequenceMatcher
+
+        anahtar = CariService.cari_ad_anahtari(unvan)
+        if not anahtar:
+            return False, []
+        satirlar = session.scalars(
+            select(Cari).where(or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)))
+        ).all()
+        kesin: list[tuple[Cari, float]] = []
+        benzer: list[tuple[Cari, float]] = []
+        for cari in satirlar:
+            if haric_id is not None and int(cari.id) == int(haric_id):
+                continue
+            diger = CariService.cari_ad_anahtari(cari.unvan)
+            if not diger:
+                continue
+            if diger == anahtar:
+                kesin.append((cari, 1.0))
+                continue
+            oran = SequenceMatcher(None, anahtar, diger).ratio()
+            sorgu_parca = anahtar.split()
+            ad_parca = diger.split()
+            kelime_basi = bool(sorgu_parca) and all(
+                any(parca.startswith(sorgu) for parca in ad_parca) for sorgu in sorgu_parca
+            )
+            if anahtar in diger or diger in anahtar or kelime_basi or oran >= 0.72:
+                benzer.append((cari, oran if not kelime_basi else max(oran, 0.8)))
+        kesin.sort(key=lambda x: ((x[0].cari_kodu or ""), int(x[0].id)))
+        benzer.sort(key=lambda x: (-x[1], (x[0].unvan or ""), int(x[0].id)))
+        adaylar = []
+        for cari, _oran in (kesin + benzer)[:5]:
+            adaylar.append(
+                {
+                    "id": int(cari.id),
+                    "cari_kodu": cari.cari_kodu or "",
+                    "unvan": cari.unvan or "",
+                    "cari_turu": cari.cari_turu or "",
+                    "aktif": bool(getattr(cari, "aktif", True)),
+                    "telefon": getattr(cari, "telefon", None) or "",
+                    "il": getattr(cari, "il", None) or "",
+                    "ilce": getattr(cari, "ilce", None) or "",
+                }
+            )
+        return bool(kesin), adaylar
+
+    @staticmethod
+    def benzer_ad_adaylari(unvan: str, *, haric_id: int | None = None) -> tuple[bool, list[dict[str, Any]]]:
+        """Kayıt öncesi aynı ve benzer adlar. Yazmaz."""
+        with get_session() as session:
+            return CariService._cari_ad_adaylari(session, unvan, haric_id=haric_id)
+
+    @staticmethod
+    def ayni_ad_engeli(session, unvan: str, *, haric_id: int | None = None, onceki_unvan: str | None = None) -> None:
+        anahtar = CariService.cari_ad_anahtari(unvan)
+        if not anahtar:
+            return
+        if onceki_unvan is not None and CariService.cari_ad_anahtari(onceki_unvan) == anahtar:
+            return
+        CariService._cari_ad_kilidi(session, anahtar)
+        ayni, adaylar = CariService._cari_ad_adaylari(session, unvan, haric_id=haric_id)
+        if ayni:
+            raise AyniCariAdiHatasi(adaylar)
+
+    @staticmethod
+    def mevcut_ayni_ad_ozeti() -> list[dict[str, Any]]:
+        """Önceden duran aynı ad grupları. Kayıt silmez, birleştirmez."""
+        with get_session() as session:
+            satirlar = session.scalars(
+                select(Cari).where(or_(Cari.is_deleted.is_(False), Cari.is_deleted.is_(None)))
+            ).all()
+        gruplar: dict[str, list[dict[str, Any]]] = {}
+        for cari in satirlar:
+            anahtar = CariService.cari_ad_anahtari(cari.unvan)
+            if not anahtar:
+                continue
+            gruplar.setdefault(anahtar, []).append(
+                {"id": int(cari.id), "cari_kodu": cari.cari_kodu or "", "unvan": cari.unvan or ""}
+            )
+        return [
+            {"anahtar": anahtar, "adet": len(kayitlar), "kayitlar": kayitlar}
+            for anahtar, kayitlar in sorted(gruplar.items())
+            if len(kayitlar) > 1
+        ]
     @staticmethod
     def _grup_anahtari(ad: str) -> str:
         """Ad tekilliği anahtarı: Türkçe büyük/küçük harf (İ/I/ı/i), baş-son ve çoklu boşluk duyarsız."""
@@ -894,6 +1010,15 @@ class CariService:
                 "hareket_kaynak": "cari_islem",
                 "hareket_id": int(islem.id),
             })
+        from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
+
+        saatler = belge_saatleri(
+            session,
+            [k.get("belge_no") for k in kayitlar if tahsilat_belgesi_mi(k.get("belge_no"), k.get("tur"))],
+        )
+        for kayit in kayitlar:
+            if tahsilat_belgesi_mi(kayit.get("belge_no"), kayit.get("tur")):
+                kayit["islem_saati"] = saatler.get((kayit.get("belge_no") or "").strip())
         # Kronolojik çalışan bakiye → Kalan Bakiye kolonu
         kayitlar.sort(key=lambda item: (item["tarih"], item["belge_no"], item["tur"]))
         calisan = Decimal("0")
@@ -993,6 +1118,7 @@ class CariService:
         dagitim=None,
         fazla: str = "FIFO",
         beklenen: dict | None = None,
+        islem_saati=None,
     ) -> CariIslem:
         """dagitim: [(hareket_id, tutar)] kullanıcı seçimi; yoksa FIFO. fazla: dağıtım dışı kalan FIFO/AVANS.
 
@@ -1014,9 +1140,16 @@ class CariService:
             CariService._alacak_uygula(
                 session, cari_id, tutar, belge_no, tarih, kaynak_tur="TAHSILAT", dagitim=dagitim, fazla=fazla
             )
+            from database.finans_service import FinansService as _FS
+            from database.islem_saati import OTOMATIK
+
+            saat = _FS._makbuz_saat_yaz(
+                tarih, OTOMATIK if islem_saati is None else islem_saati, None, guncelleme=False
+            )
             islem = CariIslem(
                 cari_id=cari_id, tarih=tarih, islem_turu="Tahsilat", belge_no=belge_no,
                 aciklama=aciklama or odeme_sekli, borc=Decimal("0"), alacak=tutar, hesap_adi=hesap_adi,
+                islem_saati=saat,
             )
             session.add(islem)
             FinansService.hareket_ekle(session, belge_no, tarih, tutar, "CARİ TAHSİLAT", hesap_adi, odeme_sekli)
@@ -2796,25 +2929,27 @@ class CariService:
         else:
             tarihler = yeni_kart_tarihleri()
         son_hata: Exception | None = None
-        for _ in range(25):
-            if not (str(veriler.get("cari_kodu") or "").strip()):
-                veriler["cari_kodu"] = CariService.sonraki_kod(cari_turu)
-            try:
-                with get_session() as session:
-                    cari = Cari(**veriler)
-                    kart_acilis_uygula(cari, tarihler)
-                    session.add(cari)
-                    session.flush()
-                    uygula = dict(risk_alanlari)
-                    uygula.update(kredi_notu_alanlari)
-                    cari_risk_service.kart_degisikligini_uygula(
-                        session, cari, uygula, yeni_kart=True
-                    )
-                    session.flush()
-                    return cari
-            except IntegrityError as hata:
-                son_hata = hata
-                veriler["cari_kodu"] = CariService.sonraki_kod(cari_turu)
+        with _CARI_AD_YAZMA_KILIDI:
+            for _ in range(25):
+                if not (str(veriler.get("cari_kodu") or "").strip()):
+                    veriler["cari_kodu"] = CariService.sonraki_kod(cari_turu)
+                try:
+                    with get_session() as session:
+                        CariService.ayni_ad_engeli(session, str(veriler.get("unvan") or ""))
+                        cari = Cari(**veriler)
+                        kart_acilis_uygula(cari, tarihler)
+                        session.add(cari)
+                        session.flush()
+                        uygula = dict(risk_alanlari)
+                        uygula.update(kredi_notu_alanlari)
+                        cari_risk_service.kart_degisikligini_uygula(
+                            session, cari, uygula, yeni_kart=True
+                        )
+                        session.flush()
+                        return cari
+                except IntegrityError as hata:
+                    son_hata = hata
+                    veriler["cari_kodu"] = CariService.sonraki_kod(cari_turu)
         raise ValueError("Cari kodu üretilemedi.") from son_hata
 
     @staticmethod
@@ -2824,10 +2959,17 @@ class CariService:
         from database.kart_acilis import kart_acilis_koru
 
         veriler = kart_acilis_koru(dict(veriler))
-        with get_session() as session:
+        with _CARI_AD_YAZMA_KILIDI, get_session() as session:
             cari = session.get(Cari, cari_id)
             if cari is None:
                 raise ValueError("Cari bulunamadı.")
+            if "unvan" in veriler:
+                CariService.ayni_ad_engeli(
+                    session,
+                    str(veriler.get("unvan") or ""),
+                    haric_id=int(cari.id),
+                    onceki_unvan=cari.unvan,
+                )
             eski_ana = getattr(cari, "ana_kart_turu_id", None)
             eski_tur = (cari.cari_turu or "").strip()
             yeni_ana = veriler.get("ana_kart_turu_id", eski_ana)

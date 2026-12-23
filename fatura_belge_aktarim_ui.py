@@ -607,20 +607,21 @@ def fatura_belge_kontrol_goster(app, draft_id: int, geri_fn=None, *, secili_sati
         tur = "Tedarikçi" if draft.yon == "ALIS" else "Müşteri"
         unvan = (draft.satici_unvan if draft.yon == "ALIS" else draft.alici_unvan) or ""
         vkn = (draft.satici_vkn if draft.yon == "ALIS" else draft.alici_vkn) or ""
-        dlg = CariDialog(app, cari=None, cari_turu=tur)
-        if getattr(dlg, "_vazgecildi", False):
-            return
-        for alan, deger in (("unvan", unvan), ("vergi_numarasi", vkn)):
-            w = dlg.degerler.get(alan)
-            if w is None or not deger:
-                continue
+        from cari_kart_ui import yeni_cari_karti_ac
+
+        def _hazirla(dlg):
+            w = dlg.degerler.get("vergi_numarasi")
+            if w is None or not vkn:
+                return
             try:
                 w.delete(0, "end")
-                w.insert(0, deger)
+                w.insert(0, vkn)
             except tk.TclError:
                 pass
-        app.wait_window(dlg)
-        cari = getattr(dlg, "result", None)
+
+        cari = yeni_cari_karti_ac(
+            app, cari_turu=tur, unvan=unvan, secim_icin=True, hazirla=_hazirla
+        )
         if not cari:
             return
         InvoiceDraftService.cari_ata(draft_id, int(cari.id))

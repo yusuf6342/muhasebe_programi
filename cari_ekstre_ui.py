@@ -70,12 +70,20 @@ def _belge_baslik(belge: dict) -> str:
     aciklama = (belge.get("aciklama") or "").strip()
     stoklu = tur in STOKLU_TURLER
     if stoklu and no:
-        return f"{no} NOLU FATURA TOPLAMI"
-    if aciklama:
-        return aciklama.upper() if len(aciklama) < 80 else aciklama
-    if tur and no:
-        return f"{tur} — {no}"
-    return (tur or no or "Hareket").upper()
+        baslik = f"{no} NOLU FATURA TOPLAMI"
+    elif aciklama:
+        baslik = aciklama.upper() if len(aciklama) < 80 else aciklama
+    elif tur and no:
+        baslik = f"{tur} — {no}"
+    else:
+        baslik = (tur or no or "Hareket").upper()
+    from database.islem_saati import BILINMIYOR
+    from database.tahsilat_saati import tahsilat_belgesi_mi
+
+    if tahsilat_belgesi_mi(no, tur):
+        saat = (belge.get("islem_saati") or "").strip() or BILINMIYOR
+        return f"{baslik} · İşlem Saati {saat}"
+    return baslik
 
 
 def _iskontolu_kdvli_birim_fiyat(satir: dict) -> Decimal | None:

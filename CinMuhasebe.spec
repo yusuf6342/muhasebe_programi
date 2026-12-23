@@ -224,6 +224,8 @@ a = Analysis(
         "database.irsaliye_customer_view",
         "database.satis_irsaliyesi_service",
         "cari_kart_ui",
+        "cari_urun_arama_ui",
+        "database.cari_urun_hareket_service",
         "haftalik_odeme_ui",
         "database.haftalik_odeme_service",
         "database.models.haftalik_odeme",

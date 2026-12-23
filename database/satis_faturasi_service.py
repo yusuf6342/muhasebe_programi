@@ -157,6 +157,25 @@ def kapanma_sekli_metni(
 
 class SatisFaturasiService:
     @staticmethod
+    def _tahsilat_saati(tahsilat_tarihi, girilen, ayni_kayit_saati=None, mevcut=None):
+        """Tahsilat satırının kendi saati. Sonradan eklenen tahsilat fatura saatini almaz."""
+        from database.islem_saati import OTOMATIK, kayit_saati_belirle, saat_sec, simdi_istanbul
+
+        if girilen is None and mevcut:
+            return saat_sec(mevcut)
+        if girilen is None and ayni_kayit_saati:
+            return saat_sec(ayni_kayit_saati)
+        yaz, deger = kayit_saati_belirle(
+            tarih=tahsilat_tarihi,
+            girilen=OTOMATIK if girilen is None else girilen,
+            simdi=simdi_istanbul(),
+            guncelleme=mevcut is not None,
+        )
+        if not yaz:
+            return saat_sec(mevcut)
+        return deger
+
+    @staticmethod
     def _miktar_metin(deger: Decimal) -> str:
         d = Decimal(str(deger or 0))
         if d == d.to_integral_value():
@@ -902,7 +921,9 @@ class SatisFaturasiService:
                 session.add(fatura)
             fatura.fatura_tarihi, fatura.vade_tarihi = tarih, vade
             fatura.vade_gunu = (vade - tarih).days
-            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or datetime.now().strftime("%H:%M")
+            from database.islem_saati import simdi_istanbul
+
+            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or simdi_istanbul().strftime("%H:%M")
             for alan in ("cari_id", "siparis_id", "irsaliye_id", "depo", "aciklama", "dokuman_yolu"):
                 setattr(fatura, alan, veriler.get(alan) or (("ANA DEPO" if alan == "depo" else None)))
             fatura.cari_id = int(veriler["cari_id"])
@@ -977,6 +998,7 @@ class SatisFaturasiService:
                         iskonto_orani_2=decimal(veri.get("iskonto_orani_2", 0), "İskonto 2", Decimal("0")),
                         iskonto_orani_3=decimal(veri.get("iskonto_orani_3", 0), "İskonto 3", Decimal("0")),
                         kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV", Decimal("0")),
+                        fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                         fifo_birim_maliyeti=decimal(
                             veri.get("fifo_birim_maliyeti", 0), "FIFO maliyet", Decimal("0")
                         ),
@@ -1036,6 +1058,11 @@ class SatisFaturasiService:
                         odeme_sekli=odeme_sekli,
                         hesap=hesap,
                         aciklama=(veri.get("aciklama") or None),
+                        islem_saati=SatisFaturasiService._tahsilat_saati(
+                            tahsilat_tarihi,
+                            veri.get("islem_saati"),
+                            getattr(fatura, "islem_saati", None) if tahsilat_tarihi == tarih else None,
+                        ),
                     )
                 )
 
@@ -1053,6 +1080,9 @@ class SatisFaturasiService:
                             odeme_sekli=sekil,
                             hesap=hesap,
                             aciklama="Fatura tahsilatı",
+                            islem_saati=SatisFaturasiService._tahsilat_saati(
+                                tarih, veriler.get("islem_saati"), getattr(fatura, "islem_saati", None)
+                            ),
                         )
                     )
 
@@ -1513,6 +1543,11 @@ class SatisFaturasiService:
                     th.odeme_sekli = odeme_sekli
                     th.hesap = hesap
                     th.aciklama = (veri.get("aciklama") or None)
+                    th.islem_saati = SatisFaturasiService._tahsilat_saati(
+                        tahsilat_tarihi,
+                        veri.get("islem_saati"),
+                        mevcut=getattr(th, "islem_saati", None),
+                    )
                     tahsilat_toplam += tutar
                 for tid, th in list(mevcut_by_id.items()):
                     if tid not in kullanilan:
@@ -1540,6 +1575,9 @@ class SatisFaturasiService:
                             odeme_sekli=odeme_sekli,
                             hesap=hesap,
                             aciklama=(veri.get("aciklama") or None),
+                            islem_saati=SatisFaturasiService._tahsilat_saati(
+                                tahsilat_tarihi, veri.get("islem_saati")
+                            ),
                         )
                     )
 
@@ -1909,6 +1947,9 @@ class SatisFaturasiService:
             get = satir.get if isinstance(satir, dict) else lambda a, d=0: getattr(satir, a, d)
             miktar = decimal(get("miktar"), "Miktar")
             fiyat = decimal(get("birim_fiyat", get("birim_satis_fiyati", 0)), "Birim fiyat")
+            from database.fiyat_esas_service import fiyat_kdv_dahil_mi, haric_birim_fiyat
+
+            fiyat = haric_birim_fiyat(fiyat, get("kdv_orani", 0), fiyat_kdv_dahil_mi(satir))
             brut, indirim, net = SatisFaturasiService._satir_net(
                 miktar,
                 fiyat,

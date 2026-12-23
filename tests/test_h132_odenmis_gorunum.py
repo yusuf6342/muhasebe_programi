@@ -60,7 +60,7 @@ class H132OdenmisGorunumTest(unittest.TestCase):
         self.assertEqual(sum((k["tutar"] for k in acik), D("0")), D("0"))
         self.assertTrue(odenmis[0]["odenmis"])
         self.assertIn("KTO-2026-0007", odenmis[0]["aciklama"])
-        ay1 = go.sutun_kalemleri(odenmis, GUN, "ay1")
+        ay1 = go.sutun_kalemleri(odenmis, GUN, "ay1", yalniz_acik=False)
         self.assertEqual(len(ay1), 1)
 
 

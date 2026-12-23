@@ -30,6 +30,7 @@ from sqlalchemy.orm import selectinload
 from database.access import AccessError, yazma_zorunlu, yetki_var
 from database.database import get_session
 from database.finans_service import FinansService
+from database.islem_saati import simdi_istanbul
 from database.models.cari import Cari, SatisHareketi
 from database.models.hizli_satis import (
     DURUM_BEKLIYOR,
@@ -767,7 +768,7 @@ class HizliSatisService:
                 "aciklama": (aciklama or HIZLI_SATIS_ETIKET).strip() or HIZLI_SATIS_ETIKET,
                 "para_birimi": "TRY",
                 "kur": Decimal("1"),
-                "islem_saati": datetime.now().strftime("%H:%M"),
+                "islem_saati": simdi_istanbul().strftime("%H:%M"),
                 **HizliSatisService._brut_net_alanlari(satir_verileri, genel),
             }
 
@@ -854,7 +855,9 @@ class HizliSatisService:
             session.add(fatura)
             fatura.fatura_tarihi, fatura.vade_tarihi = tarih, vade
             fatura.vade_gunu = (vade - tarih).days
-            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or datetime.now().strftime(
+            from database.islem_saati import simdi_istanbul
+
+            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or simdi_istanbul().strftime(
                 "%H:%M"
             )
             fatura.cari_id = int(veriler["cari_id"])
@@ -903,6 +906,11 @@ class HizliSatisService:
                         odeme_sekli=veri["odeme_sekli"],
                         hesap=veri["hesap"],
                         aciklama=veri.get("aciklama") or "Hızlı satış tahsilatı",
+                        islem_saati=SatisFaturasiService._tahsilat_saati(
+                            veri.get("tahsilat_tarihi") or tarih,
+                            veri.get("islem_saati"),
+                            getattr(fatura, "islem_saati", None),
+                        ),
                     )
                 )
 

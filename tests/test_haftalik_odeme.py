@@ -781,14 +781,18 @@ class HaftalikOdemeYapTest(unittest.TestCase):
             fh = list(
                 s.scalars(select(FinansHareketi).where(FinansHareketi.belge_no == sonuc["belge_no"]))
             )
-            self.assertEqual(len(fh), 1)
-            self.assertEqual(int(fh[0].hesap_id), self.kk_hesap_id)
+            self.assertEqual(fh, [])  # makbuz numarasıyla tek satır yazılmaz; taksitler ayrı hareket
             ko = s.scalar(
                 select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no.like(f"{sonuc['belge_no']}%"))
             )
             self.assertIsNotNone(ko)
             self.assertEqual(int(ko.taksit_sayisi), 3)
             self.assertEqual(len(ko.taksitler), 3)
+            kart = list(s.scalars(select(FinansHareketi).where(FinansHareketi.hesap_id == self.kk_hesap_id)))
+            self.assertEqual(
+                sorted((h.belge_no, h.tutar) for h in kart),
+                [(f"{ko.belge_no}-T{n}", Decimal("1000.00")) for n in (1, 2, 3)],
+            )
         # 3000 → ilk 3 Cuma taksiti kapanır; bu hafta kalan 0
         self.assertEqual(sonuc["rapor"]["bu_hafta_acik_taksitler"], Decimal("0.00"))
 

@@ -71,14 +71,19 @@ def satir_kalanlari(miktar, irsaliyelenen=0, faturalanan=0) -> dict[str, Decimal
     }
 
 
-def satir_hesapla(miktar, birim_fiyat, iskonto1=0, iskonto2=0, iskonto3=0, kdv_orani=0) -> dict[str, Decimal]:
+def satir_hesapla(
+    miktar, birim_fiyat, iskonto1=0, iskonto2=0, iskonto3=0, kdv_orani=0, kdv_dahil: bool = False
+) -> dict[str, Decimal]:
     """Sipariş satırı tutarları — satış faturası ile aynı kural.
 
     Kademeli iskonto (toplanmaz), matrah ve KDV kuruşa HALF_UP. Ekran, PDF, Word
     ve liste toplamları bu fonksiyondan üretilir.
+    kdv_dahil=True ise birim fiyat KDV dahildir; matrah ayrılır, KDV yeniden eklenmez.
     """
+    from database.fiyat_esas_service import haric_birim_fiyat
     from database.iskonto_hesap_service import satir_net_brut_indirim, yuvarla_kurus
 
+    birim_fiyat = haric_birim_fiyat(birim_fiyat, kdv_orani, bool(kdv_dahil))
     brut, _indirim, net = satir_net_brut_indirim(miktar, birim_fiyat, iskonto1, iskonto2, iskonto3)
     net = yuvarla_kurus(net)
     brut = yuvarla_kurus(brut)
@@ -102,6 +107,8 @@ def belge_toplamlari(satirlar) -> dict[str, Decimal]:
         fiyat = _satir_degeri(s, "birim_satis_fiyati", None)
         if fiyat is None:
             fiyat = _satir_degeri(s, "birim_fiyat", 0)
+        from database.fiyat_esas_service import fiyat_kdv_dahil_mi
+
         h = satir_hesapla(
             _satir_degeri(s, "miktar"),
             fiyat,
@@ -109,6 +116,7 @@ def belge_toplamlari(satirlar) -> dict[str, Decimal]:
             _satir_degeri(s, "iskonto_orani_2"),
             _satir_degeri(s, "iskonto_orani_3"),
             _satir_degeri(s, "kdv_orani"),
+            fiyat_kdv_dahil_mi(s),
         )
         brut += h["brut"]
         iskonto += h["iskonto"]
@@ -275,6 +283,7 @@ class SatisSiparisiService:
         satir.birim_satis_fiyati = decimal(veri["birim_satis_fiyati"], "Birim satış fiyatı", Decimal("0"))
         satir.iskonto_orani, satir.iskonto_orani_2, satir.iskonto_orani_3 = _iskontolar(veri)
         satir.kdv_orani = decimal(veri.get("kdv_orani", 20), "KDV oranı", Decimal("0"))
+        satir.fiyat_kdv_dahil = bool(veri.get("fiyat_kdv_dahil"))
         satir.fifo_birim_maliyeti = decimal(veri.get("fifo_birim_maliyeti", 0), "FIFO maliyeti", Decimal("0"))
         satir.son_alis_birim_maliyeti = decimal(
             veri.get("son_alis_birim_maliyeti", 0), "Son alış maliyeti", Decimal("0")
@@ -329,6 +338,7 @@ class SatisSiparisiService:
                         veri["birim_satis_fiyati"], "Birim satış fiyatı", Decimal("0")
                     ),
                     kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV oranı", Decimal("0")),
+                    fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                     fifo_birim_maliyeti=decimal(
                         veri.get("fifo_birim_maliyeti", 0), "FIFO maliyeti", Decimal("0")
                     ),
@@ -1172,6 +1182,8 @@ class SatisSiparisiService:
         maliyet = Decimal("0")
         kar = Decimal("0")
         for satir in satirlar:
+            from database.fiyat_esas_service import fiyat_kdv_dahil_mi
+
             h = satir_hesapla(
                 satir.miktar,
                 satir.birim_satis_fiyati,
@@ -1179,6 +1191,7 @@ class SatisSiparisiService:
                 getattr(satir, "iskonto_orani_2", 0) or 0,
                 getattr(satir, "iskonto_orani_3", 0) or 0,
                 satir.kdv_orani or 0,
+                fiyat_kdv_dahil_mi(satir),
             )
             ara += h["brut"]
             iskonto += h["iskonto"]

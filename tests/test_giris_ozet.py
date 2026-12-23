@@ -78,11 +78,37 @@ class TarihVeOranTest(unittest.TestCase):
                     go._kalem("x", "40", vade=GUN)]
         k = go.kova_toplamlari(kalemler, GUN)
         self.assertEqual((k["bugun"], k["ay1"], k["ay2"], k["ay3"], k["tamami"]),
-                         (D("40.00"), D("340.00"), D("10000.00"), D("0.00"), D("10910.00")))
-        self.assertEqual((k["vadesiz"], k["gecikmis"]), (D("500.00"), D("70.00")))
+                         (D("410.00"), D("340.00"), D("10000.00"), D("0.00"), D("10910.00")))
+        self.assertEqual((k["vadesiz"], k["gecikmis"]), (D("500.00"), D("370.00")))
         self.assertEqual(sum(x["tutar"] for x in go.sutun_kalemleri(kalemler, GUN, "ay1")), k["ay1"])
         self.assertEqual(sum(x["tutar"] for x in go.sutun_kalemleri(kalemler, GUN, "bugun")), k["bugun"])
+        self.assertEqual(sum(x["tutar"] for x in go.sutun_kalemleri(kalemler, GUN, "gecikmis")), k["gecikmis"])
+        self.assertIn(date(2026, 10, 1), [x["vade"] for x in go.sutun_kalemleri(kalemler, GUN, "ay1")])
+        self.assertIn(date(2026, 10, 1), [x["vade"] for x in go.sutun_kalemleri(kalemler, GUN, "bugun")])
         self.assertNotIn(date(2026, 9, 15), [x["vade"] for x in go.sutun_kalemleri(kalemler, GUN, "ay1")])
+        self.assertNotIn(GUN, [x["vade"] for x in go.sutun_kalemleri(kalemler, GUN, "gecikmis")])
+
+    def test_gecikmis_acik_kalan_bugun_ayri_ve_odenmis_yok(self):
+        kismi = go._kalem("kredi", "1000", vade=date(2026, 10, 1), acik_kalan_tutar=D("250"),
+                          kapanan_tutar=D("750"), satir=go.KREDI, taksit_id=1, belge_no="KR-1")
+        kismi["tutar"] = D("1000")
+        kismi["kalan"] = D("250")
+        odenmis = go._kalem("kredi", "800", vade=date(2026, 10, 2), acik_kalan_tutar=D("0"),
+                            odenmis=True, satir=go.KREDI, taksit_id=2, belge_no="KR-2")
+        bugun = go._kalem("kart", "90", vade=GUN, acik_kalan_tutar=D("90"), satir=go.KK,
+                          ekstre_id=3, belge_no="KK-1")
+        tekrar = dict(kismi)
+        kalemler = [kismi, odenmis, bugun, tekrar]
+        k = go.kova_toplamlari(kalemler, GUN)
+        self.assertEqual((k["gecikmis"], k["bugun"], k["ay1"], k["tamami"]),
+                         (D("250.00"), D("340.00"), D("340.00"), D("340.00")))
+        gec = go.sutun_kalemleri(kalemler, GUN, "gecikmis")
+        bug = go.sutun_kalemleri(kalemler, GUN, "bugun")
+        self.assertEqual([x["tutar"] for x in gec], [D("250.00")])
+        self.assertEqual(sum(x["tutar"] for x in gec), k["gecikmis"])
+        self.assertEqual(sum(x["tutar"] for x in bug), k["bugun"])
+        self.assertEqual(len(gec), 1)
+        self.assertEqual(sorted(x["tutar"] for x in bug), [D("90.00"), D("250.00")])
 
     def test_butunlesik_finansal_durum(self):
         varlik = {"toplam": D("100000"), "likit": D("20000"), "bilinen": D("100000"), "eksik": [], "durum": go.HAZIR}
@@ -537,7 +563,12 @@ class GirisOzetTest(unittest.TestCase):
         kr = sat[go.KREDI]
         # Kredi: takvim kalan taksitler 110.000 + kısmi ödenmiş 6.000; gerçek borç 100.000 + 2.000 faiz + 6.000
         self.assertEqual((kr["bugun"], kr["ay1"], kr["ay2"], kr["ay3"], kr["tamami"]),
-                         (D("0.00"), D("2000.00"), D("60000.00"), D("54000.00"), D("116000.00")))
+                         (D("2000.00"), D("2000.00"), D("60000.00"), D("54000.00"), D("116000.00")))
+        self.assertEqual(kr["gecikmis"], D("2000.00"))
+        self.assertEqual(
+            sum(x["tutar"] for x in go.sutun_kalemleri(b["kalemler"], GUN, "gecikmis") if x.get("satir") == go.KREDI),
+            kr["gecikmis"],
+        )
         borc = dict(b["borc_satirlari"])
         self.assertEqual(borc["Kredi borcu (kalan anapara + vadesi gelmiş faiz)"], D("108000.00"))
         # Kart: ekstre 1000-400 ödendi = 600 (25 Ekim), sonraki taksitler kesime girmedi

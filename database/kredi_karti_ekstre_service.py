@@ -38,6 +38,7 @@ from database.models.finans import (
 
 SIFIR = Decimal("0.00")
 KURUS = Decimal("0.01")
+_SEMA_MOTOR = None
 
 DURUM_KESILMEMIS = "KESILMEMIS"
 DURUM_KESILMIS = "KESILMIS"
@@ -126,6 +127,9 @@ class KrediKartiEkstreService:
         import database.models.finans  # noqa: F401
 
         if engine is None:
+            return
+        global _SEMA_MOTOR
+        if _SEMA_MOTOR is engine:
             return
         from database.gider_kart_odeme_service import schema_hazirla as gider_kart_schema_hazirla
         from database.nakit_avans_service import schema_hazirla as nakit_avans_schema_hazirla
@@ -217,6 +221,7 @@ class KrediKartiEkstreService:
                                 f'ALTER TABLE "kredi_karti_ekstre_odemeleri" ADD COLUMN "{alan}" {tip}'
                             )
                         )
+        _SEMA_MOTOR = engine
 
     # --- Dönem kuralları (gün tanımsızsa tahmin yapılmaz) ---
 
@@ -830,6 +835,7 @@ class KrediKartiEkstreService:
                 )
             )
         taksit_donemleri: dict[int, tuple[int, dict, Decimal]] = {}
+        kart_taksit_sirasi: dict[int, list[int]] = {}
         for t in session.scalars(q).all():
             # Eski plan sürümü satırları borca ikinci kez yazılmaz
             if getattr(t, "aktif", True) is False:
@@ -898,6 +904,8 @@ class KrediKartiEkstreService:
             g["satirlar"].append(satir)
             if tutar > SIFIR:
                 taksit_donemleri[int(t.id)] = (kid, g, tutar)
+                g.setdefault("taksit_ids", []).append(int(t.id))
+                kart_taksit_sirasi.setdefault(kid, []).append(int(t.id))
 
         def _odeme_hedef_kesim(
             kid: int,
@@ -949,7 +957,56 @@ class KrediKartiEkstreService:
             ).order_by(KrediKartiEkstreOdemeTaksit.id)):
                 odeme_paylari.setdefault(int(pay.ekstre_odeme_id), []).append(pay)
         taksit_odenen: dict[int, Decimal] = {}
+        # Kabul edilen pay: bağlantı, dönem yazımı ve kullanılmamış kalan aynı tutardan türer.
+        # Kayıtlı fazla_odeme tavan olarak kullanılmaz.
+        odeme_uygulanan: dict[int, Decimal] = {}
+        # Aynı ödeme günündeki geçerli bağlar önce uygulanır. Gelecek kesime
+        # yanlış bağlanmış pay, günün bağları bittikten sonra o gün kesimi
+        # gelmiş açık taksite mevcut sırayla yazılır. Uygun borç yoksa bekler.
+        red_bekleyen: list[tuple[KrediKartiEkstreOdeme, int, Decimal]] = []
+        aktif_gun: date | None = None
+
+        def reddedilenleri_uygula() -> None:
+            for red_od, red_kid, red_tutar in red_bekleyen:
+                kalan_red = _d(red_tutar)
+                if kalan_red <= SIFIR or red_od.tarih is None:
+                    continue
+                eklenen = SIFIR
+                for tid in kart_taksit_sirasi.get(red_kid, []):
+                    if kalan_red <= SIFIR:
+                        break
+                    bag = taksit_donemleri.get(int(tid))
+                    if bag is None or bag[0] != red_kid:
+                        continue
+                    _, taksit_donemi, taksit_tutari = bag
+                    taksit_kesim = taksit_donemi.get("kesim_tarihi")
+                    if not isinstance(taksit_kesim, date) or taksit_kesim > red_od.tarih:
+                        continue
+                    donem_kalan = max(
+                        SIFIR, _d(taksit_donemi["toplam"]) - _d(taksit_donemi["odenen"])
+                    )
+                    sayilan = min(
+                        kalan_red,
+                        max(SIFIR, taksit_tutari - taksit_odenen.get(int(tid), SIFIR)),
+                        donem_kalan,
+                    )
+                    if sayilan <= SIFIR:
+                        continue
+                    taksit_odenen[int(tid)] = taksit_odenen.get(int(tid), SIFIR) + sayilan
+                    taksit_donemi["odenen"] += sayilan
+                    taksit_donemi["mahsup_odemeleri"].append((red_od, sayilan))
+                    kalan_red -= sayilan
+                    eklenen += sayilan
+                if eklenen > SIFIR:
+                    oid = int(red_od.id)
+                    odeme_uygulanan[oid] = _d(odeme_uygulanan.get(oid, SIFIR) + eklenen)
+            red_bekleyen.clear()
+
         for e, od in ekstre_odemeleri:
+            if od.tarih is not None and aktif_gun is not None and od.tarih != aktif_gun:
+                reddedilenleri_uygula()
+            if od.tarih is not None:
+                aktif_gun = od.tarih
             kid = int(e.kredi_karti_id)
             kart = kartlar[kid]
             gecerli = KrediKartiEkstreService._odeme_gecerli(od, tarih)
@@ -977,13 +1034,18 @@ class KrediKartiEkstreService:
             # dönem bağlantısı bozulduğunda kimliği kurtarmak için kullanılır.
             # Tahsissiz (fazla_odeme) pay dönem borcundan düşülmez — aksi halde
             # bekleyen kredi (ör. 968,59) yanlışlıkla yeni dönemi kapatır.
-            def _odeme_donemine_yaz(hedef_kesim: date, miktar: Decimal) -> None:
-                """Ödeme tarihinden sonraki kesime erken yazma; aksi halde hedefe yaz."""
+            def _odeme_donemine_yaz(hedef_kesim: date, miktar: Decimal) -> Decimal:
+                """Bağsız kalanı uygun döneme, dönem kalanını aşmadan yazar.
+
+                Kesimi ödeme tarihinden sonra olan ve bu yüzden reddedilen taksit
+                payı buraya gelmez. Yazılmayan tutar kullanılmamış kalır.
+                """
+                miktar = _d(miktar)
                 if miktar <= SIFIR:
-                    return
+                    return SIFIR
                 yaz_kesim = hedef_kesim
                 if od.tarih is not None and yaz_kesim > od.tarih:
-                    # Kesimden önceki ödeme, önceki kesilmiş ekstrenin açık
+                    # Kesimden önceki bağsız ödeme, önceki kesilmiş ekstrenin açık
                     # kalanı varsa o ekstreyi kapatır. Önceki dönem kapalıysa
                     # ödeme, kaydedildiği henüz kesilmemiş dönemi azaltır.
                     onceki = KrediKartiEkstreService.odeme_aninda_kesim(od.tarih, kart)
@@ -1000,18 +1062,42 @@ class KrediKartiEkstreService:
                     gg = donem_al(
                         kid, KrediKartiEkstreService.kesim_donemi(yaz_kesim, kart)
                     )
-                gg["odenen"] += miktar
-                gg["mahsup_odemeleri"].append((od, miktar))
+                kalan_donem = max(SIFIR, _d(gg["toplam"]) - _d(gg["odenen"]))
+                yazilan = min(miktar, kalan_donem)
+                if yazilan <= SIFIR:
+                    return SIFIR
+                gg["odenen"] += yazilan
+                gg["mahsup_odemeleri"].append((od, yazilan))
+                # Dönem yazımı aynı dönem taksitlerinin kalanını da düşürür;
+                # sonraki bağlantı aynı borcu ikinci kez kapatmaz.
+                kalan_dagit = yazilan
+                for tid in gg.get("taksit_ids") or []:
+                    if kalan_dagit <= SIFIR:
+                        break
+                    bag = taksit_donemleri.get(int(tid))
+                    if bag is None:
+                        continue
+                    taksit_tutari = bag[2]
+                    acik = max(SIFIR, taksit_tutari - taksit_odenen.get(int(tid), SIFIR))
+                    pay = min(kalan_dagit, acik)
+                    if pay <= SIFIR:
+                        continue
+                    taksit_odenen[int(tid)] = taksit_odenen.get(int(tid), SIFIR) + pay
+                    kalan_dagit -= pay
+                return yazilan
 
+            uygulanan = SIFIR
             if not aktif_paylar:
-                uygulanan = max(SIFIR, tutar - _d(getattr(od, "fazla_odeme", None) or 0))
-                _odeme_donemine_yaz(hedef, uygulanan)
+                # Bağsız ödeme: aynı ödemede daha önce kabul edilen pay yoktur.
+                # Dönem sırası tarih + kimliktir; sonraki ödeme aynı kalanı ikinci kez kapatmaz.
+                uygulanan = _odeme_donemine_yaz(hedef, tutar)
+                odeme_uygulanan[int(od.id)] = uygulanan
                 continue
             # Bir ödeme payı varsa eski ekstre tarihi değil, bağlı taksitin gerçek
-            # dönemi belirleyicidir. Fazla pay ikinci bir taksiti kendiliğinden kapatmaz.
-            # Ödeme tarihinden SONRA kesilen döneme erken mahsup yok (ör. 19.10
-            # ödemesi 08.11 ekstresini kapatamaz — banka önceki dönemi kapatmıştır).
-            kalan_odeme = max(SIFIR, tutar - _d(od.fazla_odeme or 0))
+            # dönemi belirleyicidir. Kayıtlı fazla_odeme geçerli bağı kesmez.
+            # Ödeme tarihinden SONRA kesilen döneme erken mahsup yok.
+            kalan_odeme = tutar
+            reddedilen = SIFIR
             for pay in aktif_paylar:
                 tid = int(pay.taksit_id)
                 bag = taksit_donemleri.get(tid)
@@ -1024,16 +1110,43 @@ class KrediKartiEkstreService:
                     and isinstance(taksit_kesim, date)
                     and taksit_kesim > od.tarih
                 ):
+                    # Gelecek taksit kapanmaz. Pay, günün geçerli bağlarından
+                    # sonra ödeme gününde kesimi gelmiş açık borca ayrılır.
+                    red_pay = min(kalan_odeme, max(SIFIR, _d(pay.tutar)))
+                    kalan_odeme -= red_pay
+                    reddedilen += red_pay
                     continue
-                sayilan = min(kalan_odeme, max(SIFIR, _d(pay.tutar)),
-                              max(SIFIR, taksit_tutari - taksit_odenen.get(tid, SIFIR)))
+                donem_kalan = max(
+                    SIFIR, _d(taksit_donemi["toplam"]) - _d(taksit_donemi["odenen"])
+                )
+                sayilan = min(
+                    kalan_odeme,
+                    max(SIFIR, _d(pay.tutar)),
+                    max(SIFIR, taksit_tutari - taksit_odenen.get(tid, SIFIR)),
+                    donem_kalan,
+                )
                 if sayilan > SIFIR:
                     taksit_odenen[tid] = taksit_odenen.get(tid, SIFIR) + sayilan
                     taksit_donemi["odenen"] += sayilan
                     taksit_donemi["mahsup_odemeleri"].append((od, sayilan))
                     kalan_odeme -= sayilan
-            # Paylar tüketemediyse (iptal/erken-kesim filtresi) kalanı uygun döneme yaz
-            _odeme_donemine_yaz(hedef, kalan_odeme)
+                    uygulanan += sayilan
+            # Yalnız bağlanmamış kalan, dönem borcunu aşmadan hedefe yazılır.
+            uygulanan += _odeme_donemine_yaz(hedef, kalan_odeme)
+            odeme_uygulanan[int(od.id)] = _d(uygulanan)
+            if reddedilen > SIFIR:
+                red_bekleyen.append((od, kid, reddedilen))
+        reddedilenleri_uygula()
+        for kid, kv in sonuc.items():
+            kabul = {}
+            for tid, odenen in taksit_odenen.items():
+                bag = taksit_donemleri.get(int(tid))
+                if bag is not None and bag[0] == kid:
+                    kabul[int(tid)] = _d(odenen)
+            kv["taksit_kabul"] = kabul
+            kv["odeme_uygulanan"] = {
+                oid: tut for oid, tut in odeme_uygulanan.items()
+            }
         for e in session.scalars(select(KrediKartiEkstre)
                                  .where(KrediKartiEkstre.kredi_karti_id.in_(list(kartlar)))).all():
             kid = int(e.kredi_karti_id)
@@ -1146,42 +1259,16 @@ class KrediKartiEkstreService:
                     g["eslesme_bekleyen"] = SIFIR
                     g["banka_kapandi"] = False
                     g["pc_fark"] = SIFIR
-            # Kayıtlı fazla, aynı ödemenin tarihinde kesilmiş açık dönemi kapatabilir.
-            # Sonraki kesime taşınmaz; bankanın kapattığı dönem yeniden açılmaz.
-            fazla_kullanilan: dict[int, Decimal] = {}
-            kart_id = int(k["kart"].id)
-            for e, od in ekstre_odemeleri:
-                kid = int(e.kredi_karti_id)
-                if kid != kart_id:
-                    continue
-                if not KrediKartiEkstreService._odeme_gecerli(od, tarih):
-                    continue
-                if tarih is not None and od.tarih and od.tarih > tarih:
-                    continue
-                fazla = _d(getattr(od, "fazla_odeme", None) or 0)
-                if fazla <= 0 or od.tarih is None:
-                    continue
-                hedef = odeme_hedef_kesim.get(int(od.id))
-                if hedef is None or hedef > od.tarih:
-                    continue
-                g = sonuc[kid]["donemler"].get(hedef)
-                if g is None or _d(g.get("kalan")) <= 0:
-                    continue
-                ek = min(fazla, _d(g["kalan"]))
-                if ek <= 0:
-                    continue
-                g["odenen"] = _d(g["odenen"] + ek)
-                g["net"] = _d(g["toplam"] - g["odenen"])
-                g["kalan"] = max(g["net"], SIFIR)
-                g["mahsup_odemeleri"].append((od, ek))
-                fazla_kullanilan[int(od.id)] = ek
+            # Kullanılmamış tutar, ödeme tutarı eksi bu hesapta kabul edilen paydır.
+            # Kayıtlı fazla_odeme ayrı bir ikinci kapama veya tavan değildir.
             k["toplam_borc"] = _d(k["harcama"] - k["odenen"])
             kullanilmayan: dict[str, dict] = {}
             for g in k["donemler"].values():
                 for od in g["odemeler"]:
                     if not KrediKartiEkstreService._odeme_gecerli(od, tarih):
                         continue
-                    fazla = _d(getattr(od, "fazla_odeme", None) or 0) - fazla_kullanilan.get(int(od.id), SIFIR)
+                    uygulanan = _d(odeme_uygulanan.get(int(od.id), SIFIR))
+                    fazla = _d(_d(od.tutar) - uygulanan)
                     if fazla <= 0:
                         continue
                     anahtar = (getattr(od, "finans_belge_no", None) or od.belge_no or "").strip()
@@ -1306,6 +1393,32 @@ class KrediKartiEkstreService:
             session=session,
             limit_tarih=tarih,
         )
+
+    @staticmethod
+    def kart_borc_ozetleri(kart_ids, *, tarih: date | None = None, session=None) -> dict[int, dict]:
+        """Birden fazla kartın borç özetini tek dönem hesabıyla üretir."""
+        ids = [int(k) for k in kart_ids]
+        if not ids:
+            return {}
+        if session is None:
+            KrediKartiEkstreService.schema_hazirla()
+            with get_session() as s:
+                return KrediKartiEkstreService.kart_borc_ozetleri(ids, tarih=tarih, session=s)
+        veri = KrediKartiEkstreService.donem_borclari(
+            session, tarih=tarih, kart_ids=ids, sema_hazirla=False
+        )
+        bugun = tarih or date.today()
+        sonuc = {}
+        for kid in ids:
+            if kid not in veri:
+                continue
+            sonuc[kid] = KrediKartiEkstreService.borc_ozeti_hesapla(
+                veri[kid],
+                bugun=bugun,
+                session=session,
+                limit_tarih=tarih,
+            )
+        return sonuc
 
     @staticmethod
     def gelecek_donem_ozeti(
@@ -1723,7 +1836,7 @@ class KrediKartiEkstreService:
         # yalnız ayrıca yansıtılmış ve bu ödemeyle kapanmamış satırda korunmaz: ekstre
         # ödemesi kapanış durumunu yeniden kurar.
         for t in taksitler:
-            if kalan[t.id] <= Decimal("0.001"):
+            if _d(kalan[t.id]) <= SIFIR:
                 t.durum = "ODENDI"
             else:
                 t.durum = "BEKLIYOR"
@@ -1734,7 +1847,7 @@ class KrediKartiEkstreService:
             if (t.durum or "").upper() != "KARTA_ISLENDI":
                 continue
             odenen = _d(getattr(t, "odenen_tutar", None) or 0)
-            if odenen + Decimal("0.001") >= _d(t.tutar) and _d(t.tutar) > 0:
+            if _d(odenen) >= _d(t.tutar) and _d(t.tutar) > 0:
                 continue
             t.durum = "BEKLIYOR"
         session.flush()

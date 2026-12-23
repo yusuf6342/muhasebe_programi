@@ -95,6 +95,69 @@ def gider_fisi_id_ile(fis_id: int, belge_no: str = ""):
     return fis
 
 
+def hizmet_fatura_kaynak_id(belge_no: str, cari_id: int | None = None) -> int | None:
+    """Belge numarası birebir hizmet faturası. Cari verilmişse başka carinin faturası seçilmez."""
+    from database.models.hizmet_faturasi import HizmetFaturasi
+
+    no = (belge_no or "").strip()
+    if not no:
+        return None
+    with get_session() as session:
+        faturalar = list(
+            session.scalars(select(HizmetFaturasi).where(HizmetFaturasi.fatura_no == no)).all()
+        )
+        if cari_id is not None:
+            faturalar = [f for f in faturalar if int(f.cari_id) == int(cari_id)]
+        if len(faturalar) > 1:
+            raise EvrakKimlikHatasi(
+                f"{no} için birden fazla hizmet faturası var. Başka evrak açılmadı."
+            )
+        if not faturalar:
+            if cari_id is not None:
+                baska = session.scalar(
+                    select(HizmetFaturasi.id).where(HizmetFaturasi.fatura_no == no)
+                )
+                if baska is not None:
+                    raise EvrakKimlikHatasi(
+                        f"{no} bu cariye ait hizmet faturası değil. Başka evrak açılmadı."
+                    )
+            return None
+        return int(faturalar[0].id)
+
+
+def cari_islem_kaynak_id(
+    belge_no: str,
+    *,
+    cari_id: int | None = None,
+    kayit_id: int | None = None,
+    kaynak: str | None = None,
+) -> int | None:
+    """Cari hareket kimliği. Satış hareketi kimliği cari işlem sanılmaz."""
+    from database.models.cari import CariIslem
+
+    belge = (belge_no or "").strip()
+    kaynak_ad = (kaynak or "").strip()
+    if kayit_id and kaynak_ad == "cari_islem":
+        cari_islem_dogrula(int(kayit_id), belge)
+        return int(kayit_id)
+    if kaynak_ad == "satis_hareketi":
+        return None
+    if not belge:
+        return None
+    with get_session() as session:
+        sorgu = select(CariIslem).where(CariIslem.belge_no == belge)
+        if cari_id is not None:
+            sorgu = sorgu.where(CariIslem.cari_id == int(cari_id))
+        aday = list(session.scalars(sorgu).all())
+        if len(aday) > 1:
+            raise EvrakKimlikHatasi(
+                f"{belge} için tek cari hareket bulunamadı. Başka evrak açılmadı."
+            )
+        if not aday:
+            return None
+        return int(aday[0].id)
+
+
 def gider_fisi_birebir(belge_no: str):
     """Yalnız belge numarası birebir eşit olan gider fişi. Benzer numara seçilmez."""
     from database.models.finans import GiderFisi

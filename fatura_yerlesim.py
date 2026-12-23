@@ -181,6 +181,7 @@ def arac_cubugu_sigdir_kur(dialog) -> None:
                     gw, _gh = ftema.fatura_buton_olculeri(dialog, grup=getattr(w, "_grup", "dis"))
                 else:
                     gw = int(hedef)
+                gw = max(gw, int(getattr(w, "_en_az_gw", 0) or 0))  # uzun etiket kesilmesin
                 if int(getattr(w, "_gw", 0) or 0) == gw:
                     continue
                 w._gw = gw

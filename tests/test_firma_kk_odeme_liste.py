@@ -7,6 +7,7 @@ import unittest
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -48,14 +49,30 @@ class FirmaKkOdemeListeTest(unittest.TestCase):
     def test_odeme_hesaplari_pos_ve_kk_karismaz(self):
         from kasa_makbuz_ui import ODEME_HAVALE_SEKLI, ODEME_NAKIT_SEKLI, SIRKET_KARTI_SEKLI
 
-        # Firma kartı şekli finans hesabı döndürmez (UI tanım listesi kullanır)
-        self.assertEqual(FinansService.odeme_hesaplari(SIRKET_KARTI_SEKLI), [])
-        for h in FinansService.odeme_hesaplari(ODEME_NAKIT_SEKLI):
-            self.assertEqual((h.hesap_turu or "").upper(), "KASA")
-        from database.models.finans import mevduat_kmh_turu_mu
+        from database.models.finans import FinansHesabi
 
-        for h in FinansService.odeme_hesaplari(ODEME_HAVALE_SEKLI):
-            self.assertTrue(mevduat_kmh_turu_mu(h.alt_hesap_turu))
+        # Liste sabittir: bilgisayarda bağlı olan firma veritabanı okunmaz
+        hesaplar = [
+            FinansHesabi(id=i, hesap_adi=ad, hesap_turu=tur, alt_hesap_turu=alt, aktif=aktif)
+            for i, (ad, tur, alt, aktif) in enumerate(
+                [
+                    ("KASA", "KASA", None, True),
+                    ("MEVDUAT", "BANKA", "MEVDUAT", True),
+                    ("KMH", "BANKA", "KMH", True),
+                    ("KART", "BANKA", "KREDI_KARTI", True),
+                    ("KAPALI KART", "BANKA", "KREDI_KARTI", False),
+                    ("POS", "BANKA", "POS", True),
+                ],
+                1,
+            )
+        ]
+        with patch.object(FinansService, "hesaplar", return_value=hesaplar):
+            for sekil, beklenen in (
+                (SIRKET_KARTI_SEKLI, {"KART"}),
+                (ODEME_NAKIT_SEKLI, {"KASA"}),
+                (ODEME_HAVALE_SEKLI, {"MEVDUAT", "KMH"}),
+            ):
+                self.assertEqual({h.hesap_adi for h in FinansService.odeme_hesaplari(sekil)}, beklenen, sekil)
 
 
 if __name__ == "__main__":

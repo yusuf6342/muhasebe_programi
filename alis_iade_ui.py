@@ -283,16 +283,28 @@ class SatirDuzenleDialog(tk.Toplevel):
         for sira, (anahtar, etiket) in enumerate((
                 ("miktar", "Miktar"), ("birim", "Birim"), ("birim_fiyat", "Birim Fiyat (TL)"),
                 ("iskonto_orani", "İskonto 1 %"), ("iskonto_orani_2", "İskonto 2 %"),
-                ("iskonto_orani_3", "İskonto 3 %"), ("kdv_orani", "KDV %"))):
+                ("iskonto_orani_3", "İskonto 3 %"), ("kdv_orani", "KDV %"),
+                ("net_tutar", "Net Tutar (KDV dahil)"))):
             tk.Label(ic, text=etiket, bg=BEYAZ).grid(row=sira, column=0, sticky="w", pady=2)
             if anahtar == "birim":
                 w = ttk.Combobox(ic, values=birimler, state="readonly", width=14)
                 w.set(satir.get("birim") or (birimler[0] if birimler else "Adet"))
             else:
                 w = ttk.Entry(ic, width=16)
-                w.insert(0, miktar_metni(satir.get(anahtar) or 0))
+                if anahtar == "net_tutar":
+                    from database.alis_iade_faturasi_service import AlisIadeFaturasiService
+
+                    w.insert(0, miktar_metni(AlisIadeFaturasiService.satir_tutarlari(satir)["genel_toplam"]))
+                else:
+                    w.insert(0, miktar_metni(satir.get(anahtar) or 0))
             w.grid(row=sira, column=1, sticky="w", padx=8, pady=2)
             self.alanlar[anahtar] = w
+        self._fiyat_kdv_dahil = bool(satir.get("fiyat_kdv_dahil"))
+        self._satir = dict(satir)
+        self.alanlar["birim_fiyat"].bind("<KeyPress>", self._fiyat_komut)
+        self.alanlar["birim_fiyat"].bind("<KeyRelease>", lambda _e: setattr(self, "_komut_kilit", False))
+        self._net_elle = False
+        self.alanlar["net_tutar"].bind("<Key>", lambda _e: setattr(self, "_net_elle", True))
         btn = tk.Frame(ic, bg=BEYAZ)
         btn.grid(row=10, column=0, columnspan=2, sticky="e", pady=(8, 0))
         tk_buton(btn, "Tamam", self.tamam, rol="onay").pack(side="right")
@@ -300,27 +312,95 @@ class SatirDuzenleDialog(tk.Toplevel):
         self.bind("<Return>", lambda _e: self.tamam())
         self.alanlar["miktar"].focus_set()
 
+    def _fiyat_komut(self, event):
+        from fiyat_esas_ui import komut_harfi
+        from database.fiyat_esas_service import b_miktara_bol, h_ciplak_fiyat, sayi_coz
+
+        harf = komut_harfi(event)
+        if not harf:
+            return None
+        if getattr(self, "_komut_kilit", False):
+            return "break"
+        self._komut_kilit = True
+        ham = self.alanlar["birim_fiyat"].get()
+        try:
+            if harf == "b":
+                yeni = b_miktara_bol(ham, self.alanlar["miktar"].get())
+            elif harf == "h":
+                yeni = h_ciplak_fiyat(ham, self.alanlar["kdv_orani"].get())
+                self._fiyat_kdv_dahil = False
+            else:
+                yeni = sayi_coz(ham, "Fiyat")
+                self._fiyat_kdv_dahil = True
+        except ValueError as hata:
+            messagebox.showwarning("Fiyat", str(hata), parent=self)
+            return "break"
+        self.alanlar["birim_fiyat"].delete(0, "end")
+        self.alanlar["birim_fiyat"].insert(0, miktar_metni(yeni))
+        self._net_elle = False
+        self._net_tutar_yenile()
+        return "break"
+
+    def _net_tutar_yenile(self):
+        from database.alis_iade_faturasi_service import AlisIadeFaturasiService
+
+        try:
+            deneme = dict(self._satir)
+            for anahtar, widget in self.alanlar.items():
+                if anahtar in ("birim", "net_tutar"):
+                    continue
+                deneme[anahtar] = _d(widget.get())
+            deneme["birim"] = self.alanlar["birim"].get()
+            deneme["fiyat_kdv_dahil"] = self._fiyat_kdv_dahil
+            tutar = AlisIadeFaturasiService.satir_tutarlari(deneme)["genel_toplam"]
+        except Exception:
+            return
+        self.alanlar["net_tutar"].delete(0, "end")
+        self.alanlar["net_tutar"].insert(0, miktar_metni(tutar))
+
     def tamam(self):
         try:
-            sonuc = {k: (w.get() if k == "birim" else _d(w.get())) for k, w in self.alanlar.items()}
+            sonuc = {k: (w.get() if k == "birim" else _d(w.get())) for k, w in self.alanlar.items() if k != "net_tutar"}
+            hedef = _d(self.alanlar["net_tutar"].get())
         except ValueError as hata:
             messagebox.showerror("Satır", str(hata), parent=self)
             return
         if sonuc["miktar"] <= 0:
             messagebox.showwarning("Satır", "İade miktarı sıfırdan büyük olmalı.", parent=self)
             return
+        from database.alis_iade_faturasi_service import AlisIadeFaturasiService
+        from database.fiyat_esas_service import net_tutardan_birim_fiyat
+
+        deneme = {**self._satir, **sonuc, "fiyat_kdv_dahil": self._fiyat_kdv_dahil}
+        mevcut = AlisIadeFaturasiService.satir_tutarlari(deneme)["genel_toplam"]
+        if self._net_elle and hedef.quantize(Decimal("0.01")) != mevcut.quantize(Decimal("0.01")):
+            try:
+                sonuc["birim_fiyat"] = net_tutardan_birim_fiyat(
+                    hedef=hedef,
+                    miktar=sonuc["miktar"],
+                    iskonto1=sonuc.get("iskonto_orani") or 0,
+                    iskonto2=sonuc.get("iskonto_orani_2") or 0,
+                    iskonto3=sonuc.get("iskonto_orani_3") or 0,
+                    kdv_orani=sonuc.get("kdv_orani") or 0,
+                    fiyat_kdv_dahil=self._fiyat_kdv_dahil,
+                )
+            except ValueError as hata:
+                messagebox.showwarning("Net Tutar", str(hata), parent=self)
+                return
+        sonuc["fiyat_kdv_dahil"] = self._fiyat_kdv_dahil
         self.result = sonuc
         self.destroy()
+
+
+def _birim_fiyat(deger) -> str:
+    """Birim fiyat en az 2, en çok 4 hane; erken iki haneye yuvarlanmaz."""
+    metin = f"{_d(deger):,.4f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return metin[:-2] if metin.endswith("00") else metin
 
 
 # ====================================================================== belge penceresi
 class AlisIadeFaturasiPenceresi(tk.Toplevel):
     """Yeni (boş) veya mevcut alış iadesi. ``result`` kayıt yapıldıysa True olur."""
-
-    SATIR_KOLONLARI = (("kod", "Kod", 90), ("barkod", "Barkod", 100), ("ad", "Ürün", 200),
-                       ("miktar", "Miktar", 64), ("birim", "Birim", 56), ("temel", "Temel Karş.", 80),
-                       ("fiyat", "Fiyat", 84), ("isk", "İsk.", 64), ("net_fiyat", "Net Fiyat", 84),
-                       ("kdv", "KDV", 46), ("net_tutar", "Net Tutar", 96), ("kaynak", "Kaynak", 190))
 
     def __init__(self, parent, iade=None, kaynak_fatura=None, *, iade_id: int | None = None):
         super().__init__(parent)
@@ -422,17 +502,13 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             b = tk_buton(arac, metin, komut, rol=rol)
             b.pack(side="left", padx=(0, 6))
             self.butonlar[anahtar] = b
-        kolonlar = list(self.SATIR_KOLONLARI)
-        if self._maliyet_goster:
-            kolonlar.append(("maliyet", "İç Maliyet", 90))
+        tk_buton(arac, "Kolon Ayarları", self.kolon_ayarlari_ac, rol="ikincil").pack(side="left", padx=(0, 6))
+        from fatura_satir_kolon_prefs import evrak_kolonlari_kur
+
         cerceve = tk.Frame(satir_ic, bg=BEYAZ)
         cerceve.pack(fill="both", expand=True)
-        self.tablo = ttk.Treeview(cerceve, columns=[k for k, *_ in kolonlar], show="headings", selectmode="browse",
-                                  height=8)
-        for k, b, w in kolonlar:
-            self.tablo.heading(k, text=b)
-            self.tablo.column(k, width=w, minwidth=40, stretch=k in ("ad", "kaynak"),
-                              anchor="w" if k in ("kod", "barkod", "ad", "birim", "kaynak") else "e")
+        self.tablo = ttk.Treeview(cerceve, show="headings", selectmode="browse", height=8)
+        evrak_kolonlari_kur(self, self.tablo, self._kolon_ekrani())
         ys = ttk.Scrollbar(cerceve, orient="vertical", command=self.tablo.yview)
         xs = ttk.Scrollbar(cerceve, orient="horizontal", command=self.tablo.xview)
         self.tablo.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -444,6 +520,29 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         self.tablo.bind("<Double-1>", self._tablo_cift_tik)
         self.tablo.bind("<F2>", self._tablo_f2)
         self.tablo.bind("<Button-3>", self._tablo_sag_tik)
+
+    def _kolon_ekrani(self) -> str:
+        from fatura_satir_kolon_prefs import EKRAN_ALIS_IADE, EKRAN_ALIS_IADE_MALIYET
+
+        return EKRAN_ALIS_IADE_MALIYET if self._maliyet_goster else EKRAN_ALIS_IADE
+
+    def kolon_ayarlari_ac(self):
+        from fatura_satir_kolon_prefs import evrak_kolon_ayarlari_ac
+
+        return evrak_kolon_ayarlari_ac(self, self.tablo, self._kolon_ekrani(), "Alış İade Faturası")
+
+    def _doviz_metinleri(self, s: dict) -> dict:
+        """Belge para birimi, kuru ve dövizli birim fiyat (tutar kolonları TL kalır)."""
+        pb = self.para_birimi.get() or "TRY"
+        try:
+            kur = Decimal("1") if pb == "TRY" else _d(self.kur.get())
+        except ValueError:
+            kur = SIFIR
+        esas = " dahil" if s.get("fiyat_kdv_dahil") else " +KDV"
+        return {
+            "para_birimi": pb, "kur": miktar_metni(kur) if kur > 0 else "",
+            "fiyat_doviz": f"{_birim_fiyat(_d(s.get('birim_fiyat')) / kur)} {pb}{esas}" if kur > 0 else "",
+        }
 
     def _tablo_cift_tik(self, event):
         """Ürün kodu / barkod / adı: bağlı stok kartı; diğer kolonlar: satır düzenleme."""
@@ -584,6 +683,10 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         if self._yukleniyor:
             return
         self._kirli = True
+        for sira, s in enumerate(self.satirlar):
+            if self.tablo.exists(str(sira)):
+                for kolon, metin in self._doviz_metinleri(s).items():
+                    self.tablo.set(str(sira), kolon, metin)
         self._durum_uygula()
 
     # ---------------------------------------------------------------- tedarikçi / depo
@@ -707,6 +810,8 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         return "SEÇİLMEDİ"
 
     def _satirlari_ciz(self):
+        from fatura_satir_kolon_prefs import degerleri_sirala, mali_metinler
+
         self.tablo.delete(*self.tablo.get_children())
         for sira, s in enumerate(self.satirlar):
             t = S.satir_tutarlari(s)
@@ -714,17 +819,25 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             kart = self._kart(s["urun_kodu"])
             isk = "+".join(miktar_metni(s.get(a) or 0) for a in ("iskonto_orani", "iskonto_orani_2", "iskonto_orani_3")
                            if _d(s.get(a)) > 0) or "0"
-            degerler = [s["urun_kodu"], s.get("barkod") or "", s.get("urun_adi") or "", miktar_metni(s["miktar"]),
-                        s.get("birim") or "", (f"{miktar_metni(temel)} {kart.birim or 'Adet'}" if temel is not None
-                                               and kart is not None else "TANIMSIZ BİRİM"),
-                        para(s.get("birim_fiyat")), isk, para(t["net_birim"]), miktar_metni(s.get("kdv_orani") or 0),
-                        para(t["net"]), self._kaynak_etiketi(s)]
+            degerler = {
+                "kod": s["urun_kodu"], "barkod": s.get("barkod") or "", "ad": s.get("urun_adi") or "",
+                "aciklama": s.get("aciklama") or "", "miktar": miktar_metni(s["miktar"]), "birim": s.get("birim") or "",
+                "temel": f"{miktar_metni(temel)} {kart.birim or 'Adet'}" if temel is not None and kart is not None
+                else "TANIMSIZ BİRİM",
+                "fiyat": para(s.get("birim_fiyat")) + (" dahil" if s.get("fiyat_kdv_dahil") else " +KDV"),
+                "isk": isk, "kdv": miktar_metni(s.get("kdv_orani") or 0),
+                "net_tutar": para(t["net"]), "toplam": para(t["genel_toplam"]), "kaynak": self._kaynak_etiketi(s),
+                **self._doviz_metinleri(s),
+                **mali_metinler(s, matrah=t["net"], kdv=t["kdv"], iskonto=t["iskonto"], para=para,
+                                birim_fiyat=_birim_fiyat),
+            }
+            degerler["net_fiyat"] = degerler["net_birim_haric"]
             if self._maliyet_goster:
-                degerler.append(para(s["stok_maliyet"]) if s.get("stok_maliyet") is not None else "—")
+                degerler["maliyet"] = para(s["stok_maliyet"]) if s.get("stok_maliyet") is not None else "—"
             etiket = self._kaynak_etiketi(s)
             tag = ("eksik",) if etiket.startswith("SEÇİLMEDİ") or temel is None else (
                 ("kaynaksiz",) if s.get("kaynak_durumu") in (KAYNAKSIZ, BASKA_TEDARIKCI, DEVIR) else ())
-            self.tablo.insert("", "end", iid=str(sira), values=degerler, tags=tag)
+            self.tablo.insert("", "end", iid=str(sira), values=degerleri_sirala(self.tablo, degerler), tags=tag)
         self._toplamlari_guncelle()
 
     def _toplamlari_guncelle(self):
@@ -923,7 +1036,8 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         yeni = dict(satir)
         yeni.update({"miktar": miktar, "birim": birim, "birim_fiyat": fiyat, "iskonto_orani": a["iskonto_orani"],
                      "iskonto_orani_2": a["iskonto_orani_2"], "iskonto_orani_3": a["iskonto_orani_3"],
-                     "kdv_orani": a["kdv_orani"], "kaynak_fatura_satiri_id": a["satir_id"],
+                     "kdv_orani": a["kdv_orani"], "fiyat_kdv_dahil": bool(a.get("fiyat_kdv_dahil")),
+                     "kaynak_fatura_satiri_id": a["satir_id"],
                      "kaynak_etiket": f"{a['fatura_no']} · {a['tarih']:%d.%m.%Y}" if a.get("tarih") else a["fatura_no"]})
         if (self.para_birimi.get() or "TRY") != "TRY" and _d(a.get("birim_fiyat_doviz")) > 0:
             yeni["birim_fiyat_doviz"] = a["birim_fiyat_doviz"] / (carpan if birim != a.get("birim") else 1)
@@ -1151,7 +1265,8 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
                 "miktar": _d(s.miktar), "birim": s.birim, "birim_fiyat": _d(s.birim_fiyat),
                 "birim_fiyat_doviz": _d(s.birim_fiyat_doviz), "iskonto_orani": _d(s.iskonto_orani),
                 "iskonto_orani_2": _d(s.iskonto_orani_2), "iskonto_orani_3": _d(s.iskonto_orani_3),
-                "kdv_orani": _d(s.kdv_orani), "kaynak_fatura_satiri_id": s.kaynak_fatura_satiri_id,
+                "kdv_orani": _d(s.kdv_orani), "fiyat_kdv_dahil": bool(getattr(s, "fiyat_kdv_dahil", False)),
+                "kaynak_fatura_satiri_id": s.kaynak_fatura_satiri_id,
                 "kaynak_durumu": s.kaynak_durumu if not s.kaynak_fatura_satiri_id else None,
                 "kaynak_gerekce": s.kaynak_gerekce, "kaynak_lot_id": s.kaynak_lot_id,
                 "kaynak_onay_imza": s.kaynak_onay_imza, "kaynak_onaylayan": s.kaynak_onaylayan,
@@ -1191,7 +1306,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         for s in self.satirlar:
             v = {k: s.get(k) for k in ("urun_kodu", "urun_adi", "barkod", "miktar", "birim", "birim_fiyat",
                                        "birim_fiyat_doviz", "iskonto_orani", "iskonto_orani_2", "iskonto_orani_3",
-                                       "kdv_orani", "kaynak_fatura_satiri_id", "kaynaklar", "kaynak_durumu",
+                                       "kdv_orani", "fiyat_kdv_dahil", "kaynak_fatura_satiri_id", "kaynaklar", "kaynak_durumu",
                                        "kaynak_gerekce", "kaynak_lot_id", "kaynak_onay_imza", "kaynak_onaylayan",
                                        "kaynak_onay_tarihi") if s.get(k) not in (None, "")}
             sonuc.append(v)

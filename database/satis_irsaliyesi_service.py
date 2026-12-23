@@ -944,6 +944,7 @@ class SatisIrsaliyesiService:
                         "KDV",
                         Decimal("0"),
                     ),
+                    "fiyat_kdv_dahil": bool(veri.get("fiyat_kdv_dahil")),
                     "depo": veri.get("depo") or header_depo,
                     "lot_no": (veri.get("lot_no") or "") or None,
                     "siparis_miktar": siparis_miktar
@@ -1292,6 +1293,7 @@ class SatisIrsaliyesiService:
                         birim_fiyat=satir.birim_fiyat,
                         iskonto_orani=satir.iskonto_orani,
                         kdv_orani=satir.kdv_orani,
+                        fiyat_kdv_dahil=bool(getattr(satir, "fiyat_kdv_dahil", False)),
                         faturalanan_miktar=Decimal("0"),
                         depo=getattr(satir, "depo", None) or depo,
                         lot_no=getattr(satir, "lot_no", None),
@@ -1358,8 +1360,10 @@ class SatisIrsaliyesiService:
         ara = Decimal("0")
         iskonto = Decimal("0")
         kdv = Decimal("0")
+        from database.fiyat_esas_service import hesap_birim_fiyati
+
         for satir in satirlar:
-            brut = satir.miktar * satir.birim_fiyat
+            brut = satir.miktar * hesap_birim_fiyati(satir, satir.birim_fiyat, satir.kdv_orani)
             indirim = brut * satir.iskonto_orani / Decimal("100")
             ara += brut
             iskonto += indirim

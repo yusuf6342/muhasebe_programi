@@ -216,6 +216,7 @@ class AlisIrsaliyesiService:
                         birim_fiyat=decimal(veri["birim_fiyat"], "Birim fiyat", Decimal("0")),
                         iskonto_orani=decimal(veri.get("iskonto_orani", 0), "İskonto", Decimal("0")),
                         kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV", Decimal("0")),
+                        fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                         faturalanan_miktar=Decimal("0"),
                     )
                 )
@@ -279,8 +280,10 @@ class AlisIrsaliyesiService:
         ara = Decimal("0")
         iskonto = Decimal("0")
         kdv = Decimal("0")
+        from database.fiyat_esas_service import hesap_birim_fiyati
+
         for satir in satirlar:
-            brut = satir.miktar * satir.birim_fiyat
+            brut = satir.miktar * hesap_birim_fiyati(satir, satir.birim_fiyat, satir.kdv_orani)
             indirim = brut * satir.iskonto_orani / Decimal("100")
             ara += brut
             iskonto += indirim

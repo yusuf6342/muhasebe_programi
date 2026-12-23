@@ -308,6 +308,8 @@ class CariIslem(Base):
     kur: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=1)
     borc_esasi: Mapped[str] = mapped_column(String(20), nullable=False, default="TL_SABIT")
     istek_anahtari: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    # Tahsilat/ödeme işlem saati. NULL = bilinmiyor. Makbuz veya POS saati varsa o kaynak önceliklidir.
+    islem_saati: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
     cari: Mapped["Cari"] = relationship("Cari", foreign_keys=[cari_id])
 

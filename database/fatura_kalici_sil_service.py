@@ -593,6 +593,9 @@ def _sil_satis_iade(fid: int, neden: str, kimlik: str) -> dict[str, Any]:
             },
         )
         if (f.durum or "") != "İPTAL":
+            from database.satis_iade_odeme_service import iade_iptalinde_kaldir
+
+            iade_iptalinde_kaldir(session, f, f"İade kalıcı silindi {no}")
             CariService._aciklara_geri_al(session, f.cari_id, toplam, no)
             SatisIadeFaturasiService._iade_girislerini_geri_al(session, no)
             session.execute(delete(FinansHareketi).where(FinansHareketi.belge_no == no))

@@ -9,7 +9,12 @@
 param(
     [Parameter(Mandatory = $true)][string]$DistDir,
     [string]$Cikti = "C:\CinMuhasebeKurulum",
-    [string]$Iscc = ""
+    [string]$Iscc = "",
+    # Teslim dosya adi (uzantisiz); bos ise CinMuhasebe_Setup_<surum>_<tarih>
+    [string]$CiktiAdi = "",
+    # Guncelleme oncesi dogrulanan ortak yedek: zaman metni ve SHA256("firma_db|sistem_db")
+    [string]$YedekZamani = "",
+    [string]$YedekOzeti = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,10 +52,10 @@ foreach ($f in @("CinMuhasebe_Kurulum.iss", "KURULUM_VE_ILK_GIRIS.txt")) {
 }
 
 New-Item -ItemType Directory -Path $Cikti -Force | Out-Null
-& $Iscc "/DAppVersion=$surum" "/DDistDir=$dist" "/DBuildDate=$tarih" "/O$Cikti" (Join-Path $burasi "CinMuhasebe_Kurulum.iss")
+$ad = if ($CiktiAdi) { $CiktiAdi } else { "CinMuhasebe_Setup_${surum}_$tarih" }
+& $Iscc "/DAppVersion=$surum" "/DDistDir=$dist" "/DBuildDate=$tarih" "/DCiktiAdi=$ad" "/DYedekZamani=$YedekZamani" "/DYedekOzeti=$YedekOzeti" "/O$Cikti" (Join-Path $burasi "CinMuhasebe_Kurulum.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC hata kodu: $LASTEXITCODE" }
 
-$ad = "CinMuhasebe_Setup_${surum}_$tarih"
 $kurulum = Join-Path $Cikti "$ad.exe"
 $ozet = @(
     "# Cin Muhasebe kurulum paketi",

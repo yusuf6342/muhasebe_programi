@@ -35,15 +35,31 @@ def _net_tutar(cari_id: int) -> Decimal:
 
 
 class CariDekontDialog(tk.Toplevel):
-    def __init__(self, parent, cari, *, dekont_tur: str = DEKONT_BORC):
+    def __init__(
+        self,
+        parent,
+        cari,
+        *,
+        dekont_tur: str = DEKONT_BORC,
+        kayit: dict | None = None,
+        duzenle: bool = True,
+    ):
         super().__init__(parent)
         self.cari = cari
+        self.kayit = kayit
+        self.duzenle = True if kayit is None else bool(duzenle)
         self.dekont_tur = (
             DEKONT_ALACAK if (dekont_tur or "").upper() == DEKONT_ALACAK else DEKONT_BORC
         )
+        if kayit and kayit.get("dekont_tur"):
+            self.dekont_tur = kayit["dekont_tur"]
         self.result = None
         self._kayit_isleniyor = False
         baslik = "Borç Dekontu" if self.dekont_tur == DEKONT_BORC else "Alacak Dekontu"
+        if kayit and not self.duzenle:
+            baslik = f"{baslik} — Görüntüle"
+        elif kayit:
+            baslik = f"{baslik} — Düzenle"
         self.title(f"{baslik} — {cari.cari_kodu}")
         self.transient(parent)
         try:
@@ -91,17 +107,53 @@ class CariDekontDialog(tk.Toplevel):
 
         form = ttk.Frame(govde)
         form.pack(fill="x", pady=10)
-        ttk.Label(form, text="Tarih").grid(row=0, column=0, sticky="w", pady=4)
+        kayit = self.kayit or {}
+        satir = 0
+        if kayit:
+            ttk.Label(form, text="Belge").grid(row=satir, column=0, sticky="w", pady=4)
+            self.belge = ttk.Entry(form, width=22)
+            self.belge.grid(row=satir, column=1, sticky="w", padx=8)
+            self.belge.insert(0, kayit.get("belge_no") or "")
+            self.belge.configure(state="readonly")
+            satir += 1
+            ttk.Label(form, text="Cari kodu").grid(row=satir, column=0, sticky="w", pady=4)
+            self.cari_kod = ttk.Entry(form, width=18)
+            self.cari_kod.grid(row=satir, column=1, sticky="w", padx=8)
+            self.cari_kod.insert(0, kayit.get("cari_kodu") or self.cari.cari_kodu)
+            satir += 1
+            ttk.Label(form, text="Yön").grid(row=satir, column=0, sticky="w", pady=4)
+            yon_yazi = (
+                f"Borç {tr_tutar(kayit.get('borc') or 0, birim='TL')} / "
+                f"Alacak {tr_tutar(kayit.get('alacak') or 0, birim='TL')}"
+            )
+            ttk.Label(form, text=yon_yazi).grid(row=satir, column=1, sticky="w", padx=8)
+            satir += 1
+            ttk.Label(form, text="Döviz / kur").grid(row=satir, column=0, sticky="w", pady=4)
+            ttk.Label(
+                form,
+                text=f"{kayit.get('para_birimi') or 'TRY'}  ·  kur {kayit.get('kur') or 1}",
+            ).grid(row=satir, column=1, sticky="w", padx=8)
+            satir += 1
+
+        ttk.Label(form, text="Tarih").grid(row=satir, column=0, sticky="w", pady=4)
         self.tarih = ttk.Entry(form, width=14)
-        self.tarih.grid(row=0, column=1, sticky="w", padx=8)
-        self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
+        self.tarih.grid(row=satir, column=1, sticky="w", padx=8)
+        if kayit and kayit.get("tarih"):
+            tarih = kayit["tarih"]
+            self.tarih.insert(0, tarih.strftime("%d.%m.%Y") if hasattr(tarih, "strftime") else str(tarih))
+        else:
+            self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
+        satir += 1
 
-        ttk.Label(form, text="Tutar").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Label(form, text="Tutar").grid(row=satir, column=0, sticky="w", pady=4)
         self.tutar = ttk.Entry(form, width=18)
-        self.tutar.grid(row=1, column=1, sticky="w", padx=8)
+        self.tutar.grid(row=satir, column=1, sticky="w", padx=8)
         tutar_alani(self.tutar)
+        if kayit:
+            self.tutar.insert(0, tr_tutar(kayit.get("tutar") or 0))
+        satir += 1
 
-        ttk.Label(form, text="Karşı nitelik").grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Label(form, text="Karşı nitelik").grid(row=satir, column=0, sticky="w", pady=4)
         self.nitelik = ttk.Combobox(
             form,
             values=(
@@ -113,18 +165,32 @@ class CariDekontDialog(tk.Toplevel):
             state="readonly",
             width=36,
         )
-        self.nitelik.grid(row=2, column=1, sticky="w", padx=8)
-        self.nitelik.set("YOK — yalnız cari / bilanço mahsup")
+        self.nitelik.grid(row=satir, column=1, sticky="w", padx=8)
+        nitelik_sec = {
+            NITELIK_GELIR: "GELIR — gelir etkisi",
+            NITELIK_GIDER: "GIDER — gider etkisi",
+            NITELIK_BILANCO: "BILANCO — gelir/gider yok",
+        }.get(kayit.get("karsi_nitelik"), "YOK — yalnız cari / bilanço mahsup")
+        self.nitelik.set(nitelik_sec)
+        satir += 1
 
-        ttk.Label(form, text="Karşı hesap (opsiyonel)").grid(row=3, column=0, sticky="w", pady=4)
+        ttk.Label(form, text="Karşı hesap (opsiyonel)").grid(row=satir, column=0, sticky="w", pady=4)
         self.karsi = ttk.Entry(form, width=36)
-        self.karsi.grid(row=3, column=1, sticky="ew", padx=8)
+        self.karsi.grid(row=satir, column=1, sticky="ew", padx=8)
+        if kayit.get("karsi_hesap"):
+            self.karsi.insert(0, kayit.get("karsi_hesap"))
+        satir += 1
 
-        ttk.Label(form, text="Açıklama").grid(row=4, column=0, sticky="w", pady=4)
+        ttk.Label(form, text="Açıklama").grid(row=satir, column=0, sticky="w", pady=4)
         self.aciklama = ttk.Entry(form, width=42)
-        self.aciklama.grid(row=4, column=1, sticky="ew", padx=8)
-        self.aciklama.insert(0, baslik)
+        self.aciklama.grid(row=satir, column=1, sticky="ew", padx=8)
+        self.aciklama.insert(0, (kayit.get("aciklama") if kayit else None) or baslik.split(" — ")[0])
         form.columnconfigure(1, weight=1)
+        if kayit and not self.duzenle:
+            for alan in (self.tarih, self.tutar, self.karsi, self.aciklama, getattr(self, "cari_kod", None)):
+                if alan is not None:
+                    alan.configure(state="readonly")
+            self.nitelik.configure(state="disabled")
 
         # ttk.Label bazı temalarda foreground kabul etmez → tk.Label
         self.onizle_lbl = tk.Label(
@@ -136,12 +202,16 @@ class CariDekontDialog(tk.Toplevel):
 
         alt = ttk.Frame(govde)
         alt.pack(fill="x", pady=(8, 0))
-        ttk.Button(alt, text="İptal", command=self.destroy).pack(side="right")
-        self._kaydet_btn = ttk.Button(alt, text="Kaydet", command=self.kaydet)
-        self._kaydet_btn.pack(side="right", padx=8)
+        if self.kayit and not self.duzenle:
+            ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
+            self._kaydet_btn = None
+        else:
+            ttk.Button(alt, text="Vazgeç" if self.kayit else "İptal", command=self.destroy).pack(side="right")
+            self._kaydet_btn = ttk.Button(alt, text="Kaydet", command=self.kaydet)
+            self._kaydet_btn.pack(side="right", padx=8)
         self.after(50, self._onizle)
         try:
-            self.geometry("560x360")
+            self.geometry("560x480" if self.kayit else "560x360")
             self.minsize(480, 300)
         except tk.TclError:
             pass
@@ -190,7 +260,7 @@ class CariDekontDialog(tk.Toplevel):
             self.onizle_lbl.configure(text=str(exc))
 
     def kaydet(self):
-        if self._kayit_isleniyor:
+        if self._kayit_isleniyor or not self.duzenle:
             return
         try:
             tarih = __import__("datetime").datetime.strptime(
@@ -207,16 +277,36 @@ class CariDekontDialog(tk.Toplevel):
             pass
         self.update_idletasks()
         try:
-            sonuc = CariDekontService.dekont_kaydet(
-                int(self.cari.id),
-                dekont_tur=self.dekont_tur,
-                tutar=tutar,
-                tarih=tarih,
-                aciklama=self.aciklama.get().strip() or None,
-                karsi_nitelik=self._nitelik_kod(),
-                karsi_hesap=self.karsi.get().strip() or None,
-                istek_anahtari=str(uuid.uuid4()),
-            )
+            if self.kayit:
+                from database.cari_service import CariService
+
+                hedef_id = int(self.kayit["cari_id"])
+                kod = (self.cari_kod.get() or "").strip()
+                if kod and kod != (self.kayit.get("cari_kodu") or ""):
+                    bulunan = CariService.kod_ile_getir(kod)
+                    if bulunan is None:
+                        raise ValueError(f"Cari kodu bulunamadı: {kod}")
+                    hedef_id = int(bulunan.id)
+                sonuc = CariDekontService.dekont_guncelle(
+                    int(self.kayit["id"]),
+                    tarih=tarih,
+                    tutar=tutar,
+                    aciklama=self.aciklama.get().strip() or None,
+                    karsi_nitelik=self._nitelik_kod(),
+                    karsi_hesap=self.karsi.get().strip() or None,
+                    cari_id=hedef_id,
+                )
+            else:
+                sonuc = CariDekontService.dekont_kaydet(
+                    int(self.cari.id),
+                    dekont_tur=self.dekont_tur,
+                    tutar=tutar,
+                    tarih=tarih,
+                    aciklama=self.aciklama.get().strip() or None,
+                    karsi_nitelik=self._nitelik_kod(),
+                    karsi_hesap=self.karsi.get().strip() or None,
+                    istek_anahtari=str(uuid.uuid4()),
+                )
         except Exception as exc:
             messagebox.showerror("Dekont kaydedilemedi", str(exc), parent=self)
             self._kayit_isleniyor = False
@@ -227,8 +317,30 @@ class CariDekontDialog(tk.Toplevel):
             return
         self.result = sonuc
         messagebox.showinfo(
-            "Dekont kaydedildi",
+            "Dekont kaydedildi" if not self.kayit else "Dekont güncellendi",
             f"{sonuc['islem_turu']}\nBelge: {sonuc['belge_no']}",
             parent=self,
         )
         self.destroy()
+
+
+def dekont_evragi_ac(parent, islem_id: int, *, duzenle: bool = False) -> bool:
+    """Mevcut borç/alacak dekontunu açar. Yeni belge üretmez."""
+    from types import SimpleNamespace
+
+    kayit = CariDekontService.dekont_getir(int(islem_id))
+    cari = SimpleNamespace(
+        id=int(kayit["cari_id"]),
+        cari_kodu=kayit.get("cari_kodu") or "",
+        unvan=kayit.get("cari_unvan") or "",
+        cari_turu=kayit.get("cari_turu") or "",
+    )
+    dialog = CariDekontDialog(
+        parent,
+        cari,
+        dekont_tur=kayit.get("dekont_tur") or DEKONT_BORC,
+        kayit=kayit,
+        duzenle=duzenle,
+    )
+    parent.wait_window(dialog)
+    return True

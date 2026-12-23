@@ -68,7 +68,7 @@ BASLIKLAR = {
     "grup": "İşlem grubu",
     "ayri": "Ayrıntılı tür",
     "tarih": "İşlem tarihi",
-    "saat": "Saat",
+    "saat": "İşlem Saati",
     "banka": "Banka",
     "hesap": "Hesap",
     "hesap_turu": "Hesap türü",
@@ -102,7 +102,7 @@ BASLIKLAR = {
     "gelir_alt": "Alt grup",
 }
 GENISLIK = {
-    "sira": 48, "grup": 110, "ayri": 150, "tarih": 95, "saat": 55,
+    "sira": 48, "grup": 110, "ayri": 150, "tarih": 95, "saat": 110,
     "banka": 110, "hesap": 150, "hesap_turu": 100, "yon": 60,
     "cari": 170, "aciklama": 180, "belge": 120, "giris": 95, "cikis": 95,
     "pb": 45, "kaynak_tur": 150, "hesap_kodu": 90, "iban": 140,
@@ -154,9 +154,18 @@ def _tarih_metin(t) -> str:
 
 
 def _saat_metin(s) -> str:
-    if not s:
-        return "—"
-    return str(s)
+    from database.islem_saati import BILINMIYOR, saat_sec
+    from database.tahsilat_saati import tahsilat_belgesi_mi
+
+    if isinstance(s, dict):
+        saat = saat_sec(s.get("islem_saati"))
+        if saat:
+            return saat
+        if tahsilat_belgesi_mi(s.get("belge_no"), s.get("ayrintili_tur") or s.get("islem_grubu")):
+            return BILINMIYOR
+        return ""
+    saat = saat_sec(s)
+    return saat or ""
 
 
 def _gorunum_yolu() -> Path:
@@ -420,7 +429,7 @@ def banka_hareketleri_sayfasi_goster(app):
             s.get("islem_grubu") or "—",
             s.get("ayrintili_tur") or "—",
             _tarih_metin(s.get("tarih")),
-            _saat_metin(s.get("islem_saati")),
+            _saat_metin(s),
             s.get("banka_adi") or "—",
             s.get("hesap_adi") or "—",
             s.get("hesap_turu") or "—",
@@ -1023,6 +1032,8 @@ def banka_hareketleri_sayfasi_goster(app):
                 deger = s.get(alan[k])
                 if k == "plan":
                     deger = "Evet" if deger else "Hayır"
+                elif k == "saat":
+                    deger = _saat_metin(s)
                 satir.append(deger)
             satirlar.append(satir)
         ozet = S._ozet_hesapla(kaynak)
@@ -1077,8 +1088,8 @@ def banka_hareketleri_sayfasi_goster(app):
                 f"komisyon {_para((ozet.get('komisyon_pb') or {}).get(pb, '0'))}",
             )
             y -= 12
-        goster = [k for k in ("tarih", "ayri", "banka", "hesap", "belge", "giris", "cikis", "pb", "cari") ]
-        xs = [28, 90, 200, 320, 460, 560, 630, 700, 740]
+        goster = [k for k in ("tarih", "saat", "ayri", "banka", "hesap", "belge", "giris", "cikis", "pb", "cari")]
+        xs = [28, 82, 140, 230, 340, 470, 555, 620, 685, 730]
         c.setFont(font, 8)
         for x, k in zip(xs, goster):
             c.drawString(x, y, BASLIKLAR[k])

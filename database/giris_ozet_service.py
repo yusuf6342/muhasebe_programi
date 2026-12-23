@@ -185,7 +185,26 @@ def giris_degisim_imzasi() -> tuple:
     """Satış belgesi, sipariş/sevk ve kredi kartı ekstre ödemesi. Biri değişince açık giriş özeti yenilenir."""
     from database.bekleyen_satis_siparis_service import siparis_degisim_imzasi
 
-    return (satis_degisim_imzasi(), kk_ekstre_odeme_imzasi(), siparis_degisim_imzasi())
+    return (satis_degisim_imzasi(), kk_ekstre_odeme_imzasi(), siparis_degisim_imzasi(), tahsilat_saat_imzasi())
+
+
+def tahsilat_saat_imzasi() -> tuple:
+    """Tahsilat saati değişince açık giriş ayrıntısı yenilensin. Şema yazmaz."""
+    from database.models.finans import KasaMakbuzu
+
+    try:
+        with get_session() as s:
+            return tuple(
+                s.execute(
+                    select(
+                        func.count(KasaMakbuzu.id),
+                        func.coalesce(func.max(KasaMakbuzu.id), 0),
+                        func.coalesce(func.sum(func.length(KasaMakbuzu.islem_saati)), 0),
+                    )
+                ).one()
+            )
+    except Exception:
+        return (0, 0, 0)
 
 
 def satis_degisim_imzasi() -> tuple:
@@ -194,6 +213,7 @@ def satis_degisim_imzasi() -> tuple:
     Aynı süreçteki ``degisim_sayaci`` diğer terminal yazımlarını görmez; bu imza paylaşılan
     veritabanından okunur. GİRİŞ Satışlar kutusu ve Satış Faturaları listesi yoklamasında kullanılır.
     """
+    from database.models.cari import CariKapatma
     from database.models.satis_faturasi import SatisFaturasi
     from database.models.satis_iade_faturasi import SatisIadeFaturasi
     from sqlalchemy import case
@@ -227,6 +247,18 @@ def satis_degisim_imzasi() -> tuple:
                 func.coalesce(func.max(SatisIadeFaturasi.id), 0),
             )
         ).one()
+        # İade mahsubu fatura/iade satırını değiştirmeyebilir; kapatma kaydı
+        # değişince satış listesi ve giriş ayrıntısı aynı anda yenilensin.
+        kap = s.execute(
+            select(
+                func.count(CariKapatma.id),
+                func.coalesce(func.max(CariKapatma.id), 0),
+                func.coalesce(
+                    func.sum(case((CariKapatma.iptal.is_(True), 1), else_=0)),
+                    0,
+                ),
+            )
+        ).one()
     return (
         int(sf[0] or 0),
         int(sf[1] or 0),
@@ -240,6 +272,9 @@ def satis_degisim_imzasi() -> tuple:
         int(si[2] or 0),
         str(si[3] or 0),
         int(si[4] or 0),
+        int(kap[0] or 0),
+        int(kap[1] or 0),
+        int(kap[2] or 0),
         oturum.company_id,
         oturum.db_path,
     )
@@ -304,25 +339,73 @@ def _icinde(t: date | None, aralik: tuple[date, date]) -> bool:
     return t is not None and aralik[0] <= t <= aralik[1]
 
 
-def kova_toplamlari(kalemler: list[dict], d: date) -> dict[str, Decimal]:
-    """Aylık sütunlar yalnız o ayın vadesi. Bugün = rapor günü; geçmiş = bu aydan önce.
+def odeme_acik_tutari(x: dict) -> Decimal:
+    """Kısmi ödemede yalnız açık kalan. Tamamen kapanmış veya ödenmiş satır 0."""
+    if x.get("odenmis"):
+        return SIFIR
+    if x.get("acik_kalan_tutar") is not None:
+        return _q2(x.get("acik_kalan_tutar"))
+    if x.get("kalan") is not None:
+        return _q2(x.get("kalan"))
+    return _q2(x.get("tutar"))
 
-    Tamamı vadesizler dahil kayıtlı kapsamdır ve aylık sütunlara eklenmez.
+
+def _odeme_kimlik(x: dict) -> tuple:
+    return (
+        x.get("satir"),
+        x.get("taksit_id"),
+        x.get("ekstre_id"),
+        x.get("kart_id"),
+        x.get("kesim"),
+        x.get("hesap_id"),
+        x.get("donem_id"),
+        x.get("evrak_id"),
+        x.get("belge_no") or "",
+        x.get("vade"),
+        x.get("cari") or "",
+        x.get("kaynak") or "",
+    )
+
+
+def odeme_acik_kalemleri(kalemler: list[dict]) -> list[dict]:
+    """Açık kalanı olan ödeme satırları. Aynı kimlik bir kez; tutar açık kalandır."""
+    out: list[dict] = []
+    gorulen: set[tuple] = set()
+    for x in kalemler:
+        tutar = odeme_acik_tutari(x)
+        if tutar <= 0:
+            continue
+        kimlik = _odeme_kimlik(x)
+        if kimlik in gorulen:
+            continue
+        gorulen.add(kimlik)
+        if _q2(x.get("tutar")) != tutar or _q2(x.get("kalan")) != tutar:
+            x = {**x, "tutar": tutar, "kalan": tutar, "acik_kalan_tutar": tutar}
+        out.append(x)
+    return out
+
+
+def kova_toplamlari(kalemler: list[dict], d: date) -> dict[str, Decimal]:
+    """Açık kalanlar. Gecikmiş = rapor tarihinden önce vadeli ve kapanmamış.
+
+    Aylık sütunlar o ayın tüm açık vadelerini toplar; ay içindeki gecikmişler ayda kalır.
+    Bugün sütunu bugün vadeli ile geçmiş vadeli açık ödemeleri birlikte gösterir.
+    Bugün, ay toplamına ikinci kez eklenmez. Tamamı vadesizler dahil kayıtlı kapsamdır.
     """
     ar = ay_araliklari(d)
-    ay_basi_rapor = ar["ay1"][0]
     out = {s: SIFIR for s in SUTUNLAR}
     out.update(vadesiz=SIFIR, gecikmis=SIFIR)
-    for x in kalemler:
+    for x in odeme_acik_kalemleri(kalemler):
         t = _d(x["tutar"])
         out["tamami"] += t
         v = x.get("vade")
         if v is None:
             out["vadesiz"] += t
             continue
-        if v < ay_basi_rapor:
+        if v < d:
             out["gecikmis"] += t
-        if v == d:
+            out["bugun"] += t
+        elif v == d:
             out["bugun"] += t
         for s in ("ay1", "ay2", "ay3"):
             bas, bit = ar[s]
@@ -331,19 +414,33 @@ def kova_toplamlari(kalemler: list[dict], d: date) -> dict[str, Decimal]:
     return {a: _q2(b) for a, b in out.items()}
 
 
-def sutun_kalemleri(kalemler: list[dict], d: date, sutun: str) -> list[dict]:
-    """Ayrıntı listesi: ekrandaki sütun toplamıyla aynı kapsam."""
+def sutun_kalemleri(kalemler: list[dict], d: date, sutun: str, *, yalniz_acik: bool = True) -> list[dict]:
+    """Ayrıntı listesi: ekrandaki sütun toplamıyla aynı kapsam.
+
+    Ödenmiş görünüm ``yalniz_acik=False`` ile ay üyeliğini korur; açık toplama katılmaz.
+    """
+    if not yalniz_acik:
+        if sutun == "tamami":
+            return list(kalemler)
+        if sutun == "vadesiz":
+            return [x for x in kalemler if x.get("vade") is None]
+        if sutun == "gecikmis":
+            return [x for x in kalemler if x.get("vade") is not None and x["vade"] < d]
+        if sutun == "bugun":
+            return [x for x in kalemler if x.get("vade") == d]
+        bas, bit = ay_araliklari(d)[sutun]
+        return [x for x in kalemler if x.get("vade") is not None and bas <= x["vade"] <= bit]
+    acik = odeme_acik_kalemleri(kalemler)
     if sutun == "tamami":
-        return list(kalemler)
+        return acik
     if sutun == "vadesiz":
-        return [x for x in kalemler if x.get("vade") is None]
+        return [x for x in acik if x.get("vade") is None]
     if sutun == "gecikmis":
-        bas = ay_araliklari(d)["ay1"][0]
-        return [x for x in kalemler if x.get("vade") is not None and x["vade"] < bas]
+        return [x for x in acik if x.get("vade") is not None and x["vade"] < d]
     if sutun == "bugun":
-        return [x for x in kalemler if x.get("vade") == d]
+        return [x for x in acik if x.get("vade") is not None and x["vade"] <= d]
     bas, bit = ay_araliklari(d)[sutun]
-    return [x for x in kalemler if x.get("vade") is not None and bas <= x["vade"] <= bit]
+    return [x for x in acik if x.get("vade") is not None and bas <= x["vade"] <= bit]
 
 
 def _bolum(durum: str = HAZIR, **veri) -> dict:
@@ -1327,6 +1424,7 @@ def urun_grubu_satis_bolumu(b: _Baglam, *, parent_id: int | None = None) -> dict
     çözülemeyen kart/grup bağlantılarıdır (nedenleri notlarda). Özet-ayrıntı farkı hiçbir satıra
     sessizce eklenmez; varsa ``aciklanamayan_fark`` alanında ve uyarıda ayrıca gösterilir.
     """
+    from database.models.stok import StokKarti
     from database.stok_grup_service import SEVIYE_ANA
 
     satis = satis_bolumu(b)
@@ -1419,12 +1517,29 @@ def urun_grubu_satis_bolumu(b: _Baglam, *, parent_id: int | None = None) -> dict
     def sifir_mi(v: dict[str, Decimal]) -> bool:
         return not (_q2(v["gunluk"]) or _q2(v["aylik"]) or _q2(v["fifo_stok"]))
 
+    from database.stok_grup_service import otomatik_kabuk_mu
+
+    kartli_gruplar = {
+        int(i) for i in b.s.scalars(
+            select(StokKarti.ana_grup_id).where(StokKarti.ana_grup_id.is_not(None)).distinct()
+        ).all()
+    }
+
     def gosterilir(g) -> bool:
-        """Aktif grup her zaman; pasif grup yalnız altında gerçek satış/FIFO değeri varsa."""
+        """Aktif grup her zaman; pasif grup yalnız altında gerçek satış/FIFO değeri varsa.
+
+        Kullanıcının sildiği, açılış dönüştürmesinin addan yeniden ürettiği boş kabuk (hiç kartı ve
+        alt grubu yok) gösterilmez. Ölçüt tutar değildir: elle açılmış boş grup görünür kalır;
+        üzerinde değer olan grup ise toplamlar satırlardan izlenebilsin diye hiçbir zaman gizlenmez.
+        """
         gid = int(g.id)
         if dag.demirbas_agacinda(gid):
             return False
-        return bool(g.aktif) or not sifir_mi(agac[gid])
+        if not sifir_mi(agac[gid]):
+            return True
+        if gid not in kartli_gruplar and not dag.by_parent.get(gid) and otomatik_kabuk_mu(g):
+            return False
+        return bool(g.aktif)
 
     def grup_satiri(g) -> dict:
         gid = int(g.id)
@@ -1948,7 +2063,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                 ym = (_hesap_yontemi(hs) if hs else None) or BELIRSIZ
                 satirlar.append(_kalem("Fatura tahsilatı", h.tutar, belge_no=bn, tarih=h.tarih,
                                        cari=b.cari_adi(cid), yontem=ym,
-                                       islem_saati=fatura_saat.get(bn),
+                                       islem_saati=None,
                                        aciklama=getattr(hs, "hesap_adi", "") or "",
                                        eksik_alan=("hesap türü" if ym == BELIRSIZ else ""),
                                        gercek_borc=False))
@@ -2015,6 +2130,16 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
         sec = [x for x in liste if _icinde(x["tarih"], aralik) and (yontem is None or x["yontem"] == yontem)]
         belgeler = {x["belge_no"] for x in sec if x["tutar"] > 0}
         return {"adet": len(belgeler), "tutar": _q2(sum((x["tutar"] for x in sec), SIFIR))}
+
+    from database.tahsilat_saati import belge_saatleri
+
+    saatler = belge_saatleri(b.s, [x.get("belge_no") for x in satirlar])
+    for x in satirlar:
+        bn = (x.get("belge_no") or "").strip()
+        if bn and not x.get("islem_saati"):
+            x["islem_saati"] = _islem_saati_normalize(saatler.get(bn))
+        elif bn and saatler.get(bn):
+            x["islem_saati"] = _islem_saati_normalize(saatler.get(bn))
 
     gercek = [x for x in satirlar if x["yontem"] in GERCEK_YONTEMLER]
     # Müşteriden tedarikçiye gerçek tahsilattır; nakit/havale/kart satırında aynı belge varsa çift sayma
@@ -3391,6 +3516,7 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
         return (0, v, k.get("islem_saati") or "", (k.get("cari") or "").casefold(), k.get("belge_no") or "")
 
     kalemler.sort(key=_odeme_sira_anahtar)
+    kalemler = odeme_acik_kalemleri(kalemler)
     satirlar = []
     for kod, ad in TAKVIM_SATIRLARI:
         sec = [k for k in kalemler if k.get("satir") == kod]
@@ -3412,8 +3538,9 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
     bilinen_borc = _q2(sum((v for _a, v in borc_satirlari if v is not None), SIFIR))
 
     notlar.append(
-        "Aylık sütunlar yalnız o ayın vadelerini toplar. Bugün sütunu bu ayın alt kümesidir ve aya ikinci kez eklenmez. "
-        "Vadesi geçmiş açık ödemeler ile vadesiz kayıtlar aylık sütunlarda değildir."
+        "Aylık sütunlar o ayın tüm açık vadelerini toplar. "
+        "Bugün sütunu bugün vadeli ve geçmiş vadeli açık ödemeleri gösterir; ay toplamına ikinci kez eklenmez. "
+        "Rapor ayından önceki vadeler ile vadesiz kayıtlar aylık sütunlarda değildir."
     )
     if toplam["vadesiz"] > 0:
         uyarilar.append(
@@ -3421,7 +3548,8 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
         )
     if toplam["gecikmis"] > 0:
         notlar.append(
-            f"Vadesi geçmiş açık ödemeler {_tl(toplam['gecikmis'])} bu ay toplamına eklenmez."
+            f"Vadesi geçmiş açık ödemeler {_tl(toplam['gecikmis'])} Bugün sütununda Gecikmiş olarak durur; "
+            "ay toplamına ikinci kez eklenmez."
         )
     if any(k["tahmini"] for k in kalemler):
         notlar.append("Ödeme yükü, henüz kesinleşmemiş ekstre veya sabit gider tahmini içerebilir.")

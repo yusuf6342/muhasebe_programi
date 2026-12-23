@@ -48,6 +48,19 @@ def _kod_uret(ad: str) -> str:
     return (temiz[:20] or "GRUP")
 
 
+def otomatik_kabuk_mu(g) -> bool:
+    """Açılıştaki rapor_grubu dönüştürmesinin ürettiği ana grup kaydı mı (elle açılan grup değil)?
+
+    Dönüştürme kodu addan türetir ve sıra no 0 yazar; ``ekle`` ise sayaçtan numara/sıra verir.
+    """
+    return (
+        int(g.seviye) == SEVIYE_ANA
+        and g.parent_id is None
+        and int(g.sira_no or 0) == 0
+        and re.sub(r"\d+$", "", g.kod or "") == re.sub(r"\d+$", "", _kod_uret(g.ad or ""))
+    )
+
+
 _SAYISAL_KOD = re.compile(r"\d{1,9}")
 _SAYAC_HAZIR: set[int] = set()
 
@@ -716,7 +729,12 @@ class StokGrupService:
 
     @staticmethod
     def migration_rapor_grubundan() -> dict[str, Any]:
-        """Mevcut düz rapor_grubu değerlerini Ana Grup olarak dönüştür."""
+        """Mevcut düz rapor_grubu değerlerini Ana Grup olarak dönüştür.
+
+        Her açılışta çalışır. Grup ağacı kurulduktan sonra yalnız hâlâ gruba bağlanmamış kartların
+        adları dönüştürülür; aksi halde kullanıcının sildiği grup, seçenek listesinde kalan adından
+        yeniden oluşurdu.
+        """
         with get_session() as session:
             once_grup = int(session.scalar(select(func.count()).select_from(StokGrubu)) or 0)
             once_bagli = int(
@@ -732,7 +750,8 @@ class StokGrupService:
                 d
                 for d in session.scalars(
                     select(StokKarti.rapor_grubu)
-                    .where(StokKarti.rapor_grubu.is_not(None), StokKarti.rapor_grubu != "")
+                    .where(StokKarti.rapor_grubu.is_not(None), StokKarti.rapor_grubu != "",
+                           *([StokKarti.ana_grup_id.is_(None)] if once_grup else []))
                     .distinct()
                 ).all()
                 if d
@@ -742,7 +761,7 @@ class StokGrupService:
                 session.scalars(
                     select(StokSecenek.ad).where(StokSecenek.tur == "rapor_grubu")
                 ).all()
-            )
+            ) if not once_grup else []
             adlar = []
             gorulen = set()
             for ad in list(degerler) + list(secenekler):
