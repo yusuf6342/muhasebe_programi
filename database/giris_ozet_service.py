@@ -480,6 +480,44 @@ def _kalem(kaynak: str, tutar, *, belge_no: str = "", tarih=None, cari: str = ""
             "islem_saati": _islem_saati_normalize(islem_saati), **ek}
 
 
+HESAP_BILGISI_YOK = "Hesap bilgisi yok"
+# Nakit / Alınan havale / Kredi kartı listelerinde tahsilatın işlendiği hesap; diğer kalemlerde boş.
+_TAHSILAT_HESAP_YONTEMLERI = (NAKIT, HAVALE, KART)
+
+
+def _hesap_etiketi(b: _Baglam, hesap_id, kayitli_ad: str = "") -> tuple[str, str]:
+    """(hesap adı, hesap no). Hesap kartı pasif olsa da adı kullanılır.
+
+    Kart yoksa cari satırındaki kayıtlı hesap adı yalnız mevcut bir hesap kartıyla birebir eşleşirse kabul
+    edilir; açıklama veya belge numarasından tahmin yapılmaz.
+    """
+    hs = b.hesaplar().get(int(hesap_id)) if hesap_id is not None else None
+    if hs is None and (kayitli_ad or "").strip():
+        hs = b.hesap_adi_haritasi().get(kayitli_ad.strip().casefold())
+    if hs is None:
+        return HESAP_BILGISI_YOK, ""
+    return (hs.hesap_adi or "").strip() or HESAP_BILGISI_YOK, (hs.hesap_no or "").strip()
+
+
+def _tahsilat_hesabi_yaz(kalemler: list[dict]) -> None:
+    """Her tahsilat satırına kendi hesaplarını yazar; satır düzeni, tutar ve adet değişmez.
+
+    Aynı hesap bir satırda birden çok bacakla geçiyorsa tutarlar toplanır: ``{"id", "ad", "kod", "tutar"}``.
+    """
+    for x in kalemler:
+        hesaplar = x.pop("_hesaplar", None)
+        if x.get("yontem") not in _TAHSILAT_HESAP_YONTEMLERI or hesaplar is None:
+            continue
+        liste: list[dict] = []
+        for hid, ad, kod, tutar in hesaplar:
+            ayni = next((h for h in liste if h["id"] == hid and h["ad"] == ad), None)
+            if ayni is None:
+                liste.append({"id": hid, "ad": ad, "kod": kod, "tutar": _q2(tutar)})
+            else:
+                ayni["tutar"] = _q2(ayni["tutar"] + _d(tutar))
+        x["tahsilat_hesaplari"] = liste
+
+
 # ----------------------------------------------------------------------------- yetki
 def yetkiler() -> dict[str, bool]:
     from database.stok_rapor_service import maliyet_gorunur
@@ -1968,6 +2006,15 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
 
     # (belge, tarih, cari, yöntem, tutar, kaynak, şube)
     satirlar: list[dict] = []
+
+    def hesapli(kalem: dict, *bacaklar) -> dict:
+        """Kaleme tahsilat bacaklarını (hareket, kayıtlı hesap adı) ekler; yalnız gruplama okur."""
+        kalem["_hesaplar"] = [
+            (int(h.hesap_id) if h is not None and h.hesap_id is not None else None,
+             *_hesap_etiketi(b, h.hesap_id if h is not None else None, ad), _d(h.tutar) if h is not None else _d(0))
+            for h, ad in bacaklar
+        ]
+        return kalem
     subesi_belirsiz = 0
 
     def sube_uygun(sid) -> bool:
@@ -2004,6 +2051,8 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                                        aciklama=getattr(hs, "hesap_adi", "") or "",
                                        eksik_alan=("hesap türü" if not yontem else ""),
                                        gercek_borc=False))
+                if isaret > 0:
+                    hesapli(satirlar[-1], (h, ""))
             fark = _q2(_d(toplam) - sum((_d(h.tutar) for h in legs), SIFIR))
             if toplam is not None and abs(fark) > TOLERANS:
                 uyarilar.append(f"{belge}: cari tutarı ile kasa / banka hareketleri arasında {_tl(fark)} fark.")
@@ -2019,6 +2068,9 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
         satirlar.append(_kalem(kaynak, isaret * _d(toplam), belge_no=belge, tarih=tarih, cari=b.cari_adi(cari_id),
                                yontem=yontem or BELIRSIZ, aciklama=acik, eksik_alan=eksik,
                                gercek_borc=False))
+        if isaret > 0:
+            # Kasa / banka hareketi yok: yalnız cari satırındaki kayıtlı hesap adı, kartıyla eşleşirse
+            satirlar[-1]["_hesaplar"] = [(None, *_hesap_etiketi(b, None, hesap_adi), _d(toplam))]
 
     # 1) Müşteri cari tahsilatları (makbuz, havale, POS, Evo aktarımı) ve tahsilat iadeleri
     belge_top: dict[tuple[str, str], list] = {}
@@ -2067,6 +2119,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                                        aciklama=getattr(hs, "hesap_adi", "") or "",
                                        eksik_alan=("hesap türü" if ym == BELIRSIZ else ""),
                                        gercek_borc=False))
+                hesapli(satirlar[-1], (h, ""))
             elif h.hareket_turu == "SATIŞ İADE ÖDEMESİ":
                 cid, sid = iade_bilgi.get(bn, (None, h.sube_id))
                 if not sube_uygun(sid if sid is not None else h.sube_id):
@@ -2089,6 +2142,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                     islem_saati=pos_saat.get(bn),
                     gercek_borc=False,
                 ))
+                hesapli(satirlar[-1], (h, ""))
 
     # 3) Cari virman (müşteriler arası; tek bacak) ve müşteriden tedarikçiye doğrudan ödeme
     virmanlar = []
@@ -2141,6 +2195,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
         elif bn and saatler.get(bn):
             x["islem_saati"] = _islem_saati_normalize(saatler.get(bn))
 
+    _tahsilat_hesabi_yaz(satirlar)
     gercek = [x for x in satirlar if x["yontem"] in GERCEK_YONTEMLER]
     # Müşteriden tedarikçiye gerçek tahsilattır; nakit/havale/kart satırında aynı belge varsa çift sayma
     gercek_belgeler = {x["belge_no"] for x in gercek if x.get("belge_no")}

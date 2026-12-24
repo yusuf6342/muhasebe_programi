@@ -70,6 +70,7 @@ AYRINTI_KOLONLARI = (
     ("tarih", "Tarih", 82, "w", True),
     ("islem_saati", "İşlem Saati", 118, "w", True),
     ("cari", "Cari / banka", 148, "w", True),
+    ("tahsilat_hesabi", "Tahsilat hesabı", 170, "w", True),
     ("tutar", "Tutar", 100, "e", True),
     ("kapanan_tutar", "Kapanan Tutar", 100, "e", True),
     ("acik_kalan_tutar", "Açık Kalan Tutar", 110, "e", True),
@@ -122,6 +123,24 @@ def _toplam(kalemler) -> Decimal:
 
 
 NET_SATIS_AYRINTI_ACIKLAMA = "Hizmet faturaları hariç"
+
+
+def tahsilat_hesabi_listesi_mi(baslik: str) -> bool:
+    """Giriş panelindeki Nakit / Alınan havale / Kredi kartı tahsilat ayrıntısı (günlük ve aylık)."""
+    onekler = tuple(f"{ad} — ".casefold() for ad in (go.NAKIT, go.HAVALE, go.KART))
+    return (baslik or "").casefold().startswith(onekler)
+
+
+def tahsilat_hesabi_metni(k: dict) -> str:
+    """Tek hesapta yalnız adı; birden çok hesapta her hesap ve o hesaba düşen tutar."""
+    hesaplar = k.get("tahsilat_hesaplari")
+    if hesaplar is None:
+        return ""
+    if not hesaplar:
+        return go.HESAP_BILGISI_YOK
+    if len(hesaplar) == 1:
+        return hesaplar[0]["ad"]
+    return "; ".join(f"{h['ad']}: {para_tr(h['tutar'])}" for h in hesaplar)
 
 
 def net_satis_ayrinti_kalemleri(kalemler: list[dict] | None) -> list[dict]:
@@ -188,11 +207,16 @@ def ayrinti_ayarlari_yukle(tablo_anahtari: str) -> dict:
         return deepcopy(varsayilan)
     bilinen = {k for k, *_ in AYRINTI_KOLONLARI}
     sira = [k for k in (kayit.get("sira") or []) if k in bilinen]
+    gelen = kayit.get("kolonlar") or {}
     for k, *_ in AYRINTI_KOLONLARI:
-        if k not in sira:
+        if k in sira:
+            continue
+        # Yeni "Tahsilat hesabı" sütunu eski kayıtlarda "Cari / banka"nın hemen ardına, görünür girer
+        if k == "tahsilat_hesabi" and k not in gelen and "cari" in sira:
+            sira.insert(sira.index("cari") + 1, k)
+        else:
             sira.append(k)
     kolonlar = {}
-    gelen = kayit.get("kolonlar") or {}
     for anahtar, baslik, genislik, _hiza, gorunur in AYRINTI_KOLONLARI:
         cfg = gelen.get(anahtar) or {}
         try:
@@ -311,6 +335,7 @@ class AyrintiPenceresi(tk.Toplevel):
         # Cari bakiye listeleri: varsayılan büyükten küçüğe
         self._tutar_yon = "desc" if self._cari_bakiye_liste else None  # None | "desc" | "asc"
         self._yontem_yon = None
+        self._hesap_yon = None
         # Ödeme listelerinde varsayılan: ödeme/vade tarihi artan (kullanıcı tutar/yöntem seçene kadar)
         self._vade_yon = "asc" if self._odeme_listesi_mi(baslik) else None
         self._arama_metni = ""
@@ -397,6 +422,10 @@ class AyrintiPenceresi(tk.Toplevel):
         self.tablo.bind("<Button-1>", self._belge_no_tik, add="+")
         self.tablo.bind("<Button-3>", self._baslik_sag_tik, add="+")
         self.tablo.bind("<ButtonRelease-1>", self._genislik_kaydet, add="+")
+        if tahsilat_hesabi_listesi_mi(baslik):
+            self._ipucu = None
+            self.tablo.bind("<Motion>", self._hesap_ipucu, add="+")
+            self.tablo.bind("<Leave>", lambda _e: self._ipucu_kapat(), add="+")
         self.tablo.bind("<Double-1>", self._belge_cift_tik)
         self.tablo.bind("<Return>", self._belge_enter)
         self.tablo.bind("<KP_Enter>", self._belge_enter)
@@ -456,6 +485,8 @@ class AyrintiPenceresi(tk.Toplevel):
         sira = []
         for kod in self._ayar.get("sira") or [k[0] for k in AYRINTI_KOLONLARI]:
             cfg = kolonlar.get(kod) or {}
+            if kod == "tahsilat_hesabi" and not tahsilat_hesabi_listesi_mi(self._baslik):
+                continue
             if kod in AYRINTI_ZORUNLU or bool(cfg.get("gorunur", True)):
                 sira.append(kod)
         if not sira:
@@ -521,10 +552,15 @@ class AyrintiPenceresi(tk.Toplevel):
             elif kod == "vade":
                 komut = self._vade_sirala
                 metin = "Vade / Ödeme tarihi"
+            elif kod == "tahsilat_hesabi":
+                komut = self._hesap_sirala
             else:
                 komut = ""
             self.tablo.heading(kod, text=metin, anchor=hiza, command=komut)
-            self.tablo.column(kod, width=max(40, min(w, 600)), minwidth=min_w, anchor=hiza, stretch=stretch)
+            if kod == "tahsilat_hesabi":
+                min_w = 110
+            self.tablo.column(kod, width=max(40, min(w, 600)), minwidth=min_w, anchor=hiza,
+                              stretch=stretch or kod == "tahsilat_hesabi")
         self.tablo["displaycolumns"] = self._gorunen_sira()
 
     def _satir_sozluk(self, k: dict) -> dict:
@@ -549,6 +585,7 @@ class AyrintiPenceresi(tk.Toplevel):
             "tarih": _tarih_tr(k.get("tarih")),
             "islem_saati": _islem_saati_goster(k.get("islem_saati")),
             "cari": k.get("cari", ""),
+            "tahsilat_hesabi": tahsilat_hesabi_metni(k),
             "tutar": para_tr(k.get("tutar")),
             "kapanan_tutar": para_tr(kapanan) if kapanan is not None else "—",
             "acik_kalan_tutar": para_tr(acik) if acik is not None else "—",
@@ -569,6 +606,8 @@ class AyrintiPenceresi(tk.Toplevel):
         for k, *_ in AYRINTI_KOLONLARI:
             if k not in sira:
                 sira.append(k)
+        if not tahsilat_hesabi_listesi_mi(self._baslik):
+            sira = [k for k in sira if k != "tahsilat_hesabi"]
         return sira
 
     def _satirlar(self) -> list[tuple]:
@@ -616,8 +655,9 @@ class AyrintiPenceresi(tk.Toplevel):
                 )
             else:
                 soz = self._satir_sozluk(k)
+                kodlar = " ".join(h.get("kod") or "" for h in k.get("tahsilat_hesaplari") or [])
                 metin = turkce_normalize(
-                    " ".join(str(soz.get(kod) or "") for kod, *_ in AYRINTI_KOLONLARI)
+                    " ".join(str(soz.get(kod) or "") for kod, *_ in AYRINTI_KOLONLARI) + " " + kodlar
                 )
             if q in metin:
                 out.append(k)
@@ -689,6 +729,8 @@ class AyrintiPenceresi(tk.Toplevel):
                 key=lambda k: (k.get("yontem") or "").casefold(),
                 reverse=self._yontem_yon == "desc",
             )
+        elif self._hesap_yon:
+            self._kalemler.sort(key=lambda k: tahsilat_hesabi_metni(k).casefold(), reverse=self._hesap_yon == "desc")
         elif self._tutar_yon == "desc":
             self._kalemler.sort(key=lambda k: Decimal(str(k.get("tutar") or 0)), reverse=True)
         elif self._tutar_yon == "asc":
@@ -721,6 +763,9 @@ class AyrintiPenceresi(tk.Toplevel):
             self.tablo.heading("tutar", text=self._tutar_baslik_metni(), command=self._tutar_sirala)
             vok = " ▲" if self._vade_yon == "asc" else (" ▼" if self._vade_yon == "desc" else "")
             self.tablo.heading("vade", text=f"Vade / Ödeme tarihi{vok}", command=self._vade_sirala)
+            if tahsilat_hesabi_listesi_mi(self._baslik):
+                hok = " ▲" if self._hesap_yon == "asc" else (" ▼" if self._hesap_yon == "desc" else "")
+                self.tablo.heading("tahsilat_hesabi", text=f"Tahsilat hesabı{hok}", command=self._hesap_sirala)
         except tk.TclError:
             pass
         self._ozet_guncelle()
@@ -728,20 +773,63 @@ class AyrintiPenceresi(tk.Toplevel):
     def _tutar_sirala(self) -> None:
         self._yontem_yon = None
         self._vade_yon = None
+        self._hesap_yon = None
         self._tutar_yon = "asc" if self._tutar_yon == "desc" else "desc"
         self._sirala_ve_doldur()
 
     def _yontem_sirala(self) -> None:
         self._tutar_yon = None
         self._vade_yon = None
+        self._hesap_yon = None
         self._yontem_yon = "desc" if self._yontem_yon == "asc" else "asc"
         self._sirala_ve_doldur()
 
     def _vade_sirala(self) -> None:
         self._tutar_yon = None
         self._yontem_yon = None
+        self._hesap_yon = None
         self._vade_yon = "desc" if self._vade_yon == "asc" else "asc"
         self._sirala_ve_doldur()
+
+    def _hesap_sirala(self) -> None:
+        self._tutar_yon = None
+        self._yontem_yon = None
+        self._vade_yon = None
+        self._hesap_yon = "desc" if self._hesap_yon == "asc" else "asc"
+        self._sirala_ve_doldur()
+
+    def _ipucu_kapat(self) -> None:
+        if self._ipucu is not None:
+            try:
+                self._ipucu.destroy()
+            except tk.TclError:
+                pass
+            self._ipucu = None
+
+    def _hesap_ipucu(self, event) -> None:
+        """Sütuna sığmayan tahsilat hesabı metninin tamamı imleç üstündeyken gösterilir."""
+        satir, sutun = self.tablo.identify_row(event.y), self.tablo.identify_column(event.x)
+        kod = self._gorunen_kolon_kodu(sutun)
+        k = self._iid_kalem.get(satir)
+        metin = tahsilat_hesabi_metni(k) if k is not None and kod == "tahsilat_hesabi" else ""
+        if metin == getattr(self, "_ipucu_metin", None) and (self._ipucu is not None or not metin):
+            return
+        self._ipucu_kapat()
+        self._ipucu_metin = metin
+        if not metin:
+            return
+        from tkinter import font as tkfont
+
+        genislik = int(self.tablo.column(kod, "width"))
+        yazi = ttk.Style(self.tablo).lookup(TABLO_STILI, "font") or "TkDefaultFont"
+        if (tkfont.Font(font=yazi).measure(metin) <= genislik - 8
+                and len(k.get("tahsilat_hesaplari") or []) < 2):
+            return
+        self._ipucu = tk.Toplevel(self)
+        self._ipucu.wm_overrideredirect(True)
+        self._ipucu.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 16}")
+        tk.Label(self._ipucu, text=metin, bg="#FFFFE0", fg=KOYU_LACIVERT, relief="solid", bd=1,
+                 font=FONT_KUCUK, justify="left").pack()
 
     def _satirlari_doldur(self) -> None:
         self._iid_kalem.clear()
@@ -951,7 +1039,8 @@ class AyrintiPenceresi(tk.Toplevel):
         self.destroy()
 
     def _kolon_ayarlari_ac(self) -> None:
-        AyrintiKolonAyarDialog(self, self._ayar, on_uygula=self._ayar_uygula)
+        AyrintiKolonAyarDialog(self, self._ayar, on_uygula=self._ayar_uygula,
+                               hesap_sutunu=tahsilat_hesabi_listesi_mi(self._baslik))
 
     def _ayar_uygula(self, ayarlar: dict) -> None:
         self._ayar = deepcopy(ayarlar)
@@ -1349,7 +1438,7 @@ class LikitHesapHareketDialog(tk.Toplevel):
 class AyrintiKolonAyarDialog(tk.Toplevel):
     """Ayrıntı tablosu kolon göster/gizle, genişlik ve sıra."""
 
-    def __init__(self, parent, ayarlar: dict, *, on_uygula=None):
+    def __init__(self, parent, ayarlar: dict, *, on_uygula=None, hesap_sutunu: bool = False):
         super().__init__(parent)
         self.title("Kolon Ayarları")
         self.geometry("560x480")
@@ -1387,8 +1476,13 @@ class AyrintiKolonAyarDialog(tk.Toplevel):
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
+        self._hesap_sutunu = hesap_sutunu
+        if not hesap_sutunu:
+            self._sira = [k for k in self._sira if k != "tahsilat_hesabi"]
         self._basliklar = {k: b for k, b, *_ in AYRINTI_KOLONLARI}
         for anahtar, _baslik, varsayilan_w, _hiza, gorunur in AYRINTI_KOLONLARI:
+            if anahtar == "tahsilat_hesabi" and not hesap_sutunu:
+                continue
             cfg = (self.ayarlar.get("kolonlar") or {}).get(anahtar) or {}
             var = tk.BooleanVar(value=bool(cfg.get("gorunur", gorunur)))
             if anahtar in AYRINTI_ZORUNLU:
@@ -1436,8 +1530,10 @@ class AyrintiKolonAyarDialog(tk.Toplevel):
 
     def _varsayilan(self):
         self.ayarlar = ayrinti_varsayilan_ayarlari()
-        self._sira = [k for k, *_ in AYRINTI_KOLONLARI]
+        self._sira = [k for k, *_ in AYRINTI_KOLONLARI if self._hesap_sutunu or k != "tahsilat_hesabi"]
         for anahtar, _b, w, _h, g in AYRINTI_KOLONLARI:
+            if anahtar not in self._vars:
+                continue
             self._vars[anahtar].set(True if anahtar in AYRINTI_ZORUNLU else g)
             self._genislik[anahtar].set(str(w))
         self._satirlari_ciz()
@@ -1453,7 +1549,8 @@ class AyrintiKolonAyarDialog(tk.Toplevel):
             except (TypeError, ValueError):
                 w = int(cfg.get("genislik") or varsayilan_w[anahtar])
             cfg["genislik"] = max(40, min(w, 600))
-        self.ayarlar["sira"] = list(self._sira)
+        # Tahsilat dışı listede gizli kalan sütun kayıttan düşmesin
+        self.ayarlar["sira"] = list(self._sira) + (["tahsilat_hesabi"] if not self._hesap_sutunu else [])
         if self._on_uygula:
             self._on_uygula(self.ayarlar)
         self.destroy()

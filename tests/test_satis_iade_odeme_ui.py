@@ -68,7 +68,7 @@ class IadeOdemeEkranTest(OdemeKaynagiOrtami):
             d.update()
 
     def hucre(self, d, satir, kolon):
-        return d.gecmis_tablo.set(str(satir), kolon)
+        return d.gecmis_tablo.set(d.gecmis_tablo.get_children()[satir], kolon)
 
     def satir_ekle(self, d, kod="U001", adet=1, **ek):
         d.satirlar.append({
@@ -84,7 +84,7 @@ class IadeOdemeEkranTest(OdemeKaynagiOrtami):
         self.pompala(d)
         d.urun_gecmisini_goster(kod=d.satirlar[idx]["urun_kodu"])
         sira = next(i for i, g in enumerate(d._gecmis_kayitlari) if g["fatura_id"] == fatura.id)
-        d.gecmis_tablo.selection_set(str(sira))
+        d.gecmis_tablo.selection_set(d.gecmis_tablo.get_children()[sira])
         self.pompala(d)
         d.gecmis_satira_bagla()
 
@@ -128,7 +128,7 @@ class IadeOdemeEkranTest(OdemeKaynagiOrtami):
         d.urun_gecmisini_goster(kod="U001")
         self.assertEqual([self.hucre(d, i, "odeme") for i in (0, 1)], ["Nakit", "Kredi Kartı (POS)"])
         # Yalnız seçmek ve gezmek bağ kurmaz
-        d.gecmis_tablo.selection_set("1")
+        d.gecmis_tablo.selection_set(d.gecmis_tablo.get_children()[1])
         self.pompala(d)
         self.assertIn("Kredi Kartı (POS)", d.gecmis_odeme_etiket.cget("text"))
         self.assertIsNone(d.satirlar[0].get("kaynak_fatura_satiri_id"))
@@ -142,7 +142,7 @@ class IadeOdemeEkranTest(OdemeKaynagiOrtami):
         d = self.ac(SatisIadeFaturasiService.getir(iade_id))
         self.assertEqual(d.satirlar[0]["kaynak_fatura_satiri_id"], f1.satirlar[0].id)
         self.assertFalse(d._iade_kayittan_farkli_mi())
-        d.gecmis_tablo.selection_set("0") if d.gecmis_tablo.get_children() else None
+        d.gecmis_tablo.selection_set(d.gecmis_tablo.get_children()[0]) if d.gecmis_tablo.get_children() else None
         kayitli = self.sayilar()
         self.assertTrue(self.odeme_penceresi(d, lambda w: w.destroy()))
         self.assertEqual(self.sayilar(), kayitli)  # vazgeç
@@ -246,7 +246,7 @@ class IadeOdemeEkranTest(OdemeKaynagiOrtami):
         dlg._uygula_kaydet()
         self.assertNotIn("odeme", d.gecmis_tablo["displaycolumns"])
         self.assertEqual(tuple(d.satir_tablosu["displaycolumns"]), ana)
-        d.gecmis_tablo.selection_set("0")
+        d.gecmis_tablo.selection_set(d.gecmis_tablo.get_children()[0])
         detay = d.odeme_detayi_ac()
         metin = detay.metin.get("1.0", "end")
         for beklenen in ("TEST KASA", self.pos_adi, "MKB-", "fatura düzeyinde", "Ödenmemiş kısım"):

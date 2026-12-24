@@ -15477,6 +15477,7 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
         self._gecmis_kolonlari_kur(self.gecmis_tablo)
         self.gecmis_tablo.bind("<<TreeviewSelect>>", self._gecmis_odeme_ozeti_yaz)
         self.gecmis_tablo.bind("<Double-1>", self._gecmis_cift_tik, add="+")
+        self._gecmis_iid_kayit = {}
         self.bagli_kaynak_etiket = tk.Label(
             panel, text="", bg=ftema.BEYAZ, fg="#444444",
             font=ftema.font(9, "bold", self), anchor="w",
@@ -15519,9 +15520,8 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
         )
 
     def _gecmis_cift_tik(self, event):
-        # Başlık ve kolon ayırıcısı bağlama yapmaz
-        if self.gecmis_tablo.identify_region(event.x, event.y) == "cell":
-            self.gecmis_satira_bagla()
+        # Çift tık yalnız tıklanan satırın satış evrakını açar; iadeye bağlama düğmede kalır
+        self._gecmis_evraki_ac(event, self.gecmis_tablo)
 
     def _gecmis_odeme_ozeti_yaz(self, _event=None):
         from iade_odeme_ui import odeme_ozet_satiri
@@ -16123,6 +16123,7 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
         for item in self.gecmis_tablo.get_children():
             self.gecmis_tablo.delete(item)
         self._gecmis_kayitlari = []
+        self._gecmis_iid_kayit = {}
         self._gecmis_kodu = None
         self._secili_gecmis = None
         self.gecmis_odeme_etiket.configure(text="")
@@ -16136,7 +16137,8 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
         g = self._secili_gecmis
         if not g:
             self.bagli_kaynak_etiket.configure(
-                text="Seçili kaynak satış: — (çift tık / 'Seçili Satışa Bağla' ile seçin)", fg="#444444"
+                text="Evrakı açmak için çift tıklayın. İadeye bağlamak için ‘Seçili Satışa Bağla’ düğmesini kullanın.",
+                fg="#444444",
             )
             return
         self.bagli_kaynak_etiket.configure(
@@ -16169,12 +16171,20 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
             else ("Kısmen iade" if g["onceki_iadeler"] else "İade yok"),
         }
 
+    @staticmethod
+    def _gecmis_iid(g) -> str:
+        return f"{int(g['fatura_id'])}:{int(g['satir_id'])}"
+
     def _gecmis_satirlarini_yaz(self, tablo):
         from fatura_satir_kolon_prefs import degerleri_sirala
 
-        for sira, g in enumerate(self._gecmis_kayitlari):
+        if getattr(self, "_gecmis_iid_kayit", None) is None:
+            self._gecmis_iid_kayit = {}
+        for g in self._gecmis_kayitlari:
+            iid = self._gecmis_iid(g)
+            self._gecmis_iid_kayit[iid] = g
             tablo.insert(
-                "", "end", iid=str(sira), values=degerleri_sirala(tablo, self._gecmis_degerleri(g)),
+                "", "end", iid=iid, values=degerleri_sirala(tablo, self._gecmis_degerleri(g)),
                 tags=("tamamen",) if g["tamamen_iade"] else (),
             )
 
@@ -16223,15 +16233,183 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
         )
         self._gecmis_odemelerini_ekle(ozet["gecmis"])
         self._gecmis_kayitlari = ozet["gecmis"]
+        self._gecmis_iid_kayit = {}
         self._gecmis_satirlarini_yaz(self.gecmis_tablo)
+        self._gecmis_acik_tablolari_yaz()
         return self._gecmis_kayitlari
+
+    def _gecmis_acik_tablolari_yaz(self):
+        for tablo in list(getattr(self, "_gecmis_tablolari", [])):
+            if tablo is self.gecmis_tablo:
+                continue
+            try:
+                if not tablo.winfo_exists():
+                    self._gecmis_tablolari.remove(tablo)
+                    continue
+                for item in tablo.get_children():
+                    tablo.delete(item)
+                self._gecmis_satirlarini_yaz(tablo)
+            except tk.TclError:
+                if tablo in self._gecmis_tablolari:
+                    self._gecmis_tablolari.remove(tablo)
 
     def _secili_gecmis_kaydi(self, tablo=None):
         tablo = tablo or self.gecmis_tablo
         secim = tablo.selection()
         if not secim or not self._gecmis_kayitlari:
             return None
-        return self._gecmis_kayitlari[int(secim[0])]
+        return (getattr(self, "_gecmis_iid_kayit", None) or {}).get(secim[0])
+
+    def _gecmis_evraki_ac(self, event, tablo):
+        """Tıklanan geçmiş satış satırının asıl satış faturasını açar. Boş alan işlem yapmaz."""
+        try:
+            if tablo.identify_region(event.x, event.y) != "cell":
+                return "break"
+            iid = tablo.identify_row(event.y)
+        except tk.TclError:
+            return "break"
+        if not iid:
+            return "break"
+        try:
+            tablo.selection_set(iid)
+            tablo.focus(iid)
+        except tk.TclError:
+            pass
+        g = (getattr(self, "_gecmis_iid_kayit", None) or {}).get(iid)
+        if g is None or not g.get("fatura_id"):
+            messagebox.showinfo("Satış evrakı", "Bu satırın satış evrakı bulunamadı.", parent=self)
+            return "break"
+        self._satis_faturasini_ac(int(g["fatura_id"]))
+        return "break"
+
+    def _uygulama_penceresi(self):
+        w = self.master
+        while w is not None:
+            if hasattr(w, "fatura_ac") and hasattr(w, "_acik_satis_faturalari"):
+                return w
+            w = getattr(w, "master", None)
+        return None
+
+    def _satis_faturasini_ac(self, fatura_id: int):
+        """Kalıcı fatura kimliğiyle normal satış ekranını açar; açıksa aynı pencereye odaklanır."""
+        from database.satis_faturasi_service import SatisFaturasiService
+
+        fatura_id = int(fatura_id)
+        fatura = SatisFaturasiService.getir(fatura_id)
+        if fatura is None or getattr(fatura, "is_deleted", False):
+            messagebox.showerror("Satış evrakı", "Satış faturası bulunamadı.", parent=self)
+            return
+        musteri = self._secili_musteri()
+        if musteri is not None and int(fatura.cari_id) != int(musteri.id):
+            messagebox.showerror("Satış evrakı", "Bu satış, iade formundaki müşteriye ait değil.", parent=self)
+            return
+        ana = self._uygulama_penceresi()
+        sahip = ana or self
+        acik = getattr(sahip, "_acik_satis_faturalari", None)
+        if acik is None:
+            acik = {}
+            sahip._acik_satis_faturalari = acik
+        mevcut = acik.get(fatura_id)
+        if mevcut is not None:
+            try:
+                if mevcut.winfo_exists():
+                    mevcut.deiconify()
+                    mevcut.lift()
+                    mevcut.focus_force()
+                    self._satis_kapanisini_izle(mevcut, fatura_id)
+                    return
+            except tk.TclError:
+                acik.pop(fatura_id, None)
+        if ana is not None:
+            ana.fatura_ac(fatura_id=fatura_id)
+            dialog = (getattr(ana, "_acik_satis_faturalari", {}) or {}).get(fatura_id)
+        else:
+            dialog = SatisFaturasiDialog(self, fatura=fatura, cari_ac=lambda cari: CariDialog(self, cari))
+            acik[fatura_id] = dialog
+        if dialog is not None:
+            self._satis_kapanisini_izle(dialog, fatura_id)
+
+    def _satis_kapanisini_izle(self, dialog, fatura_id):
+        if getattr(dialog, "_iade_gecmis_izleniyor", False):
+            return
+        dialog._iade_gecmis_izleniyor = True
+
+        def _kapaninca(event=None, dlg=dialog, fid=fatura_id):
+            if event is not None and getattr(event, "widget", None) is not dlg:
+                return
+            kayit = getattr(self, "_acik_satis_faturalari", None)
+            if isinstance(kayit, dict) and kayit.get(fid) is dlg:
+                kayit.pop(fid, None)
+            if not getattr(dlg, "result", None):
+                return
+            try:
+                if self.winfo_exists():
+                    self.after_idle(self._satis_duzeltmesi_sonrasi_yenile)
+            except tk.TclError:
+                pass
+
+        dialog.bind("<Destroy>", _kapaninca, add="+")
+
+    def _satis_duzeltmesi_sonrasi_yenile(self):
+        """Satış kaydı sonrası geçmiş listeyi yeniler; iade taslağına dokunmaz."""
+        if not hasattr(self, "gecmis_tablo"):
+            return
+        kod = self._gecmis_kodu or self._gecmis_urun_kodu()
+        secili = None
+        try:
+            secim = self.gecmis_tablo.selection()
+            secili = secim[0] if secim else None
+        except tk.TclError:
+            secili = None
+        bagli = self._secili_gecmis
+        if kod:
+            self.urun_gecmisini_goster(kod=kod, zorla=True)
+        if secili:
+            try:
+                if self.gecmis_tablo.exists(secili):
+                    self.gecmis_tablo.selection_set(secili)
+                    self.gecmis_tablo.focus(secili)
+            except tk.TclError:
+                pass
+        if bagli is not None:
+            yeni = (getattr(self, "_gecmis_iid_kayit", None) or {}).get(self._gecmis_iid(bagli))
+            self._secili_gecmis = yeni
+            self._bagli_etiketi_guncelle()
+        self._iade_taslagini_satis_sonrasi_dogrula()
+
+    def _iade_taslagini_satis_sonrasi_dogrula(self):
+        """Düzeltme iade taslağıyla çelişirse açıklar; satırları değiştirmez veya silmez."""
+        musteri = self._secili_musteri()
+        if musteri is None or not getattr(self, "satirlar", None):
+            return
+        uyarilar = []
+        gecerli = {
+            int(g["satir_id"])
+            for g in (self._gecmis_kayitlari or [])
+            if g.get("satir_id") is not None
+        }
+        for satir in self.satirlar:
+            kaynak = satir.get("kaynak_fatura_satiri_id")
+            if not kaynak:
+                continue
+            if int(kaynak) not in gecerli and (satir.get("urun_kodu") or "").strip() == (self._gecmis_kodu or ""):
+                uyarilar.append(
+                    f"{satir.get('urun_kodu')}: bağlı satış artık onaylı geçmişte yok. İade satırı değiştirilmedi."
+                )
+            for uyari in SatisIadeFaturasiService.iade_satiri_uyarilari(
+                musteri.id, satir, haric_iade_id=self._haric_iade_id(), diger_satirlar=self.satirlar
+            ):
+                metin = f"{satir.get('urun_kodu')}: {uyari}"
+                if metin not in uyarilar:
+                    uyarilar.append(metin)
+        if uyarilar:
+            messagebox.showwarning(
+                "İade taslağı",
+                "Satış düzeltmesinden sonra iade taslağı eski bilgiyle çelişiyor. "
+                "Taslak satırları değiştirilmedi; kaydetmeden önce kontrol edin.\n\n"
+                + "\n".join(uyarilar),
+                parent=self,
+            )
 
     def gecmis_satira_bagla(self, g=None):
         """Geçmiş satışı seçili tablo satırına bağlar; satır seçili değilse sonraki eklemeye hazırlar."""
@@ -16360,10 +16538,7 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
             pencere.destroy()
 
         tablo.bind("<<TreeviewSelect>>", _secim)
-        tablo.bind(
-            "<Double-1>",
-            lambda e: _bagla() if tablo.identify_region(e.x, e.y) == "cell" else None, add="+",
-        )
+        tablo.bind("<Double-1>", lambda e: self._gecmis_evraki_ac(e, tablo), add="+")
         alt = ttk.Frame(pencere)
         alt.pack(fill="x", padx=10, pady=8)
         ttk.Button(alt, text="Kapat", command=pencere.destroy).pack(side="right")

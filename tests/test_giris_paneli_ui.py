@@ -100,20 +100,21 @@ class GirisPaneliUITest(unittest.TestCase):
         with open(yol, encoding="utf-8-sig") as f:
             satirlar = list(csv.reader(f, delimiter=";"))
         self.assertEqual(satirlar[0][0], "Belge türü")
-        # Tutar sütunu (kaynak, belge_no, tarih, islem_saati, cari, tutar, …)
+        # Tutar sütunu (kaynak, belge_no, tarih, islem_saati, cari, tahsilat_hesabi*, tutar, …)
         self.assertIn("İşlem Saati", satirlar[0])
         tutar_ix = satirlar[0].index("Tutar")
         self.assertEqual(satirlar[-1][tutar_ix], para_tr(net))
         self.assertEqual(len(satirlar), 3)
         # Kritik sütunlar: tür + belge + tarih + işlem saati + cari + tutar + kapanan + açık
         self.assertEqual(
-            [c[0] for c in gp.AYRINTI_KOLONLARI[:8]],
+            [c[0] for c in gp.AYRINTI_KOLONLARI[:9]],
             [
                 "kaynak",
                 "belge_no",
                 "tarih",
                 "islem_saati",
                 "cari",
+                "tahsilat_hesabi",
                 "tutar",
                 "kapanan_tutar",
                 "acik_kalan_tutar",
@@ -121,6 +122,7 @@ class GirisPaneliUITest(unittest.TestCase):
         )
         self.assertIn("Kapanan Tutar", satirlar[0])
         self.assertIn("Açık Kalan Tutar", satirlar[0])
+        self.assertNotIn("Tahsilat hesabı", satirlar[0])
         kap_ix = satirlar[0].index("Kapanan Tutar")
         acik_ix = satirlar[0].index("Açık Kalan Tutar")
         kalem = pencere._kalemler[0]

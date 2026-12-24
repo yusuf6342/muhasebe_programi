@@ -326,7 +326,7 @@ class IadeEkranTest(IadeTemel):
         d.urun_gecmisini_goster(kod="MB001")
         self.assertEqual(len(d.gecmis_tablo.get_children()), 1)
         self.assertIsNone(d._secili_gecmis)
-        d.gecmis_tablo.selection_set(("0",))
+        d.gecmis_tablo.selection_set(d.gecmis_tablo.get_children()[0])
         d.gecmis_satira_bagla()
         self.assertEqual(d._secili_gecmis["satir_id"], f.satirlar[0].id)
         self._urun_ekle(d, "7")
@@ -334,6 +334,78 @@ class IadeEkranTest(IadeTemel):
         self.assertEqual(d.satirlar[0]["kaynak_fatura_satiri_id"], f.satirlar[0].id)
         self.assertEqual(D(str(d.satirlar[0]["birim_satis_fiyati"])), D("7"))
         self.assertEqual(d.satir_tablosu.item("0", "values")[-1], f.fatura_no)
+        d.destroy()
+
+    def test_gecmis_cift_tik_evrak_acar_baglamaz(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import app
+
+        eski = self._fatura(date(2026, 2, 1), [_satir("5", fiyat="10")])
+        yeni = self._fatura(date(2026, 3, 1), [_satir("4", fiyat="12")])
+        d = self._dialog()
+        d.geometry("1200x800+-3000+-3000")
+        d.deiconify()
+        self._urun_ekle(d)
+        d.urun_gecmisini_goster(kod="MB001")
+        self.assertIn("çift tıklayın", d.bagli_kaynak_etiket.cget("text"))
+        self.assertIn("Seçili Satışa Bağla", d.bagli_kaynak_etiket.cget("text"))
+        # Görsel sırayı ters çevir; kimlik satırda kalır
+        cocuklar = list(d.gecmis_tablo.get_children())
+        d.gecmis_tablo.move(cocuklar[0], "", "end")
+        hedef = d.gecmis_tablo.get_children()[0]
+        kayit = d._gecmis_iid_kayit[hedef]
+        self.assertEqual(kayit["fatura_id"], eski.id)
+        d.update_idletasks()
+        kutu = d.gecmis_tablo.bbox(hedef)
+        self.assertTrue(kutu)
+        d._gecmis_cift_tik(SimpleNamespace(x=kutu[0] + 3, y=kutu[1] + 3))
+        d.update()
+        dlg = d._acik_satis_faturalari[eski.id]
+        self.assertIsInstance(dlg, app.SatisFaturasiDialog)
+        self.assertEqual(dlg.fatura.id, eski.id)
+        self.assertEqual(dlg.fatura.fatura_no, eski.fatura_no)
+        self.assertTrue(dlg._fatura_kilitli)
+        self.assertIsNone(d.satirlar[0].get("kaynak_fatura_satiri_id"))
+        # Aynı evrak ikinci kez yeni pencere açmaz
+        d._satis_faturasini_ac(eski.id)
+        self.assertIs(d._acik_satis_faturalari[eski.id], dlg)
+        dlg.destroy()
+        d.update()
+        # Boş alan işlem yapmaz
+        d._gecmis_cift_tik(SimpleNamespace(x=4, y=400))
+        self.assertFalse(getattr(d, "_acik_satis_faturalari", {}))
+        # Bağlama düğmesi durur
+        d.gecmis_tablo.selection_set(d._gecmis_iid(d._gecmis_kayitlari[0]))
+        d.satir_tablosu.selection_set("0")
+        d.gecmis_satira_bagla()
+        self.assertEqual(d.satirlar[0]["kaynak_fatura_satiri_id"], yeni.satirlar[0].id)
+        taslak = dict(d.satirlar[0])
+        # İzole düzeltme: miktar düşünce liste yenilenir, taslak silinmez
+        SatisFaturasiService.onay_kaldir(yeni.id)
+        SatisFaturasiService.kaydet(
+            {"fatura_tarihi": date(2026, 3, 1), "vade_tarihi": date(2026, 3, 1), "cari_id": self.cari_id,
+             "depo": "ANA DEPO", "odeme_tutari": D("0"), "sales_person_id": 1},
+            [_satir("1", fiyat="12")],
+            fatura_id=yeni.id,
+        )
+        SatisFaturasiService.onayla(yeni.id)
+        with patch("app.messagebox.showwarning") as uyari:
+            d._satis_duzeltmesi_sonrasi_yenile()
+        guncel = next(g for g in d._gecmis_kayitlari if g["fatura_id"] == yeni.id)
+        self.assertEqual(guncel["miktar"], D("1"))
+        self.assertEqual(d.satirlar[0]["miktar"], taslak["miktar"])
+        self.assertEqual(d.satirlar[0]["kaynak_fatura_satiri_id"], taslak["kaynak_fatura_satiri_id"])
+        self.assertTrue(uyari.called)
+        # Vazgeçilen açılış mali kaydı değiştirmez
+        once = SatisFaturasiService.getir(eski.id)
+        d._satis_faturasini_ac(eski.id)
+        d._acik_satis_faturalari[eski.id].destroy()
+        d.update()
+        sonra = SatisFaturasiService.getir(eski.id)
+        self.assertEqual((sonra.durum, sonra.onaylandi, sonra.satirlar[0].miktar),
+                         (once.durum, once.onaylandi, once.satirlar[0].miktar))
         d.destroy()
 
     def test_ayni_urun_ikinci_kez_miktar_artirir(self):
