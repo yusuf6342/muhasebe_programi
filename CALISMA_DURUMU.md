@@ -1,6 +1,6 @@
 # Çalışma Durumu
 
-Güncelleme: 24.12.2026 12:28 — 1.1.146 kaynak, T1 kurulumu ve paket hazır; bazı kurulu ekran kontrolleri yapılmadı
+Güncelleme: 24.12.2026 12:30 — 1.1.146 commit `49187d4` push edildi; T1 açık; Ana makine/T2 paketi indirilebilir; bazı kurulu ekran kontrolleri yapılmadı
 
 ## Aktif teslim: 1.1.146
 
@@ -12,12 +12,16 @@ Güncelleme: 24.12.2026 12:28 — 1.1.146 kaynak, T1 kurulumu ve paket hazır; b
 - İade faturası liste yükleme ve evrak açma süresi kurulu EXE’de ölçülmedi.
 - GHV-2026-0030 ve GHV-2026-0029 kurulu ekranda açılmadı.
 - «Seçili Satışa Bağla» kurulu 1.1.146’da denenmedi.
-- USB kullanılmadı. Ana makine/T2 paketi yerel teslim klasöründe.
+- Commit `49187d4` ve önceki `3aea5b5` `origin/feature/yerel-ag-postgresql` dalına push edildi.
+- USB kullanılmadı. Ana makine/T2 paketi `C:\Users\cigde\Downloads` ve yerel teslim klasöründe. T1 açık bırakıldı: kurulu EXE 1.1.146, firma DNM D2.
 
 ## Paket
 
 - `kurulum\Teslim_1.1.146\Cin_Muhasebe_AnaMakine_T2_Guncelleme_1.1.146.exe`
-- SHA256 `A4E6DB51BF7B98E5FE3B507AB71E399F81C291687DE09718E944622D67DF437B`
+- `C:\Users\cigde\Downloads\Cin_Muhasebe_AnaMakine_T2_Guncelleme_1.1.146.exe`
+- EXE SHA256 `A4E6DB51BF7B98E5FE3B507AB71E399F81C291687DE09718E944622D67DF437B`
+- `C:\Users\cigde\Downloads\Cin_Muhasebe_AnaMakine_T2_Guncelleme_1.1.146.zip`
+- ZIP SHA256 `A24E97A6153E274EFA004C44651DD7E799F120508DF1FBFA397953C0D2EEC0C3`
 - Derleme: `C:\CinMuhasebeDerleme\20261224_114602\dist\CinMuhasebe`, EXE SHA256 `5BA30506B68E42966AAD4D6F2B167C190CB66CEA6D4C88AAC2CF3EF19E1DA51D`
 - Yedek: `YEDEK_20261224_114604`. Geri dönüş: `KURULUM_GERI_20261224_122059`. Bağlantı dosyası özeti korundu.
 
