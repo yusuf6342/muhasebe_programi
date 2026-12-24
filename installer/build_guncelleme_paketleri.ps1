@@ -34,13 +34,13 @@ foreach ($p in @(@{ Ad = $ortak; Yer = "Önce ana makinede, sonra T2'de ayrı ay
         "",
         $p.Yer,
         "",
-        "1. ZIP dosyasını indirin ve çıkarın.",
-        "2. CİN Muhasebe'de işinizi kaydedip programı kapatın.",
-        "3. $($p.Ad).exe dosyasını açın, Kur / Güncelle adımlarını tamamlayın.",
-        "4. Programı eski masaüstü kısayolundan açın.",
+        "1. Bu sohbetten $($p.Ad).zip dosyasını indirin ve çıkarın.",
+        "2. Açık işleri kaydedin ve CİN Muhasebe'yi kapatın.",
+        "3. $($p.Ad).exe dosyasını çalıştırın.",
+        "4. Programı mevcut masaüstü kısayolundan açın; sürüm ve firma bağlantısını kontrol edin.",
         "",
-        "Mevcut kurulum kendiliğinden bulunur. Bu bilgisayarın firma, bağlantı ve kullanıcı ayarları korunur.",
-        "PostgreSQL, veriler ve ağ ayarları yeniden kurulmaz. USB gerekmez."
+        "Mevcut kurulum kendiliğinden bulunur. Bu bilgisayarın firma, bağlantı, lisans ve kullanıcı ayarları korunur.",
+        "PostgreSQL yeniden kurulmaz, veritabanı sıfırlanmaz, yedek geri yüklenmez. USB kullanılmaz."
     ) | Set-Content -LiteralPath $kullanim -Encoding UTF8
     $zip = Join-Path $Teslim "$($p.Ad).zip"
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }

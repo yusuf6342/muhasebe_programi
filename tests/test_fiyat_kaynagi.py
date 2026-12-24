@@ -95,9 +95,9 @@ class FiyatKaynagiTest(unittest.TestCase):
         self.assertEqual(self._getir(cari_id=self.o.ted_id).fiyat, Decimal("10.0000"))
         self.assertTrue(AlisFaturasiService)
 
-    def test_uc_iskonto_bir_kez_uygulanir(self):
+    def test_onceki_alis_iskontosu_yeni_fiyata_gomulmez(self):
         self._alis(self.o.ted_id, date(2026, 3, 1), 100, isk=(10, 5, 0))
-        self.assertEqual(self._getir(cari_id=self.o.ted_id).fiyat, Decimal("85.5000"))
+        self.assertEqual(self._getir(cari_id=self.o.ted_id).fiyat, Decimal("100.0000"))
 
     def test_koli_alisi_adet_fiyatina_cevrilir(self):
         self._alis(self.o.ted_id, date(2026, 3, 1), 120, birim="Koli")

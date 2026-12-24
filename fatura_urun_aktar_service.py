@@ -291,10 +291,7 @@ def stoktan_satir_sablonu(
 
             fiyat_yok_bildir(dialog, kod, f"{kod}: fiyat listesinde geçerli satış fiyatı yok; birim fiyatı girin.")
 
-    iskonto1 = Decimal("0")
-    if stok is not None:
-        iskonto1 = _d(getattr(stok, "iskonto_1", 0), Decimal("0"))
-
+    # Karttaki alış iskontosu yeni satış satırına yazılmaz. İskonto yalnız kullanıcı girer.
     miktar_ekle = miktar if miktar is not None else Decimal("1")
 
     sablon: dict[str, Any] = {
@@ -304,7 +301,7 @@ def stoktan_satir_sablonu(
         "miktar": str(miktar_ekle),
         "birim": ana_birim,
         "birim_satis_fiyati": str(fiyat),
-        "iskonto_orani": str(iskonto1),
+        "iskonto_orani": "0",
         "iskonto_orani_2": "0",
         "iskonto_orani_3": "0",
         "kdv_orani": str(kdv),

@@ -153,6 +153,7 @@ def _satir_kaydi(satir, belge, unvan, *, tur: str) -> dict:
         "birim": (satir.birim or "").strip(),
         "birim_carpani": _d(satir.birim_carpani) if satir.birim_carpani else None,
         "brut_fiyat": brut,
+        "brut_fiyat_tl": tl_fiyat,
         "para_birimi": pb,
         "kur": kur,
         "iskonto_1": i1,
@@ -225,20 +226,24 @@ def _birim_cevir(fiyat: Decimal, kaynak_carpan: Decimal, stok, hedef_birim: str,
 
 
 def _gecmis_fiyati_cevir(kayit: dict, stok, birim: str, belge_pb: str, belge_kur) -> tuple[Decimal | None, str | None]:
-    """Geçmiş satır netini hedef birime ve belge para birimine çevirir; yapamazsa (None, uyarı)."""
+    """Geçmiş satırın iskonto öncesi birim fiyatını hedef birime ve belge parasına çevirir.
+
+    Yeni alış satırı sıfır iskonto ile başlar; önceki evrakın iskontosu birim fiyata
+    gömülmez. Geçmiş listesi kayıtlı net fiyatı ayrıca gösterir.
+    """
     from database.stok_service import BirimDonusumHatasi
 
     hedef_pb = _pb(belge_pb)
     kaynak_pb = kayit["para_birimi"]
     if hedef_pb == kaynak_pb:
-        fiyat = kayit["net_fiyat"]
+        fiyat = kayit["brut_fiyat"]
     elif hedef_pb == "TRY":
-        fiyat = kayit["net_fiyat_tl"]
+        fiyat = kayit["brut_fiyat_tl"]
     else:
         kur = _d(belge_kur)
         if kur <= 0:
             return None, f"Belge kuru ({hedef_pb}) girilmemiş; geçmiş alış fiyatı çevrilemedi."
-        fiyat = (kayit["net_fiyat_tl"] / kur).quantize(DORT, rounding=ROUND_HALF_UP)
+        fiyat = (kayit["brut_fiyat_tl"] / kur).quantize(DORT, rounding=ROUND_HALF_UP)
     if stok is None:
         return fiyat, None
     try:
@@ -306,9 +311,10 @@ def son_alis_fiyati_getir(
     haric_fatura_id: int | None = None,
     kdv_orani=None,
 ) -> FiyatSonucu:
-    """Alış evrakı satırı için fiyat (KDV hariç, iskontolu net, belge birimi ve para birimi).
+    """Alış evrakı satırı için fiyat (KDV hariç, iskonto öncesi birim fiyat, belge birimi ve para birimi).
 
     Öncelik: aynı tedarikçinin son alışı → başka tedarikçinin son alışı → kart alış fiyatı → boş.
+    Önceki evrakın iskontosu yeni satıra taşınmaz; satır iskontosu sıfır başlar.
     """
     from fatura_satir_birim_service import _stok_yukle
 

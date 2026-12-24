@@ -878,7 +878,6 @@ def _satira_uygula(
     else:
         kdv = _d(kdv, Decimal("20"))
 
-    iskonto1 = Decimal("0")
     product_id = kayit.get("stok_id") or kayit.get("product_id")
     try:
         from fatura_urun_aktar_service import (
@@ -895,16 +894,6 @@ def _satira_uygula(
         satir_barkod = (okutulan_barkod or kayit.get("barkod") or "").strip()
         satir_kod = stok_kodu
         satir_ad = (kayit.get("stok_adi") or "").strip()
-
-    try:
-        stoklar = StokService.stoklari_ara(satir_kod or stok_kodu)
-        stok = next(
-            (s for s in stoklar if s.stok_kodu == (satir_kod or stok_kodu)), None
-        )
-        if stok is not None:
-            iskonto1 = _d(getattr(stok, "iskonto_1", 0), Decimal("0"))
-    except Exception:
-        pass
 
     pb = "TRY"
     try:
@@ -923,7 +912,7 @@ def _satira_uygula(
         "miktar": str(miktar_ekle),
         "birim": birim,
         "birim_satis_fiyati": str(fiyat),
-        "iskonto_orani": str(iskonto1),
+        "iskonto_orani": "0",
         "iskonto_orani_2": "0",
         "iskonto_orani_3": "0",
         "kdv_orani": str(kdv),
