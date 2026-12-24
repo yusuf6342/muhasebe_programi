@@ -627,15 +627,41 @@ def _finans_satir_kimligini_dogrula(iid, belge_no: str) -> None:
     finans_hareketi_dogrula(int(metin[1:]), belge_no)
 
 
+def _tablo_satir_alanlari(tablo, iid) -> dict:
+    """Satır değerlerini görünen sıraya değil, kalıcı kolon kimliğine bağlar."""
+    degerler = tablo.item(iid, "values") or ()
+    kolonlar = list(tablo["columns"])
+    return {k: (degerler[i] if i < len(degerler) else "") for i, k in enumerate(kolonlar)}
+
+
+def _tablo_gorunen_kolon(tablo, kolon_no: str) -> str:
+    """identify_column (#1..) görünen sıradır; kolon kimliğini displaycolumns'tan çözer."""
+    metin = str(kolon_no or "")
+    if not metin.startswith("#"):
+        return ""
+    try:
+        sira = int(metin[1:]) - 1
+    except ValueError:
+        return ""
+    gorunen = tablo["displaycolumns"]
+    if isinstance(gorunen, str):
+        kolonlar = list(tablo["columns"]) if gorunen in ("", "#all") else gorunen.split()
+    else:
+        kolonlar = [str(k) for k in (gorunen or ())]
+        if not kolonlar or kolonlar == ["#all"]:
+            kolonlar = list(tablo["columns"])
+    if 0 <= sira < len(kolonlar):
+        return str(kolonlar[sira])
+    return ""
+
+
 def _hareket_listesi_belge_ac(parent, tablo, yenile=None, *, belge_alan="belge", tur_alan="tur"):
     """Hareket satırından evrakı açar; kaydet/sil sonrası yenile çağrılır."""
     secim = tablo.selection()
     if not secim:
         messagebox.showinfo("Belge", "Açılacak hareket satırını seçin.", parent=parent)
         return "break"
-    degerler = tablo.item(secim[0], "values") or ()
-    kolonlar = list(tablo["columns"])
-    veri = {k: (degerler[i] if i < len(degerler) else "") for i, k in enumerate(kolonlar)}
+    veri = _tablo_satir_alanlari(tablo, secim[0])
     belge_no = str(veri.get(belge_alan) or "").strip()
     if belge_no in ("", "—", "-", "None"):
         messagebox.showinfo("Belge", "Bu satırda belge numarası yok.", parent=parent)
@@ -678,9 +704,7 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
         messagebox.showinfo("Evrakı Sil", "Silinecek hareket satırını seçin.", parent=parent)
         return "break"
     iid = secim[0]
-    degerler = tablo.item(iid, "values") or ()
-    kolonlar = list(tablo["columns"])
-    veri = {k: (degerler[i] if i < len(degerler) else "") for i, k in enumerate(kolonlar)}
+    veri = _tablo_satir_alanlari(tablo, iid)
     belge_no = str(veri.get(belge_alan) or "").strip()
     tur = str(veri.get(tur_alan) or "").strip()
     if belge_no in ("", "—", "-", "None"):
@@ -704,9 +728,19 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
         hareket_id = int(str(iid)[1:])
     ham = getattr(parent, "_hareket_ham", None) or []
     if hareket_id is None:
+        kolonlar = list(tablo["columns"])
+        try:
+            belge_idx = kolonlar.index(belge_alan)
+        except ValueError:
+            belge_idx = None
         for s in ham:
             vals = s.get("values") or ()
-            if len(vals) >= 3 and str(vals[2]) == belge_no and s.get("id"):
+            if (
+                belge_idx is not None
+                and len(vals) > belge_idx
+                and str(vals[belge_idx]) == belge_no
+                and s.get("id")
+            ):
                 hareket_id = int(s["id"])
                 break
     from belge_onizleme_ui import _kalici_sil_uyari_penceresi, _para, _tarih
@@ -839,12 +873,6 @@ def _gelir_fisi_listeden_sil(parent, belge_no: str, yenile=None):
 
 def _hareket_listesi_belge_bagla(tablo, parent, yenile=None, *, belge_alan="belge", tur_alan="tur"):
     """Belge No sütununa tık / çift tık / F2 / Return ile evrak açma + sağ tık menü."""
-    kolonlar = list(tablo["columns"])
-    try:
-        belge_idx = kolonlar.index(belge_alan) + 1
-    except ValueError:
-        belge_idx = 3
-
     def _ac(_e=None):
         return _hareket_listesi_belge_ac(
             parent, tablo, yenile, belge_alan=belge_alan, tur_alan=tur_alan
@@ -860,7 +888,7 @@ def _hareket_listesi_belge_bagla(tablo, parent, yenile=None, *, belge_alan="belg
         row = tablo.identify_row(event.y)
         if not row:
             return
-        if col == f"#{belge_idx}":
+        if _tablo_gorunen_kolon(tablo, col) == belge_alan:
             tablo.selection_set(row)
             tablo.focus(row)
             return _ac()
@@ -893,7 +921,7 @@ def _hareket_listesi_belge_bagla(tablo, parent, yenile=None, *, belge_alan="belg
 
 _MEV_BASLIK = {
     "tarih": "İşlem tarihi",
-    "saat": "İşlem Saati",
+    "saat": "İşlem saati",
     "tur": "Hareket / Evrak",
     "belge": "Belge No",
     "cari": "Cari / Banka",
@@ -905,7 +933,7 @@ _MEV_BASLIK = {
 _MEV_KOLON_TIP = {"tarih": "tarih", "giris": "sayi", "cikis": "sayi", "bakiye": "sayi"}
 _MEV_EXCEL_SUTUN = (
     ("İşlem tarihi", "tarih"),
-    ("İşlem Saati", "metin"),
+    ("İşlem saati", "metin"),
     ("Hareket / Evrak", "metin"),
     ("Belge No", "metin"),
     ("Cari / Banka", "metin"),
@@ -956,8 +984,6 @@ def _hareket_saat_hucre(har) -> str:
     tahsilat = tahsilat_belgesi_mi(belge, tur) or hareket in {
         "TAHSİLAT MAKBUZU", "CARİ TAHSİLAT", "ALINAN HAVALE", "POS TAHSİLAT", "FATURA TAHSİLATI",
     }
-    if not tahsilat:
-        return saat or ""
     return saat or BILINMIYOR
 
 
@@ -5598,7 +5624,7 @@ class MevduatIslemleriDialog(tk.Toplevel):
             self.tablo,
             (
                 ("tarih", "İşlem tarihi", 95),
-                ("saat", "İşlem Saati", 110),
+                ("saat", "İşlem saati", 110),
                 ("tur", "Hareket / Evrak", 150),
                 ("belge", "Belge No", 110),
                 ("cari", "Cari / Banka", 240),

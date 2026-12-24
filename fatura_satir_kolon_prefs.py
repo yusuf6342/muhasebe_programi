@@ -297,6 +297,7 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
     ),
     EKRAN_MEVDUAT_HAREKET: (
         ("tarih", "İşlem tarihi", 95, 70, 160, True, True),
+        ("saat", "İşlem saati", 110, 80, 160, True, False),
         ("tur", "Hareket / Evrak", 150, 100, 260, True, False),
         ("belge", "Belge No", 110, 80, 200, True, True),
         ("cari", "Cari / Banka", 200, 120, 360, True, False),
@@ -318,6 +319,7 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
     ),
     EKRAN_POS_HAREKET: (
         ("tarih", "İşlem tarihi", 95, 70, 160, True, True),
+        ("saat", "İşlem saati", 110, 80, 160, True, False),
         ("tur", "Hareket", 150, 100, 260, True, False),
         ("belge", "Belge", 110, 80, 200, True, True),
         ("cari", "Cari", 160, 100, 320, True, False),
@@ -400,7 +402,7 @@ _SAG_HIZA = frozenset(
 _ORTA_HIZA = frozenset({"fiyat_esasi", "stok_durumu", "sec", "sira", "birim", "para_birimi", "kdv", "pb", "termin", "ihtiyac",
                         "son_alis_tarih", "son_satis_tarih", "donem_son_alis", "donem_son_satis",
                         "tukendigi_tarih", "tarih", "islem_tarihi", "kesim", "son_odeme", "vade",
-                        "taksit", "yon"})
+                        "taksit", "yon", "saat"})
 
 
 # Satış irsaliyesinde «Sipariş» miktar değil sipariş numarasıdır.

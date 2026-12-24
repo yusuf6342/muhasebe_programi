@@ -4565,16 +4565,19 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
             )
             belge_nolar = {h.belge_no for h in tum if h.belge_no}
             cari_map: dict[str, str] = {}
+            saat_map: dict[str, str] = {}
             if belge_nolar:
                 satirlar = session.execute(
-                    select(CariIslem.belge_no, Cari.cari_kodu, Cari.unvan)
+                    select(CariIslem.belge_no, Cari.cari_kodu, Cari.unvan, CariIslem.islem_saati)
                     .join(Cari, Cari.id == CariIslem.cari_id)
                     .where(CariIslem.belge_no.in_(belge_nolar))
                     .order_by(CariIslem.id.desc())
                 ).all()
-                for belge_no, kod, unvan in satirlar:
+                for belge_no, kod, unvan, islem_saati in satirlar:
                     if belge_no not in cari_map:
                         cari_map[belge_no] = f"{kod} - {unvan}"
+                        if islem_saati:
+                            saat_map[belge_no] = islem_saati
 
             virman_belgeler = {
                 h.belge_no
@@ -4623,6 +4626,7 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
                 sonuc_eski_yeni.append({
                     "id": har.id,
                     "tarih": har.tarih,
+                    "islem_saati": saat_map.get(har.belge_no),
                     "hareket_turu": har.hareket_turu,
                     "belge_no": har.belge_no,
                     "cari": cari_metin,
