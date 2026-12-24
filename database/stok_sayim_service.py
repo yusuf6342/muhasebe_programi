@@ -28,7 +28,7 @@ from database.models.stok_sayim import (
     StokSayimSatiri,
 )
 from database.satis_siparisi_service import decimal
-from database.stok_service import StokService
+from database.stok_service import GIRIS_HAREKETLERI, StokService
 
 MALIYET_FIFO_SON_LOT = "FIFO son lot"
 MALIYET_SON_ALIS = "Son geçerli alış"
@@ -1282,9 +1282,196 @@ class StokSayimService:
         )
         return (
             f"{fis_no} geri alınamaz: sayım fazlası stoğundan sonra satış/çıkış yapılmış ({len(engeller)} satır). "
-            f"{ornek}. Gerçek hareketler korunur; önce o hareketleri düzeltin veya sayımı «Düzelt» ile "
-            "güncelleyin (yalnız farkın değişimi stoğa yazılır)."
+            f"{ornek}. Satış belgesi, miktar, fiyat, tahsilat ve cari borç korunur. "
+            "Satış tarihinde mevcut uygun stok yoksa tüketim başka lota bağlanamaz; "
+            "sonraki tarihli veya kaldırılacak irsaliye geçmiş satışın kaynağı yapılmaz."
         )
+
+    @staticmethod
+    def _lot_ilk_giris(session, lot_id: int) -> StokHareketi | None:
+        return session.scalar(
+            select(StokHareketi)
+            .where(
+                StokHareketi.lot_id == int(lot_id),
+                StokHareketi.hareket_turu.in_(tuple(GIRIS_HAREKETLERI)),
+            )
+            .order_by(StokHareketi.tarih, StokHareketi.id)
+        )
+
+    @staticmethod
+    def _cikis_kaynagini_yenile(session, hareket: StokHareketi) -> None:
+        """Satış satırının lot metnini ve FIFO maliyetini hareketlerden yeniler. Miktar ve fiyat değişmez."""
+        from database.models.satis_faturasi import SatisFaturasi, SatisFaturasiSatiri
+        from database.models.satis_irsaliyesi import SatisIrsaliyesi, SatisIrsaliyesiSatiri
+
+        stok = session.get(StokKarti, int(hareket.stok_id))
+        if stok is None or not hareket.belge_no:
+            return
+        hareketler = list(
+            session.scalars(
+                select(StokHareketi).where(
+                    StokHareketi.belge_no == hareket.belge_no,
+                    StokHareketi.stok_id == int(hareket.stok_id),
+                    StokHareketi.hareket_turu == hareket.hareket_turu,
+                ).order_by(StokHareketi.id)
+            ).all()
+        )
+        miktar = sum((Decimal(str(h.miktar or 0)) for h in hareketler), _SIFIR)
+        if miktar <= 0:
+            return
+        toplam = sum(
+            (Decimal(str(h.miktar or 0)) * Decimal(str(h.birim_maliyet or 0)) for h in hareketler),
+            _SIFIR,
+        )
+        maliyet = (toplam / miktar).quantize(Decimal("0.0001"))
+        parcalar = []
+        for h in hareketler:
+            lot = session.get(StokLotu, int(h.lot_id)) if h.lot_id else None
+            if lot is not None:
+                parcalar.append(f"{lot.lot_no}:{Decimal(str(h.miktar)).normalize():f}")
+        metin = ", ".join(parcalar)
+        if hareket.hareket_turu == "FATURA ÇIKIŞ":
+            fatura = session.scalar(select(SatisFaturasi).where(SatisFaturasi.fatura_no == hareket.belge_no))
+            if fatura is None:
+                return
+            satirlar = list(
+                session.scalars(
+                    select(SatisFaturasiSatiri).where(
+                        SatisFaturasiSatiri.fatura_id == fatura.id,
+                        SatisFaturasiSatiri.urun_kodu == stok.stok_kodu,
+                    )
+                ).all()
+            )
+        elif hareket.hareket_turu == "İRSALİYE ÇIKIŞ":
+            irs = session.scalar(select(SatisIrsaliyesi).where(SatisIrsaliyesi.irsaliye_no == hareket.belge_no))
+            if irs is None:
+                return
+            satirlar = list(
+                session.scalars(
+                    select(SatisIrsaliyesiSatiri).where(
+                        SatisIrsaliyesiSatiri.irsaliye_id == irs.id,
+                        SatisIrsaliyesiSatiri.urun_kodu == stok.stok_kodu,
+                    )
+                ).all()
+            )
+        else:
+            return
+        for satir in satirlar:
+            if hasattr(satir, "fifo_birim_maliyeti"):
+                satir.fifo_birim_maliyeti = maliyet
+            if hasattr(satir, "lot_cikisi") and len(metin) <= 100:
+                satir.lot_cikisi = metin
+
+    @staticmethod
+    def _tuketimi_uygun_lota_bagla(session, fis: StokSayimFisi, hareketler: list[StokHareketi], *, yaz: bool) -> None:
+        """Sayım lotundaki sonraki çıkışı, çıkış anında var olan aynı ürün/depo lotuna bağlar."""
+        kendi = {int(h.id) for h in hareketler}
+        izinli = {"FATURA ÇIKIŞ", "İRSALİYE ÇIKIŞ"}
+        for giris in hareketler:
+            if giris.hareket_turu != HAREKET_GIRIS or not giris.lot_id:
+                continue
+            kaynak = session.get(StokLotu, int(giris.lot_id))
+            if kaynak is None:
+                raise ValueError(f"{fis.fis_no} sayım lotu bulunamadı.")
+            yabanci = [
+                d for d in session.scalars(
+                    select(StokHareketi).where(
+                        StokHareketi.lot_id == int(giris.lot_id),
+                        StokHareketi.id != int(giris.id),
+                    ).order_by(StokHareketi.tarih, StokHareketi.id)
+                ).all()
+                if int(d.id) not in kendi
+            ]
+            if not yabanci:
+                kendi_cikis = sum(
+                    (
+                        Decimal(str(d.miktar))
+                        for d in session.scalars(
+                            select(StokHareketi).where(
+                                StokHareketi.lot_id == int(giris.lot_id),
+                                StokHareketi.id.in_(kendi or {0}),
+                                StokHareketi.hareket_turu == HAREKET_CIKIS,
+                            )
+                        ).all()
+                    ),
+                    _SIFIR,
+                )
+                beklenen = Decimal(str(giris.miktar)) - kendi_cikis
+                if Decimal(str(kaynak.kalan_miktar or 0)) != beklenen:
+                    raise ValueError(
+                        f"{fis.fis_no} geri alınamaz: {kaynak.lot_no} lotunda kalan "
+                        f"{Decimal(str(kaynak.kalan_miktar or 0)).normalize():f}, beklenen {beklenen.normalize():f}."
+                    )
+                continue
+            kalanlar: dict[int, Decimal] = {}
+            for cikis in yabanci:
+                if cikis.hareket_turu not in izinli:
+                    raise ValueError(
+                        f"{fis.fis_no} geri alınamaz: {cikis.belge_no} ({cikis.hareket_turu}) "
+                        f"sayım lotundan {Decimal(str(cikis.miktar)).normalize():f} kullanmış. "
+                        "Bu çıkış türü güvenle yeniden bağlanamaz; satış belgesi korunur."
+                    )
+                ihtiyac = Decimal(str(cikis.miktar or 0))
+                adaylar = list(
+                    session.scalars(
+                        select(StokLotu).where(
+                            StokLotu.stok_id == int(cikis.stok_id),
+                            StokLotu.depo_id == int(cikis.depo_id),
+                            StokLotu.id != int(kaynak.id),
+                            StokLotu.kalan_miktar > 0,
+                        ).order_by(StokLotu.giris_tarihi, StokLotu.id)
+                    ).all()
+                )
+                for aday in adaylar:
+                    if ihtiyac <= 0:
+                        break
+                    ilk = StokSayimService._lot_ilk_giris(session, int(aday.id))
+                    if ilk is None:
+                        continue
+                    if (ilk.tarih, int(ilk.id)) >= (cikis.tarih, int(cikis.id)):
+                        continue
+                    if aday.giris_tarihi and cikis.tarih and aday.giris_tarihi > cikis.tarih:
+                        continue
+                    mevcut = kalanlar.get(int(aday.id), Decimal(str(aday.kalan_miktar or 0)))
+                    if mevcut <= 0:
+                        continue
+                    al = ihtiyac if ihtiyac <= mevcut else mevcut
+                    kalanlar[int(aday.id)] = mevcut - al
+                    ihtiyac -= al
+                    if not yaz:
+                        continue
+                    kaynak.kalan_miktar = Decimal(str(kaynak.kalan_miktar or 0)) + al
+                    aday.kalan_miktar = Decimal(str(aday.kalan_miktar or 0)) - al
+                    if al == Decimal(str(cikis.miktar or 0)) and ihtiyac <= 0:
+                        cikis.lot_id = aday.id
+                        cikis.birim_maliyet = aday.birim_maliyet
+                    else:
+                        cikis.miktar = Decimal(str(cikis.miktar or 0)) - al
+                        session.add(
+                            StokHareketi(
+                                tarih=cikis.tarih,
+                                hareket_turu=cikis.hareket_turu,
+                                belge_no=cikis.belge_no,
+                                stok_id=cikis.stok_id,
+                                depo_id=cikis.depo_id,
+                                lot_id=aday.id,
+                                miktar=al,
+                                birim_maliyet=aday.birim_maliyet,
+                                sube_id=cikis.sube_id,
+                            )
+                        )
+                    StokSayimService._cikis_kaynagini_yenile(session, cikis)
+                if ihtiyac > Decimal("0.00005"):
+                    raise ValueError(
+                        f"{fis.fis_no} geri alınamaz: {cikis.belge_no} satış/çıkışında kullanılan "
+                        f"{Decimal(str(cikis.miktar)).normalize():f} için satış tarihinde mevcut uygun stok kalmamış. "
+                        f"Eksik {ihtiyac.normalize():f}. Sonraki irsaliye geçmiş satışın kaynağı yapılmaz; "
+                        "satış belgesi, miktar, fiyat ve cari borç korunur."
+                    )
+            if yaz:
+                session.flush()
+                for cikis in yabanci:
+                    StokSayimService._cikis_kaynagini_yenile(session, cikis)
 
     @staticmethod
     def _muhasebe_bagi(session, fis: StokSayimFisi, muhasebe_coz: bool, neden: str) -> list[str]:
@@ -1314,7 +1501,11 @@ class StokSayimService:
 
     @staticmethod
     def iptal(fis_id: int, neden: str, *, muhasebe_coz: bool = False) -> dict[str, Any]:
-        """Uygulanmış fişin stok etkisini geri alır; sayım lotundan satış yapılmışsa reddeder.
+        """Uygulanmış fişin stok etkisini geri alır.
+
+        Sayım lotu sonraki satışta kullanıldıysa, satış tarihinde mevcut uygun lota bağlanabiliyorsa
+        tüketim oraya alınır; satış miktarı, fiyatı, tahsilatı ve cari borç değişmez.
+        Bağlanamazsa işlem durur.
 
         Bağlı mahsup/sonuçlandırma kaydı varsa ``muhasebe_coz=True`` onayı gerekir (ters kayıt oluşur)."""
         yazma_zorunlu("stok_duzenleme", "iptal")
@@ -1337,6 +1528,10 @@ class StokSayimService:
                 return {"fis_no": fis.fis_no, "stok_geri_alindi": False}
             hareketler = StokSayimService._fis_hareketleri(session, fis)
             engeller = StokSayimService._geri_alma_engelleri(session, fis, hareketler)
+            if engeller:
+                StokSayimService._tuketimi_uygun_lota_bagla(session, fis, hareketler, yaz=True)
+                hareketler = StokSayimService._fis_hareketleri(session, fis)
+                engeller = StokSayimService._geri_alma_engelleri(session, fis, hareketler)
             if engeller:
                 raise ValueError(StokSayimService._engel_metni(fis.fis_no, engeller))
             cozulen = StokSayimService._muhasebe_bagi(session, fis, muhasebe_coz, neden)
@@ -1497,13 +1692,22 @@ class StokSayimService:
             uygulanmis = fis.durum in UYGULANMIS_DURUMLAR
             hareketler = StokSayimService._fis_hareketleri(session, fis) if uygulanmis else []
             engeller = StokSayimService._geri_alma_engelleri(session, fis, hareketler) if uygulanmis else []
+            baglanamadi = ""
+            if engeller:
+                try:
+                    StokSayimService._tuketimi_uygun_lota_bagla(session, fis, hareketler, yaz=False)
+                    engeller = []
+                except ValueError as hata:
+                    baglanamadi = str(hata)
             ozet = StokSayimService._hareket_ozeti(session, [fis.fis_no]).get(fis.fis_no) if uygulanmis else None
             baglar = ms.bagimliliklar(session, fis) if uygulanmis else []
             engel_metinleri = []
             if fis.eski_belge_no:
                 engel_metinleri.append(
                     "Geçmiş sayım kaydından dönüştürülmüş fiş kalıcı silinemez (arşiv kaydı korunur); gerekirse iptal edin.")
-            if engeller:
+            if baglanamadi:
+                engel_metinleri.append(baglanamadi)
+            elif engeller:
                 engel_metinleri.append(StokSayimService._engel_metni(fis.fis_no, engeller))
             return {
                 "fis_id": int(fis.id), "fis_no": fis.fis_no, "durum": fis.durum,
@@ -1556,6 +1760,10 @@ class StokSayimService:
             hareketler = StokSayimService._fis_hareketleri(session, fis) if uygulanmis else []
             if uygulanmis:
                 engeller = StokSayimService._geri_alma_engelleri(session, fis, hareketler)
+                if engeller:
+                    StokSayimService._tuketimi_uygun_lota_bagla(session, fis, hareketler, yaz=True)
+                    hareketler = StokSayimService._fis_hareketleri(session, fis)
+                    engeller = StokSayimService._geri_alma_engelleri(session, fis, hareketler)
                 if engeller:
                     raise ValueError(StokSayimService._engel_metni(fis.fis_no, engeller))
             baglar = ms.bagimliliklar(session, fis) if uygulanmis else []

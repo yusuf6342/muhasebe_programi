@@ -773,6 +773,21 @@ class RaporService:
                         satir.iskonto_orani_2, satir.iskonto_orani_3,
                     )[2]
                     birim_maliyet = getattr(satir, alan, None) or satir.fifo_birim_maliyeti or Decimal("0")
+                    maliyet_bekleniyor = False
+                    if maliyet_yontemi == "FIFO":
+                        for parca in (satir.lot_cikisi or satir.lot_no or "").split(","):
+                            lot_no = parca.split(":")[0].strip()
+                            if not lot_no:
+                                continue
+                            bekleyen = session.scalar(
+                                select(StokLotu.id).where(
+                                    StokLotu.lot_no == lot_no,
+                                    StokLotu.maliyet_bekleniyor.is_(True),
+                                )
+                            )
+                            if bekleyen is not None:
+                                maliyet_bekleniyor = True
+                                break
                     # Satır maliyeti temel birim başınadır; belge birimi Koli vb. ise katsayıyla çarp
                     ck = (satir.urun_kodu, (satir.birim or "").casefold(), getattr(satir, "birim_carpani", None))
                     if ck not in carpan_cache:
@@ -780,8 +795,12 @@ class RaporService:
                     maliyet = satir.miktar * carpan_cache[ck] * birim_maliyet
                     kar = net - maliyet
                     marj = (kar / net * Decimal("100")) if net else Decimal("0")
-                    toplam_satis += net
-                    toplam_maliyet += maliyet
+                    if maliyet_bekleniyor:
+                        kar = None
+                        marj = None
+                    else:
+                        toplam_satis += net
+                        toplam_maliyet += maliyet
                     satirlar.append({
                         "fatura_no": fatura.fatura_no,
                         "tarih": fatura.fatura_tarihi,
@@ -797,6 +816,7 @@ class RaporService:
                         "toplam_maliyet": maliyet,
                         "kar": kar,
                         "marj": marj,
+                        "maliyet_bekleniyor": maliyet_bekleniyor,
                         "depo": fatura.depo,
                     })
             toplam_kar = toplam_satis - toplam_maliyet

@@ -303,6 +303,26 @@ class Arama_ve_ListeTest(SayimFisiTabani):
         self.assertEqual(len(set(nolar)), 2)
         self.assertTrue(nolar[0] < nolar[1])
 
+    def test_tuketilmis_fazla_uygun_lota_baglaninca_geri_alinir(self):
+        fis_id = self._taslak(25)
+        StokSayimService.uygula(fis_id)
+        self.o.alis(10, 10, BUGUN, lot="L2")
+        fatura = self.o.satis(22, 30, BUGUN)
+        # FIFO: önceki alış 20 biter, sayım lotundan 2 çıkar; L2 aynı gün sonra girdiği için satış kaynağı olmaz mı?
+        # L2 satıştan önce girildi; satış 22 = 20 + 2. Sayım lotu tüketildi, L2 duruyor.
+        StokSayimService.iptal(fis_id, "Tüketim uygun lota bağlandı")
+        self.assertEqual(self._fis(fis_id)[0], DURUM_IPTAL)
+        self.assertEqual(self.o.lot_toplam(), D("8"))
+        with get_session() as s:
+            satis_hareket = list(
+                s.scalars(select(StokHareketi).where(StokHareketi.belge_no == fatura.fatura_no)).all()
+            )
+            self.assertEqual(sum((Decimal(str(h.miktar)) for h in satis_hareket), D("0")), D("22"))
+            self.assertFalse(any((h.hareket_turu or "").startswith("SAYIM") for h in satis_hareket))
+        with self.assertRaises(SayimUygulanmisHatasi):
+            StokSayimService.iptal(fis_id, "Tekrar")
+        self.assertEqual(self.o.lot_toplam(), D("8"))
+
 
 if __name__ == "__main__":
     unittest.main()

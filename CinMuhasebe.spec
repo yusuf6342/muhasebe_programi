@@ -70,6 +70,8 @@ a = Analysis(
         "database.hesap_siralama",
         "database.fiyat_gorunum_service",
         "database.alis_stok_fiyat_service",
+        "database.alis_irsaliye_stok_service",
+        "stok_evrak_ac",
         "database.kart_acilis",
         "sistem_ui",
         "silinen_kayitlar_ui",

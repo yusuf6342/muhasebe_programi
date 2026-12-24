@@ -295,7 +295,7 @@ class MasrafBaglantiTest(unittest.TestCase):
               "irsaliye_satiri_id": irs_satir.id, "lot_no": "LOT-IRS"}],
         )
         hedefler = MasrafDagitimService.hedef_satirlar("U001")
-        self.assertEqual(len(hedefler), 1)  # irsaliye ayrı stok katmanı üretmez
+        self.assertEqual(len(hedefler), 1)  # irsaliye girişi faturada ikinci katman üretmez
         self.assertEqual(hedefler[0]["fatura_id"], int(fatura.id))
         fis_id = self._gider_fisi("100")
         did = MasrafDagitimService.taslak_kaydet(self._fis_veri(fis_id, [hedefler[0]["satir_id"]], tutar="100"))

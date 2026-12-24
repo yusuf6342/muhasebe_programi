@@ -334,8 +334,7 @@ class AlisMasrafService:
             hareket = session.scalar(
                 select(StokHareketi).where(
                     StokHareketi.lot_id == lot.id,
-                    StokHareketi.belge_no == fatura.fatura_no,
-                    StokHareketi.hareket_turu == "FATURA GİRİŞ",
+                    StokHareketi.hareket_turu.in_(("FATURA GİRİŞ", "İRSALİYE GİRİŞ")),
                 )
             )
             if hareket is not None:

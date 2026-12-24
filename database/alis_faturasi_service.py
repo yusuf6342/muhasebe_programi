@@ -514,6 +514,9 @@ class AlisFaturasiService:
                         "Bu fatura başka bir kullanıcı tarafından değiştirilmiş. "
                         "Listeyi yenileyip tekrar açın."
                     )
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                AlisIrsaliyeStokService.fatura_maliyetini_geri_al(session, fatura)
                 AlisFaturasiService._baglantilari_geri_al(session, fatura.satirlar)
                 StokService.fatura_girislerini_geri_al(session, fatura.fatura_no)
                 FinansService.fatura_odemesini_geri_al(session, fatura.fatura_no)
@@ -654,7 +657,11 @@ class AlisFaturasiService:
                 konsinye_sid = veri.get("konsinye_teslim_satiri_id")
                 # Hizmet satırı / konsinye: stok girişi yok
                 hizmet_sat = bool(veri.get("hizmet_satiri") or veri.get("hizmet_id"))
-                if hareket_yaz and not konsinye_sid and not hizmet_sat:
+                irsaliye_stoklu = False
+                if irs_id:
+                    irs_kaynak = session.get(AlisIrsaliyesiSatiri, int(irs_id))
+                    irsaliye_stoklu = bool(irs_kaynak is not None and getattr(irs_kaynak, "stok_girildi", False))
+                if hareket_yaz and not konsinye_sid and not hizmet_sat and not irsaliye_stoklu:
                     stok_girisi = StokService.fatura_girisi(
                         session,
                         fatura.fatura_no,
@@ -669,6 +676,9 @@ class AlisFaturasiService:
                     # Stok kartı ALIŞ FİYATI: flush sonrası merkezi servis (kaynak + en güncel kural)
                     lot_girisi = stok_girisi["lot_girisi"]
                     fifo_maliyet = stok_girisi["birim_maliyet"]
+                elif irsaliye_stoklu and not konsinye_sid and not hizmet_sat:
+                    lot_girisi = (getattr(irs_kaynak, "lot_girisi", None) or veri.get("lot_no") or "").strip() or None
+                    fifo_maliyet = temel_maliyet
                 elif konsinye_sid:
                     lot_girisi = "Konsinye kesin alım"
                     fifo_maliyet = temel_maliyet
@@ -784,6 +794,9 @@ class AlisFaturasiService:
                 raise mukerrer_hata(mevcut) from hata
 
             if hareket_yaz:
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                AlisIrsaliyeStokService.fatura_satirlarini_kesinlestir(session, fatura)
                 AlisFaturasiService._cari_finans_yaz(session, fatura, tarih, toplam, pb, kur)
                 AlisFaturasiService._durumlari_guncelle(session, fatura)
                 from database.acik_kalem_service import AcikKalemService
@@ -953,6 +966,26 @@ class AlisFaturasiService:
         return int(adet or 0) > 0
 
     @staticmethod
+    def _stok_etkisi_tamam_mi(session, fatura) -> bool:
+        """Doğrudan faturada FATURA GİRİŞ; irsaliyeden gelen miktarda irsaliye girişi yeter."""
+        if AlisFaturasiService._stok_girisi_var_mi(session, fatura.fatura_no):
+            return True
+        satirlar = [
+            s for s in (fatura.satirlar or [])
+            if not bool(getattr(s, "hizmet_satiri", False) or getattr(s, "hizmet_id", None))
+            and not getattr(s, "konsinye_teslim_satiri_id", None)
+        ]
+        if not satirlar:
+            return True
+        for satir in satirlar:
+            if not satir.irsaliye_satiri_id or not satir.lot_girisi:
+                return False
+            kaynak = session.get(AlisIrsaliyesiSatiri, int(satir.irsaliye_satiri_id))
+            if kaynak is None or not bool(getattr(kaynak, "stok_girildi", False)):
+                return False
+        return True
+
+    @staticmethod
     def _aktarim_stok_ve_mali_yaz(session, fatura) -> None:
         """Excel/PDF aktarımında ertelenmiş stok + cari + finans + muhasebe yazımı."""
         cari = fatura.cari or session.get(Cari, fatura.cari_id)
@@ -961,6 +994,17 @@ class AlisFaturasiService:
         pb = (fatura.para_birimi or "TRY").upper()
         kur = fatura.kur or Decimal("1")
         for satir in fatura.satirlar:
+            if bool(getattr(satir, "hizmet_satiri", False) or getattr(satir, "hizmet_id", None)):
+                continue
+            if getattr(satir, "konsinye_teslim_satiri_id", None):
+                continue
+            kaynak = (
+                session.get(AlisIrsaliyesiSatiri, int(satir.irsaliye_satiri_id))
+                if satir.irsaliye_satiri_id
+                else None
+            )
+            if kaynak is not None and bool(getattr(kaynak, "stok_girildi", False)):
+                continue
             carpan = decimal(getattr(satir, "birim_carpani", None) or 1, "Çarpan", Decimal("1"))
             if carpan <= 0:
                 carpan = Decimal("1")
@@ -984,6 +1028,9 @@ class AlisFaturasiService:
             )
             satir.lot_girisi = stok_girisi["lot_girisi"]
             satir.fifo_birim_maliyeti = stok_girisi["birim_maliyet"]
+        from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+        AlisIrsaliyeStokService.fatura_satirlarini_kesinlestir(session, fatura)
 
         toplam = fatura.tl_genel_toplam or Decimal("0")
         AlisFaturasiService._cari_finans_yaz(session, fatura, tarih, toplam, pb, kur)
@@ -1136,6 +1183,18 @@ class AlisFaturasiService:
             StokService.alis_giris_maliyetini_guncelle(
                 session, fatura.fatura_no, s.urun_kodu, temel_maliyet
             )
+            if s.irsaliye_satiri_id and s.id:
+                from database.models.stok import StokLotu
+
+                lotlar = session.scalars(
+                    select(StokLotu).where(StokLotu.maliyet_fatura_satiri_id == int(s.id))
+                ).all()
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                for lot in lotlar:
+                    AlisIrsaliyeStokService._lot_maliyet_yaz(
+                        session, lot, temel_maliyet, False, int(s.id)
+                    )
 
         toplam_dict = AlisFaturasiService.toplam(fatura.satirlar)
         satir_genel = toplam_dict["genel_toplam"]
@@ -1292,9 +1351,12 @@ class AlisFaturasiService:
             )
             if hatalar:
                 raise ValueError("Fatura onaylanamadı:\n• " + "\n• ".join(hatalar))
-            if not AlisFaturasiService._stok_girisi_var_mi(session, fatura.fatura_no):
+            if not AlisFaturasiService._stok_etkisi_tamam_mi(session, fatura):
                 AlisFaturasiService._aktarim_stok_ve_mali_yaz(session, fatura)
             else:
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                AlisIrsaliyeStokService.fatura_satirlarini_kesinlestir(session, fatura)
                 # Stok zaten kaydet anında yazıldıysa yine de en güncel alış fiyatını uygula
                 from database.alis_stok_fiyat_service import fatura_alis_fiyatlarini_uygula
 
@@ -1385,6 +1447,9 @@ class AlisFaturasiService:
                     raise BagliAlisHatasi(
                         StokService.bagli_alis_mesaji(fatura.fatura_no, bagli, "iptal edilemez"), bagli
                     )
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                AlisIrsaliyeStokService.fatura_maliyetini_geri_al(session, fatura)
                 AlisFaturasiService._baglantilari_geri_al(session, fatura.satirlar)
                 StokService.fatura_girislerini_geri_al(session, fatura.fatura_no)
                 FinansService.fatura_odemesini_geri_al(session, fatura.fatura_no)

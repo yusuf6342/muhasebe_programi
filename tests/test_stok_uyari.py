@@ -306,7 +306,7 @@ class OneriVeSiparisTest(_Taban):
             h = StokUyariService.hesapla(s, kart, depo)
         self.assertEqual(h["beklenen"], Decimal("36"))
         self.assertEqual(h["irsaliyeli_faturasiz"], Decimal("12"))
-        self.assertEqual(h["fiziksel"], Decimal("5"))
+        self.assertEqual(h["fiziksel"], Decimal("17"))
         irs_satir = irs.satirlar[0]
         AlisFaturasiService.kaydet(
             {"fatura_tarihi": BUGUN, "vade_tarihi": BUGUN, "cari_id": self.o.ted_id, "depo": "ANA DEPO",

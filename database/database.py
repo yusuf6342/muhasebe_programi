@@ -1016,8 +1016,8 @@ def alis_siparis_schemasini_guncelle(hedef_engine=None) -> None:
 
 def alis_irsaliye_schemasini_guncelle(hedef_engine=None) -> None:
     """Alış irsaliyesi eksik kolonları — veri kaybetmeden, tekrar güvenli ALTER."""
-    hedef = hedef_engine if hedef_engine is not None else engine
-    if not inspect(hedef).has_table("alis_irsaliyeleri"):
+    hedef = hedef_engine if hedef_engine is not None else getattr(company_db, "_engine", None) or engine
+    if hedef is None or not inspect(hedef).has_table("alis_irsaliyeleri"):
         return
     ai_sutunlar = {s["name"] for s in inspect(hedef).get_columns("alis_irsaliyeleri")}
     ai_eklenecekler = {
@@ -1038,11 +1038,32 @@ def alis_irsaliye_schemasini_guncelle(hedef_engine=None) -> None:
         "takip_no": "VARCHAR(50)",
     }
     eksik_ai = {a: t for a, t in ai_eklenecekler.items() if a not in ai_sutunlar}
-    if not eksik_ai:
-        return
-    with hedef.begin() as connection:
-        for alan, tip in eksik_ai.items():
-            connection.execute(text(f'ALTER TABLE "alis_irsaliyeleri" ADD COLUMN "{alan}" {tip}'))
+    if eksik_ai:
+        with hedef.begin() as connection:
+            for alan, tip in eksik_ai.items():
+                connection.execute(text(f'ALTER TABLE "alis_irsaliyeleri" ADD COLUMN "{alan}" {tip}'))
+    from database.modul_sema import eksik_kolonlari_ekle
+
+    eksik_kolonlari_ekle(
+        hedef,
+        "alis_irsaliyesi_satirlari",
+        {
+            "fiyat_bekleniyor": "BOOLEAN DEFAULT FALSE NOT NULL",
+            "stok_girildi": "BOOLEAN DEFAULT FALSE NOT NULL",
+            "lot_girisi": "VARCHAR(100)",
+            "maliyet_kesin": "BOOLEAN DEFAULT FALSE NOT NULL",
+        },
+    )
+    eksik_kolonlari_ekle(
+        hedef,
+        "stok_lotlari",
+        {
+            "maliyet_bekleniyor": "BOOLEAN DEFAULT FALSE NOT NULL",
+            "gecici_birim_maliyet": "NUMERIC(18, 4) DEFAULT 0 NOT NULL",
+            "irsaliye_satiri_id": "INTEGER",
+            "maliyet_fatura_satiri_id": "INTEGER",
+        },
+    )
 
 
 def cari_kart_schemasini_guncelle() -> None:

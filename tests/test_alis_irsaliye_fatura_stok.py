@@ -1,9 +1,9 @@
-"""İrsaliye → fatura: stok yalnızca faturada artar; çift hareket olmaz.
+"""İrsaliye fiili teslimde stoğa girer; fatura ikinci giriş üretmez.
 
 Kabul:
-1) İrsaliye kaydı StokHareketi üretmez
-2) İrsaliyeden faturaya çevirince tek FATURA GİRİŞ oluşur
-3) Aynı fatura yeniden kaydedilince (iptal/yeniden) miktar ikiye katlanmaz
+1) İrsaliye kaydı İRSALİYE GİRİŞ üretir
+2) Bağlı fatura stoğu ikinci kez artırmaz
+3) Aynı fatura yeniden kaydedilince miktar ikiye katlanmaz
 
 Çalıştırma: python tests/test_alis_irsaliye_fatura_stok.py
 """
@@ -49,6 +49,7 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
         event.listen(eng, "connect", _sqlite_pragma)
 
         import database.models.cari  # noqa: F401
+        import database.models.kart_turu  # noqa: F401
         import database.models.stok  # noqa: F401
         import database.models.firma  # noqa: F401
         import database.models.donem  # noqa: F401
@@ -101,6 +102,14 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
                     aktif=True,
                 )
             )
+            s.add(
+                Cari(
+                    cari_kodu="M001",
+                    unvan="Test Müşteri",
+                    cari_turu="Müşteri",
+                    aktif=True,
+                )
+            )
             s.commit()
 
         _aktif_engine_bagla(eng)
@@ -130,6 +139,7 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
             if d:
                 oturum.set_period(d.id, d.donem_adi)
             self.cari_id = s.scalar(select(Cari.id).where(Cari.cari_kodu == "T001"))
+            self.musteri_id = s.scalar(select(Cari.id).where(Cari.cari_kodu == "M001"))
 
         self._muhasebe_patch = patch(
             "database.muhasebe_entegrasyon.muhasebe_hook",
@@ -167,7 +177,182 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
             )
             return Decimal(str(toplam or 0))
 
+    def _irsaliye(self, miktar, fiyat=None, tarih=None):
+        from database.alis_irsaliyesi_service import AlisIrsaliyesiService
+
+        satir = {
+            "urun_kodu": "U001",
+            "urun_adi": "Test Ürün",
+            "miktar": Decimal(str(miktar)),
+            "birim": "Adet",
+            "iskonto_orani": Decimal("0"),
+            "kdv_orani": Decimal("20"),
+        }
+        if fiyat is None:
+            satir["birim_fiyat"] = None
+            satir["fiyat_bekleniyor"] = True
+        else:
+            satir["birim_fiyat"] = Decimal(str(fiyat))
+        return AlisIrsaliyesiService.kaydet(
+            {"irsaliye_tarihi": tarih or date(2026, 3, 1), "cari_id": self.cari_id, "aciklama": None},
+            [satir],
+        )
+
+    def _fatura(self, irs, miktar, fiyat, fatura_id=None, row_version=None, ted_no=None):
+        from database.alis_faturasi_service import AlisFaturasiService
+        from database.alis_irsaliyesi_service import AlisIrsaliyesiService
+
+        kaynak = AlisIrsaliyesiService.getir(int(irs.id)).satirlar[0]
+        veri = {
+            "fatura_tarihi": date(2026, 3, 2),
+            "vade_tarihi": date(2026, 3, 2),
+            "cari_id": self.cari_id,
+            "irsaliye_id": int(irs.id),
+            "depo": "ANA DEPO",
+            "odeme_tutari": Decimal("0"),
+            "tedarikci_fatura_no": ted_no,
+        }
+        if row_version is not None:
+            veri["row_version"] = row_version
+        return AlisFaturasiService.kaydet(
+            veri,
+            [{
+                "urun_kodu": "U001",
+                "urun_adi": "Test Ürün",
+                "miktar": Decimal(str(miktar)),
+                "birim": "Adet",
+                "birim_fiyat": Decimal(str(fiyat)),
+                "iskonto_orani": Decimal("0"),
+                "kdv_orani": Decimal("20"),
+                "irsaliye_satiri_id": kaynak.id,
+            }],
+            fatura_id=fatura_id,
+        )
+
+    def test_fiyatsiz_irsaliye_stok_ve_tekrar_kayit(self):
+        from database.alis_irsaliyesi_service import AlisIrsaliyesiService
+        from database.models.alis_irsaliyesi import AlisIrsaliyesiSatiri
+
+        irs = self._irsaliye(10)
+        self.assertEqual(self._hareket_sayisi("İRSALİYE GİRİŞ"), 1)
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        with get_session() as session:
+            satir = session.scalar(select(AlisIrsaliyesiSatiri))
+            self.assertTrue(satir.fiyat_bekleniyor)
+            lot = session.scalar(select(StokLotu))
+            self.assertTrue(lot.maliyet_bekleniyor)
+            self.assertEqual(Decimal(str(lot.birim_maliyet)), Decimal("0"))
+
+        yeniden = AlisIrsaliyesiService.getir(int(irs.id))
+        AlisIrsaliyesiService.kaydet(
+            {
+                "irsaliye_tarihi": date(2026, 3, 1),
+                "cari_id": self.cari_id,
+                "row_version": int(yeniden.row_version or 1),
+            },
+            [{
+                "urun_kodu": "U001",
+                "urun_adi": "Test Ürün",
+                "miktar": Decimal("10"),
+                "birim": "Adet",
+                "birim_fiyat": None,
+                "fiyat_bekleniyor": True,
+                "iskonto_orani": Decimal("0"),
+                "kdv_orani": Decimal("20"),
+            }],
+            irsaliye_id=int(irs.id),
+        )
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        self.assertEqual(self._hareket_sayisi("İRSALİYE GİRİŞ"), 1)
+
+    def test_bagli_fatura_ikinci_giris_yok_ve_maliyet(self):
+        from database.alis_faturasi_service import AlisFaturasiService
+
+        irs = self._irsaliye(10, fiyat=80)
+        fatura = self._fatura(irs, 10, 120, ted_no="TF-M")
+        self.assertEqual(self._hareket_sayisi("FATURA GİRİŞ"), 0)
+        self.assertEqual(self._hareket_sayisi("İRSALİYE GİRİŞ"), 1)
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        with get_session() as session:
+            lot = session.scalar(select(StokLotu))
+            self.assertEqual(Decimal(str(lot.birim_maliyet)), Decimal("120.0000"))
+            self.assertFalse(lot.maliyet_bekleniyor)
+
+        AlisFaturasiService.kaydet(
+            {
+                "fatura_tarihi": date(2026, 3, 2),
+                "vade_tarihi": date(2026, 3, 2),
+                "cari_id": self.cari_id,
+                "irsaliye_id": int(irs.id),
+                "depo": "ANA DEPO",
+                "odeme_tutari": Decimal("0"),
+                "tedarikci_fatura_no": "TF-M",
+                "row_version": int(getattr(fatura, "row_version", 1) or 1),
+            },
+            [{
+                "urun_kodu": "U001",
+                "urun_adi": "Test Ürün",
+                "miktar": Decimal("10"),
+                "birim": "Adet",
+                "birim_fiyat": Decimal("120"),
+                "iskonto_orani": Decimal("0"),
+                "kdv_orani": Decimal("20"),
+                "irsaliye_satiri_id": __import__("database.alis_irsaliyesi_service", fromlist=["AlisIrsaliyesiService"]).AlisIrsaliyesiService.getir(int(irs.id)).satirlar[0].id,
+            }],
+            fatura_id=fatura.id,
+        )
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+
+    def test_kismi_fatura_dort_arti_alti(self):
+        irs = self._irsaliye(10)
+        self._fatura(irs, 4, 50, ted_no="K-1")
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        with get_session() as session:
+            lotlar = list(session.scalars(select(StokLotu).order_by(StokLotu.id)).all())
+            kesin = [l for l in lotlar if not l.maliyet_bekleniyor]
+            bekleyen = [l for l in lotlar if l.maliyet_bekleniyor]
+            self.assertEqual(sum((Decimal(str(l.kalan_miktar)) for l in kesin), Decimal("0")), Decimal("4"))
+            self.assertEqual(Decimal(str(kesin[0].birim_maliyet)), Decimal("50.0000"))
+            self.assertEqual(sum((Decimal(str(l.kalan_miktar)) for l in bekleyen), Decimal("0")), Decimal("6"))
+        self._fatura(irs, 6, 70, ted_no="K-2")
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        self.assertEqual(self._hareket_sayisi("FATURA GİRİŞ"), 0)
+        with get_session() as session:
+            maliyetler = sorted(Decimal(str(l.birim_maliyet)) for l in session.scalars(select(StokLotu)).all())
+            self.assertEqual(maliyetler, [Decimal("50.0000"), Decimal("70.0000")])
+            self.assertFalse(any(l.maliyet_bekleniyor for l in session.scalars(select(StokLotu)).all()))
+
+    def test_fatura_iptali_miktari_korur(self):
+        from database.alis_faturasi_service import AlisFaturasiService
+
+        irs = self._irsaliye(10, fiyat=40)
+        fatura = self._fatura(irs, 10, 90, ted_no="IP-1")
+        AlisFaturasiService.iptal_et(fatura.id)
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        with get_session() as session:
+            lot = session.scalar(select(StokLotu))
+            self.assertEqual(Decimal(str(lot.birim_maliyet)), Decimal("40.0000"))
+
+    def test_tuketilmis_stok_maliyeti_faturayla_duzelir(self):
+        from database.stok_service import StokService
+
+        irs = self._irsaliye(10)
+        with get_session() as session:
+            cikis = StokService.fatura_cikisi(
+                session, "SF-TEST", date(2026, 3, 3), "U001", "ANA DEPO", Decimal("3")
+            )
+            self.assertTrue(cikis["maliyet_belirsiz"])
+        self._fatura(irs, 10, 60, ted_no="TK-1")
+        self.assertEqual(self._lot_miktar(), Decimal("7"))
+        with get_session() as session:
+            hareket = session.scalar(select(StokHareketi).where(StokHareketi.hareket_turu == "FATURA ÇIKIŞ"))
+            self.assertEqual(Decimal(str(hareket.birim_maliyet)), Decimal("60.0000"))
+            lot = session.scalar(select(StokLotu).where(StokLotu.kalan_miktar > 0))
+            self.assertEqual(Decimal(str(lot.birim_maliyet)), Decimal("60.0000"))
+            self.assertFalse(lot.maliyet_bekleniyor)
+
     def test_irsaliye_stok_artirmaz_fatura_tek_hareket(self):
+        """Eski ad: bağlı faturada ikinci stok girişi olmaz."""
         from database.alis_irsaliyesi_service import AlisIrsaliyesiService
         from database.alis_faturasi_service import AlisFaturasiService
 
@@ -189,8 +374,8 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(self._hareket_sayisi(), 0)
-        self.assertEqual(self._lot_miktar(), Decimal("0"))
+        self.assertEqual(self._hareket_sayisi("İRSALİYE GİRİŞ"), 1)
+        self.assertEqual(self._lot_miktar(), Decimal("5"))
 
         irs_id = int(irs.id)
         irs_yeniden = AlisIrsaliyesiService.getir(irs_id)
@@ -220,10 +405,10 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(self._hareket_sayisi("FATURA GİRİŞ"), 1)
+        self.assertEqual(self._hareket_sayisi("FATURA GİRİŞ"), 0)
         self.assertEqual(self._lot_miktar(), Decimal("5"))
 
-        # Aynı faturayı yeniden kaydet (stok geri al + yeniden gir) → hâlâ tek lot miktarı 5
+        # Aynı faturayı yeniden kaydet → hâlâ tek lot miktarı 5
         AlisFaturasiService.kaydet(
             {
                 "fatura_tarihi": date(2026, 3, 2),
@@ -249,8 +434,42 @@ class AlisIrsaliyeFaturaStokTest(unittest.TestCase):
             ],
             fatura_id=fatura.id,
         )
-        self.assertEqual(self._hareket_sayisi("FATURA GİRİŞ"), 1)
+        self.assertEqual(self._hareket_sayisi("FATURA GİRİŞ"), 0)
         self.assertEqual(self._lot_miktar(), Decimal("5"))
+
+    def test_iptal_stogu_bir_kez_geri_alir(self):
+        from database.alis_irsaliyesi_service import AlisIrsaliyesiService
+        from database.stok_service import StokService
+
+        irs = self._irsaliye(10)
+        self.assertEqual(self._lot_miktar(), Decimal("10"))
+        acilan = AlisIrsaliyesiService.getir(int(irs.id))
+        self.assertEqual(acilan.giris_depo, "ANA DEPO")
+        hareket = None
+        with get_session() as session:
+            hareket = session.scalar(select(StokHareketi).where(StokHareketi.hareket_turu == "İRSALİYE GİRİŞ"))
+        self.assertEqual(StokService.belge_bul(hareket.belge_no, "İRSALİYE GİRİŞ"), ("alis_irsaliye", int(irs.id)))
+        AlisIrsaliyesiService.iptal_et(int(irs.id))
+        self.assertEqual(self._lot_miktar(), Decimal("0"))
+        self.assertEqual(self._hareket_sayisi("İRSALİYE GİRİŞ"), 0)
+        iptal = AlisIrsaliyesiService.getir(int(irs.id))
+        self.assertEqual(iptal.durum, "İPTAL")
+        self.assertFalse(iptal.satirlar[0].stok_girildi)
+        AlisIrsaliyesiService.iptal_et(int(irs.id))
+        self.assertEqual(self._lot_miktar(), Decimal("0"))
+
+    def test_tuketilmis_irsaliye_iptali_belgeyi_soyler(self):
+        from database.alis_irsaliyesi_service import AlisIrsaliyesiService
+        from database.stok_service import StokService
+
+        irs = self._irsaliye(10, fiyat=20)
+        with get_session() as session:
+            StokService.fatura_cikisi(session, "SF-ENGEL", date(2026, 3, 3), "U001", "ANA DEPO", Decimal("4"))
+        with self.assertRaises(ValueError) as ctx:
+            AlisIrsaliyesiService.iptal_et(int(irs.id))
+        self.assertIn("SF-ENGEL", str(ctx.exception))
+        self.assertEqual(self._lot_miktar(), Decimal("6"))
+        self.assertEqual(AlisIrsaliyesiService.getir(int(irs.id)).durum, "AÇIK")
 
     def test_masraf_fifo_lot_maliyetine_yansir(self):
         from database.alis_faturasi_service import AlisFaturasiService

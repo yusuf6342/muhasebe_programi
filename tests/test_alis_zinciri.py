@@ -202,11 +202,11 @@ class AlisZinciriTest(unittest.TestCase):
         sip, sat = self._siparis_satirlari(sip.id)
         self.assertEqual(sip.durum, "İRSALİYELİ")
         self.assertEqual(AlisIrsaliyesiService.siparis_satirlari(sip.id), [])
-        # İrsaliye iptali miktarı siparişe iade eder; irsaliye stok hareketi üretmez
+        # İrsaliye iptali miktarı siparişe iade eder ve kendi stok girişini geri alır
         AlisIrsaliyesiService.iptal_et(irs1.id)
         sip, sat = self._siparis_satirlari(sip.id)
         self.assertEqual(sat["U001"].irsaliyelenen_miktar, Decimal("70"))
-        self.assertEqual(self._stok("U001"), (Decimal("0"), 0))
+        self.assertEqual(self._stok("U001")[0], Decimal("70"))
 
     def test_irsaliye_fatura_kismi_ikinci_aktarim_tek_stok_girisi(self):
         from database.alis_faturasi_service import AlisFaturasiService
@@ -229,8 +229,8 @@ class AlisZinciriTest(unittest.TestCase):
         )
         irs = AlisIrsaliyesiService.getir(irs.id)
         self.assertEqual(irs.durum, "FATURALANDI")
-        self.assertEqual(self._stok("U001"), (Decimal("100"), 2))
-        self.assertEqual(self._stok("U002"), (Decimal("50"), 1))
+        self.assertEqual(self._stok("U001")[0], Decimal("100"))
+        self.assertEqual(self._stok("U002")[0], Decimal("50"))
         sip, sat = self._siparis_satirlari(sip.id)
         self.assertEqual(sip.durum, "FATURALI")
         self.assertEqual(sat["U001"].faturalanan_miktar, Decimal("100"))
@@ -241,14 +241,14 @@ class AlisZinciriTest(unittest.TestCase):
             AlisIrsaliyesiService.iptal_et(irs.id)
         with self.assertRaises(ValueError):
             self._irsaliye(sip, [10, 0], irsaliye_id=irs.id)
-        # Faturayı iptal etmek irsaliyeyi silmez; kalan miktar irsaliyeye döner, stok geri alınır
+        # Fatura iptali irsaliyeyi silmez; kalan miktar döner, fiziki stok irsaliyede kalır
         AlisFaturasiService.iptal_et(f1.id)
         irs = AlisIrsaliyesiService.getir(irs.id)
         self.assertIsNotNone(irs)
         self.assertEqual(irs.durum, "KISMİ FATURALANDI")
         self.assertEqual({s.urun_kodu: s.miktar - s.faturalanan_miktar for s in irs.satirlar},
                          {"U001": Decimal("60"), "U002": Decimal("0")})
-        self.assertEqual(self._stok("U001")[0], Decimal("40"))
+        self.assertEqual(self._stok("U001")[0], Decimal("100"))
         self.assertEqual(self._bakiye(self.t1) - onceki_bakiye, Decimal("156.00"))
         self.assertTrue(f2.id)
 

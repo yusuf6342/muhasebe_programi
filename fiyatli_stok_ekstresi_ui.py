@@ -689,14 +689,11 @@ class _FiyatliEkstrePanel(ttk.Frame):
     def _belge_ac_meta(self, meta: dict):
         if self._evrak_aciliyor:
             return
-        belge_no = (meta.get("belge_no") or "").strip()
-        tur = (meta.get("hareket_turu") or "").strip()
-        if not belge_no or tur in ("DEVRİ", ""):
-            messagebox.showinfo("Evrak", "Bu satırda açılabilir belge yok.", parent=self.host)
-            return
         self._evrak_aciliyor = True
         try:
-            acildi = _belge_ac(self.host, belge_no, tur)
+            from stok_evrak_ac import ac_stok_hareket_evragi
+
+            acildi = ac_stok_hareket_evragi(self.host, meta.get("hareket_id"))
             if acildi:
                 messagebox.showinfo(
                     "Yenile",

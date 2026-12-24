@@ -69,5 +69,12 @@ class AlisIrsaliyesiSatiri(Base):
     fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     faturalanan_miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
     fatura_belge_baglantisi: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Boş fiyat: kayıt ve stok girişi serbest; gerçek sıfır fiyattan ayrıdır.
+    fiyat_bekleniyor: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stok_girildi: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    lot_girisi: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    maliyet_kesin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    hizmet_id: Mapped[int | None] = mapped_column(nullable=True)
+    hizmet_satiri: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     irsaliye: Mapped["AlisIrsaliyesi"] = relationship("AlisIrsaliyesi", back_populates="satirlar")

@@ -36,6 +36,9 @@ class AlisIrsaliyesiService:
     @staticmethod
     def iptal_et(irsaliye_id: int) -> None:
         yazma_zorunlu("alis_irsaliye_duzenleme", "alis_duzenleme", "iptal")
+        from database.database import alis_irsaliye_schemasini_guncelle
+
+        alis_irsaliye_schemasini_guncelle()
         with get_session() as session:
             irsaliye = session.scalar(
                 select(AlisIrsaliyesi)
@@ -45,9 +48,34 @@ class AlisIrsaliyesiService:
             if irsaliye is None:
                 raise ValueError("İrsaliye bulunamadı.")
             if irsaliye.durum == "İPTAL":
+                for satir in irsaliye.satirlar:
+                    satir.stok_girildi = False
+                    satir.lot_girisi = None
                 return
             if any(satir.faturalanan_miktar > 0 for satir in irsaliye.satirlar):
-                raise ValueError("Faturalanmış irsaliye iptal edilemez.")
+                from database.models.alis_faturasi import AlisFaturasi, AlisFaturasiSatiri
+
+                satir_idler = [int(s.id) for s in irsaliye.satirlar if s.id]
+                faturalar = []
+                if satir_idler:
+                    faturalar = list(
+                        session.scalars(
+                            select(AlisFaturasi.fatura_no)
+                            .join(AlisFaturasiSatiri, AlisFaturasiSatiri.fatura_id == AlisFaturasi.id)
+                            .where(AlisFaturasiSatiri.irsaliye_satiri_id.in_(satir_idler))
+                        ).all()
+                    )
+                bag = ", ".join(sorted({n for n in faturalar if n})) or "bağlı fatura"
+                raise ValueError(
+                    f"{irsaliye.irsaliye_no} faturalanmış veya kısmen faturalanmış. "
+                    f"Bağlı fatura: {bag}. Faturalanan miktar sessizce silinmez."
+                )
+            from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+            AlisIrsaliyeStokService.girisleri_geri_al(session, irsaliye)
+            for satir in irsaliye.satirlar:
+                satir.stok_girildi = False
+                satir.lot_girisi = None
             for satir in irsaliye.satirlar:
                 if satir.siparis_satiri_id:
                     siparis_satiri = session.get(AlisSiparisiSatiri, satir.siparis_satiri_id)
@@ -111,7 +139,7 @@ class AlisIrsaliyesiService:
     @staticmethod
     def getir(irsaliye_id: int) -> AlisIrsaliyesi | None:
         with get_session() as session:
-            return session.scalar(
+            irsaliye = session.scalar(
                 select(AlisIrsaliyesi)
                 .options(
                     selectinload(AlisIrsaliyesi.satirlar),
@@ -120,6 +148,15 @@ class AlisIrsaliyesiService:
                 )
                 .where(AlisIrsaliyesi.id == irsaliye_id)
             )
+            depo = ""
+            if irsaliye is not None and not (getattr(irsaliye, "giris_depo", None) or "").strip():
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                depo = AlisIrsaliyeStokService.stok_deposu(session, irsaliye)
+        if irsaliye is not None and depo and not (getattr(irsaliye, "giris_depo", None) or "").strip():
+            # Yalnız ekran: boş başlık, hareketin gerçek deposunu gösterir. Okuma kaydı yazmaz.
+            irsaliye.giris_depo = depo
+        return irsaliye
 
     @staticmethod
     def siparis_satirlari(siparis_id: int) -> list[AlisSiparisiSatiri]:
@@ -136,6 +173,9 @@ class AlisIrsaliyesiService:
         irsaliye_id: int | None = None,
     ) -> AlisIrsaliyesi:
         yazma_zorunlu("alis_irsaliye_duzenleme", "alis_duzenleme", "yeni_kayit")
+        from database.database import alis_irsaliye_schemasini_guncelle
+
+        alis_irsaliye_schemasini_guncelle()
         irsaliye_tarihi = veriler["irsaliye_tarihi"]
         if irsaliye_tarihi > date.today():
             raise ValueError("İrsaliye tarihi gelecek bir tarih olamaz.")
@@ -145,6 +185,8 @@ class AlisIrsaliyesiService:
                 irsaliye = session.get(AlisIrsaliyesi, irsaliye_id)
                 if irsaliye is None:
                     raise ValueError("İrsaliye bulunamadı.")
+                if irsaliye.durum == "İPTAL":
+                    raise ValueError("İptal edilmiş irsaliye düzenlenemez.")
                 mevcut_v = int(getattr(irsaliye, "row_version", 1) or 1)
                 if beklenen_versiyon is not None and int(beklenen_versiyon) != mevcut_v:
                     raise ValueError(
@@ -153,6 +195,9 @@ class AlisIrsaliyesiService:
                     )
                 if any(satir.faturalanan_miktar > 0 for satir in irsaliye.satirlar):
                     raise ValueError("Faturalanmış irsaliye satırı düzenlenemez.")
+                from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+                AlisIrsaliyeStokService.girisleri_geri_al(session, irsaliye)
                 for eski_satir in irsaliye.satirlar:
                     if eski_satir.siparis_satiri_id:
                         siparis_satiri = session.get(AlisSiparisiSatiri, eski_satir.siparis_satiri_id)
@@ -204,6 +249,9 @@ class AlisIrsaliyesiService:
                     if miktar > acik:
                         raise ValueError("İrsaliye miktarı siparişin açık miktarından büyük olamaz.")
                     siparis_satiri.irsaliyelenen_miktar += miktar
+                from database.alis_irsaliye_stok_service import satir_fiyati
+
+                birim_fiyat, fiyat_bekleniyor = satir_fiyati(veri)
                 irsaliye.satirlar.append(
                     AlisIrsaliyesiSatiri(
                         irsaliye_id=irsaliye.id if irsaliye.id else None,
@@ -213,11 +261,14 @@ class AlisIrsaliyesiService:
                         aciklama=veri.get("aciklama"),
                         miktar=miktar,
                         birim=veri["birim"],
-                        birim_fiyat=decimal(veri["birim_fiyat"], "Birim fiyat", Decimal("0")),
+                        birim_fiyat=birim_fiyat,
                         iskonto_orani=decimal(veri.get("iskonto_orani", 0), "İskonto", Decimal("0")),
                         kdv_orani=decimal(veri.get("kdv_orani", 20), "KDV", Decimal("0")),
                         fiyat_kdv_dahil=bool(veri.get("fiyat_kdv_dahil")),
                         faturalanan_miktar=Decimal("0"),
+                        fiyat_bekleniyor=fiyat_bekleniyor,
+                        hizmet_id=int(veri["hizmet_id"]) if veri.get("hizmet_id") not in (None, "") else None,
+                        hizmet_satiri=bool(veri.get("hizmet_satiri") or veri.get("hizmet_id")),
                     )
                 )
             if not irsaliye.satirlar:
@@ -227,6 +278,10 @@ class AlisIrsaliyesiService:
                 session.flush()
             except IntegrityError as hata:
                 raise ValueError("İrsaliye kaydedilemedi.") from hata
+            from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+
+            AlisIrsaliyeStokService.stok_girisi_yaz(session, irsaliye)
+            session.flush()
             return irsaliye
 
     @staticmethod

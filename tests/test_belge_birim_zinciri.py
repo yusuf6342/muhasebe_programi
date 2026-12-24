@@ -83,7 +83,7 @@ class AlisZinciriBirimTest(_Taban):
         with self.assertRaises(ValueError) as ctx:
             self._fatura("Adet", "24", irsaliye_satiri_id=isid)
         self.assertIn("irsaliye birimiyle aynı", str(ctx.exception))
-        self.assertEqual(self.o.lot_toplam(), Decimal("0"))
+        self.assertEqual(self.o.lot_toplam(), Decimal("24"))
 
         f = self._fatura("Koli", "2", irsaliye_satiri_id=isid)
         self.assertEqual(self.o.lot_toplam(), Decimal("24"))

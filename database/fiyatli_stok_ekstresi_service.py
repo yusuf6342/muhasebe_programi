@@ -132,6 +132,7 @@ _ETIKET = {
     "PAKET GİRİŞ": "Paket",
     "PAKET ÇIKIŞ": "Paket",
     "İRSALİYE ÇIKIŞ": "İrsaliye",
+    "İRSALİYE GİRİŞ": "Alış İrsaliyesi",
     "İRSALİYE İADE GİRİŞ": "İrsaliye İade",
     "ALIŞ İADE ÇIKIŞ": "Alış İadesi",
 }
@@ -215,7 +216,7 @@ class FiyatliStokEkstreService:
         from database.models.satis_faturasi import SatisFaturasi, SatisFaturasiSatiri
         from database.models.satis_iade_faturasi import SatisIadeFaturasi, SatisIadeFaturasiSatiri
 
-        nos_sf, nos_af, nos_si, nos_ai = set(), set(), set(), set()
+        nos_sf, nos_af, nos_si, nos_ai, nos_air = set(), set(), set(), set(), set()
         for h in hareketler:
             bn = (h.belge_no or "").strip()
             if not bn:
@@ -232,6 +233,8 @@ class FiyatliStokEkstreService:
                 nos_si.add(bn)
             elif tur == "İADE GİRİŞ":
                 nos_si.add(bn)
+            elif tur == "İRSALİYE GİRİŞ":
+                nos_air.add(bn)
 
         sonuc: dict[tuple[str, str], dict] = {}
         # Önce faturaları topla, cari kimliklerini tek sorguda yükle (N+1 yok)
@@ -331,6 +334,28 @@ class FiyatliStokEkstreService:
                             "durum": getattr(f, "durum", None),
                             "_fatura": f,
                             "_cari_id": f.cari_id,
+                        },
+                    )
+                )
+
+        if nos_air:
+            from database.models.alis_irsaliyesi import AlisIrsaliyesi
+
+            for irs in session.scalars(
+                select(AlisIrsaliyesi).where(AlisIrsaliyesi.irsaliye_no.in_(nos_air))
+            ).all():
+                fatura_kayitlari.append(
+                    (
+                        ("İRSALİYE GİRİŞ", irs.irsaliye_no),
+                        irs,
+                        {
+                            "belge_turu": "Alış İrsaliyesi",
+                            "belge_id": int(irs.id),
+                            "belge_modul": "alis_irsaliye",
+                            "para_birimi": "TRY",
+                            "kur": _d(1),
+                            "durum": irs.durum,
+                            "_cari_id": irs.cari_id,
                         },
                     )
                 )

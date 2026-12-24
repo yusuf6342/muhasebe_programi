@@ -26548,9 +26548,30 @@ tr.detay td{{color:#333;background:#fafafa}}
 
         def iptal():
             secim = self.alis_irs_tablosu.selection()
-            if secim and messagebox.askyesno("İptal", "İrsaliye iptal edilsin mi?", parent=self):
+            if not secim:
+                messagebox.showinfo("İptal", "İrsaliye seçin.", parent=self)
+                return
+            try:
+                irsaliye_id = int(secim[0])
+            except (TypeError, ValueError):
+                messagebox.showerror("İptal", "Seçilen satırın irsaliye kimliği okunamadı.", parent=self)
+                return
+            irs = AlisIrsaliyesiService.getir(irsaliye_id)
+            if irs is None:
+                messagebox.showerror("İptal", "İrsaliye bulunamadı.", parent=self)
+                return
+            if irs.durum == "İPTAL":
+                messagebox.showinfo("İptal", f"{irs.irsaliye_no} zaten iptal. Stok ikinci kez düşülmez.", parent=self)
+                return
+            if messagebox.askyesno(
+                "İptal Et",
+                f"{irs.irsaliye_no} iptal edilsin mi?\n\n"
+                "Belge silinmez; listede durumu İPTAL görünür ve işlem kaydı kalır.\n"
+                "Faturalanmamış ve tüketilmemiş stok girişi bir kez geri alınır.",
+                parent=self,
+            ):
                 try:
-                    AlisIrsaliyesiService.iptal_et(int(secim[0]))
+                    AlisIrsaliyesiService.iptal_et(irsaliye_id)
                 except ValueError as hata:
                     messagebox.showerror("İptal", str(hata), parent=self)
                 yenile()

@@ -40,6 +40,7 @@ GIRIS_HAREKETLERI = (
     "PAKET GİRİŞ",
     "SAYIM GİRİŞ",
     "İRSALİYE İADE GİRİŞ",
+    "İRSALİYE GİRİŞ",
 )
 ALIS_IADE_CIKIS = "ALIŞ İADE ÇIKIŞ"
 CIKIS_HAREKETLERI = (
@@ -3405,6 +3406,12 @@ class StokService:
                 fatura = alis_tekil(session, belge_no)
                 if fatura:
                     return ("alis_fatura", fatura.id)
+            elif hareket_turu == "İRSALİYE GİRİŞ":
+                from database.models.alis_irsaliyesi import AlisIrsaliyesi
+
+                irs = session.scalar(select(AlisIrsaliyesi).where(AlisIrsaliyesi.irsaliye_no == belge_no))
+                if irs:
+                    return ("alis_irsaliye", irs.id)
             elif hareket_turu == "İADE GİRİŞ":
                 iade = session.scalar(select(SatisIadeFaturasi).where(SatisIadeFaturasi.iade_no == belge_no))
                 if iade:
@@ -4169,6 +4176,12 @@ class StokService:
         sonuc: dict[tuple[int, int], dict] = {}
         lot_miktar: dict[int, Decimal] = {}
         lot_konum: dict[int, tuple[int, int]] = {}
+        bekleyen_lotlar = {
+            int(lid)
+            for lid in session.scalars(
+                select(StokLotu.id).where(StokLotu.maliyet_bekleniyor.is_(True))
+            ).all()
+        }
         # Her (stok, depo) için açık katman kuyruğu: [kalan_miktar, birim_maliyet, lot_id|None]
         kuyruklar: dict[tuple[int, int], deque] = {}
         # Kuyruk boşken yapılan çıkış (geçici negatif); sonraki giriş önce bu açığı kapar,
@@ -4200,7 +4213,10 @@ class StokService:
             if m_abs == 0:
                 continue
             key = (int(stok_id), int(depo_id))
-            kayit = sonuc.setdefault(key, {"miktar": Decimal("0"), "deger": Decimal("0")})
+            kayit = sonuc.setdefault(
+                key,
+                {"miktar": Decimal("0"), "deger": Decimal("0"), "bekleyen_miktar": Decimal("0"), "maliyet_bekleniyor": False},
+            )
             lid = int(lot_id) if lot_id else None
             if isaret > 0:
                 kayit["miktar"] += m_abs
@@ -4212,6 +4228,9 @@ class StokService:
                     acik_cikis[key] = acik - kapa
                     katmana -= kapa
                 if katmana > 0:
+                    if lid is not None and lid in bekleyen_lotlar:
+                        kayit["bekleyen_miktar"] += katmana
+                        kayit["maliyet_bekleniyor"] = True
                     kuyruklar.setdefault(key, deque()).append([katmana, maliyet_d, lid])
                     if lid is not None:
                         lot_miktar[lid] = lot_miktar.get(lid, Decimal("0")) + katmana
@@ -4581,6 +4600,7 @@ class StokService:
             )
         kalan, maliyet, kullanilan = miktar, Decimal("0"), []
         bilinen_miktar = Decimal("0")
+        bekleyen_maliyet = False
         for lot in lotlar:
             if kalan <= 0:
                 break
@@ -4589,6 +4609,8 @@ class StokService:
             kalan -= cikan
             bilinen_miktar += cikan
             maliyet += cikan * lot.birim_maliyet
+            if bool(getattr(lot, "maliyet_bekleniyor", False)):
+                bekleyen_maliyet = True
             kullanilan.append(f"{lot.lot_no}:{cikan}")
             session.add(
                 StokHareketi(
@@ -4650,7 +4672,7 @@ class StokService:
             "bilinen_miktar": bilinen_miktar,
             "bilinen_maliyet_toplam": maliyet,
             "eksi_miktar": eksi_miktar,
-            "maliyet_belirsiz": eksi_miktar > 0,
+            "maliyet_belirsiz": eksi_miktar > 0 or bekleyen_maliyet,
         }
 
     @staticmethod

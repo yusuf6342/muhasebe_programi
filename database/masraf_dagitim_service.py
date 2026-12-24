@@ -88,6 +88,7 @@ GIRIS_TURLERI = (
     "PAKET GİRİŞ",
     "SAYIM GİRİŞ",
     "İRSALİYE İADE GİRİŞ",
+    "İRSALİYE GİRİŞ",
     "İADE GİRİŞ",
 )
 
@@ -488,8 +489,8 @@ class MasrafDagitimService:
             select(StokHareketi)
             .where(
                 StokHareketi.lot_id == lot.id,
-                StokHareketi.hareket_turu == "FATURA GİRİŞ",
-                StokHareketi.belge_no == fatura.fatura_no,
+                StokHareketi.hareket_turu.in_(("FATURA GİRİŞ", "İRSALİYE GİRİŞ")),
+                StokHareketi.lot_id == lot.id,
             )
             .order_by(StokHareketi.id)
         )
@@ -523,16 +524,29 @@ class MasrafDagitimService:
                 adaylar = [x for x in adaylar if int(x.depo_id) == depo_id]
             secilen[int(s.id)] = (stok, adaylar[0] if adaylar else None, f)
         girisler: dict[tuple[int, str], Any] = {}
+        lot_giris: dict[int, Any] = {}
         lot_idler = {int(lot.id) for _st, lot, _f in secilen.values() if lot is not None}
         for parca in _parcala(lot_idler):
             for h in session.scalars(
                 select(StokHareketi)
-                .where(StokHareketi.lot_id.in_(parca), StokHareketi.hareket_turu == "FATURA GİRİŞ")
+                .where(
+                    StokHareketi.lot_id.in_(parca),
+                    StokHareketi.hareket_turu.in_(("FATURA GİRİŞ", "İRSALİYE GİRİŞ")),
+                )
                 .order_by(StokHareketi.id)
             ).all():
                 girisler.setdefault((int(h.lot_id), h.belge_no), h)
+                lot_giris.setdefault(int(h.lot_id), h)
         return {
-            sid: (stok, lot, girisler.get((int(lot.id), f.fatura_no)) if lot is not None else None)
+            sid: (
+                stok,
+                lot,
+                (
+                    girisler.get((int(lot.id), f.fatura_no)) or lot_giris.get(int(lot.id))
+                    if lot is not None
+                    else None
+                ),
+            )
             for sid, (stok, lot, f) in secilen.items()
         }
 

@@ -539,9 +539,14 @@ class _AlisSatirGirisi:
         elif kolon == "fiyat":
             from fiyat_kaynagi_ui import elle_isaretle
 
-            yeni[self._fiyat_alani] = decimal(metin or 0, "Birim alış", Decimal("0"))
-            if yeni[self._fiyat_alani] != decimal(s.get(self._fiyat_alani) or 0, "Birim alış", Decimal("0")):
-                elle_isaretle(yeni)
+            if getattr(self, "_belge_adi", "") == "Alış irsaliyesi" and not (metin or "").strip():
+                yeni[self._fiyat_alani] = None
+                yeni["fiyat_bekleniyor"] = True
+            else:
+                yeni[self._fiyat_alani] = decimal(metin or 0, "Birim alış", Decimal("0"))
+                yeni["fiyat_bekleniyor"] = False
+                if yeni[self._fiyat_alani] != decimal(s.get(self._fiyat_alani) or 0, "Birim alış", Decimal("0")):
+                    elle_isaretle(yeni)
         elif kolon == "isk" and self._uclu_iskonto:
             from satir_ici_urun_giris import iskonto_metni_coz
 
@@ -1512,7 +1517,12 @@ class AlisIrsaliyesiDialog(_AlisSatirGirisi, tk.Toplevel):
         alt.pack(side="bottom", fill="x")
         t_buton(alt, "Listeye Git", self.listeye_git, rol="ikincil").pack(side="left")
         t_buton(alt, "Kapat", self.destroy, rol="ikincil").pack(side="right")
-        t_buton(alt, "Kaydet", self.kaydet, rol="vurgu").pack(side="right", padx=8)
+        self._kaydet_btn = t_buton(alt, "Kaydet", self.kaydet, rol="vurgu")
+        self._kaydet_btn.pack(side="right", padx=8)
+        if irsaliye is not None and getattr(irsaliye, "durum", "") != "İPTAL":
+            t_buton(alt, "İptal Et", self.evraki_iptal_et, rol="ikincil").pack(side="right", padx=8)
+        elif irsaliye is not None and getattr(irsaliye, "durum", "") == "İPTAL":
+            self._kaydet_btn.configure(state="disabled")
 
         toplam_seridi = tk.Frame(self, bg=T_LACIVERT, padx=14, pady=6)
         toplam_seridi.pack(side="bottom", fill="x")
@@ -1696,7 +1706,11 @@ class AlisIrsaliyesiDialog(_AlisSatirGirisi, tk.Toplevel):
             self.satir_tablosu.insert("", "end", iid=str(sira), values=degerleri_sirala(self.satir_tablosu, {
                 "kod": s["urun_kodu"], "ad": s["urun_adi"], "aciklama": s.get("aciklama") or "",
                 "miktar": s["miktar"], "birim": s["birim"],
-                "fiyat": fiyat_birim_goster(s["birim_fiyat"]) + (" dahil" if s.get("fiyat_kdv_dahil") else " +KDV"),
+                "fiyat": (
+                    "Fiyat bekleniyor"
+                    if s.get("fiyat_bekleniyor") or s.get("birim_fiyat") in (None, "")
+                    else fiyat_birim_goster(s["birim_fiyat"]) + (" dahil" if s.get("fiyat_kdv_dahil") else " +KDV")
+                ),
                 "isk": s.get("iskonto_orani", 0), "kdv": s.get("kdv_orani", 0), "tutar": para_goster(tutar),
                 **_satir_mali_metinler(s, self._satir_hesap, tek_iskonto=True),
             }))
@@ -1825,7 +1839,9 @@ class AlisIrsaliyesiDialog(_AlisSatirGirisi, tk.Toplevel):
                 "siparis_satiri_id": satir.siparis_satiri_id,
                 "urun_kodu": satir.urun_kodu, "urun_adi": satir.urun_adi,
                 "aciklama": satir.aciklama or "", "miktar": satir.miktar, "birim": satir.birim,
-                "birim_fiyat": satir.birim_fiyat, "iskonto_orani": satir.iskonto_orani,
+                "birim_fiyat": None if getattr(satir, "fiyat_bekleniyor", False) else satir.birim_fiyat,
+                "fiyat_bekleniyor": bool(getattr(satir, "fiyat_bekleniyor", False)),
+                "iskonto_orani": satir.iskonto_orani,
                 "iskonto_orani_2": getattr(satir, "iskonto_orani_2", 0) or 0,
                 "iskonto_orani_3": getattr(satir, "iskonto_orani_3", 0) or 0,
                 "kdv_orani": satir.kdv_orani,
@@ -1834,6 +1850,9 @@ class AlisIrsaliyesiDialog(_AlisSatirGirisi, tk.Toplevel):
         self._yenile()
 
     def kaydet(self):
+        if self.irsaliye is not None and getattr(self.irsaliye, "durum", "") == "İPTAL":
+            messagebox.showinfo("İptal", "İptal edilmiş irsaliye kaydedilemez.", parent=self)
+            return
         tedarikci = self.tedarikci_map.get(self.tedarikci.get())
         if not tedarikci:
             messagebox.showwarning("Eksik", "Tedarikçi seçin.", parent=self)
@@ -1865,6 +1884,31 @@ class AlisIrsaliyesiDialog(_AlisSatirGirisi, tk.Toplevel):
             )
         except ValueError as hata:
             birim_hatasi_goster(self, hata) or messagebox.showerror("Kayıt", str(hata), parent=self)
+            return
+        self.result = True
+        self.destroy()
+
+    def evraki_iptal_et(self):
+        """Belgeyi iptal eder. Satır Sil yalnız ürün satırını kaldırır."""
+        if not self.irsaliye or not getattr(self.irsaliye, "id", None):
+            messagebox.showinfo("İptal", "Kayıtlı irsaliye yok.", parent=self)
+            return
+        if getattr(self.irsaliye, "durum", "") == "İPTAL":
+            messagebox.showinfo("İptal", f"{self.irsaliye.irsaliye_no} zaten iptal.", parent=self)
+            return
+        if not messagebox.askyesno(
+            "İptal Et",
+            f"{self.irsaliye.irsaliye_no} iptal edilsin mi?\n\n"
+            "Belge silinmez; durumu İPTAL olur ve işlem kaydı kalır.\n"
+            "Faturalanmamış ve tüketilmemiş stok girişi bir kez geri alınır.\n"
+            "Satır Sil yalnız ürün satırını kaldırır; bu işlem belgenin tamamını iptal eder.",
+            parent=self,
+        ):
+            return
+        try:
+            AlisIrsaliyesiService.iptal_et(int(self.irsaliye.id))
+        except ValueError as hata:
+            messagebox.showerror("İptal", str(hata), parent=self)
             return
         self.result = True
         self.destroy()
@@ -5467,7 +5511,8 @@ class AlisFaturasiDialog(tk.Toplevel):
                 "aciklama": satir.aciklama or "",
                 "miktar": kalan,
                 "birim": satir.birim,
-                "birim_fiyat": satir.birim_fiyat,
+                "birim_fiyat": "" if getattr(satir, "fiyat_bekleniyor", False) else satir.birim_fiyat,
+                "fiyat_bekleniyor": bool(getattr(satir, "fiyat_bekleniyor", False)),
                 "iskonto_orani": satir.iskonto_orani,
                 "iskonto_orani_2": getattr(satir, "iskonto_orani_2", 0) or 0,
                 "iskonto_orani_3": getattr(satir, "iskonto_orani_3", 0) or 0,

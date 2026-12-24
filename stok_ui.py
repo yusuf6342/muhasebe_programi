@@ -2350,7 +2350,7 @@ class StokHareketleriDialog(tk.Toplevel):
             values = _hareket_satir_degerleri(s, ana_birim=ana_birim, maliyet_ok=maliyet_ok)
             self._liste_ham.append(
                 {
-                    "iid": f"{sira}:{s.get('belge_no')}:{s.get('hareket_turu')}",
+                    "iid": f"h{int(s['hareket_id'])}" if s.get("hareket_id") else f"d{sira}",
                     "values": values,
                     "tags": tags,
                     "fifo": fifo_val,
@@ -2367,8 +2367,8 @@ class StokHareketleriDialog(tk.Toplevel):
         if not hedef:
             return
         for iid in self.tablo.get_children():
-            parca = str(iid).split(":")
-            if len(parca) >= 2 and parca[1] == hedef:
+            ham = next((x.get("ham") or {} for x in getattr(self, "_liste_ham", []) if x.get("iid") == iid), {})
+            if (ham.get("belge_no") or "") == hedef:
                 self.tablo.selection_set(iid)
                 self.tablo.focus(iid)
                 self.tablo.see(iid)
@@ -2608,78 +2608,12 @@ class StokHareketleriDialog(tk.Toplevel):
         secim = self.tablo.selection()
         if not secim:
             return
-        degerler = self.tablo.item(secim[0], "values")
-        if not degerler or len(degerler) < 3:
-            return
-        belge_no = degerler[2]
-        iid = secim[0]
-        parts = str(iid).split(":")
-        hareket_turu = parts[2] if len(parts) >= 3 else degerler[1]
-        if (hareket_turu or "").upper() in ("DEVRİ", "DEVRI", "DEVİR"):
-            return
-        bulunan = StokService.belge_bul(belge_no, hareket_turu)
-        if not bulunan:
-            messagebox.showinfo(
-                "Evrak",
-                f"{hareket_turu} / {belge_no} için açılabilir evrak bulunamadı.",
-                parent=self,
-            )
-            return
-        tur, kimlik = bulunan
+        ham = next((x.get("ham") or {} for x in getattr(self, "_liste_ham", []) if x.get("iid") == secim[0]), {})
         self._evrak_aciliyor = True
         try:
-            if tur == "satis_fatura":
-                from app import CariDialog, SatisFaturasiDialog
-                from database.satis_faturasi_service import SatisFaturasiService
-                fatura = SatisFaturasiService.getir(kimlik)
-                if not fatura:
-                    raise ValueError("Satış faturası bulunamadı.")
-                dialog = SatisFaturasiDialog(
-                    self,
-                    fatura=fatura,
-                    cari_ac=lambda cari: CariDialog(self, cari),
-                )
-                self.wait_window(dialog)
-            elif tur == "alis_fatura":
-                from alis_ui import AlisFaturasiDialog
-                from database.alis_faturasi_service import AlisFaturasiService
-                fatura = AlisFaturasiService.getir(kimlik)
-                if not fatura:
-                    raise ValueError("Alış faturası bulunamadı.")
-                dialog = AlisFaturasiDialog(
-                    self,
-                    fatura=fatura,
-                    cari_ac=lambda c: CariDialog(self, c, cari_turu="Tedarikçi"),
-                )
-                self.wait_window(dialog)
-            elif tur == "satis_iade":
-                from app import SatisIadeFaturasiDialog
-                from database.satis_iade_faturasi_service import SatisIadeFaturasiService
-                iade = SatisIadeFaturasiService.getir(kimlik)
-                if not iade:
-                    raise ValueError("Satış iade faturası bulunamadı.")
-                dialog = SatisIadeFaturasiDialog(self, iade=iade)
-                self.wait_window(dialog)
-            elif tur == "alis_iade":
-                from alis_ui import AlisIadeFaturasiDialog
-                from database.alis_iade_faturasi_service import AlisIadeFaturasiService
-                iade = AlisIadeFaturasiService.getir(kimlik)
-                if not iade:
-                    raise ValueError("Alış iade faturası bulunamadı.")
-                dialog = AlisIadeFaturasiDialog(self, iade=iade)
-                self.wait_window(dialog)
-            elif tur == "stok_sayim":
-                from stok_sayim_detay_ui import sayim_fis_detay_penceresi
+            from stok_evrak_ac import ac_stok_hareket_evragi
 
-                sayim_fis_detay_penceresi(self, int(kimlik), lambda: None, sekme="fisler")
-            elif tur == "stok_giris":
-                messagebox.showinfo(
-                    "Stok girişi",
-                    f"Bu hareket manuel stok girişidir.\nBelge / Lot: {kimlik}",
-                    parent=self,
-                )
-        except ValueError as hata:
-            messagebox.showerror("Evrak açılamadı", str(hata), parent=self)
+            ac_stok_hareket_evragi(self, ham.get("hareket_id"))
         finally:
             self._evrak_aciliyor = False
 
@@ -4683,6 +4617,7 @@ class StokKartiDialog(tk.Toplevel):
             return
         for item in self.hareket_tablo.get_children():
             self.hareket_tablo.delete(item)
+        self._hareket_kimlik = {}
         maliyet_ok = self._hareket_sonuc.get("maliyet_gorunur", True)
         satirlar = self._hareket_sonuc.get("satirlar") or []
         # Özet satırları (filtre kapsamı) — sayfa diliminden değil tüm sonuçtan
@@ -4740,15 +4675,20 @@ class StokKartiDialog(tk.Toplevel):
                         tags = ["negatif"]
                 except Exception:
                     pass
+                hid = s.get("hareket_id")
+                iid = f"h{int(hid)}" if hid else f"d{sira}"
                 self.hareket_tablo.insert(
                     "",
                     "end",
-                    iid=f"{sira}:{s.get('belge_no')}:{s.get('hareket_turu')}",
+                    iid=iid,
                     values=_hareket_satir_degerleri(
                         s, ana_birim=ana_birim, maliyet_ok=maliyet_ok
                     ),
                     tags=tuple(tags),
                 )
+                if not hasattr(self, "_hareket_kimlik"):
+                    self._hareket_kimlik = {}
+                self._hareket_kimlik[iid] = hid
             if bas == 0 and bit > 0:
                 self._hareket_ilk_satirlar_hazir = True
                 self.hareket_bos_lbl.configure(text="")
@@ -4784,80 +4724,12 @@ class StokKartiDialog(tk.Toplevel):
         secim = self.hareket_tablo.selection()
         if not secim:
             return
-        degerler = self.hareket_tablo.item(secim[0], "values")
-        if not degerler or len(degerler) < 3:
-            return
-        belge_no = degerler[2]
-        parts = str(secim[0]).split(":")
-        hareket_turu = parts[2] if len(parts) >= 3 else degerler[1]
-        if (hareket_turu or "").upper() in ("DEVRİ", "DEVRI", "DEVİR"):
-            return
-        bulunan = StokService.belge_bul(belge_no, hareket_turu)
-        if not bulunan:
-            messagebox.showinfo(
-                "Evrak",
-                f"{hareket_turu} / {belge_no} için açılabilir evrak bulunamadı.",
-                parent=self,
-            )
-            return
-        tur, kimlik = bulunan
+        hareket_id = getattr(self, "_hareket_kimlik", {}).get(secim[0])
         self._evrak_aciliyor = True
         try:
-            if tur == "satis_fatura":
-                from app import CariDialog, SatisFaturasiDialog
-                from database.satis_faturasi_service import SatisFaturasiService
+            from stok_evrak_ac import ac_stok_hareket_evragi
 
-                fatura = SatisFaturasiService.getir(kimlik)
-                if not fatura:
-                    raise ValueError("Satış faturası bulunamadı.")
-                dialog = SatisFaturasiDialog(
-                    self, fatura=fatura, cari_ac=lambda cari: CariDialog(self, cari)
-                )
-                self.wait_window(dialog)
-            elif tur == "alis_fatura":
-                from alis_ui import AlisFaturasiDialog
-                from app import CariDialog
-                from database.alis_faturasi_service import AlisFaturasiService
-
-                fatura = AlisFaturasiService.getir(kimlik)
-                if not fatura:
-                    raise ValueError("Alış faturası bulunamadı.")
-                dialog = AlisFaturasiDialog(
-                    self,
-                    fatura=fatura,
-                    cari_ac=lambda c: CariDialog(self, c, cari_turu="Tedarikçi"),
-                )
-                self.wait_window(dialog)
-            elif tur == "satis_iade":
-                from app import SatisIadeFaturasiDialog
-                from database.satis_iade_faturasi_service import SatisIadeFaturasiService
-
-                iade = SatisIadeFaturasiService.getir(kimlik)
-                if not iade:
-                    raise ValueError("Satış iade faturası bulunamadı.")
-                dialog = SatisIadeFaturasiDialog(self, iade=iade)
-                self.wait_window(dialog)
-            elif tur == "alis_iade":
-                from alis_ui import AlisIadeFaturasiDialog
-                from database.alis_iade_faturasi_service import AlisIadeFaturasiService
-
-                iade = AlisIadeFaturasiService.getir(kimlik)
-                if not iade:
-                    raise ValueError("Alış iade faturası bulunamadı.")
-                dialog = AlisIadeFaturasiDialog(self, iade=iade)
-                self.wait_window(dialog)
-            elif tur == "stok_sayim":
-                from stok_sayim_detay_ui import sayim_fis_detay_penceresi
-
-                sayim_fis_detay_penceresi(self, int(kimlik), lambda: None, sekme="fisler")
-            elif tur == "stok_giris":
-                messagebox.showinfo(
-                    "Stok girişi",
-                    f"Bu hareket manuel stok girişidir.\nBelge / Lot: {kimlik}",
-                    parent=self,
-                )
-        except ValueError as hata:
-            messagebox.showerror("Evrak açılamadı", str(hata), parent=self)
+            ac_stok_hareket_evragi(self, hareket_id)
         finally:
             self._evrak_aciliyor = False
             self._ozeti_yenile()
