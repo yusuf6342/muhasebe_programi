@@ -35,6 +35,8 @@ EKRAN_MEVDUAT_HAREKET = "mevduat_kmh_hareket_listesi"
 EKRAN_KREDI_HAREKET = "banka_kredi_hareket_listesi"
 EKRAN_POS_HAREKET = "pos_hareket_listesi"
 EKRAN_IADE_GECMIS = "satis_iade_gecmis_satislar"
+EKRAN_KK_EKSTRE_RAPOR = "kk_ekstre_odeme_raporu"
+EKRAN_KREDI_TAKSIT_RAPOR = "kredi_taksit_odeme_raporu"
 
 _SATIS_KOLONLARI: tuple[tuple[str, str, int, int, int, bool, bool], ...] = (
     ("sec", "☐", 36, 32, 48, True, True),
@@ -340,6 +342,49 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
         ("iade", "Önceki İade", 95, 70, 180, True, False),
         ("kalan", "Kalan İade Edilebilir", 140, 80, 220, True, False),
         ("durum", "İade Durumu", 125, 80, 220, True, False),
+    ),
+    EKRAN_KK_EKSTRE_RAPOR: (
+        ("banka", "Banka", 110, 70, 200, True, True),
+        ("kart", "Kart", 150, 90, 260, True, True),
+        ("donem", "Ekstre Dönemi", 150, 90, 240, True, False),
+        ("son_odeme_tarihi", "Son Ödeme", 95, 70, 160, True, True),
+        ("ekstre_borcu", "Ekstre Borcu", 100, 70, 180, True, True),
+        ("toplam_odenen", "Toplam Ödenen", 110, 70, 180, True, True),
+        ("kalan", "Kalan Borç", 100, 70, 180, True, True),
+        ("odeme_durumu", "Durum", 150, 90, 240, True, True),
+        ("sirket_sahis", "Şirket/Şahıs", 90, 60, 160, False, False),
+        ("kesim_tarihi", "Kesim Tarihi", 95, 70, 160, False, False),
+        ("para_birimi", "PB", 50, 40, 80, False, False),
+        ("aralikta_odenen", "Aralıkta Ödenen", 110, 70, 180, False, False),
+        ("mahsup", "Mahsup/İade", 95, 70, 160, False, False),
+        ("gecikme", "Gecikmişlik", 90, 60, 140, False, False),
+        ("son_fiili_odeme", "Son Fiili Ödeme", 110, 70, 180, False, False),
+        ("odeme_hesabi", "Ödeme Hesabı", 120, 70, 220, False, False),
+        ("odeme_yontemi", "Yöntem", 90, 60, 160, False, False),
+        ("belge", "Kaynak Belge", 120, 70, 220, False, False),
+    ),
+    EKRAN_KREDI_TAKSIT_RAPOR: (
+        ("banka", "Banka", 110, 70, 200, True, True),
+        ("kredi", "Kredi", 160, 90, 280, True, True),
+        ("taksit_no", "Taksit No", 70, 50, 120, True, True),
+        ("vade_tarihi", "Vade", 95, 70, 160, True, True),
+        ("plan_tutar", "Taksit Tutarı", 100, 70, 180, True, True),
+        ("toplam_odenen", "Toplam Ödenen", 110, 70, 180, True, True),
+        ("kalan", "Kalan Borç", 100, 70, 180, True, True),
+        ("odeme_durumu", "Durum", 150, 90, 240, True, True),
+        ("hesap", "Hesap", 120, 70, 220, False, False),
+        ("para_birimi", "PB", 50, 40, 80, False, False),
+        ("anapara", "Anapara", 90, 60, 160, False, False),
+        ("faiz", "Faiz", 80, 55, 140, False, False),
+        ("vergi", "Vergi", 80, 55, 140, False, False),
+        ("masraf", "Masraf", 80, 55, 140, False, False),
+        ("aralikta_odenen", "Aralıkta Ödenen", 110, 70, 180, False, False),
+        ("mahsup", "Diğer Kapama", 95, 70, 160, False, False),
+        ("gecikme", "Gecikmişlik", 90, 60, 140, False, False),
+        ("son_fiili_odeme", "Son Fiili Ödeme", 110, 70, 180, False, False),
+        ("odeme_hesabi", "Ödeme Hesabı", 120, 70, 220, False, False),
+        ("odeme_yontemi", "Yöntem", 90, 60, 160, False, False),
+        ("belge", "Kaynak Belge", 120, 70, 220, False, False),
     ),
 }
 

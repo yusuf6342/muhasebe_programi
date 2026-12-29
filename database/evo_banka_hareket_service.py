@@ -116,6 +116,10 @@ def evo_banka_hareket_sil(
     if not oniz.get("bulundu"):
         raise ValueError("Hareket bulunamadı; zaten silinmiş olabilir.")
     har = oniz["hareket"]
+    from database.kredi_erisim_service import hareketten_coz
+
+    if hareketten_coz(int(har["id"])):
+        raise ValueError("Krediye bağlı hareket tek başına silinemez. Bağlı kredi ödemesini iptal edin.")
     neden_t = (neden or "Evo banka hareketi silindi").strip() or "Evo banka hareketi silindi"
     AuditDeleteService.schema_hazirla()
 

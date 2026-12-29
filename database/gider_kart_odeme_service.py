@@ -1468,6 +1468,10 @@ def gider_fisi_kalici_sil(gider_fisi_id: int, neden: str, *, istek_anahtari: str
         fis = s.get(GiderFisi, int(gider_fisi_id))
         if fis is None:
             raise ValueError("Gider fişi bulunamadı (zaten silinmiş olabilir).")
+        from database.kredi_erisim_service import _giderden, _kredi_tablosu_var
+
+        if _kredi_tablosu_var(s) and _giderden(s, fis):
+            raise ValueError("Krediye bağlı gider fişi tek başına silinemez. Bağlı kredi ödemesini iptal edin.")
         belge = fis.belge_no
         g_list = list(
             s.scalars(select(GiderKartOdeme).where(GiderKartOdeme.gider_fisi_id == int(fis.id))).all()

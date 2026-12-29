@@ -17,6 +17,7 @@ from tests.test_banka_kredi_odeme import BankaKrediOdemeTest
 class KrediOdemeGeriAlTests(BankaKrediOdemeTest):
     def setUp(self):
         super().setUp()
+        self._orig_yetki = getattr(oturum, "permissions", None)
         oturum.permissions = {
             "finans_goruntuleme",
             "finans_duzenleme",
@@ -28,6 +29,10 @@ class KrediOdemeGeriAlTests(BankaKrediOdemeTest):
             t = s.get(BankaKrediTaksit, self.taksit_id)
             t.masraf = Decimal("0")
             s.commit()
+
+    def tearDown(self):
+        oturum.permissions = self._orig_yetki
+        super().tearDown()
 
     def _kismi_ode(self, anapara: str, **kw):
         return bks.BankaKrediService.taksit_ode(

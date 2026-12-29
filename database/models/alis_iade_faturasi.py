@@ -137,3 +137,7 @@ class AlisIadeKaynakDagilimi(Base):
     maliyet: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 
     satir: Mapped["AlisIadeFaturasiSatiri"] = relationship("AlisIadeFaturasiSatiri", back_populates="dagilimlar")
+
+
+from database.fatura_no_service import olaylari_kaydet as _fatura_no_olaylari
+_fatura_no_olaylari()

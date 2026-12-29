@@ -96,12 +96,18 @@ class UserService:
     def ekle(veriler: dict) -> tuple[int, str | None]:
         """Döner: (user_id, tek_seferlik_parola | None)."""
         UserService._yetki_kontrol()
+        manuel = bool(veriler.get("manuel_sifre"))
         parola = (veriler.get("parola") or "").strip()
         uretilen = None
-        if not parola:
+        if manuel:
+            parola = veriler.get("parola") or ""
+            UserService._manuel_sifre_dogrula(parola, veriler.get("parola_tekrar") or "")
+        elif not parola:
             parola = guvenli_parola_uret(10)
             uretilen = parola
         with get_system_session() as session:
+            if manuel:
+                UserService._yonetici_dogrula(session)
             user = User(
                 kullanici_kodu=veriler["kullanici_kodu"].strip(),
                 ad_soyad=veriler["ad_soyad"].strip(),
@@ -110,7 +116,7 @@ class UserService:
                 role_id=int(veriler["role_id"]),
                 aktif=bool(veriler.get("aktif", True)),
                 varsayilan_firma_id=veriler.get("varsayilan_firma_id"),
-                sifre_degistirmeli=True,
+                sifre_degistirmeli=not manuel,
             )
             session.add(user)
             try:
@@ -180,3 +186,46 @@ class UserService:
             user.sifre_degistirmeli = True
             AuthService.audit(session, "sifre_sifirlama", modul="kullanici", kayit_id=str(user_id))
         return yeni
+
+    @staticmethod
+    def _yonetici_dogrula(session) -> None:
+        """İşlemi yapanın güncel yönetici yetkisini sistem kaydından doğrular."""
+        if oturum.role_kod != "YONETICI" or not oturum.user_id:
+            raise PermissionError("Manuel şifre belirlemek için yönetici yetkisi gerekir.")
+        yapan = session.scalar(
+            select(User).options(selectinload(User.role)).where(User.id == int(oturum.user_id))
+        )
+        if yapan is None or not yapan.aktif or yapan.role is None or yapan.role.kod != "YONETICI":
+            raise PermissionError("Manuel şifre belirlemek için yönetici yetkisi gerekir.")
+
+    @staticmethod
+    def _manuel_sifre_dogrula(yeni: str, tekrar: str) -> None:
+        if (yeni or "") != (tekrar or ""):
+            raise ValueError("Yeni şifreler eşleşmiyor.")
+        AuthService.yeni_sifre_kurali(yeni)
+
+    @staticmethod
+    def manuel_sifre_yetkisi() -> bool:
+        try:
+            UserService._yetki_kontrol()
+            with get_system_session() as session:
+                UserService._yonetici_dogrula(session)
+            return True
+        except PermissionError:
+            return False
+
+    @staticmethod
+    def manuel_sifre_belirle(user_id: int, yeni: str, tekrar: str) -> None:
+        """Yönetici hedef kullanıcıya kalıcı şifre verir. Eski şifre istenmez."""
+        UserService._yetki_kontrol()
+        with get_system_session() as session:
+            UserService._yonetici_dogrula(session)
+            UserService._manuel_sifre_dogrula(yeni, tekrar)
+            user = session.scalar(select(User).where(User.id == int(user_id)).with_for_update())
+            if user is None:
+                raise ValueError("Kullanıcı bulunamadı.")
+            user.parola_hash = hash_parola(yeni)
+            user.sifre_degistirmeli = False
+            AuthService.audit(session, "manuel_sifre_belirleme", modul="kullanici", kayit_id=str(user_id))
+        if oturum.user_id == int(user_id):
+            oturum.sifre_degistirmeli = False

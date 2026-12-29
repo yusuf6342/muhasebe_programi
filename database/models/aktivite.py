@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -162,3 +163,56 @@ class AktiviteSeferDurak(Base):
     tahmini_varis: Mapped[str | None] = mapped_column(String(8), nullable=True)
     planlanamadi_neden: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+HATIRLATMA_TUR_KOD = "HATIRLATMA_NOTU"
+
+
+class AktiviteHatirlatmaNotu(Base):
+    """Aktivite kaydına bağlı hatırlatma notu. Mevcut görevleri kendiliğinden dönüştürmez."""
+
+    __tablename__ = "aktivite_hatirlatma_notlari"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    aktivite_id: Mapped[int] = mapped_column(
+        ForeignKey("aktiviteler.id"), nullable=False, unique=True, index=True
+    )
+    baslik: Mapped[str] = mapped_column(String(200), nullable=False)
+    metin: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ilk_vade: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    tekrar_dakika: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    olusturan_user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    durum: Mapped[str] = mapped_column(String(20), nullable=False, default="ACIK", index=True)
+    tamamlayan_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tamamlanma_tarihi: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AktiviteHatirlatmaAlici(Base):
+    """Not alıcısı ve o alıcının gösterim zamanlaması. Kullanıcı kimliği uygulama kullanıcısıdır."""
+
+    __tablename__ = "aktivite_hatirlatma_alicilari"
+    __table_args__ = (
+        UniqueConstraint("not_id", "user_id", name="uq_hatirlatma_alici"),
+        Index("ix_hatirlatma_alici_vade", "user_id", "aktif", "sonraki_vade"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    not_id: Mapped[int] = mapped_column(
+        ForeignKey("aktivite_hatirlatma_notlari.id"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    aktif: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    son_gosterim: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    sonraki_vade: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class AktiviteHatirlatmaOturum(Base):
+    """Aynı kullanıcının birden fazla açık oturumunda tek gösterim kirası."""
+
+    __tablename__ = "aktivite_hatirlatma_oturumlari"
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    oturum_anahtari: Mapped[str] = mapped_column(String(64), nullable=False)
+    son_nabiz: Mapped[datetime] = mapped_column(DateTime, nullable=False)

@@ -1,0 +1,16 @@
+---
+description: Faturada cari değişince bağlı ödeme, tahsilat ve kapamaların birlikte taşınması
+alwaysApply: true
+---
+
+# Fatura Cari Değişikliği
+
+- Faturanın cari kimliği A'dan B'ye değiştiğinde faturaya ait bütün güncel cari hareketler, bağlı ödeme/tahsilatlar, makbuzlar, kapamalar ve muhasebe cari bağlantıları aynı veritabanı işleminde B'ye geçer.
+- Alış, satış, hizmet ve iade faturalarının bütün düzenleme yolları `database/fatura_cari_tasima_service.py` ortak servisini kullanır. Belge türüne göre borç/alacak yönü korunur.
+- Eski caride bu faturaya ait mali etki kalmaz. İlişkisiz belgeler ve yeni carinin bağımsız avansları korunur. Aynı kartın yalnız unvanı değişirse hiçbir mali hareket taşınmaz.
+- Yalnız cari değişiyorsa kasa/banka/POS hareketi, stok, FIFO maliyeti, vergi ve iskonto yeniden oluşturulmaz. Birden fazla faturayı kapatan makbuzda yalnız ilgili pay taşınır.
+- Commit öncesi doğrulama başarısızsa işlemin tamamı geri alınır. Fatura ve bağlı ödeme sürümleri, yetki ve onay kontrolleri korunur. Denetim izi mali hareket değildir.
+- Sonraki ödeme, makbuz, yeniden onay ve muhasebeleştirme işlemleri de aynı tutarlılığı korur.
+- Evrak açma, düzenleme ve silme doğrulanmış kayıt kimliği, belge türü ve kaynak ilişkisiyle yapılır; sabit görünen kolon indisi kullanılmaz. Eşleşmeyen evrakta başka evrak açılmaz.
+- Mevcut bozuk verinin onarımı yedek alınarak, kopyada denenerek ve yalnız doğrulanan kimliklerle tekrarlanabilir biçimde yapılır.
+- Bu alanı değiştirirken `tests/test_fatura_cari_tasima.py` ve ilgili regresyon testlerini ayrı test veritabanında çalıştır.

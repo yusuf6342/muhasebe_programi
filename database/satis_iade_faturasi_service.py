@@ -407,6 +407,19 @@ class SatisIadeFaturasiService:
                     raise ValueError("İade faturası bulunamadı.")
                 if iade.durum == "İPTAL":
                     raise ValueError("İptal edilmiş iade düzenlenemez.")
+                from database.fatura_cari_tasima_service import kayit_oncesi
+
+                tasima_verileri = veriler
+                if odeme_servisi.odemeler_oturum(session, iade.id):
+                    tasima_verileri = {
+                        **veriler, "iade_odeme_tutari": iade.iade_odeme_tutari,
+                        "iade_odeme_sekli": iade.iade_odeme_sekli,
+                        "iade_odeme_hesabi": iade.iade_odeme_hesabi,
+                    }
+                if kayit_oncesi(session, "satis_iade", iade, tasima_verileri, satir_verileri):
+                    tasinan_id = int(iade.id)
+                    session.commit()
+                    return SatisIadeFaturasiService.getir(tasinan_id)
                 iade_odemeleri = odeme_servisi.duzenleme_oncesi(session, iade, veriler, satir_verileri)
                 if iade_odemeleri:
                     # Kaydedilmiş para iadeleri ekrandaki eski değerle ezilmez

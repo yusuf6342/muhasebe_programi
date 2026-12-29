@@ -1,0 +1,7 @@
+---
+description: Ödeme raporlarında tekil sayım
+alwaysApply: true
+---
+# Ödeme Raporlarında Tekil Sayım
+
+Bir gerçek ödeme, tanımlı rapor düzeyinde yalnız bir kez toplama katkı yapar. Kaynak belgesi ve ona bağlı karşı hareketleri birlikte toplanmaz. Çoklu yöntem/hesap dağıtımları doğru tutarlarıyla sayılır; fatura kapatma dağıtımı ödeme toplamını çoğaltmaz. Aynı tutarlı gerçek ayrı ödemeler korunur. Firma ve erişim sınırları korunarak doğrulanan tekil ödeme kümesi filtreleme ve sayfalamadan önce oluşturulur. Özet, ayrıntı ve çıktılar aynı sayım kurallarını kullanır; tarih/saat bağlantıları ve tekrar yenileme satır çoğaltmaz.

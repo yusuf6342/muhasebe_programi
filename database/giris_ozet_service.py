@@ -185,7 +185,62 @@ def giris_degisim_imzasi() -> tuple:
     """Satış belgesi, sipariş/sevk ve kredi kartı ekstre ödemesi. Biri değişince açık giriş özeti yenilenir."""
     from database.bekleyen_satis_siparis_service import siparis_degisim_imzasi
 
-    return (satis_degisim_imzasi(), kk_ekstre_odeme_imzasi(), siparis_degisim_imzasi(), tahsilat_saat_imzasi())
+    return (satis_degisim_imzasi(), kk_ekstre_odeme_imzasi(), siparis_degisim_imzasi(), tahsilat_saat_imzasi(),
+            odeme_degisim_imzasi(), kredi_degisim_imzasi())
+
+
+def kredi_degisim_imzasi() -> tuple:
+    """Başka terminaldeki kredi taksit planı ve ödeme değişikliklerini algılar."""
+    from database.models.finans import BankaKrediOdeme, BankaKrediTaksit
+
+    try:
+        with get_session() as s:
+            t = s.execute(select(
+                func.count(BankaKrediTaksit.id),
+                func.coalesce(func.sum(BankaKrediTaksit.kayit_surum), 0),
+                func.coalesce(func.sum(BankaKrediTaksit.odenen_tutar), 0),
+            )).one()
+            o = s.execute(select(
+                func.count(BankaKrediOdeme.id),
+                func.coalesce(func.max(BankaKrediOdeme.id), 0),
+                func.coalesce(func.sum(BankaKrediOdeme.kayit_surum), 0),
+                func.coalesce(func.sum(BankaKrediOdeme.toplam), 0),
+            )).one()
+        return tuple(str(x) for x in (*t, *o))
+    except Exception:
+        return ()
+
+
+def odeme_degisim_imzasi() -> tuple:
+    """Başka terminaldeki ödeme/kart değişikliklerini mevcut yoklamayla algılar."""
+    from sqlalchemy import case
+    from database.models.finans import KasaMakbuzu, KasaMakbuzSatiri, KrediKartiOdeme
+
+    try:
+        with get_session() as s:
+            m = s.execute(select(
+                func.count(KasaMakbuzu.id),
+                func.coalesce(func.sum(KasaMakbuzu.tutar), 0),
+                func.coalesce(func.sum(case((KasaMakbuzu.durum.in_(("IPTAL", "İPTAL")), 1), else_=0)), 0),
+                func.coalesce(func.sum(KasaMakbuzu.cari_id), 0),
+                func.coalesce(func.sum(KasaMakbuzu.sube_id), 0),
+                func.max(KasaMakbuzu.updated_at),
+            ).where(KasaMakbuzu.makbuz_turu == "ODEME")).one()
+            k = s.execute(select(
+                func.count(KrediKartiOdeme.id),
+                func.coalesce(func.max(KrediKartiOdeme.id), 0),
+                func.coalesce(func.sum(KrediKartiOdeme.tutar), 0),
+                func.coalesce(func.sum(case((KrediKartiOdeme.durum.in_(("IPTAL", "İPTAL")), 1), else_=0)), 0),
+                func.coalesce(func.sum(KrediKartiOdeme.cari_id), 0),
+            )).one()
+            l = s.execute(select(
+                func.count(KasaMakbuzSatiri.id),
+                func.coalesce(func.sum(KasaMakbuzSatiri.kk_odeme_id), 0),
+                func.coalesce(func.sum(KasaMakbuzSatiri.finans_hesap_id), 0),
+            )).one()
+            return tuple(str(x) for x in (*m, *k, *l))
+    except Exception:
+        return ()
 
 
 def tahsilat_saat_imzasi() -> tuple:
@@ -462,6 +517,10 @@ def _islem_saati_normalize(ham) -> str | None:
     metin = str(ham).strip()
     if not metin:
         return None
+    from database.islem_saati import ZAMAN_CELISKI
+
+    if metin == ZAMAN_CELISKI:
+        return metin
     for bicim in ("%H:%M:%S", "%H:%M"):
         try:
             return datetime.strptime(metin, bicim).strftime(bicim)
@@ -478,6 +537,16 @@ def _kalem(kaynak: str, tutar, *, belge_no: str = "", tarih=None, cari: str = ""
             "tutar": _q2(tutar), "kalan": _q2(tutar), "aciklama": aciklama, "yontem": yontem,
             "tahmini": tahmini, "gercek_borc": gercek_borc,
             "islem_saati": _islem_saati_normalize(islem_saati), **ek}
+
+
+def _cari_olay_saatlerini_yaz(session, kalemler) -> None:
+    from database.islem_saati import cari_belge_saatleri
+
+    saatler = cari_belge_saatleri(session, [x.get("belge_no") for x in kalemler])
+    for x in kalemler:
+        no = (x.get("belge_no") or "").strip()
+        if no and not x.get("islem_saati"):
+            x["islem_saati"] = _islem_saati_normalize(saatler.get(no))
 
 
 HESAP_BILGISI_YOK = "Hesap bilgisi yok"
@@ -2178,7 +2247,10 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                 mus_ted_belge.add(bn)
                 mus_ted.append(_kalem(MUS_TED, k.tutar, belge_no=bn, tarih=k.tarih,
                                       cari=b.cari_adi(k.musteri_id), yontem="Müşteri kartıyla tedarikçiye çekim",
-                                      aciklama=f"Tedarikçi: {b.cari_adi(k.tedarikci_id)}", gercek_borc=False))
+                                      aciklama=f"Tedarikçi: {b.cari_adi(k.tedarikci_id)}", gercek_borc=False,
+                                      belge_id=int(k.id), belge_turu="kk_cekimi"))
+    _cari_olay_saatlerini_yaz(b.s, virmanlar)
+    _cari_olay_saatlerini_yaz(b.s, mus_ted)
 
     def say(aralik, liste, yontem=None):
         sec = [x for x in liste if _icinde(x["tarih"], aralik) and (yontem is None or x["yontem"] == yontem)]
@@ -2255,6 +2327,15 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
     return _bolum(durum, turler=tur_satirlari, toplam=toplam, kalemler=satirlar, gercek=gercek,
                   gercek_toplam=gercek_toplam_liste, virmanlar=virmanlar, mus_ted=mus_ted,
                   cek_alinan=cek_alinan, uyarilar=uyarilar, notlar=notlar)
+
+
+def gunluk_tahsilat(session, gun: date, *, sube_id: int | None = None) -> dict:
+    """Masaüstü ve mobil özetin ortak günlük gerçek tahsilat hesabı."""
+    b = _Baglam(session, gun, gun, sube_id)
+    bolum = tahsilat_bolumu(b, None)
+    kalemler = [x for x in bolum["gercek_toplam"] if x["tarih"] == gun]
+    toplam = bolum["toplam"]["bugun"]
+    return {"tarih": gun, "tutar": toplam["tutar"], "adet": toplam["adet"], "kalemler": kalemler}
 
 
 def _kdv_haric_baslik(f, tutar: Decimal, fon: Decimal) -> Decimal | None:
@@ -2529,9 +2610,97 @@ def _mus_ted_kalemleri(b: _Baglam, bas: date, bit: date, sube_uygun) -> list[dic
                     MUS_TED, k.tutar, belge_no=bn, tarih=k.tarih, cari=b.cari_adi(k.tedarikci_id),
                     yontem="Müşteri kartıyla tedarikçiye çekim",
                     aciklama=f"Müşteri: {b.cari_adi(k.musteri_id)}", gercek_borc=False,
-                    bagli_belgeler=(bn,),
+                    bagli_belgeler=(bn,), belge_id=int(k.id), belge_turu="kk_cekimi",
                 ))
+    _cari_olay_saatlerini_yaz(b.s, mus_ted)
     return mus_ted
+
+
+def _odeme_iptal_mi(durum) -> bool:
+    return (durum or "").strip().upper().replace("İ", "I") in ("IPTAL", "SILINDI", "SİLİNDİ")
+
+
+def _kartli_odeme_baglari(b: _Baglam) -> dict:
+    """Ödeme makbuzu satırı -> kart ödemesi kalıcı kimlikleri. Tarih/şube filtresinden önce çözülür."""
+    from sqlalchemy import inspect as sa_inspect
+    from database.models.cari import CariIslem
+    from database.models.finans import KasaMakbuzu, KasaMakbuzSatiri, KrediKartiOdeme
+
+    bos = {"makbuzlar": {}, "kartlar": {}, "makbuz_nolari": set()}
+    insp = sa_inspect(b.s.connection())
+    if not all(insp.has_table(t.__tablename__) for t in (KasaMakbuzu, KasaMakbuzSatiri, KrediKartiOdeme)):
+        return bos
+    bagli_idler = select(KasaMakbuzSatiri.makbuz_id).where(KasaMakbuzSatiri.kk_odeme_id.is_not(None))
+    rows = b.s.execute(
+        select(
+            KasaMakbuzu.id.label("mid"), KasaMakbuzu.belge_no.label("mno"),
+            KasaMakbuzu.makbuz_turu, KasaMakbuzu.tarih.label("mtarih"),
+            KasaMakbuzu.tutar.label("mtutar"), KasaMakbuzu.cari_id.label("mcari"),
+            KasaMakbuzu.durum.label("mdurum"), KasaMakbuzu.sube_id, KasaMakbuzu.islem_saati,
+            KasaMakbuzSatiri.id.label("sid"), KasaMakbuzSatiri.tarih.label("starih"),
+            KasaMakbuzSatiri.odeme_sekli, KasaMakbuzSatiri.finans_hesap_id,
+            KasaMakbuzSatiri.tutar.label("stutar"), KasaMakbuzSatiri.kk_odeme_id,
+            KasaMakbuzSatiri.kredi_karti_id.label("skart"),
+        )
+        .join(KasaMakbuzSatiri, KasaMakbuzSatiri.makbuz_id == KasaMakbuzu.id)
+        .where(KasaMakbuzu.id.in_(bagli_idler))
+        .order_by(KasaMakbuzu.id, KasaMakbuzSatiri.sira_no, KasaMakbuzSatiri.id)
+    ).all()
+    if not rows:
+        return bos
+    kart_idler = {int(r.kk_odeme_id) for r in rows if r.kk_odeme_id is not None}
+    kart_kayit = {
+        int(k.id): k for k in b.s.execute(
+            select(
+                KrediKartiOdeme.id, KrediKartiOdeme.belge_no, KrediKartiOdeme.tarih,
+                KrediKartiOdeme.tutar, KrediKartiOdeme.cari_id, KrediKartiOdeme.durum,
+                KrediKartiOdeme.kredi_karti_id, KrediKartiOdeme.cekim_turu,
+            ).where(KrediKartiOdeme.id.in_(kart_idler))
+        ).all()
+    }
+    makbuzlar: dict[int, dict] = {}
+    kartlar: dict[int, list] = defaultdict(list)
+    for r in rows:
+        m = makbuzlar.setdefault(int(r.mid), {"m": r, "satirlar": [], "cari": []})
+        m["satirlar"].append(r)
+        if r.kk_odeme_id is not None:
+            kartlar[int(r.kk_odeme_id)].append((m, r))
+    nolar = {v["m"].mno for v in makbuzlar.values()}
+    cari_by = defaultdict(list)
+    for c in b.s.execute(
+        select(CariIslem.id, CariIslem.belge_no, CariIslem.cari_id, CariIslem.tarih,
+               CariIslem.borc, CariIslem.islem_saati, CariIslem.hesap_adi,
+               CariIslem.para_birimi, CariIslem.doviz_borc, CariIslem.kur)
+        .where(CariIslem.belge_no.in_(nolar), CariIslem.islem_turu == "Ödeme")
+        .order_by(CariIslem.id)
+    ).all():
+        if _d(c.borc) > 0:
+            cari_by[c.belge_no].append(c)
+    for v in makbuzlar.values():
+        v["cari"] = cari_by.get(v["m"].mno, [])
+
+    sonuc_kart = {}
+    for kid, baglar in kartlar.items():
+        k = kart_kayit.get(kid)
+        m, r = baglar[0]
+        baslik = m["m"]
+        sorun = ""
+        if len(baglar) != 1:
+            sorun = "kart hareketi birden fazla makbuz satırına bağlı"
+        elif baslik.makbuz_turu != "ODEME":
+            sorun = "bağlı makbuz ödeme makbuzu değil"
+        elif k is not None and (k.cari_id or None) != (baslik.mcari or None):
+            sorun = "makbuz ve kart hareketinin carisi farklı"
+        elif k is not None and r.skart is not None and int(r.skart) != int(k.kredi_karti_id):
+            sorun = "makbuz satırı ve kart hareketinin kartı farklı"
+        elif k is not None and (k.cekim_turu or "").upper() == "IADE":
+            sorun = "bağlı kart kaydı iade türünde"
+        sonuc_kart[kid] = {"makbuz": m, "satir": r, "kart": k, "sorun": sorun}
+    return {
+        "makbuzlar": {v["m"].mno: v for v in makbuzlar.values() if v["m"].makbuz_turu == "ODEME"},
+        "kartlar": sonuc_kart,
+        "makbuz_nolari": nolar,
+    }
 
 
 # ----------------------------------------------------------------------------- ticari ödemeler
@@ -2587,13 +2756,134 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
             return False
         return int(sid) == int(b.sube_id)
 
-    def ekle(kaynak, tutar, belge, tarih, cari_id, yontem, *, aciklama="", belge_id=None, belge_turu=""):
+    def ekle(kaynak, tutar, belge, tarih, cari_id, yontem, *, aciklama="", belge_id=None, belge_turu="", **ek):
         satirlar.append(_kalem(
             kaynak, tutar, belge_no=belge, tarih=tarih, cari=b.cari_adi(cari_id) if cari_id else "",
             yontem=yontem or BELIRSIZ, aciklama=aciklama, gercek_borc=False,
             belge_id=belge_id, belge_turu=belge_turu or "odeme",
-            eksik_alan=("hesap türü" if not yontem else ""),
+            eksik_alan=("hesap türü" if not yontem else ""), **ek,
         ))
+
+    def uyar(mesaj):
+        if mesaj not in uyarilar:
+            uyarilar.append(mesaj)
+
+    kart_baglari = _kartli_odeme_baglari(b)
+    kartli_makbuzlar = kart_baglari["makbuzlar"]
+
+    def kartli_makbuz_yaz(bn, bag) -> None:
+        m = bag["m"]
+        cari_rows = bag["cari"]
+        if _odeme_iptal_mi(m.mdurum):
+            uyar(f"{bn}: iptal edilmiş ödeme makbuzunun cari hareketi bulundu; rapora alınmadı. İnceleyin.")
+            return
+        sube = m.sube_id
+        if sube is None:
+            sube = next((h.sube_id for h in fh_by.get(bn, []) if h.sube_id is not None), None)
+        if not sube_uygun(sube):
+            return
+        kimlik = ("kasa_makbuzlari", int(m.mid))
+        sorunlar: dict[int, str] = {}
+        for r in bag["satirlar"]:
+            if r.kk_odeme_id is None:
+                continue
+            kbag = kart_baglari["kartlar"].get(int(r.kk_odeme_id)) or {}
+            k = kbag.get("kart")
+            sorun = kbag.get("sorun") or ""
+            if not sorun and k is None:
+                sorun = "bağlı kart kaydı bulunamadı"
+            elif not sorun and k is not None:
+                if _odeme_iptal_mi(k.durum):
+                    sorun = "makbuz etkin, bağlı kart kaydı iptal"
+                elif _q2(k.tutar) != _q2(r.stutar):
+                    sorun = f"makbuz satırı {_tl(r.stutar)}, bağlı kart kaydı {_tl(k.tutar)}"
+            if sorun:
+                sorunlar[int(r.sid)] = sorun
+                uyar(f"{bn}: {sorun}. İnceleyin; rapor makbuzun cari ödemesini esas alır.")
+
+        cari_toplam = _q2(sum((_d(c.borc) for c in cari_rows), SIFIR))
+        dagitim = _q2(sum((_d(r.stutar) for r in bag["satirlar"]), SIFIR))
+        cari_uyumlu = all(int(c.cari_id) == int(m.mcari) for c in cari_rows)
+        uyumlu = (
+            cari_uyumlu and dagitim == cari_toplam and _q2(m.mtutar) == cari_toplam
+            and all(_d(r.stutar) >= 0 for r in bag["satirlar"])
+        )
+
+        def saat(tarih):
+            if m.islem_saati:
+                return m.islem_saati
+            saatler = {c.islem_saati for c in cari_rows if c.tarih == tarih}
+            if len(saatler) == 1:
+                return next(iter(saatler))
+            return None
+
+        if uyumlu:
+            for r in bag["satirlar"]:
+                t = r.starih or m.mtarih
+                if not (bas <= t <= bit) or _d(r.stutar) == 0:
+                    continue
+                hs = hesaplar.get(int(r.finans_hesap_id)) if r.finans_hesap_id is not None else None
+                ad = getattr(hs, "hesap_adi", "") or ""
+                bagli_kart = []
+                if r.kk_odeme_id is not None:
+                    yontem = ODEME_KART
+                    kbag = kart_baglari["kartlar"].get(int(r.kk_odeme_id)) or {}
+                    k = kbag.get("kart")
+                    if k is not None and not kbag.get("sorun"):
+                        bagli_kart.append({
+                            "kaynak": "kredi_karti_odemeleri", "id": int(k.id),
+                            "belge_no": k.belge_no, "tutar": _q2(k.tutar),
+                        })
+                else:
+                    sekil = (r.odeme_sekli or "").replace("İ", "I").replace("ı", "i").upper()
+                    if "NAK" in sekil and "KASA" in sekil:
+                        yontem = ODEME_NAKIT
+                    elif "HAVALE" in sekil or "EFT" in sekil:
+                        yontem = ODEME_HAVALE
+                    elif "KART" in sekil:
+                        yontem = ODEME_KART if _odeme_yontemi_hesap(hs) == ODEME_KART else None
+                    elif "MAHSUP" in sekil or "CEK" in sekil or "SENET" in sekil:
+                        yontem = None
+                    else:
+                        yontem = _odeme_yontemi_hesap(hs)
+                aciklama = ad
+                if bagli_kart:
+                    aciklama = f"{ad} · Bağlı kart hareketi: {bagli_kart[0]['belge_no']} (toplama ayrıca eklenmez)".strip(" ·")
+                if int(r.sid) in sorunlar:
+                    aciklama = f"{aciklama} · İnceleme: {sorunlar[int(r.sid)]}".strip(" ·")
+                doviz = [
+                    c for c in cari_rows
+                    if (c.para_birimi or "TRY").upper() not in ("TRY", "TL")
+                ]
+                if doviz and len(bag["satirlar"]) == 1 and len(doviz) == 1:
+                    c = doviz[0]
+                    aciklama += f" · {c.para_birimi} {_d(c.doviz_borc):f} · kur {_d(c.kur):f}"
+                ekle(
+                    "Ödeme", _d(r.stutar), bn, t, m.mcari, yontem, aciklama=aciklama,
+                    islem_saati=saat(t), odeme_kimligi=kimlik,
+                    odeme_dagitim_kimligi=("kasa_makbuz_satirlari", int(r.sid)),
+                    odeme_hesap_id=r.finans_hesap_id, sube_id=sube,
+                    bagli_kart_hareketleri=tuple(bagli_kart),
+                    inceleme=sorunlar.get(int(r.sid), ""),
+                )
+            return
+
+        mesaj = (
+            f"{bn}: makbuz {_tl(m.mtutar)}, cari ödeme {_tl(cari_toplam)}, "
+            f"ödeme yöntemi dağılımı {_tl(dagitim)}"
+            + ("" if cari_uyumlu else ", cari bilgisi uyuşmuyor")
+            + ". Dağıtım tutarsız; cari ödeme tutarı yöntemi belirlenemeyen olarak bir kez alındı."
+        )
+        uyar(mesaj)
+        for c in cari_rows:
+            if bas <= c.tarih <= bit and not b.musteri_mi(c.cari_id):
+                ekle(
+                    "Ödeme", _d(c.borc), bn, c.tarih, c.cari_id, None,
+                    aciklama=f"İnceleme: {mesaj}", islem_saati=c.islem_saati or None,
+                    odeme_kimligi=kimlik,
+                    odeme_dagitim_kimligi=("cari_islemleri", int(c.id)),
+                    sube_id=sube, inceleme=mesaj,
+                )
 
     belge_top: dict[str, list] = {}
     for bn, cid, tarih, tur, borc, alacak, hesap_adi in islemler:
@@ -2607,8 +2897,20 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
             continue
         kay = belge_top.setdefault(bn, [tarih, cid, SIFIR, hesap_adi])
         kay[2] += _d(borc)
+    # Satır tarihi cari tarihten farklı olsa da bağlı makbuz kendi satır tarihinde değerlendirilir.
+    for bn, bag in kartli_makbuzlar.items():
+        m = bag["m"]
+        if bn not in belge_top and bag["cari"] and not b.musteri_mi(m.mcari):
+            if any(bas <= (r.starih or m.mtarih) <= bit for r in bag["satirlar"]):
+                c = bag["cari"][0]
+                belge_top[bn] = [c.tarih, c.cari_id, SIFIR, c.hesap_adi]
+
     gorulen: set[str] = set()
     for bn, (tarih, cid, toplam, hesap_adi) in sorted(belge_top.items(), key=lambda x: (x[1][0], x[0] or "")):
+        if bn in kartli_makbuzlar:
+            kartli_makbuz_yaz(bn, kartli_makbuzlar[bn])
+            gorulen.add(bn)
+            continue
         sube = makbuz_sube.get(bn)
         if sube is None:
             sube = next((h.sube_id for h in fh_by.get(bn, []) if h.sube_id is not None), None)
@@ -2658,8 +2960,24 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
         kk_odemeler = b.s.scalars(
             select(KrediKartiOdeme).where(KrediKartiOdeme.tarih >= bas, KrediKartiOdeme.tarih <= bit)
         ).all()
+    # Bağı eksik eski kart kayıtlarını yalnız inceleme için işaretle; numaraya göre birleştirme.
+    olasi_ustler: dict[str, str] = {}
     for o in kk_odemeler:
-        if (o.durum or "") == "İPTAL":
+        if int(o.id) not in kart_baglari["kartlar"]:
+            aday = re.fullmatch(r"(.+)-K\d+", (o.belge_no or "").strip())
+            if aday:
+                olasi_ustler[(o.belge_no or "").strip()] = aday.group(1)
+    mevcut_ustler: set[str] = set()
+    if olasi_ustler:
+        mevcut_ustler = set(b.s.scalars(
+            select(KasaMakbuzu.belge_no).where(
+                KasaMakbuzu.belge_no.in_(set(olasi_ustler.values())),
+                KasaMakbuzu.makbuz_turu == "ODEME",
+            )
+        ).all())
+
+    for o in kk_odemeler:
+        if _odeme_iptal_mi(o.durum):
             continue
         if (o.cekim_turu or "").upper() == "IADE":
             continue
@@ -2668,14 +2986,54 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
         bn = (o.belge_no or "").strip()
         if not bn or bn in gorulen or bn.upper().startswith("KKE-"):
             continue
+        inceleme = ""
+        kbag = kart_baglari["kartlar"].get(int(o.id))
+        if kbag is not None:
+            ust = kbag["makbuz"]
+            m = ust["m"]
+            if kbag["sorun"]:
+                inceleme = kbag["sorun"]
+            elif _odeme_iptal_mi(m.mdurum):
+                uyar(f"{bn}: bağlı olduğu {m.mno} ödeme makbuzu iptal; kart hareketi aktif ödeme sayılmadı.")
+                continue
+            elif ust["cari"]:
+                # Aynı ödemenin karşı gösterimi. Tarih, yöntem ve şube filtresi üst ödemeye uygulanır.
+                continue
+            else:
+                inceleme = f"bağlı {m.mno} ödeme makbuzunun cari hareketi bulunamadı"
+        elif olasi_ustler.get(bn) in mevcut_ustler:
+            inceleme = f"{olasi_ustler[bn]} ödeme makbuzuyla kayıtlı bağlantı bulunamadı"
+        if inceleme:
+            uyar(f"{bn}: {inceleme}. Kart kaydı birleştirilmedi; ayrı kart ödemesi olarak gösterildi. İnceleyin.")
         if b.sube_id is not None:
             subesi_belirsiz += 1
             continue
         ekle(
             "Kartla ödeme", o.tutar, bn, o.tarih, o.cari_id or None, ODEME_KART,
-            aciklama="Taksit planı ayrı ödeme sayılmaz", belge_id=int(o.id), belge_turu="kk_odeme",
+            aciklama=("Taksit planı ayrı ödeme sayılmaz" + (f" · İnceleme: {inceleme}" if inceleme else "")),
+            belge_id=int(o.id), belge_turu="kk_odeme",
+            odeme_kimligi=("kredi_karti_odemeleri", int(o.id)), inceleme=inceleme,
         )
         gorulen.add(bn)
+
+    # Kaydedilmiş işlem saatini taşı; saat kaydı satır eklemez veya çıkarmaz.
+    saatsiz = {x["belge_no"] for x in satirlar if x.get("belge_no") and not x.get("islem_saati")}
+    if saatsiz:
+        saatler: dict[tuple, set] = defaultdict(set)
+        for no, cid, t, saat_ in b.s.execute(
+            select(CariIslem.belge_no, CariIslem.cari_id, CariIslem.tarih, CariIslem.islem_saati)
+            .where(CariIslem.belge_no.in_(saatsiz), CariIslem.islem_turu == "Ödeme",
+                   CariIslem.tarih >= bas, CariIslem.tarih <= bit)
+        ).all():
+            saatler[(no, t)].add((_islem_saati_normalize(saat_), cid))
+        for x in satirlar:
+            if x.get("islem_saati") or x.get("odeme_kimligi") and x["odeme_kimligi"][0] == "kasa_makbuzlari":
+                continue
+            aday = saatler.get((x.get("belge_no"), x.get("tarih")))
+            if aday:
+                degerler = {a[0] for a in aday}
+                if len(degerler) == 1:
+                    x["islem_saati"] = next(iter(degerler))
 
     virmanlar = []
     for bn, cid, tarih, tur, borc, _alacak, _h in islemler:
@@ -2683,6 +3041,7 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
             virmanlar.append(_kalem(
                 VIRMAN, borc, belge_no=bn, tarih=tarih, cari=b.cari_adi(cid), yontem=VIRMAN, gercek_borc=False,
             ))
+    _cari_olay_saatlerini_yaz(b.s, virmanlar)
 
     mus_ted = _mus_ted_kalemleri(b, bas, bit, sube_uygun)
 
@@ -2925,6 +3284,7 @@ def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[d
                     plan_toplam=_q2(plan_top * kur) if plan_top > 0 else None,
                     odenmis=False,
                     taksit_id=int(t.id) if getattr(t, "id", None) else None,
+                    kredi_id=int(k.id),
                 ))
                 continue
             # Tam ödenmiş: yalnız rapor ayı vadeli taksitler (ör. H132 11.12)
@@ -2959,6 +3319,7 @@ def _kredi_kalemleri(b: _Baglam) -> tuple[list[dict], Decimal, list[str], list[d
                 odeme_belge_no=odeme_belge or None,
                 odeme_tarihi=odeme_tarih,
                 taksit_id=int(t.id) if getattr(t, "id", None) else None,
+                kredi_id=int(k.id),
             ))
         borc += (kredi_kalan_anapara(b.s, k, b.d) + tahakkuk) * kur
     return kalemler, _q2(borc), uyarilar, odenmisler
@@ -4108,6 +4469,27 @@ _TUM_BOLUMLER = {
 }
 
 
+def _odeme_tutarli(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
+    """PostgreSQL'de ödeme özeti ve ayrıntısını tek, kilitsiz okuma anından üret."""
+    from sqlalchemy.engine import Engine
+    from database import ortak_islem
+
+    bind = b.s.get_bind()
+    if (
+        bind.dialect.name != "postgresql"
+        or not isinstance(bind, Engine)
+        or ortak_islem.aktif.get() is not None
+        or b.s.new or b.s.dirty or b.s.deleted
+    ):
+        return odeme_bolumu(b, net_alis)
+    with bind.connect().execution_options(isolation_level="REPEATABLE READ", postgresql_readonly=True) as conn:
+        with Session(bind=conn, autoflush=False) as s:
+            try:
+                return odeme_bolumu(_Baglam(s, b.d, b.bugun, b.sube_id), net_alis)
+            finally:
+                s.rollback()
+
+
 def hesapla(
     tarih: date | None = None,
     sube_id: int | None = None,
@@ -4175,7 +4557,7 @@ def hesapla(
         net_alis = ({k: alis["satirlar"][k]["net"] for k in ("bugun", "ay")}
                     if alis["durum"] in (HAZIR, BOS) and not alis.get("yuklenmedi") else None)
         odeme = (
-            _guvenli("odeme", lambda: odeme_bolumu(b, net_alis), sureler, yetki=y["finans"])
+            _guvenli("odeme", lambda: _odeme_tutarli(b, net_alis), sureler, yetki=y["finans"])
             if "odeme" in secilen else yuklenmedi()
         )
         bakiyeler, cari_notlari = None, []

@@ -2133,14 +2133,15 @@ class AlisFaturasiDialog(tk.Toplevel):
         if e is None:
             return
         try:
-            no = AlisFaturasiService.fatura_no()
-            e.configure(state="normal")
-            e.delete(0, "end")
-            e.insert(0, no)
-            e.configure(state="readonly")
-            tb = getattr(self, "_alis_toolbar", None)
-            if tb and tb.get("fatura_no"):
-                tb["fatura_no"].configure(text=no)
+            k = getattr(self, "_fatura_no_kontrol", None)
+            if k is None:
+                return
+            no = k.acilis()
+            if not self.winfo_exists() or self.fatura is not None:
+                return
+            if k.elle:
+                return
+            k.goster(no)
         except Exception:
             _LOG.exception("Alış fatura no atanamadı")
 
@@ -2490,11 +2491,15 @@ class AlisFaturasiDialog(tk.Toplevel):
             }
             if hasattr(self, "_doviz_para_birimi"):
                 veriler.update(doviz_verilerini_topla(self))
-            self.result = AlisFaturasiService.kaydet(
-                veriler,
-                satirlar,
-                self.fatura.id if self.fatura else None,
+            from database.fatura_cari_tasima_service import form_imzasi_al, form_imzasi_ekle
+
+            form_imzasi_ekle(self, veriler)
+            from fatura_no_ui import kaydet as _numarali_kaydet
+
+            self.result = _numarali_kaydet(
+                self, "alis", AlisFaturasiService, veriler, satirlar,
             )
+            form_imzasi_al(self, "alis_faturasi", self.result)
             # DB yazıldı — kimliği hemen sabitle; UI yenileme hatası kaydı başarısız sayılmaz
             self.fatura = AlisFaturasiService.getir(self.result.id) or self.result
             self.kaynak_siparis = None
@@ -2881,7 +2886,11 @@ class AlisFaturasiDialog(tk.Toplevel):
             dlg.fatura = None
             dlg.kaynak_siparis = None
             dlg.kaynak_irsaliye = None
-            dlg._readonly_yaz("fatura_no", "")
+            _kopya_no = getattr(dlg, "_fatura_no_kontrol", None)
+            if _kopya_no is not None:
+                _kopya_no.goster(_kopya_no.acilis())
+            else:
+                dlg._readonly_yaz("fatura_no", "")
             dlg._entry_yaz("fatura_tarihi", tarih_goster(taslak["fatura_tarihi"]))
             dlg._entry_yaz("vade_tarihi", tarih_goster(taslak["vade_tarihi"]))
             dlg.girdiler["vade_gunu"].delete(0, "end")
@@ -2986,7 +2995,12 @@ class AlisFaturasiDialog(tk.Toplevel):
         if not refs:
             return
         try:
-            refs["fatura_no"].configure(text=getattr(self.fatura, "fatura_no", "") or "Yeni")
+            _yeni_no = ""
+            if self.fatura is None and getattr(self, "_fatura_no_kontrol", None) is not None:
+                _yeni_no = self.girdiler["fatura_no"].get().strip()
+                if _yeni_no == "…":
+                    _yeni_no = ""
+            refs["fatura_no"].configure(text=getattr(self.fatura, "fatura_no", "") or _yeni_no or "Yeni")
             tedarikci = self.tedarikci_map.get(self.tedarikci.get()) if hasattr(self, "tedarikci") else None
             refs["musteri"].configure(text=(f"Tedarikçi: {tedarikci.unvan}" if tedarikci else "")[:60])
             if self.fatura is not None and getattr(self.fatura, "id", None):
@@ -3503,7 +3517,10 @@ class AlisFaturasiDialog(tk.Toplevel):
 
         # Yeni belgede numara idle'da alınır — açılışta DB max sorgusu UI kurulumunu bloklamasın
         fatura_no = self.fatura.fatura_no if self.fatura else "…"
-        self._girdi(p_fat, 0, "Kayıt No", "fatura_no", fatura_no, genislik=14, readonly=True)
+        self._girdi(p_fat, 0, "Kayıt No", "fatura_no", fatura_no, genislik=14, readonly=bool(self.fatura))
+        from fatura_no_ui import kontrol as _numara_kontrol
+
+        _numara_kontrol(self, "alis", self.girdiler["fatura_no"])
         if self.fatura is None:
             self.after_idle(self._alis_kayit_no_ata)
         self._girdi(
@@ -5549,6 +5566,9 @@ class AlisFaturasiDialog(tk.Toplevel):
                 pass
         try:
             fatura = self.fatura
+            from database.fatura_cari_tasima_service import form_imzasi_al
+
+            form_imzasi_al(self, "alis_faturasi", fatura)
             self._tedarikci_sec(fatura.cari)
             self._readonly_yaz("fatura_no", fatura.fatura_no or "")
             self._entry_yaz("tedarikci_fatura_no", getattr(fatura, "tedarikci_fatura_no", None) or "")

@@ -27,12 +27,16 @@ class KkCekimiService:
                 .order_by(KkCekimi.tarih.desc(), KkCekimi.id.desc())
             ).all()
             sonuc = []
+            from database.islem_saati import cari_belge_saatleri
+
+            saatler = cari_belge_saatleri(session, [f.belge_no for f in kayitlar])
             for fis in kayitlar:
                 if fis.durum == "İPTAL":
                     continue
                 kayit = {
                     "belge_no": fis.belge_no,
                     "tarih": fis.tarih,
+                    "islem_saati": saatler.get((fis.belge_no or "").strip()),
                     "tutar": fis.tutar,
                     "banka": fis.banka,
                     "cekim_turu": fis.cekim_turu,
@@ -125,6 +129,9 @@ class KkCekimiService:
                 raise ValueError("KK çekim fişi bulunamadı.")
             if fis.durum == "İPTAL":
                 raise ValueError("İptal edilmiş fiş güncellenemez.")
+            from database.islem_saati import cari_belge_saatleri
+
+            saat = cari_belge_saatleri(session, [fis.belge_no]).get(fis.belge_no)
             musteri = fis.musteri
             tedarikci = fis.tedarikci
             return {
@@ -144,6 +151,7 @@ class KkCekimiService:
                     f"{tedarikci.cari_kodu} - {tedarikci.unvan}" if tedarikci else ""
                 ),
                 "durum": fis.durum,
+                "islem_saati": saat,
             }
 
     @staticmethod
@@ -293,6 +301,7 @@ class KkCekimiService:
             if musteri is None or tedarikci is None:
                 raise ValueError("Müşteri veya tedarikçi bulunamadı.")
 
+            korunan_saatler = None
             if guncelleme:
                 belge_no = belge_no.strip()
                 fis = session.scalar(select(KkCekimi).where(KkCekimi.belge_no == belge_no))
@@ -300,6 +309,15 @@ class KkCekimiService:
                     raise ValueError("KK çekim fişi bulunamadı.")
                 if fis.durum == "İPTAL":
                     raise ValueError("İptal edilmiş fiş güncellenemez.")
+                korunan_saatler = [
+                    (int(i.cari_id), i.islem_saati)
+                    for i in session.scalars(
+                        select(CariIslem).where(
+                            CariIslem.belge_no == belge_no,
+                            CariIslem.islem_turu == "KK Çekimi",
+                        )
+                    ).all()
+                ]
                 ayni_tutar_taraf = (
                     int(fis.musteri_id) == int(musteri_id)
                     and int(fis.tedarikci_id) == int(tedarikci_id)
@@ -360,6 +378,22 @@ class KkCekimiService:
                 session, musteri_id, tutar, belge_no, tarih, kaynak_tur="KK_CEKIMI"
             )["avans"]
             AcikKalemService.borc_etkisi(session, tedarikci_id, tutar, belge_no=belge_no, tarih=tarih)
+            from database.islem_saati import yeni_olay_saati, ortak_bacak_saati
+
+            if korunan_saatler is None:
+                saat = yeni_olay_saati(tarih)
+                musteri_saat = tedarikci_saat = saat
+            else:
+                from database.islem_saati import ZAMAN_CELISKI
+
+                ortak = ortak_bacak_saati(s for _cid, s in korunan_saatler)
+                if ortak and ortak != ZAMAN_CELISKI:
+                    musteri_saat = tedarikci_saat = ortak
+                elif ortak == ZAMAN_CELISKI:
+                    musteri_saat = next((s for cid, s in korunan_saatler if cid == int(musteri_id)), None)
+                    tedarikci_saat = next((s for cid, s in korunan_saatler if cid == int(tedarikci_id)), None)
+                else:
+                    musteri_saat = tedarikci_saat = None
             session.add(
                 CariIslem(
                     cari_id=musteri_id,
@@ -371,6 +405,7 @@ class KkCekimiService:
                     alacak=tutar,
                     hesap_adi=None,
                     karsi_cari_id=tedarikci_id,
+                    islem_saati=musteri_saat,
                 )
             )
             session.add(
@@ -384,6 +419,7 @@ class KkCekimiService:
                     alacak=Decimal("0"),
                     hesap_adi=None,
                     karsi_cari_id=musteri_id,
+                    islem_saati=tedarikci_saat,
                 )
             )
 

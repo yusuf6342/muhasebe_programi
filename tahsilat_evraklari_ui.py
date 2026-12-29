@@ -398,8 +398,27 @@ def tahsilat_evraklari_sayfasi_goster(app):
         from belge_onizleme_ui import hareket_belgeyi_ac
 
         if satir["makbuz_id"]:
+            from database.database import get_session as _get_session
+            from database.models.finans import KasaMakbuzu
+
+            with _get_session() as session:
+                mk = session.get(KasaMakbuzu, int(satir["makbuz_id"]))
+                uyumlu = (
+                    mk is not None
+                    and (mk.belge_no or "").strip() == str(satir["belge"] or "").strip()
+                    and int(mk.cari_id or 0) == int(satir["cari_id"] or 0)
+                )
+            if not uyumlu:
+                messagebox.showerror(
+                    "Evrak",
+                    f"{satir['belge']} makbuzunun kaydı silinmiş veya değişmiş. "
+                    "Listeyi yenileyin. Başka evrak açılmadı.",
+                    parent=app,
+                )
+                return "break"
             acildi = hareket_belgeyi_ac(
-                app, "Tahsilat Makbuzu", satir["belge"], kaynak="tahsilat_evraklari"
+                app, "Tahsilat Makbuzu", satir["belge"], kaynak="tahsilat_evraklari",
+                cari_id=satir["cari_id"],
             )
         else:
             from kapatma_detay_ui import kapatma_detayi_ac

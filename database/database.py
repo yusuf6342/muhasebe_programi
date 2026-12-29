@@ -607,6 +607,22 @@ def sistem_altyapisini_baslat() -> dict:
     return sonuc
 
 
+def kasa_banka_istek_schemasini_hazirla(hedef_engine) -> None:
+    """Kasa–banka istek anahtarı tablosu. Yalnız eksik tabloyu ekler; mali kayıt yazmaz."""
+    from database.models.finans import KasaBankaIstek
+
+    KasaBankaIstek.__table__.create(bind=hedef_engine, checkfirst=True)
+
+
+def banka_dekont_schemasini_hazirla(hedef_engine) -> None:
+    """Banka borç/alacak dekont tabloları. Yalnız eksik tabloyu ekler; geçmiş borç yazmaz."""
+    from database.models.finans import BankaBorcAlacakDekont, BankaDekontIstek, BankaDekontTahsis
+
+    BankaBorcAlacakDekont.__table__.create(bind=hedef_engine, checkfirst=True)
+    BankaDekontTahsis.__table__.create(bind=hedef_engine, checkfirst=True)
+    BankaDekontIstek.__table__.create(bind=hedef_engine, checkfirst=True)
+
+
 def kasa_makbuz_schemasini_guncelle(hedef_engine) -> None:
     """Makbuz kart satırı sütunları ve makbuz no benzersizliği (yalnız ekleme; veri değişmez)."""
     from database.makbuz_kayit_bilgisi import schema_guncelle as kayit_bilgisi_semasi
@@ -1119,6 +1135,8 @@ def cari_kart_schemasini_guncelle() -> None:
                 )
 
     kasa_makbuz_schemasini_guncelle(engine)
+    kasa_banka_istek_schemasini_hazirla(engine)
+    banka_dekont_schemasini_hazirla(engine)
     try:
         from database.fatura_kart_odeme_service import schema_hazirla as _kk_fatura_sema
 

@@ -99,6 +99,8 @@ class TreeviewKolonFiltrePopup(tk.Toplevel):
         kosul_cb=None,
         mevcut_kosul=None,
         tip: str = "metin",
+        takvim_tarih: bool = False,
+        operator_etiketleri: Mapping[str, str] | None = None,
     ):
         super().__init__(parent)
         self.title(f"Filtre: {baslik}")
@@ -108,6 +110,8 @@ class TreeviewKolonFiltrePopup(tk.Toplevel):
         self.temizle_cb = temizle_cb
         self.kosul_cb = kosul_cb
         self._tip = tip or "metin"
+        self._takvim_tarih = bool(takvim_tarih)
+        self._operator_etiketleri = dict(operator_etiketleri or {})
         self._tum_degerler = sorted(degerler, key=lambda d: (d == "", str(d).casefold()))
         self._degiskenler = {}
         self._satirlar = []
@@ -165,8 +169,34 @@ class TreeviewKolonFiltrePopup(tk.Toplevel):
         cerceve = ttk.LabelFrame(self, text="Koşul (operatör)", padding=8)
         cerceve.pack(fill="x", padx=8, pady=(8, 0))
         oplar = operator_listesi(self._tip)
-        self._op_etiketler = [e for _k, e in oplar]
-        self._op_kodlar = {e: k for k, e in oplar}
+        etiket_map = dict(self._operator_etiketleri)
+        if self._takvim_tarih and self._tip == TIP_TARIH:
+            etiket_map.update({
+                OP_ESIT: "Belirli Gün",
+                OP_KUCUK: "Önce",
+                OP_BUYUK: "Sonra",
+                OP_ARASINDA: "Arasında",
+            })
+        elif self._takvim_tarih and self._tip == TIP_SAYI:
+            etiket_map.update({
+                OP_ESIT: "Eşittir",
+                OP_BUYUK: "Büyüktür",
+                OP_BUYUK_ESIT: "Büyük veya Eşittir",
+                OP_KUCUK: "Küçüktür",
+                OP_KUCUK_ESIT: "Küçük veya Eşittir",
+                OP_ARASINDA: "Arasında",
+            })
+        elif self._takvim_tarih:
+            etiket_map.update({
+                OP_BASLAR: "İle Başlar",
+                OP_ICERIR: "İçerir",
+                OP_ESIT: "Eşittir",
+                OP_ESIT_DEGIL: "Eşit Değildir",
+                OP_BOS: "Boş",
+                OP_BOS_DEGIL: "Dolu",
+            })
+        self._op_etiketler = [etiket_map.get(k, e) for k, e in oplar]
+        self._op_kodlar = {etiket_map.get(k, e): k for k, e in oplar}
         satir1 = ttk.Frame(cerceve)
         satir1.pack(fill="x")
         self.op_combo = ttk.Combobox(
@@ -186,8 +216,15 @@ class TreeviewKolonFiltrePopup(tk.Toplevel):
         ttk.Button(cerceve, text="Koşulu Uygula", command=self._kosul_uygula).pack(
             anchor="w", pady=(2, 0)
         )
+        if self._takvim_tarih and self._tip == TIP_TARIH:
+            from ui_takvim import rapor_takvim_bagla
+
+            rapor_takvim_bagla(satir1, self.deger1)
+            rapor_takvim_bagla(satir1, self.deger2)
         if filtre_operatorlu_mu(mevcut):
-            etiket = operator_etiketi(str(mevcut.get("op")), self._tip)
+            etiket = self._operator_etiketleri.get(
+                str(mevcut.get("op")), operator_etiketi(str(mevcut.get("op")), self._tip)
+            )
             if etiket in self._op_kodlar:
                 self.op_combo.set(etiket)
             self.deger1.insert(0, str(mevcut.get("deger") or ""))
@@ -722,6 +759,8 @@ def kolon_filtre_popup_ac(
     popup_owner=None,
     kosul_cb: Callable[[str, dict], None] | None = None,
     kolon_tipi: str | None = None,
+    takvim_tarih: bool = False,
+    operator_etiketleri: Mapping[str, str] | None = None,
 ):
     """Ortak kolon hunisi açıcı. popup_owner + popup_ref_attr ile önceki popup kapatılır.
 
@@ -749,6 +788,10 @@ def kolon_filtre_popup_ac(
         pop_kw["tip"] = kolon_tipi or kolon_tipi_tahmin(degerler)
         if filtre_operatorlu_mu(mevcut):
             pop_kw["mevcut_kosul"] = mevcut
+        if takvim_tarih:
+            pop_kw["takvim_tarih"] = True
+        if operator_etiketleri:
+            pop_kw["operator_etiketleri"] = operator_etiketleri
     # Operatör filtresi aktifken onay kutuları "tümü seçili" başlar
     secili = None if filtre_operatorlu_mu(mevcut) else mevcut
     pop = TreeviewKolonFiltrePopup(
@@ -800,6 +843,8 @@ def treeview_filtre_bagla(
     popup_owner=None,
     operatorlu: bool = False,
     kolon_tipleri: Mapping[str, str] | None = None,
+    takvim_tarih: bool = False,
+    operator_etiketleri: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Treeview başlığına kolon hunisi bağlar (Excel benzeri ▾/▼).
 
@@ -917,6 +962,8 @@ def treeview_filtre_bagla(
             popup_owner=sahibi,
             kosul_cb=kosul_uygula if operatorlu else None,
             kolon_tipi=(kolon_tipleri or {}).get(kolon),
+            takvim_tarih=takvim_tarih,
+            operator_etiketleri=operator_etiketleri,
         )
 
     def _baslik_tik(event):

@@ -19,11 +19,12 @@ from database.tahsilat_saati import tahsilat_belgesi_mi
 
 
 def _hareket_saat_yazi(hareket) -> str:
-    from database.islem_saati import BILINMIYOR
+    from database.islem_saati import cari_olay_turu_mu, saat_metni
 
-    if not tahsilat_belgesi_mi(hareket.get("belge_no"), hareket.get("tur")):
-        return (hareket.get("islem_saati") or "")
-    return (hareket.get("islem_saati") or "") or BILINMIYOR
+    saat = hareket.get("islem_saati")
+    if tahsilat_belgesi_mi(hareket.get("belge_no"), hareket.get("tur")) or cari_olay_turu_mu(hareket.get("tur")):
+        return saat_metni(saat)
+    return saat_metni(saat, bilinmiyor=False)
 from database.stok_service import ALIŞ_FIYAT_ADLARI, SATIS_FIYAT_ADLARI, aktif_satis_fiyat_kodlari, satis_fiyat_gorunen_ad
 from database.turkce_normalize import turkce_normalize
 from ui_tablo_siralama import (
@@ -5236,10 +5237,11 @@ class CariDialog(tk.Toplevel):
         belge_no = (meta.get("belge_no") or "").strip()
         if not belge_no:
             degerler = self.hareket_tablosu.item(iid, "values")
-            if not degerler or len(degerler) < 3:
+            if not degerler:
                 return "break"
-            tur = (degerler[1] or "").strip()
-            belge_no = (degerler[2] or "").strip()
+            alanlar = dict(zip(list(self.hareket_tablosu["columns"]), degerler))
+            tur = str(alanlar.get("tur") or "").strip()
+            belge_no = str(alanlar.get("belge") or "").strip()
         if not belge_no:
             messagebox.showinfo("Belge", "Bu satırda belge numarası yok.", parent=self)
             return "break"
@@ -5488,7 +5490,7 @@ class CariDialog(tk.Toplevel):
 
     def _hareket_fisi_duzenle(self):
         meta = self._secili_hareket_meta("Fişi Düzenle")
-        if meta is None:
+        if meta is None or not self._secili_hareketi_dogrula(meta, "Fişi Düzenle"):
             return
         kimlik = self._hareket_fisi_kimlik_coz(meta)
         if kimlik is None:
@@ -5514,7 +5516,7 @@ class CariDialog(tk.Toplevel):
 
     def _hareket_fisi_kalici_sil(self):
         meta = self._secili_hareket_meta("Fişi Kalıcı Sil")
-        if meta is None:
+        if meta is None or not self._secili_hareketi_dogrula(meta, "Fişi Kalıcı Sil"):
             return
         kimlik = self._hareket_fisi_kimlik_coz(meta)
         if kimlik is None:
@@ -5621,8 +5623,9 @@ class CariDialog(tk.Toplevel):
         meta = self._hareket_iid_meta.get(iid) or {}
         belge_no = (meta.get("belge_no") or "").strip()
         if not belge_no:
-            degerler = self.hareket_tablosu.item(iid, "values")
-            belge_no = (degerler[2] if degerler and len(degerler) > 2 else "") or ""
+            degerler = self.hareket_tablosu.item(iid, "values") or ()
+            alanlar = dict(zip(list(self.hareket_tablosu["columns"]), degerler))
+            belge_no = str(alanlar.get("belge") or "")
         from kapatma_detay_ui import kapatma_detayi_ac
 
         kapatma_detayi_ac(self, belge_no.strip(), int(self.cari.id))
@@ -5638,6 +5641,23 @@ class CariDialog(tk.Toplevel):
         if iid not in self._hareket_iid_meta:
             iid = self.hareket_tablosu.parent(iid) or iid
         return self._hareket_iid_meta.get(iid) or {}
+
+    def _secili_hareketi_dogrula(self, meta: dict, baslik: str) -> bool:
+        from database.evrak_kimlik import cari_hareket_sahibini_dogrula
+
+        kaynak = meta.get("hareket_kaynak")
+        kayit_id = meta.get("hareket_id")
+        if not kayit_id or kaynak not in ("cari_islem", "satis_hareketi"):
+            return True
+        try:
+            cari_hareket_sahibini_dogrula(
+                kaynak, int(kayit_id), (meta.get("belge_no") or "").strip(),
+                int(self.cari.id) if self.cari is not None and getattr(self.cari, "id", None) else None,
+            )
+        except ValueError as hata:
+            messagebox.showerror(baslik, str(hata), parent=self)
+            return False
+        return True
 
     @staticmethod
     def _cari_islem_id(meta: dict) -> int | None:
@@ -5673,7 +5693,7 @@ class CariDialog(tk.Toplevel):
     def _hareket_tahsilat_odeme_iptal(self):
         baslik = "Tahsilat/Ödeme İptali"
         meta = self._secili_hareket_meta(baslik)
-        if meta is None:
+        if meta is None or not self._secili_hareketi_dogrula(meta, baslik):
             return
         islem_id = self._cari_islem_id(meta)
         try:

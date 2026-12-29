@@ -895,6 +895,12 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         return "break"
 
     tablo.bind("<Double-1>", _cift_tik)
+    if birlesik_gider:
+        from kredi_erisim_ui import GiderKaynaklari, cubuk_bagla
+
+        cubuk_bagla(tablo, GiderKaynaklari(
+            lambda iid: int(str(iid).split(":", 1)[1]) if str(iid).startswith("GIDER_FISI:") else None),
+            listeyi_yenile, kap=govde, karma=True, cift_tik=False, secimde=True, ad="gider_listesi")
     listeyi_yenile()
 
 
@@ -1453,7 +1459,24 @@ class HizmetKartiDialog(tk.Toplevel):
             )
         except Exception:
             pass
+        self.hareket_tablo.bind("<Double-1>", self._hareket_dekont_ac)
         self.hareketleri_yenile()
+
+    def _hareket_dekont_ac(self, _e=None):
+        sec = self.hareket_tablo.selection()
+        if not sec:
+            return
+        vals = self.hareket_tablo.item(sec[0], "values") or ()
+        tur = str(vals[1] if len(vals) > 1 else "")
+        belge = str(vals[2] if len(vals) > 2 else "")
+        if "BANKA DEKONT" not in tur.upper():
+            return
+        from database.banka_dekont_service import BankaDekontService
+        from banka_dekont_ui import banka_dekont_formu_ac
+
+        hedef = BankaDekontService.belge_ile_id(belge)
+        if hedef:
+            banka_dekont_formu_ac(self, dekont_id=hedef, yenile_cb=self.hareketleri_yenile)
 
     def _secili_gider_sinifi_kodu(self):
         if "gider_sinifi" not in self.alanlar:

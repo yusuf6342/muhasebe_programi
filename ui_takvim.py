@@ -436,6 +436,59 @@ def takvim_entry_bagla(entry, on_select=None):
     return entry
 
 
+def rapor_takvim_bagla(parent, entry, on_select=None):
+    """Yalnız finans ekstre/kredi raporları: tık veya klavye odağı takvim açar.
+
+    Elle yazarken takvim yeniden açılmaz. Ortak ``takvim_entry_bagla`` varsayılanı değişmez.
+    Görünür Takvim düğmesi ``parent`` içine eklenir.
+    """
+    durum = {"yaziyor": False}
+
+    def _ac():
+        global _acik_takvim
+        if durum["yaziyor"]:
+            return
+        try:
+            top = entry.winfo_toplevel()
+        except tk.TclError:
+            return
+        if _acik_takvim is not None:
+            try:
+                if _acik_takvim.winfo_exists() and getattr(_acik_takvim, "entry", None) is entry:
+                    return
+            except tk.TclError:
+                pass
+        top.after_idle(lambda: takvim_ac(top, entry, on_select=on_select))
+
+    def _tik(_event=None):
+        durum["yaziyor"] = False
+        _ac()
+
+    def _odak(_event=None):
+        if durum["yaziyor"]:
+            return
+        _ac()
+
+    def _tus(event):
+        if event.keysym in ("Tab", "Return", "Escape", "ISO_Left_Tab"):
+            durum["yaziyor"] = False
+            return
+        if event.keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
+            return
+        durum["yaziyor"] = True
+
+    def _tus_birak(_event=None):
+        durum["yaziyor"] = False
+
+    entry.bind("<Button-1>", _tik, add="+")
+    entry.bind("<FocusIn>", _odak, add="+")
+    entry.bind("<KeyPress>", _tus, add="+")
+    entry.bind("<KeyRelease>", _tus_birak, add="+")
+    btn = ttk.Button(parent, text="Takvim", width=8, command=_tik)
+    btn.pack(side="left", padx=(4, 0))
+    return btn
+
+
 def tarih_alani(
     parent,
     satir,

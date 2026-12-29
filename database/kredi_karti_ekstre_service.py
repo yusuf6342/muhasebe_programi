@@ -1202,6 +1202,32 @@ class KrediKartiEkstreService:
                 if son is not None:
                     g["son_odeme_tarihi"] = son
 
+        try:
+            from database.banka_dekont_service import BankaDekontService
+
+            for kid, _eid, dtutar, kesim, belge, dtarih, dekont_id in BankaDekontService.donem_tahsisleri(
+                session, tarih=tarih
+            ):
+                if kid not in sonuc:
+                    continue
+                g = sonuc[kid]["donemler"].get(kesim)
+                if g is None:
+                    continue
+                g["odenen"] = _d(g.get("odenen")) + dtutar
+                g["dekontla_kapanan"] = _d(g.get("dekontla_kapanan") or 0) + dtutar
+                sonuc[kid]["odenen"] = _d(sonuc[kid].get("odenen")) + dtutar
+                g.setdefault("dekont_kapatmalari", []).append(
+                    {
+                        "dekont_id": dekont_id,
+                        "belge_no": belge,
+                        "tarih": dtarih,
+                        "tutar": dtutar,
+                        "kapatma_sebebi": "Dekont ile kapandı",
+                    }
+                )
+        except Exception:
+            pass
+
         tum_satirlar = [
             s
             for k in sonuc.values()
@@ -1654,6 +1680,9 @@ class KrediKartiEkstreService:
                         "orijinal_tutar": toplam,
                         "tl_tutar": toplam,
                         "odenen": odenen,
+                        "dekontla_kapanan": _d(g.get("dekontla_kapanan") or 0),
+                        "odemeyle_kapanan": _d(odenen) - _d(g.get("dekontla_kapanan") or 0),
+                        "dekont_kapatmalari": list(g.get("dekont_kapatmalari") or []),
                         "kalan": max(kalan, SIFIR),
                         "asgari_tutar": (
                             None

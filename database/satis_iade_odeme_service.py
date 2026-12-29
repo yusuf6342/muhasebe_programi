@@ -312,8 +312,9 @@ def iade_odeme_kaydet(iade_id: int, kalemler: list[dict[str, Any]], *, tarih: da
         kapali_donem_zorunlu_degil(session, tarih, "İade ödemesi")
         satirlar = _sinirlari_dogrula(plan, kalemler)
         eski = max(SIFIR, plan["odenen"] - sum((o["tutar"] for o in plan["odemeler"]), SIFIR))
-        sira_no = len(session.scalars(select(SatisIadeOdemesi.id).where(
+        onceki_siralar = list(session.scalars(select(SatisIadeOdemesi.sira).where(
             SatisIadeOdemesi.iade_id == int(iade.id))).all())
+        sira_no = max([len(onceki_siralar)] + [int(x or 0) for x in onceki_siralar])
         from database.finans_service import FinansService
         from database.session_manager import oturum
 

@@ -1,0 +1,8 @@
+---
+description: Mobil istemci ve merkezi API kuralları
+alwaysApply: true
+---
+
+Mobil istemci kesin mali kaydı yalnız yetkili API üzerinden oluşturur. Bugünkü kayıt merkezi ana makinedir; gelecekte aynı sözleşmeyle buluta taşınabilir. İşlem anahtarları ve kimlikler korunur; belirsiz gönderim ikinci kayıt üretmez. Ortam/yetki sınırları, tutarlı ortak hesaplamalar ve otomatik güncellik bütün ekranlarda uygulanır. Çalışan masaüstü işlevleri ve yeni gerçek kayıtlar korunur. Bildirim başarısı mali kayıt başarısıyla karıştırılmaz; geri yükleme sonrası eski kuyruklar mutabakat yapılmadan yürütülmez.
+
+Telefon yeni bir muhasebe merkezi değildir. Aynı gerçek veritabanı ve ortak iş kuralları üzerinden yetkili yeni evrak oluşturur. Bir ekonomik olay bir kez kaydolur; kaynak sipariş/irsaliye/fatura ve ödeme ilişkileri korunur. Kesin kayıt ancak sunucu doğrulamasıyla olur; taslak, bağlantı ve çıktı başarısı mali kayıt başarısıyla karıştırılmaz.

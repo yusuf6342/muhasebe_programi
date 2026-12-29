@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1F3A">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Cin Muhasebe">
+  <meta name="referrer" content="no-referrer">
+  <title>Cin Muhasebe</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="ortam" hidden></div>
+  <header id="ust">
+    <div class="marka">
+      <img src="/logo.png" alt="">
+      <div><strong>Cin Muhasebe</strong><div id="firma" class="kucuk"></div></div>
+      <button id="hesapBtn" class="ustbtn" type="button" hidden>Hesap</button>
+    </div>
+    <div id="durum" class="durum" hidden></div>
+  </header>
+  <main id="app" aria-live="polite"></main>
+  <nav id="menu" hidden aria-label="Ana menü"></nav>
+  <div id="bildirim" role="status" aria-live="assertive"></div>
+  <dialog id="kamera">
+    <div class="kamera-ust"><strong>Kamera ile okut</strong><button type="button" id="kameraKapat">Kapat</button></div>
+    <div class="video"><video id="video" autoplay muted playsinline></video><div class="hedef"></div></div>
+    <p id="kameraMesaj" role="status"></p>
+    <div class="satir">
+      <button type="button" id="flas">Flaş</button>
+      <button type="button" id="kameraAra">Aramaya geç</button>
+    </div>
+    <form id="kameraForm" class="satir">
+      <input id="kameraKod" autocomplete="off" inputmode="text" placeholder="Barkodu elle yazın" aria-label="Barkod">
+      <button type="submit" class="ana">Bul</button>
+    </form>
+  </dialog>
+  <dialog id="pencere"></dialog>
+  <div id="gizlilik" hidden>Cin Muhasebe</div>
+  <script src="/depo.js"></script>
+  <script src="/app.js"></script>
+  <script src="/formlar.js"></script>
+  <script src="/alti.js"></script>
+  <script src="/baslat.js"></script>
+</body>
+</html>

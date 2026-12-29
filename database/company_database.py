@@ -154,6 +154,11 @@ class CompanyDatabase:
         if self._session_factory is None:
             raise RuntimeError("Aktif firma veritabanı seçilmedi.")
         from database.havuz_koruma import checkout_izle
+        from database import ortak_islem
+
+        birlesik = ortak_islem.aktif.get()
+        if birlesik is not None and birlesik["engine"] is not self._engine:
+            raise RuntimeError("Birleşik işlem sırasında firma veritabanı değiştirilemez.")
 
         with checkout_izle("company_db"):
             session = self._session_factory()

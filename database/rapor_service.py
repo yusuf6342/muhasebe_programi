@@ -455,6 +455,7 @@ class RaporService:
                 karsi = session.get(Cari, islem.karsi_cari_id) if islem.karsi_cari_id else None
                 kayit = {
                     "id": int(islem.id),
+                    "cari_id": int(islem.cari_id) if islem.cari_id is not None else None,
                     "tarih": islem.tarih,
                     "tur": islem.islem_turu,
                     "belge_no": islem.belge_no,
@@ -479,19 +480,28 @@ class RaporService:
                 elif tur == "hepsi":
                     satirlar.append(kayit)
             from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
+            from database.islem_saati import cari_belge_saatleri, cari_olay_turu_mu
 
             saatler = belge_saatleri(
                 session,
                 [s["belge_no"] for s in satirlar if tahsilat_belgesi_mi(s.get("belge_no"), s.get("tur"))],
             )
+            olay_saatleri = cari_belge_saatleri(
+                session,
+                [s["belge_no"] for s in satirlar if cari_olay_turu_mu(s.get("tur"))],
+            )
             for s in satirlar:
                 if tahsilat_belgesi_mi(s.get("belge_no"), s.get("tur")):
                     s["islem_saati"] = saatler.get((s.get("belge_no") or "").strip())
+                elif cari_olay_turu_mu(s.get("tur")):
+                    s["islem_saati"] = olay_saatleri.get((s.get("belge_no") or "").strip())
+            from database.islem_saati import saat_bilinen_mi
+
             satirlar.sort(
                 key=lambda s: (
                     s["tarih"] or date.min,
-                    0 if s.get("islem_saati") else 1,
-                    s.get("islem_saati") or "",
+                    0 if saat_bilinen_mi(s.get("islem_saati")) else 1,
+                    s.get("islem_saati") if saat_bilinen_mi(s.get("islem_saati")) else "",
                     int(s.get("id") or 0),
                 ),
                 reverse=True,
@@ -1455,6 +1465,9 @@ class RaporService:
             from database.gelir_fisi_service import GelirFisiService
 
             banka_faiz_geliri = GelirFisiService.faiz_geliri_tl(b0, e0)
+            from database.banka_dekont_service import BankaDekontService
+
+            banka_faiz_geliri = banka_faiz_geliri + BankaDekontService.gelir_etkisi_tl(b0, e0)
             from database.gelir_tablosu_detay import toplam_brut_kar_hesapla
 
             kaynak = GiderRaporService.kaynak_satirlari(b0, e0)
@@ -1967,6 +1980,7 @@ class RaporService:
                 "toplam_giderler": a["E"],
                 "faaliyet_gider": a["O"],
                 "finansman_gider": a["F"],
+                "siniflandirilmamis": a.get("siniflandirilmamis"),
                 "yonetim_sonucu": a["yonetim_sonucu"],
                 "net_kar": a["yonetim_sonucu"],  # geriye uyum
             },

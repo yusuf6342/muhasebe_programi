@@ -47,6 +47,8 @@ def stok_karti_birimler_ac(parent, stok_kodu: str):
 
 def birim_hatasi_goster(parent, hata: BaseException, baslik: str = "Tanımsız birim") -> bool:
     """Tanımsız birim hatasıysa gösterir (kart açma seçeneğiyle) ve True döner; değilse False."""
+    if getattr(hata, "_kullaniciya_gosterildi", False):
+        return True
     bh = birim_hatasi_bul(hata)
     if bh is None:
         return False

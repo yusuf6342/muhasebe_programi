@@ -577,6 +577,12 @@ class HesapEkstresiDialog(tk.Toplevel):
         self._kk_filtre: dict = {}
         self._kk_filtre_bag = None
         self._kk_ham: list = []
+        if not self.kk_modu and self.hesap_id:
+            from kredi_erisim_ui import HareketKaynaklari, cubuk_bagla
+
+            cubuk_bagla(self.tv, HareketKaynaklari(
+                self.hesap_id, lambda iid: int(iid[1:]) if str(iid).startswith("h") and iid[1:].isdigit() else None),
+                self.onizle, kap=self, karma=True, secimde=True, ad="hesap_ekstresi")
         self.after(50, self.onizle)
 
     def _kk_filtre_yenile(self) -> None:
@@ -717,6 +723,7 @@ class HesapEkstresiDialog(tk.Toplevel):
         for h in rapor["hareketler"]:
             self.tv.insert(
                 "", "end",
+                iid=f"h{h['id']}" if h.get("id") else None,
                 values=(
                     _tr_tarih(h["tarih"]),
                     h["hareket_turu"],

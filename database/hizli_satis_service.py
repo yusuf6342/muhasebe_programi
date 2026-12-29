@@ -805,19 +805,10 @@ class HizliSatisService:
 
     @staticmethod
     def _sonraki_fatura_no(session) -> str:
-        """Aynı oturumda RAY-##### üretir (iç içe get_session yok)."""
-        from database.satis_faturasi_service import SATIS_FATURA_ONEKI
+        """Aynı oturumda ortak RAY-##### sayacından numara üretir."""
+        from database.fatura_no_service import ayir
 
-        onek = SATIS_FATURA_ONEKI
-        numaralar = session.scalars(
-            select(SatisFaturasi.fatura_no).where(SatisFaturasi.fatura_no.like(f"{onek}%"))
-        ).all()
-        max_sira = 0
-        for no in numaralar:
-            kuyruk = str(no)[len(onek) :]
-            if kuyruk.isdigit():
-                max_sira = max(max_sira, int(kuyruk))
-        return f"{onek}{max_sira + 1:05d}"
+        return ayir(session, "satis")
 
     @staticmethod
     def _kaydet_ve_onayla_tek_session(

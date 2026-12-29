@@ -1,0 +1,10 @@
+---
+description: Eski giriş yerine kâr/zarar tablosu; yeni giriş ekranı korunur
+alwaysApply: true
+---
+
+# Giriş ve Kâr/Zarar Tablosu
+
+Mevcut yeni giriş ekranı, çalışan işlevleri ve varsayılan açılışı korunur. Yalnız eski “Günün Özeti” görünümünün yerine iri ve koyu yazılı, belirgin ızgaralı dönemsel kâr/zarar tablosu gelir. Net satış, satış maliyeti ve ürün brüt kârının tek hesaplama kaynağı Satış Kâr Analizi'nin ortak altyapısıdır; aynı parametreler aynı sonucu verir. Diğer gelir/net katkılar ve dönem giderleri Gelir Tablosu'nun ortak altyapısından gelir; yeni geçerli gelir/gider türleri de otomatik kapsanır. Ürün kârını içeren ara/genel toplamlar ikinci gelir sayılmaz. Kâr/zarar raporunda dönem sonucu ürün brüt kârına diğer doğrulanmış gelir katkılarının eklenmesi ve dönem giderlerinin bir kez düşülmesiyle hesaplanır; net katkıda düşülmüş maliyet bileşeni tekrar düşülmez, kalan gerçek gider korunur. Hesap işareti ve görüntüdeki eksi işareti karıştırılmaz. Tahsilat/ödeme gelir/gideri tekrar üretmez. Haftalar pazartesi–pazar sınırlarını kapsar. Eksik maliyet/veri kesin kâr veya tam dönem yüzdesi gibi sunulmaz. Başarılı kaynak değişikliklerinde ilgili tablo ve raporlar otomatik güncellenir. Eski giriş görünümü ve ona dönüş seçeneği yeniden eklenmez.
+
+Mobil bağlantı, yetki, işlem anahtarı ve veri güvenliği kuralları bu bölümle kaldırılmaz.

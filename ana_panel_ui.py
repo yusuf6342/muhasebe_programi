@@ -110,6 +110,7 @@ MENU_ALT_OGELERI: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     ),
     "aktivite": (
         ("Aktivite Listesi", "aktivite_listesi_ac", ("satis_goruntuleme", "goruntuleme")),
+        ("Hatırlatma Notları", "aktivite_hatirlatma_ac", ("satis_goruntuleme", "goruntuleme")),
         ("Dış İşler", "aktivite_dis_isler_ac", ("satis_goruntuleme", "goruntuleme")),
         ("Günlük Sefer / Rota", "aktivite_sefer_ac", ("satis_goruntuleme", "goruntuleme")),
     ),
@@ -850,14 +851,11 @@ def ozet_verileri_topla() -> dict[str, Any]:
         sonuc["hata"] = str(exc)
 
     try:
-        from database.finans_service import FinansService
+        from database.database import get_session
+        from database.giris_ozet_service import gunluk_tahsilat
 
-        makbuzlar = FinansService.kasa_makbuz_listele(makbuz_turu="TAHSILAT", limit=200)
-        tahsil = Decimal("0")
-        for m in makbuzlar or []:
-            if getattr(m, "tarih", None) == bugun:
-                tahsil += Decimal(str(getattr(m, "tutar", 0) or 0))
-        sonuc["bugunku_tahsilat"] = tahsil
+        with get_session() as s:
+            sonuc["bugunku_tahsilat"] = gunluk_tahsilat(s, bugun)["tutar"]
     except Exception:
         if sonuc["bugunku_tahsilat"] is None:
             sonuc["bugunku_tahsilat"] = None
@@ -1549,6 +1547,10 @@ class AnaPanelKabuk:
             try:
                 if alt_anahtar == "aktivite_sefer_ac":
                     sefer_ekrani_goster(self.app)
+                elif alt_anahtar == "aktivite_hatirlatma_ac":
+                    from hatirlatma_notu_ui import hatirlatma_notlari_goster
+
+                    hatirlatma_notlari_goster(self.app)
                 else:
                     aktivite_hub_goster(self.app)
             except Exception as hata:  # noqa: BLE001
@@ -1690,23 +1692,25 @@ def stok_uyari_rozet_dongusu(app) -> None:
 
 
 def eski_giris_istendi() -> bool:
-    """Geri dönüş anahtarı: CIN_ESKI_GIRIS=1 ise yeni GİRİŞ paneli yerine eski ekran açılır."""
+    """Eski ortam anahtarı artık varsayılan girişi değiştirmez."""
     import os
 
     return os.environ.get("CIN_ESKI_GIRIS", "").strip() in ("1", "evet", "true")
 
 
 def giris_dashboard_goster(app) -> None:
-    """Ana sayfa (giriş): yeni özet paneli; geri dönüş anahtarı açıksa eski ekran."""
-    if eski_giris_istendi():
-        eski_giris_dashboard_goster(app)
-        return
+    """Ana sayfa (giriş): mevcut yeni özet paneli. Kâr/zarar tablosu varsayılan açılış değildir."""
     from giris_paneli_ui import giris_paneli_goster
 
     giris_paneli_goster(app)
 
 
 def eski_giris_dashboard_goster(app) -> None:
+    """Eski Günün Özeti yerine kâr/zarar tablosu. Yeni giriş ekranı ayrı kalır."""
+    from kar_zarar_tablo_ui import kar_zarar_tablosu_goster
+
+    kar_zarar_tablosu_goster(app)
+    return
     """Önceki giriş ekranı (modül kartları, hızlı işlemler, son işlemler)."""
     for w in app.icerik.winfo_children():
         w.destroy()

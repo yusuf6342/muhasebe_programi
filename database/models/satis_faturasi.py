@@ -205,3 +205,7 @@ class SatisFaturaSevkiyati(Base):
     olusturma_tarihi: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
 
     fatura: Mapped["SatisFaturasi"] = relationship("SatisFaturasi", back_populates="sevkiyatlar")
+
+
+from database.fatura_no_service import olaylari_kaydet as _fatura_no_olaylari
+_fatura_no_olaylari()

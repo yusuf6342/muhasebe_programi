@@ -25,6 +25,7 @@ from database.models.finans import (
     CariVirmanMakbuzu,
     FinansHareketi,
     FinansHesabi,
+    KasaBankaIstek,
     GiderFisi,
     KasaMakbuzu,
     KasaMakbuzSatiri,
@@ -454,6 +455,14 @@ class FinansService:
         # EVO/devir/gider ayrıntısı: kart hareketlerinde görünür, bakiyeyi artırmaz
         if tur in ("KK TAKSİT", "KK TAKSİT DETAY"):
             return 0
+        if tur == "BANKA BORÇ DEKONTU":
+            return 1
+        if tur == "BANKA ALACAK DEKONTU":
+            return -1
+        if tur == "BANKA BORÇ DEKONTU İPTAL":
+            return -1
+        if tur == "BANKA ALACAK DEKONTU İPTAL":
+            return 1
         if tur in {t.upper() for t in GIRIS_HAREKETLERI} or "TAHSİLAT" in tur or tur.endswith("GİRİŞ"):
             return 1
         if tur in {t.upper() for t in CIKIS_HAREKETLERI} or "ÖDEME" in tur or tur.endswith("ÇIKIŞ"):
@@ -476,11 +485,61 @@ class FinansService:
         if hesap_id is None or isaret == 0:
             return isaret
         tur = (hareket_turu or "").strip().upper()
+        if tur in (
+            "BANKA BORÇ DEKONTU",
+            "BANKA ALACAK DEKONTU",
+            "BANKA BORÇ DEKONTU İPTAL",
+            "BANKA ALACAK DEKONTU İPTAL",
+        ):
+            return FinansService._dekont_defter_isareti(tur, hesap_id, evo_yonlu=evo_yonlu)
         if not tur.startswith(_KK_NATIVE_ISARETLI_KOKLER):
             return isaret
         if evo_yonlu is None:
             evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap_id)
         return -isaret if evo_yonlu else isaret
+
+    _dekont_hesap_cache: dict[int, str] = {}
+
+    @staticmethod
+    def dekont_hesap_turunu_hatirla(hesap) -> None:
+        if hesap is None or getattr(hesap, "id", None) is None:
+            return
+        FinansService._dekont_hesap_cache[int(hesap.id)] = (hesap.alt_hesap_turu or "").strip().upper()
+
+    @staticmethod
+    def _dekont_defter_isareti(tur: str, hesap_id, *, evo_yonlu: bool | None = None) -> int:
+        """Borç dekontu hedef muhasebe hesabına borç yazar; yükümlülük hesabında defter yönü ayrıdır."""
+        hid = int(hesap_id)
+        alt = FinansService._dekont_hesap_cache.get(hid)
+        if alt is None:
+            from database.database import company_db
+            from database.models.finans import FinansHesabi
+
+            eng = getattr(company_db, "_engine", None)
+            if eng is not None:
+                from sqlalchemy import select
+
+                with eng.connect() as conn:
+                    alt = conn.execute(
+                        select(FinansHesabi.alt_hesap_turu).where(FinansHesabi.id == hid)
+                    ).scalar()
+                alt = (alt or "").strip().upper()
+                FinansService._dekont_hesap_cache[hid] = alt
+            else:
+                alt = ""
+        borc_hesap = alt in BORC_ALT_HESAP_TURLERI
+        kok = tur.replace(" İPTAL", "")
+        varlik_isaret = 1 if kok == "BANKA BORÇ DEKONTU" else -1
+        if tur.endswith(" İPTAL"):
+            varlik_isaret = -varlik_isaret
+        if not borc_hesap:
+            return varlik_isaret
+        if evo_yonlu is None and alt == "KREDI_KARTI":
+            evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap_id)
+        if alt == "KREDILER":
+            evo_yonlu = False if evo_yonlu is None else evo_yonlu
+        # Native yükümlülük borcu + yönde durur; borç dekontu borcu azaltır.
+        return varlik_isaret if evo_yonlu else -varlik_isaret
 
     @staticmethod
     def kart_borc_yonu(hareket_turu: str, hesap_id, *, evo_yonlu: bool | None = None) -> int:
@@ -562,6 +621,7 @@ class FinansService:
         """Hesabın kendi para birimindeki bakiyesi (TRY/USD/EUR toplanmaz)."""
         toplam = Decimal(str(hesap.acilis_bakiyesi or 0))
         hid = getattr(hesap, "id", None)
+        FinansService.dekont_hesap_turunu_hatirla(hesap)
         hareketler = list(hesap.hareketler or [])
         evo = FinansService.evo_yonlu_kart_hesap_mi(
             hesap,
@@ -2910,6 +2970,7 @@ class FinansService:
                     session=session,
                 )
             FinansService._finans_hareketlerini_sil(session, belge_no)
+            FinansService._kasa_banka_istek_belge_sil(session, belge_no)
             OdemeSozuService.evrak_baglantilarini_iptal(
                 session, belge_no, neden=f"Fiş silindi {belge_no}"
             )
@@ -3033,7 +3094,7 @@ class FinansService:
         cari = session.get(Cari, int(cari_id))
         if cari is None:
             raise ValueError("Cari bulunamadı.")
-        if (cari.cari_turu or "") == "Tedarikçi":
+        if (cari.cari_turu or "") == "Tedarikçi" or (plan and plan.get("mobil_tedarikci_odemesi")):
             # Tedarikçi ödemesi defterde BORÇ (Evo BNC ile aynı): alacak bakiyesini düşürür.
             # Kod ön ekinden (T…) yön çıkarılmaz; cari_turu esas alınır.
             if plan and plan.get("fatura_hedef"):
@@ -3318,6 +3379,86 @@ class FinansService:
         return sonuc["belge_no"]
 
     @staticmethod
+    def _istek_anahtari_temiz(istek_anahtari) -> str | None:
+        anahtar = (str(istek_anahtari).strip() if istek_anahtari is not None else "")
+        return anahtar[:80] or None
+
+    @staticmethod
+    def _kasa_banka_firma_id(session) -> int:
+        from database.models.firma import Firma
+        from database.session_manager import oturum
+
+        kod = (getattr(oturum, "firma_kodu", None) or "").strip()
+        if kod:
+            firma = session.scalar(select(Firma).where(Firma.firma_kodu == kod))
+            if firma is not None:
+                return int(firma.id)
+        firma = session.scalar(select(Firma).order_by(Firma.id))
+        if firma is None:
+            raise ValueError("Aktif firma bulunamadı; kasa–banka isteği kaydedilemedi.")
+        return int(firma.id)
+
+    @staticmethod
+    def _kasa_banka_parmak_izi(parcalar) -> str:
+        import hashlib
+        import json
+
+        ham = json.dumps(parcalar, ensure_ascii=False, separators=(",", ":"), default=str)
+        return hashlib.sha256(ham.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _kasa_banka_istek_mevcut(session, islem_turu: str, istek_anahtari: str, parmak_izi: str) -> str | None:
+        """Aynı firma ve işlemdeki anahtar varsa mevcut belgeyi döndürür. Belge yoksa anahtarı bırakır."""
+        firma_id = FinansService._kasa_banka_firma_id(session)
+        kayit = session.scalar(
+            select(KasaBankaIstek).where(
+                KasaBankaIstek.firma_id == firma_id,
+                KasaBankaIstek.islem_turu == islem_turu,
+                KasaBankaIstek.istek_anahtari == istek_anahtari,
+            )
+        )
+        if kayit is None:
+            return None
+        hareket = session.scalar(
+            select(FinansHareketi.id).where(FinansHareketi.belge_no == kayit.belge_no)
+        )
+        if hareket is None:
+            session.delete(kayit)
+            session.flush()
+            return None
+        if (kayit.parmak_izi or "") != parmak_izi:
+            raise ValueError(
+                "Aynı istek anahtarı farklı bir kasa–banka aktarımı için kullanılmış. "
+                "Yeni işlem için yeni anahtar gerekir."
+            )
+        return kayit.belge_no
+
+    @staticmethod
+    def _kasa_banka_istek_yaz(session, islem_turu: str, istek_anahtari: str, belge_no: str, parmak_izi: str) -> None:
+        session.add(
+            KasaBankaIstek(
+                firma_id=FinansService._kasa_banka_firma_id(session),
+                islem_turu=islem_turu,
+                istek_anahtari=istek_anahtari,
+                belge_no=belge_no,
+                parmak_izi=parmak_izi,
+            )
+        )
+        session.flush()
+
+    @staticmethod
+    def _kasa_banka_istek_belge_sil(session, belge_no: str) -> None:
+        from sqlalchemy import inspect as sa_inspect
+
+        if not sa_inspect(session.get_bind()).has_table("kasa_banka_istekleri"):
+            return
+        kayitlar = list(
+            session.scalars(select(KasaBankaIstek).where(KasaBankaIstek.belge_no == belge_no)).all()
+        )
+        for kayit in kayitlar:
+            session.delete(kayit)
+
+    @staticmethod
     def kasadan_bankaya_yatan(
         kasa_hesap_id,
         banka_hesap_id,
@@ -3338,81 +3479,112 @@ class FinansService:
         tutar = _decimal(tutar, "Tutar", Decimal("0.01"))
         if tarih > date.today():
             raise ValueError("İşlem tarihi gelecek olamaz.")
-        with get_session() as session:
-            if belge_no:
-                mevcut = session.scalars(
-                    select(FinansHareketi).where(FinansHareketi.belge_no == belge_no)
-                ).first()
-                if not mevcut:
-                    raise ValueError("Güncellenecek fiş bulunamadı.")
-                FinansService._finans_hareketlerini_sil(session, belge_no)
-                session.flush()
+        anahtar = FinansService._istek_anahtari_temiz(istek_anahtari)
+        parmak = FinansService._kasa_banka_parmak_izi(
+            [
+                "KBY",
+                int(kasa_hesap_id),
+                int(banka_hesap_id),
+                str(tarih),
+                str(tutar),
+                (aciklama or "").strip(),
+                (dekont_no or "").strip(),
+                int(ekstre_id) if ekstre_id else None,
+            ]
+        )
+        try:
+            with get_session() as session:
+                if anahtar and not belge_no:
+                    onceki = FinansService._kasa_banka_istek_mevcut(session, "KBY", anahtar, parmak)
+                    if onceki:
+                        return onceki
+                if belge_no:
+                    mevcut = session.scalars(
+                        select(FinansHareketi).where(FinansHareketi.belge_no == belge_no)
+                    ).first()
+                    if not mevcut:
+                        raise ValueError("Güncellenecek fiş bulunamadı.")
+                    FinansService._finans_hareketlerini_sil(session, belge_no)
+                    session.flush()
 
-            kasa = session.scalar(
-                select(FinansHesabi)
-                .where(FinansHesabi.id == int(kasa_hesap_id))
-                .options(selectinload(FinansHesabi.hareketler))
-            )
-            banka = session.scalar(
-                select(FinansHesabi)
-                .where(FinansHesabi.id == int(banka_hesap_id))
-                .options(selectinload(FinansHesabi.hareketler))
-            )
-            if not kasa or not kasa.aktif:
-                raise ValueError("Kasa bulunamadı veya pasif.")
-            if not banka or not banka.aktif:
-                raise ValueError("Banka hesabı bulunamadı veya pasif.")
-            if (kasa.hesap_turu or "").upper() != "KASA":
-                raise ValueError("Kaynak hesap bir kasa olmalıdır.")
-            if not FinansService._kby_hedef_uygun_mu(banka):
-                raise ValueError(
-                    "Hedef hesap mevduat, KMH, kredi kartı veya vadeli hesap olmalıdır."
+                kasa = session.scalar(
+                    select(FinansHesabi)
+                    .where(FinansHesabi.id == int(kasa_hesap_id))
+                    .options(selectinload(FinansHesabi.hareketler))
                 )
-            if (banka.alt_hesap_turu or "").upper() == "KREDI_KARTI":
-                return FinansService._karta_ekstre_odemesi(
-                    session, kaynak=kasa, kart_hesap=banka, ekstre_id=ekstre_id, tarih=tarih, tutar=tutar,
-                    aciklama=aciklama, dekont_no=dekont_no, belge_no=belge_no, istek_anahtari=istek_anahtari,
-                    giris="KASADAN_BANKAYA")
-            kasa_pb = FinansService.hesap_pb(kasa)
-            banka_pb = FinansService.hesap_pb(banka)
-            if kasa_pb != banka_pb:
-                raise ValueError(
-                    f"Aynı PB transferi gerekir (kasa {kasa_pb}, banka {banka_pb}). "
-                    "Farklı PB için döviz dönüşümü kullanın."
+                banka = session.scalar(
+                    select(FinansHesabi)
+                    .where(FinansHesabi.id == int(banka_hesap_id))
+                    .options(selectinload(FinansHesabi.hareketler))
                 )
-            kasa_bak = FinansService.bakiye(kasa)
-            if kasa_bak < tutar:
-                raise ValueError(
-                    f"Kasa bakiyesi yetersiz. Bakiye {_fmt(kasa_bak)}, tutar {_fmt(tutar)}."
+                if not kasa or not kasa.aktif:
+                    raise ValueError("Kasa bulunamadı veya pasif.")
+                if not banka or not banka.aktif:
+                    raise ValueError("Banka hesabı bulunamadı veya pasif.")
+                if (kasa.hesap_turu or "").upper() != "KASA":
+                    raise ValueError("Kaynak hesap bir kasa olmalıdır.")
+                if not FinansService._kby_hedef_uygun_mu(banka):
+                    raise ValueError(
+                        "Hedef hesap mevduat, KMH, kredi kartı veya vadeli hesap olmalıdır."
+                    )
+                if (banka.alt_hesap_turu or "").upper() == "KREDI_KARTI":
+                    kart_belge = FinansService._karta_ekstre_odemesi(
+                        session, kaynak=kasa, kart_hesap=banka, ekstre_id=ekstre_id, tarih=tarih, tutar=tutar,
+                        aciklama=aciklama, dekont_no=dekont_no, belge_no=belge_no, istek_anahtari=istek_anahtari,
+                        giris="KASADAN_BANKAYA")
+                    if anahtar and not belge_no:
+                        FinansService._kasa_banka_istek_yaz(session, "KBY", anahtar, kart_belge, parmak)
+                    return kart_belge
+                kasa_pb = FinansService.hesap_pb(kasa)
+                banka_pb = FinansService.hesap_pb(banka)
+                if kasa_pb != banka_pb:
+                    raise ValueError(
+                        f"Aynı PB transferi gerekir (kasa {kasa_pb}, banka {banka_pb}). "
+                        "Farklı PB için döviz dönüşümü kullanın."
+                    )
+                kasa_bak = FinansService.bakiye(kasa)
+                if kasa_bak < tutar:
+                    raise ValueError(
+                        f"Kasa bakiyesi yetersiz. Bakiye {_fmt(kasa_bak)}, tutar {_fmt(tutar)}."
+                    )
+                belgeno = belge_no or FinansService._finans_belge_no(session, "KBY")
+                acik = aciklama or f"{kasa.hesap_adi} → {banka.hesap_adi}"
+                dekont = (dekont_no or "").strip()
+                if dekont:
+                    acik = f"{acik} | Dekont: {dekont}"
+                session.add(
+                    FinansHareketi(
+                        hesap_id=kasa.id,
+                        tarih=tarih,
+                        hareket_turu="KASADAN BANKAYA (KASA)",
+                        belge_no=belgeno,
+                        tutar=tutar,
+                        aciklama=acik,
+                    )
                 )
-            belgeno = belge_no or FinansService._finans_belge_no(session, "KBY")
-            acik = aciklama or f"{kasa.hesap_adi} → {banka.hesap_adi}"
-            dekont = (dekont_no or "").strip()
-            if dekont:
-                acik = f"{acik} | Dekont: {dekont}"
-            session.add(
-                FinansHareketi(
-                    hesap_id=kasa.id,
-                    tarih=tarih,
-                    hareket_turu="KASADAN BANKAYA (KASA)",
-                    belge_no=belgeno,
-                    tutar=tutar,
-                    aciklama=acik,
+                session.add(
+                    FinansHareketi(
+                        hesap_id=banka.id,
+                        tarih=tarih,
+                        hareket_turu="KASADAN BANKAYA YATAN",
+                        belge_no=belgeno,
+                        tutar=tutar,
+                        aciklama=acik,
+                    )
                 )
-            )
-            session.add(
-                FinansHareketi(
-                    hesap_id=banka.id,
-                    tarih=tarih,
-                    hareket_turu="KASADAN BANKAYA YATAN",
-                    belge_no=belgeno,
-                    tutar=tutar,
-                    aciklama=acik,
-                )
-            )
-            session.flush()
-            FinansService._muhasebe_evrak(session, "kasa_banka_virman", belgeno, "kasa_banka_virman_fisi", bool(belge_no))
-            return belgeno
+                session.flush()
+                if anahtar and not belge_no:
+                    FinansService._kasa_banka_istek_yaz(session, "KBY", anahtar, belgeno, parmak)
+                FinansService._muhasebe_evrak(session, "kasa_banka_virman", belgeno, "kasa_banka_virman_fisi", bool(belge_no))
+                return belgeno
+        except IntegrityError:
+            if not anahtar or belge_no:
+                raise
+            with get_session() as session:
+                onceki = FinansService._kasa_banka_istek_mevcut(session, "KBY", anahtar, parmak)
+                if onceki:
+                    return onceki
+            raise
 
     @staticmethod
     def kasadan_bankaya_yatan_listele(limit=300):
@@ -4071,76 +4243,104 @@ Banka hesabından çıkış; alıcı cari zorunlu (ödeme)."""
         aciklama=None,
         dekont_no=None,
         belge_no=None,
+        istek_anahtari=None,
     ) -> str:
         """Banka hesabından (mevduat/KMH/KK/vadeli) çıkış + kasaya giriş."""
         yazma_zorunlu("finans_duzenleme")
         tutar = _decimal(tutar, "Tutar", Decimal("0.01"))
         if tarih > date.today():
             raise ValueError("İşlem tarihi gelecek olamaz.")
-        with get_session() as session:
-            if belge_no:
-                mevcut = session.scalars(
-                    select(FinansHareketi).where(FinansHareketi.belge_no == belge_no)
-                ).first()
-                if not mevcut:
-                    raise ValueError("Güncellenecek fiş bulunamadı.")
-                FinansService._finans_hareketlerini_sil(session, belge_no)
-                session.flush()
+        anahtar = FinansService._istek_anahtari_temiz(istek_anahtari)
+        parmak = FinansService._kasa_banka_parmak_izi(
+            [
+                "BNC",
+                int(banka_hesap_id),
+                int(kasa_hesap_id),
+                str(tarih),
+                str(tutar),
+                (aciklama or "").strip(),
+                (dekont_no or "").strip(),
+            ]
+        )
+        try:
+            with get_session() as session:
+                if anahtar and not belge_no:
+                    onceki = FinansService._kasa_banka_istek_mevcut(session, "BNC", anahtar, parmak)
+                    if onceki:
+                        return onceki
+                if belge_no:
+                    mevcut = session.scalars(
+                        select(FinansHareketi).where(FinansHareketi.belge_no == belge_no)
+                    ).first()
+                    if not mevcut:
+                        raise ValueError("Güncellenecek fiş bulunamadı.")
+                    FinansService._finans_hareketlerini_sil(session, belge_no)
+                    session.flush()
 
-            banka = session.scalar(
-                select(FinansHesabi)
-                .where(FinansHesabi.id == int(banka_hesap_id))
-                .options(
-                    selectinload(FinansHesabi.hareketler),
-                    selectinload(FinansHesabi.banka_karti),
+                banka = session.scalar(
+                    select(FinansHesabi)
+                    .where(FinansHesabi.id == int(banka_hesap_id))
+                    .options(
+                        selectinload(FinansHesabi.hareketler),
+                        selectinload(FinansHesabi.banka_karti),
+                    )
                 )
-            )
-            kasa = session.scalar(
-                select(FinansHesabi)
-                .where(FinansHesabi.id == int(kasa_hesap_id))
-                .options(selectinload(FinansHesabi.hareketler))
-            )
-            if not banka or not banka.aktif:
-                raise ValueError("Banka hesabı bulunamadı veya pasif.")
-            if not kasa or not kasa.aktif:
-                raise ValueError("Kasa bulunamadı veya pasif.")
-            if (kasa.hesap_turu or "").upper() != "KASA":
-                raise ValueError("Hedef hesap bir kasa olmalıdır.")
-            if not FinansService._kby_hedef_uygun_mu(banka):
-                raise ValueError(
-                    "Kaynak hesap mevduat, KMH, kredi kartı veya vadeli hesap olmalıdır."
+                kasa = session.scalar(
+                    select(FinansHesabi)
+                    .where(FinansHesabi.id == int(kasa_hesap_id))
+                    .options(selectinload(FinansHesabi.hareketler))
                 )
-            FinansService.cikis_kontrol(
-                banka, tutar, kart=banka.banka_karti, hesap_etiket="Banka hesap"
-            )
-            belgeno = belge_no or FinansService._finans_belge_no(session, "BNC")
-            acik = aciklama or f"{banka.hesap_adi} → {kasa.hesap_adi}"
-            dekont = (dekont_no or "").strip()
-            if dekont:
-                acik = f"{acik} | Dekont: {dekont}"
-            session.add(
-                FinansHareketi(
-                    hesap_id=banka.id,
-                    tarih=tarih,
-                    hareket_turu="BANKADAN NAKİT ÇEKİLEN",
-                    belge_no=belgeno,
-                    tutar=tutar,
-                    aciklama=acik,
+                if not banka or not banka.aktif:
+                    raise ValueError("Banka hesabı bulunamadı veya pasif.")
+                if not kasa or not kasa.aktif:
+                    raise ValueError("Kasa bulunamadı veya pasif.")
+                if (kasa.hesap_turu or "").upper() != "KASA":
+                    raise ValueError("Hedef hesap bir kasa olmalıdır.")
+                if not FinansService._kby_hedef_uygun_mu(banka):
+                    raise ValueError(
+                        "Kaynak hesap mevduat, KMH, kredi kartı veya vadeli hesap olmalıdır."
+                    )
+                FinansService.cikis_kontrol(
+                    banka, tutar, kart=banka.banka_karti, hesap_etiket="Banka hesap"
                 )
-            )
-            session.add(
-                FinansHareketi(
-                    hesap_id=kasa.id,
-                    tarih=tarih,
-                    hareket_turu="BANKADAN NAKİT (KASA)",
-                    belge_no=belgeno,
-                    tutar=tutar,
-                    aciklama=acik,
+                belgeno = belge_no or FinansService._finans_belge_no(session, "BNC")
+                acik = aciklama or f"{banka.hesap_adi} → {kasa.hesap_adi}"
+                dekont = (dekont_no or "").strip()
+                if dekont:
+                    acik = f"{acik} | Dekont: {dekont}"
+                session.add(
+                    FinansHareketi(
+                        hesap_id=banka.id,
+                        tarih=tarih,
+                        hareket_turu="BANKADAN NAKİT ÇEKİLEN",
+                        belge_no=belgeno,
+                        tutar=tutar,
+                        aciklama=acik,
+                    )
                 )
-            )
-            session.flush()
-            FinansService._muhasebe_evrak(session, "kasa_banka_virman", belgeno, "kasa_banka_virman_fisi", bool(belge_no))
-            return belgeno
+                session.add(
+                    FinansHareketi(
+                        hesap_id=kasa.id,
+                        tarih=tarih,
+                        hareket_turu="BANKADAN NAKİT (KASA)",
+                        belge_no=belgeno,
+                        tutar=tutar,
+                        aciklama=acik,
+                    )
+                )
+                session.flush()
+                if anahtar and not belge_no:
+                    FinansService._kasa_banka_istek_yaz(session, "BNC", anahtar, belgeno, parmak)
+                FinansService._muhasebe_evrak(session, "kasa_banka_virman", belgeno, "kasa_banka_virman_fisi", bool(belge_no))
+                return belgeno
+        except IntegrityError:
+            if not anahtar or belge_no:
+                raise
+            with get_session() as session:
+                onceki = FinansService._kasa_banka_istek_mevcut(session, "BNC", anahtar, parmak)
+                if onceki:
+                    return onceki
+            raise
 
     @staticmethod
     def bankadan_nakit_cekilen_listele(limit=300):
@@ -10903,6 +11103,10 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
             if fis_karta_bagli_mi(session, int(fis.id)):
                 raise ValueError("Bu gider fişi kredi kartıyla ödendi. Fiş, kart ödemesi ve taksit planı birlikte "
                                  "'Kartla Gider Ödemeleri' ekranından iptal edilir.")
+            from database.kredi_erisim_service import _giderden, _kredi_tablosu_var
+
+            if _kredi_tablosu_var(session) and _giderden(session, fis):
+                raise ValueError("Bu gider fişi kredi ödemesine bağlıdır; bağlı ödemeyi iptal edin.")
             FinansService._gider_fisi_iptal_yaz(session, fis)
         MasrafDagitimService.sahipsiz_taslaklari_kapat()
 
@@ -10959,6 +11163,10 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
                 raise ValueError("İptal edilmiş gider fişi düzenlenemez.")
             if (fis.gider_turu or "") != "HIZMET":
                 raise ValueError("Bu fiş buradan düzenlenemez.")
+            from database.kredi_erisim_service import _giderden, _kredi_tablosu_var
+
+            if _kredi_tablosu_var(session) and _giderden(session, fis):
+                raise ValueError("Bu gider fişi kredi ödemesine bağlıdır; bağlı ödeme üzerinden düzeltin.")
 
             tarih = veriler.get("tarih", fis.tarih)
             if isinstance(tarih, str):
@@ -11590,6 +11798,12 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
         if toplam <= 0:
             raise ValueError("Toplam tutar sıfırdan büyük olmalı.")
         kapatma_plani = FinansService._kapatma_plani_hazirla(veriler, toplam)
+        if veriler.get("mobil_yalniz_avans") and not kapatma_plani:
+            kapatma_plani = {"dagitim": {}, "fazla": "AVANS", "beklenen": {}}
+        if veriler.get("mobil_tedarikci_odemesi") and tur == "ODEME":
+            if kapatma_plani is None:
+                kapatma_plani = {"dagitim": {}, "fazla": "FIFO", "beklenen": {}}
+            kapatma_plani["mobil_tedarikci_odemesi"] = True
 
         istek_anahtari = (veriler.get("istek_anahtari") or "").strip() or None
 
@@ -11616,9 +11830,15 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
             mevcut = None
             eski_durum = None
             if makbuz_id:
-                mevcut = session.get(KasaMakbuzu, int(makbuz_id))
+                mevcut = session.scalar(
+                    select(KasaMakbuzu).where(KasaMakbuzu.id == int(makbuz_id))
+                    .with_for_update().execution_options(populate_existing=True)
+                )
                 if not mevcut:
                     raise ValueError("Makbuz bulunamadı.")
+                from database.fatura_cari_tasima_service import makbuz_degisiklik_kontrol
+
+                makbuz_degisiklik_kontrol(session, mevcut, cari_id)
                 if (mevcut.makbuz_turu or "") != tur:
                     raise ValueError("Makbuz türü değiştirilemez.")
                 if mevcut.durum == "IPTAL":
@@ -11631,6 +11851,12 @@ Cari olmadan kasa/bankadan gider; hizmet kartı zorunlu."""
                 mevcut.satirlar.clear()
                 session.flush()
 
+            if tur == "TAHSILAT" and not makbuz_id:
+                import sys as _sys
+
+                _mobil = _sys.modules.get("mobil.islem")
+                if _mobil is not None and _mobil.aktif.get() is not None:
+                    _mobil.islem_baslangici(session)
             fatura_hedefi, bag = (
                 FinansService._makbuz_fatura_hedefi(session, veriler.get("fatura_id"), mevcut, cari_id)
                 if tur == "TAHSILAT"

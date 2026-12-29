@@ -301,6 +301,29 @@ class FinansHareketi(Base):
     hesap: Mapped["FinansHesabi"] = relationship("FinansHesabi", back_populates="hareketler")
 
 
+class KasaBankaIstek(Base):
+    """Kasa–banka aktarımının kalıcı istek anahtarı.
+
+    Aynı firma + işlem türü + anahtar ikinci transfer üretmez. Anahtar, iki hesap
+    hareketiyle aynı veritabanı işleminde yazılır.
+    """
+
+    __tablename__ = "kasa_banka_istekleri"
+    __table_args__ = (
+        UniqueConstraint(
+            "firma_id", "islem_turu", "istek_anahtari", name="ux_kasa_banka_istek"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    firma_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    islem_turu: Mapped[str] = mapped_column(String(20), nullable=False)
+    istek_anahtari: Mapped[str] = mapped_column(String(80), nullable=False)
+    belge_no: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    parmak_izi: Mapped[str] = mapped_column(String(64), nullable=False)
+    olusturma_tarihi: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
 class PosValorKaydi(Base):
     """POS tahsilat sonrası net tutarın beklenen valörde hedef hesaba (mevduat/KMH) aktarımı."""
 
@@ -820,6 +843,8 @@ class BankaKrediTaksit(Base):
     odeme_hesap_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
     transaction_id: Mapped[str | None] = mapped_column(String(60), nullable=True, index=True)
+    kayit_surum: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1)
+    masraf_teyit: Mapped[str | None] = mapped_column(String(24), nullable=True)
     kredi: Mapped["BankaKredisi"] = relationship("BankaKredisi", back_populates="taksitler")
 
 
@@ -867,6 +892,43 @@ class BankaKrediOdeme(Base):
     iptal_odeme_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.now)
+    kayit_surum: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1)
+
+
+class BankaKrediTaksitMasrafSatir(Base):
+    """Taksit gider satırı — kalıcı kimlik; birleşik tutar alt satırlarla birlikte toplanmaz."""
+
+    __tablename__ = "banka_kredi_taksit_masraf_satirlari"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    kredi_id: Mapped[int] = mapped_column(ForeignKey("banka_kredileri.id"), nullable=False, index=True)
+    taksit_id: Mapped[int] = mapped_column(ForeignKey("banka_kredi_taksitleri.id"), nullable=False, index=True)
+    tur: Mapped[str] = mapped_column(String(30), nullable=False)
+    aciklama: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    tutar: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    para_birimi: Mapped[str] = mapped_column(String(10), nullable=False, default="TRY")
+    durum: Mapped[str] = mapped_column(String(24), nullable=False, default="TAHMINI")
+    muhasebe_hesap_kodu: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    aktif: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    odeme_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    tahakkuk_fis_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class BankaKrediMasrafDuzeltme(Base):
+    """Ödenmiş kredi giderinin izli düzeltmesi — önceki/yeni tutar ve gerekçe."""
+
+    __tablename__ = "banka_kredi_masraf_duzeltmeleri"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    kredi_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    taksit_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    odeme_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    onceki_json: Mapped[str] = mapped_column(Text, nullable=False)
+    yeni_json: Mapped[str] = mapped_column(Text, nullable=False)
+    fark: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    gerekce: Mapped[str] = mapped_column(String(500), nullable=False)
+    kullanici: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
 
 
 class BankaKrediIslemGunlugu(Base):
@@ -1225,3 +1287,71 @@ class FinansBelgeNoRezerv(Base):
     silme_zamani: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
     neden: Mapped[str | None] = mapped_column(String(300), nullable=True)
     kullanici: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+
+class BankaBorcAlacakDekont(Base):
+    """Gelir/gider hesabına bağlı banka borç/alacak dekontu."""
+
+    __tablename__ = "banka_borc_alacak_dekontlari"
+    __table_args__ = (UniqueConstraint("belge_no", name="uq_banka_dekont_belge"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    firma_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    belge_no: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    tur: Mapped[str] = mapped_column(String(10), nullable=False)  # BORC | ALACAK
+    finans_hesap_id: Mapped[int] = mapped_column(ForeignKey("finans_hesaplari.id"), nullable=False, index=True)
+    hizmet_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    muhasebe_karsi_hesap_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    muhasebe_hedef_hesap_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    tarih: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    tutar: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    para_birimi: Mapped[str] = mapped_column(String(10), nullable=False, default="TRY")
+    kur: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=1)
+    tl_karsiligi: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    aciklama: Mapped[str] = mapped_column(String(500), nullable=False)
+    referans: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    durum: Mapped[str] = mapped_column(String(20), nullable=False, default="AKTIF")  # AKTIF | IPTAL
+    surum: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    finans_hareket_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    muhasebe_fis_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ters_finans_hareket_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ters_muhasebe_fis_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mevcut_hareket_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kullanici: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    olusturma: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    guncelleme: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    iptal_tarihi: Mapped[date | None] = mapped_column(Date, nullable=True)
+    iptal_nedeni: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class BankaDekontTahsis(Base):
+    """Dekontun seçili ekstreye kapatma payı. Mali etki dekonttadır."""
+
+    __tablename__ = "banka_dekont_tahsisleri"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    dekont_id: Mapped[int] = mapped_column(
+        ForeignKey("banka_borc_alacak_dekontlari.id"), nullable=False, index=True
+    )
+    ekstre_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    tutar: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    kapatma_sebebi: Mapped[str] = mapped_column(String(40), nullable=False, default="Dekont ile kapandı")
+
+
+class BankaDekontIstek(Base):
+    """Kalıcı istek anahtarı. Silinen dekont aynı anahtarla yeniden doğmaz."""
+
+    __tablename__ = "banka_dekont_istekleri"
+    __table_args__ = (UniqueConstraint("firma_id", "istek_anahtari", name="uq_banka_dekont_istek"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    firma_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    istek_anahtari: Mapped[str] = mapped_column(String(80), nullable=False)
+    parmak_izi: Mapped[str] = mapped_column(String(64), nullable=False)
+    dekont_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    belge_no: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    durum: Mapped[str] = mapped_column(String(20), nullable=False, default="AKTIF")  # AKTIF | SILINDI
+
+
+# Finans hareketlerinin işlem saati; ortak kayıt olaylarını etkinleştirir.
+import database.finans_zaman_service  # noqa: E402,F401

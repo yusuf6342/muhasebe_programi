@@ -74,14 +74,18 @@ class AuthService:
         oturum.clear()
 
     @staticmethod
+    def yeni_sifre_kurali(yeni: str) -> None:
+        if len(yeni or "") < 6:
+            raise ValueError("Yeni şifre en az 6 karakter olmalıdır.")
+
+    @staticmethod
     def sifre_degistir(session: Session, user_id: int, eski: str, yeni: str) -> None:
         user = session.get(User, user_id)
         if user is None:
             raise ValueError("Kullanıcı bulunamadı.")
         if not parola_dogrula(eski, user.parola_hash):
             raise ValueError("Mevcut şifre hatalı.")
-        if len(yeni or "") < 6:
-            raise ValueError("Yeni şifre en az 6 karakter olmalıdır.")
+        AuthService.yeni_sifre_kurali(yeni)
         user.parola_hash = hash_parola(yeni)
         user.sifre_degistirmeli = False
         oturum.sifre_degistirmeli = False

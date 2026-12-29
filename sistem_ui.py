@@ -213,8 +213,25 @@ def kullanicilar_goster(app) -> None:
     def sifre_sifirla():
         uid = secili_id()
         if uid is None:
+            messagebox.showinfo("Seçim", "Kullanıcı seçin.", parent=app)
             return
-        if not messagebox.askyesno("Şifre", "Geçici şifre üretilsin mi?", parent=app):
+        try:
+            kullanici = UserService.getir(uid)
+        except Exception as hata:
+            messagebox.showerror("Şifre", str(hata), parent=app)
+            return
+        if kullanici is None:
+            messagebox.showerror("Şifre", "Kullanıcı bulunamadı.", parent=app)
+            return
+        secim = SifreSifirlaSecimDialog(app, kullanici)
+        app.wait_window(secim)
+        if secim.result == "MANUEL":
+            dlg = ManuelSifreDialog(app, kullanici)
+            app.wait_window(dlg)
+            if dlg.result:
+                messagebox.showinfo("Şifre", "Yeni şifre kaydedildi.", parent=app)
+            return
+        if secim.result != "GECICI":
             return
         try:
             yeni_p = UserService.sifre_sifirla(uid)
@@ -235,6 +252,126 @@ def kullanicilar_goster(app) -> None:
     ttk.Button(alt, text="Şifre Sıfırla", command=sifre_sifirla).pack(side="left")
     arama.bind("<Return>", lambda _e: yenile())
     yenile()
+
+
+def _pencere_ortala(dlg, parent) -> None:
+    dlg.update_idletasks()
+    w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+    x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - h) // 2
+    dlg.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+
+class SifreSifirlaSecimDialog(tk.Toplevel):
+    def __init__(self, parent, kullanici: dict):
+        super().__init__(parent)
+        self.title("Şifre Sıfırla")
+        self.result = None
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        frm = ttk.Frame(self, padding=18)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(
+            frm, text=f"{kullanici['ad_soyad']}  ({kullanici['kullanici_kodu']})",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor="w", pady=(0, 10))
+        self.manuel_btn = ttk.Button(frm, text="Manuel Şifre Belirle", command=lambda: self._sec("MANUEL"))
+        self.manuel_btn.pack(fill="x", pady=3)
+        if not UserService.manuel_sifre_yetkisi():
+            self.manuel_btn.state(["disabled"])
+            ttk.Label(frm, text="Manuel şifre için yönetici yetkisi gerekir.").pack(anchor="w")
+        ttk.Button(frm, text="Otomatik Geçici Şifre Oluştur", command=lambda: self._sec("GECICI")).pack(fill="x", pady=3)
+        ttk.Button(frm, text="İptal", command=self.destroy).pack(fill="x", pady=3)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        _pencere_ortala(self, parent)
+
+    def _sec(self, deger: str) -> None:
+        self.result = deger
+        self.destroy()
+
+
+class _SifreAlanlari:
+    """Yeni şifre, tekrar ve göster/gizle alanları."""
+
+    def __init__(self, frm, satir: int):
+        from auth_ui import entry_yapistirma_etkin
+
+        ttk.Label(frm, text="Yeni şifre:").grid(row=satir, column=0, sticky="w", pady=4)
+        self.yeni = ttk.Entry(frm, width=28, show="*")
+        self.yeni.grid(row=satir, column=1, sticky="ew", pady=4, padx=(8, 0))
+        ttk.Label(frm, text="Yeni şifre (tekrar):").grid(row=satir + 1, column=0, sticky="w", pady=4)
+        self.tekrar = ttk.Entry(frm, width=28, show="*")
+        self.tekrar.grid(row=satir + 1, column=1, sticky="ew", pady=4, padx=(8, 0))
+        for e in (self.yeni, self.tekrar):
+            entry_yapistirma_etkin(e)
+        self.goster = tk.BooleanVar(master=frm, value=False)
+        self.goster_kutu = ttk.Checkbutton(
+            frm, text="Şifreyi göster", variable=self.goster, command=self.gorunum
+        )
+        self.goster_kutu.grid(row=satir + 2, column=1, sticky="w", padx=(8, 0))
+
+    def gorunum(self) -> None:
+        isaret = "" if self.goster.get() else "*"
+        self.yeni.configure(show=isaret)
+        self.tekrar.configure(show=isaret)
+
+    def etkin(self, acik: bool) -> None:
+        durum = "normal" if acik else "disabled"
+        for w in (self.yeni, self.tekrar, self.goster_kutu):
+            w.configure(state=durum)
+
+    def temizle(self) -> None:
+        for e in (self.yeni, self.tekrar):
+            e.configure(state="normal")
+            e.delete(0, "end")
+
+
+class ManuelSifreDialog(tk.Toplevel):
+    def __init__(self, parent, kullanici: dict):
+        super().__init__(parent)
+        self.title("Manuel Şifre Belirle")
+        self.result = False
+        self.user_id = int(kullanici["id"])
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        frm = ttk.Frame(self, padding=18)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="Kullanıcı:").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(frm, text=kullanici["ad_soyad"], font=("Segoe UI", 10, "bold")).grid(
+            row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(frm, text="Kullanıcı kodu:").grid(row=1, column=0, sticky="w", pady=(2, 10))
+        ttk.Label(frm, text=kullanici["kullanici_kodu"], font=("Segoe UI", 10, "bold")).grid(
+            row=1, column=1, sticky="w", padx=(8, 0), pady=(2, 10))
+        self.alanlar = _SifreAlanlari(frm, 2)
+        ttk.Label(
+            frm, text="Şifre kalıcıdır. Kullanıcıdan ilk girişte değiştirmesi istenmez.",
+            wraplength=360,
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        alt = ttk.Frame(frm)
+        alt.grid(row=6, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(alt, text="İptal", command=self.destroy).pack(side="left", padx=(0, 8))
+        ttk.Button(alt, text="Kaydet", command=self._kaydet).pack(side="left")
+        self.alanlar.tekrar.bind("<Return>", lambda _e: self._kaydet())
+        self.bind("<Escape>", lambda _e: self.destroy())
+        _pencere_ortala(self, parent)
+        self.alanlar.yeni.focus_set()
+
+    def _kaydet(self) -> None:
+        try:
+            UserService.manuel_sifre_belirle(
+                self.user_id, self.alanlar.yeni.get(), self.alanlar.tekrar.get()
+            )
+        except (ValueError, PermissionError) as hata:
+            messagebox.showerror("Şifre", str(hata), parent=self)
+            return
+        except Exception:
+            messagebox.showerror("Şifre", "Şifre kaydedilemedi. Bağlantıyı kontrol edin.", parent=self)
+            return
+        self.alanlar.temizle()
+        self.result = True
+        self.destroy()
 
 
 class KullaniciDialog(tk.Toplevel):
@@ -270,13 +407,26 @@ class KullaniciDialog(tk.Toplevel):
             satir += 1
 
         if user_id is None:
-            ttk.Label(frm, text="Şifre (boş=üretilir):").grid(row=satir, column=0, sticky="w", pady=4)
-            self.parola = ttk.Entry(frm, width=24, show="*")
-            self.parola.grid(row=satir, column=1, sticky="ew", pady=4)
-            from auth_ui import entry_yapistirma_etkin
-
-            entry_yapistirma_etkin(self.parola)
+            sifre_frm = ttk.LabelFrame(frm, text="Şifre", padding=8)
+            sifre_frm.grid(row=satir, column=0, columnspan=2, sticky="ew", pady=4)
+            self.sifre_yontemi = tk.StringVar(master=self, value="GECICI")
+            secim = ttk.Frame(sifre_frm)
+            secim.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+            ttk.Radiobutton(
+                secim, text="Otomatik Geçici Şifre", value="GECICI",
+                variable=self.sifre_yontemi, command=self._sifre_yontemi_uygula,
+            ).pack(side="left", padx=(0, 10))
+            manuel_rb = ttk.Radiobutton(
+                secim, text="Manuel Şifre Belirle", value="MANUEL",
+                variable=self.sifre_yontemi, command=self._sifre_yontemi_uygula,
+            )
+            manuel_rb.pack(side="left")
+            if not UserService.manuel_sifre_yetkisi():
+                manuel_rb.state(["disabled"])
+            self.sifre_alanlari = _SifreAlanlari(sifre_frm, 1)
+            self._sifre_yontemi_uygula()
             satir += 1
+            self.geometry("540x660")
 
         ttk.Label(frm, text="Rol:").grid(row=satir, column=0, sticky="w", pady=4)
         self.rol = ttk.Combobox(
@@ -355,6 +505,12 @@ class KullaniciDialog(tk.Toplevel):
         butonlar.grid(row=satir, column=0, columnspan=2, sticky="e", pady=12)
         ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="left", padx=6)
         ttk.Button(butonlar, text="Kaydet", command=self._kaydet).pack(side="left")
+
+    def _sifre_yontemi_uygula(self):
+        manuel = self.sifre_yontemi.get() == "MANUEL"
+        if not manuel:
+            self.sifre_alanlari.temizle()
+        self.sifre_alanlari.etkin(manuel)
 
     def _pin_ayarla(self):
         from database.user_switch import pin_ayarla, pin_tanimli_mi
@@ -447,7 +603,10 @@ class KullaniciDialog(tk.Toplevel):
             if not veriler["kullanici_kodu"] or not veriler["ad_soyad"] or not veriler["kullanici_adi"]:
                 raise ValueError("Kod, ad soyad ve kullanıcı adı zorunludur.")
             if self.user_id is None:
-                veriler["parola"] = self.parola.get()
+                if self.sifre_yontemi.get() == "MANUEL":
+                    veriler["manuel_sifre"] = True
+                    veriler["parola"] = self.sifre_alanlari.yeni.get()
+                    veriler["parola_tekrar"] = self.sifre_alanlari.tekrar.get()
                 uid, gecici = UserService.ekle(veriler)
                 if gecici:
                     messagebox.showinfo(

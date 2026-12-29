@@ -693,12 +693,18 @@ class HizmetFaturaDialog(tk.Toplevel):
         genel.columnconfigure(1, weight=1)
         genel.columnconfigure(3, weight=1)
 
-        fatura_no = (
-            self.fatura.fatura_no
-            if self.fatura
-            else HizmetFaturasiService.fatura_no(self.hizmet_turu)
-        )
-        self._entry(genel, 0, "Fatura No", "fatura_no", fatura_no, readonly=True)
+        from fatura_no_ui import al as _numara_al, kontrol as _numara_kontrol
+
+        _nk = _numara_al(self, "hizmet")
+        fatura_no = self.fatura.fatura_no if self.fatura else _nk.acilis()
+        ttk.Label(genel, text="Fatura No").grid(row=0, column=0, sticky="w", padx=6, pady=3)
+        _no_cerceve = ttk.Frame(genel)
+        _no_cerceve.grid(row=0, column=1, sticky="ew", padx=6, pady=3)
+        _no_alan = ttk.Entry(_no_cerceve, width=28)
+        _no_alan.pack(side="left", fill="x", expand=True)
+        _no_alan.insert(0, fatura_no)
+        self.girdiler["fatura_no"] = _no_alan
+        _numara_kontrol(self, "hizmet", _no_alan, cerceve=_no_cerceve)
         tarih_alani(
             genel,
             1,
@@ -1811,10 +1817,10 @@ class HizmetFaturaDialog(tk.Toplevel):
             }
             if hasattr(self, "_doviz_para_birimi"):
                 veriler.update(doviz_verilerini_topla(self))
-            self.result = HizmetFaturasiService.kaydet(
-                veriler,
-                self.satirlar,
-                self.fatura.id if self.fatura else None,
+            from fatura_no_ui import kaydet as _numarali_kaydet
+
+            self.result = _numarali_kaydet(
+                self, "hizmet", HizmetFaturasiService, veriler, self.satirlar,
             )
             self.fatura = HizmetFaturasiService.getir(self.result.id) or self.result
             self.odemeler.clear()
@@ -1827,7 +1833,8 @@ class HizmetFaturaDialog(tk.Toplevel):
                 )
             return True
         except ValueError as hata:
-            messagebox.showerror("Fatura kaydedilemedi", str(hata), parent=self)
+            if not getattr(hata, "_kullaniciya_gosterildi", False):
+                messagebox.showerror("Fatura kaydedilemedi", str(hata), parent=self)
             return False
         finally:
             self._kaydet_isleniyor = False

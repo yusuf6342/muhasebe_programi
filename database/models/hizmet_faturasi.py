@@ -73,3 +73,7 @@ class HizmetFaturasiSatiri(Base):
 
     fatura: Mapped["HizmetFaturasi"] = relationship("HizmetFaturasi", back_populates="satirlar")
     hizmet = relationship("HizmetKarti")
+
+
+from database.fatura_no_service import olaylari_kaydet as _fatura_no_olaylari
+_fatura_no_olaylari()

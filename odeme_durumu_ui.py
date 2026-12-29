@@ -121,6 +121,18 @@ def finans_raporlar_menusu_goster(app):
         style="AltMenu.TButton",
         command=lambda: nav(lambda: _pos_komisyon_raporu_ac(app)),
     ).grid(row=1, column=0, sticky="ew", pady=4)
+    ttk.Button(
+        alt,
+        text="KREDİ KARTI EKSTRE VE ÖDEME RAPORU",
+        style="AltMenu.TButton",
+        command=lambda: nav(lambda: _kk_ekstre_odeme_raporu_ac(app)),
+    ).grid(row=2, column=0, sticky="ew", pady=4)
+    ttk.Button(
+        alt,
+        text="KREDİ TAKSİT VE ÖDEME RAPORU",
+        style="AltMenu.TButton",
+        command=lambda: nav(lambda: _kredi_taksit_odeme_raporu_ac(app)),
+    ).grid(row=3, column=0, sticky="ew", pady=4)
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: finans_raporlar_menusu_goster(app))
 
@@ -129,6 +141,22 @@ def _pos_komisyon_raporu_ac(app):
     from pos_komisyon_rapor_ui import pos_komisyon_giderleri_raporu_goster
 
     pos_komisyon_giderleri_raporu_goster(
+        app, geri_fn=lambda: finans_raporlar_menusu_goster(app)
+    )
+
+
+def _kk_ekstre_odeme_raporu_ac(app):
+    from finans_ekstre_kredi_rapor_ui import kk_ekstre_odeme_raporu_goster
+
+    kk_ekstre_odeme_raporu_goster(
+        app, geri_fn=lambda: finans_raporlar_menusu_goster(app)
+    )
+
+
+def _kredi_taksit_odeme_raporu_ac(app):
+    from finans_ekstre_kredi_rapor_ui import kredi_taksit_odeme_raporu_goster
+
+    kredi_taksit_odeme_raporu_goster(
         app, geri_fn=lambda: finans_raporlar_menusu_goster(app)
     )
 
@@ -159,7 +187,91 @@ def _kpi_serit(parent, rapor: dict):
         ).pack(anchor="w", padx=8, pady=(2, 8))
 
 
-def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb):
+def _kredi_kaynagi(satir: dict):
+    from kredi_erisim_ui import kaynak_taksit
+
+    if satir.get("source_type") != KAYNAK_KREDI:
+        return None
+    if not satir.get("source_id"):
+        return {"hata": "Taksit kimliği yok.", "belge_no": satir.get("belge_no")}
+    acik = satir.get("durum") not in (DURUM_ODENDI, "IPTAL") and Decimal(str(satir.get("kalan") or 0)) > 0
+    return kaynak_taksit(satir["source_id"], satir.get("kredi_id"), odenebilir=acik)
+
+
+def _ay_kapsami(ay: dict) -> dict:
+    import calendar
+
+    y, a = int(ay["yil"]), int(ay["ay"])
+    return {"bas": date(y, a, 1), "bit": date(y, a, calendar.monthrange(y, a)[1])}
+
+
+class _KrediSecimi:
+    """Kart satırları için ortak çubuğun kullandığı seçim bağdaştırıcısı."""
+
+    def __init__(self):
+        self.anahtar = None
+        self.kaynaklar = {}
+        self.cerceveler = {}
+        self.cubuk = None
+
+    def bind(self, *_a, **_k):
+        return None
+
+    def selection(self):
+        return (self.anahtar,) if self.anahtar in self.kaynaklar else ()
+
+    def kaynak(self, anahtar):
+        return self.kaynaklar.get(anahtar)
+
+    def temizle(self):
+        self.kaynaklar.clear()
+        self.cerceveler.clear()
+
+    def ekle(self, anahtar, kaynak, cerceve):
+        self.kaynaklar[anahtar] = kaynak
+        self.cerceveler[anahtar] = cerceve
+        cerceve.configure(takefocus=1)
+        self._bagla(cerceve, anahtar)
+
+    def _bagla(self, w, anahtar):
+        if not isinstance(w, ttk.Button):
+            w.bind("<Button-1>", lambda _e: self.sec(anahtar, odak=True), add="+")
+            w.bind("<Button-3>", lambda e: self._menu(anahtar, e), add="+")
+            w.bind("<Double-Button-1>", lambda _e: self.calistir(anahtar, "ayrinti"), add="+")
+            w.bind("<Return>", lambda _e: self.calistir(anahtar, "ayrinti"), add="+")
+        for c in w.winfo_children():
+            self._bagla(c, anahtar)
+
+    def sec(self, anahtar, odak=False):
+        eski = self.cerceveler.get(self.anahtar)
+        if eski is not None and eski.winfo_exists():
+            eski.configure(highlightthickness=0)
+        self.anahtar = anahtar
+        yeni = self.cerceveler.get(anahtar)
+        if yeni is not None:
+            yeni.configure(highlightthickness=2, highlightbackground=_NAVY, highlightcolor=_NAVY)
+            if odak:
+                yeni.focus_set()
+        if self.cubuk is not None:
+            self.cubuk.guncelle()
+
+    def calistir(self, anahtar, islem):
+        self.sec(anahtar)
+        self.cubuk.calistir(islem)
+        return "break"
+
+    def _menu(self, anahtar, e):
+        self.sec(anahtar, odak=True)
+        menu = tk.Menu(self.cubuk, tearoff=0)
+        if self.cubuk.menu_ekle(menu):
+            try:
+                menu.tk_popup(e.x_root, e.y_root)
+            finally:
+                menu.grab_release()
+        return "break"
+
+
+def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb, secim=None):
     """Tek ödeme satırı — açıklama alt satır, tarih/tutar büyük koyu, Öde butonu."""
     durum = satir.get("durum") or DURUM_PLANLANDI
     durum_renk = _DURUM_RENK.get(durum, _NAVY)
@@ -228,6 +340,19 @@ def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb):
     banka = satir.get("banka_adi") or ""
     if banka:
         tk.Label(meta, text=f" · {banka}", bg=bg, fg="#666", font=_FONT_META).pack(side="left")
+    kredi = _kredi_kaynagi(satir) if secim is not None else None
+    if kredi is not None:
+        anahtar = f"kredi:{satir.get('kredi_id')}:{satir.get('source_id')}"
+        if odenebilir:
+            ttk.Button(
+                meta,
+                text="Öde",
+                width=8,
+                command=lambda: secim.calistir(anahtar, "odeme"),
+            ).pack(side="right", padx=(4, 0))
+        tk.Frame(parent, bg=_CIZGI, height=1).pack(fill="x", padx=6, pady=0)
+        secim.ekle(anahtar, kredi, satir_frm)
+        return
     if odenebilir:
         buton = "Öde" if satir.get("source_type") == KAYNAK_KREDI else "Aç"
         ttk.Button(
@@ -293,7 +418,7 @@ def _liste_tekerlek_bagla(canvas: tk.Canvas, kok: tk.Widget) -> None:
     _altlara_bagla(kok)
 
 
-def _ay_karti(parent, ay_ozet: dict, *, odeme_ac_cb, sutun: int):
+def _ay_karti(parent, ay_ozet: dict, *, odeme_ac_cb, sutun: int, secim=None):
     """Orantılı genişleyen ay kartı (grid weight=1)."""
     rol = ay_ozet.get("rol")
     if rol == ROL_BU_AY:
@@ -427,8 +552,15 @@ def _ay_karti(parent, ay_ozet: dict, *, odeme_ac_cb, sutun: int):
         ).pack(anchor="w", padx=8, pady=10)
     else:
         for s in satirlar:
-            _odeme_satiri(ic, s, bg=bg, wrap_px=220, odeme_ac_cb=odeme_ac_cb)
+            _odeme_satiri(ic, s, bg=bg, wrap_px=220, odeme_ac_cb=odeme_ac_cb, secim=secim)
 
+    if secim is not None and ay_ozet.get("yil") and ay_ozet.get("ay"):
+        from kredi_erisim_ui import kaynak_kapsam
+
+        secim.ekle(f"ay:{ay_ozet['yil']}:{ay_ozet['ay']}",
+                   kaynak_kapsam(**_ay_kapsami(ay_ozet), baslik=f"{ay_ozet.get('baslik') or ''} kredi taksitleri"),
+                   ozet)
+    kart._canvas = canvas
     _liste_tekerlek_bagla(canvas, liste_dis)
     canvas.after_idle(_scrollregion)
     canvas.after(50, _scrollregion)
@@ -548,6 +680,17 @@ def odeme_durumu_sayfasi_goster(app):
     gecmis_frm = ttk.LabelFrame(app.icerik, text="Ödeme Geçmişi (seçili dönemde ödenenler)")
     gecmis_frm.pack(fill="x", pady=(6, 0))
 
+    from kredi_erisim_ui import KrediIslemCubugu, dinle, islem_calistir
+
+    secim = _KrediSecimi()
+    kapsam = {}
+    cubuk = KrediIslemCubugu(app.icerik, secim, secim.kaynak, gecmis_fn=lambda: dict(kapsam),
+                             sag_tik=False, cift_tik=False, enter=False,
+                             bos_mesaj="Bir kredi taksidi satırına veya ay toplamına tıklayın.")
+    cubuk.pack(side="bottom", fill="x", pady=(4, 0), before=ay_dis)
+    secim.cubuk = cubuk
+    app.icerik._kredi_secimi = secim
+
     def _kaynak_set():
         sec = kaynak_var.get()
         if sec == "Banka kredisi":
@@ -578,12 +721,7 @@ def odeme_durumu_sayfasi_goster(app):
         sid = satir.get("source_id")
 
         if tip == KAYNAK_KREDI:
-            try:
-                from banka_kredi_ui import KrediTaksitOdemePenceresi
-
-                KrediTaksitOdemePenceresi(parent, int(sid), yenile_cb=_yenile)
-            except Exception as hata:
-                messagebox.showerror("Taksit ödeme", str(hata))
+            islem_calistir(parent, "odeme", _kredi_kaynagi(satir), firma=cubuk.firma)
             return
 
         if tip == KAYNAK_KK:
@@ -613,6 +751,9 @@ def odeme_durumu_sayfasi_goster(app):
         messagebox.showinfo("Ödeme", "Bu kaynak için ödeme ekranı tanımlı değil.")
 
     def _yenile():
+        kaydirmalar = [w._canvas.yview()[0] for w in ay_kap.winfo_children() if hasattr(w, "_canvas")]
+        yatay = ay_canvas.xview()[0]
+        secim.temizle()
         for w in kpi_cerceve.winfo_children():
             w.destroy()
         for w in ay_kap.winfo_children():
@@ -682,8 +823,16 @@ def odeme_durumu_sayfasi_goster(app):
             ).pack(fill="x", pady=(0, 4))
 
         aylar = rapor.get("aylar") or []
+        kapsam.clear()
+        if aylar and aylar[0].get("yil"):
+            kapsam.update(bas=_ay_kapsami(aylar[0])["bas"], bit=_ay_kapsami(aylar[-1])["bit"])
         for i, ay in enumerate(aylar):
-            _ay_karti(ay_kap, ay, odeme_ac_cb=_odeme_ac, sutun=i)
+            kart = _ay_karti(ay_kap, ay, odeme_ac_cb=_odeme_ac, sutun=i, secim=secim)
+            if i < len(kaydirmalar):
+                kart._canvas.after(80, lambda c=kart._canvas, y=kaydirmalar[i]: c.winfo_exists() and c.yview_moveto(y))
+        ay_canvas.xview_moveto(yatay)
+        onceki_secim = secim.anahtar
+        secim.sec(secim.anahtar if secim.anahtar in secim.kaynaklar else None)
 
         # Ödeme Geçmişi yalnızca «Ödenenleri göster» açıkken
         if odenen_var.get():
@@ -714,9 +863,12 @@ def odeme_durumu_sayfasi_goster(app):
                 tv.insert("", "end", values=("—", "Bu dönemde ödenen kayıt yok", "", "", "", ""))
             else:
                 for s in odenenler[:200]:
-                    tv.insert(
+                    k = _kredi_kaynagi(s)
+                    sabit = f"k{s.get('kredi_id')}_{s.get('source_id')}" if k is not None else None
+                    iid = tv.insert(
                         "",
                         "end",
+                        iid=sabit if sabit and not tv.exists(sabit) else None,
                         values=(
                             _tarih(s.get("due_date")),
                             s.get("aciklama") or "",
@@ -726,9 +878,46 @@ def odeme_durumu_sayfasi_goster(app):
                             s.get("belge_no") or "",
                         ),
                     )
+                    if k is not None:
+                        secim.kaynaklar[f"gecmis:{iid}"] = k
+                if onceki_secim and onceki_secim.startswith("gecmis:") and onceki_secim in secim.kaynaklar:
+                    tv.selection_set(onceki_secim.split(":", 1)[1])
+                    secim.sec(onceki_secim)
+
+                def _gecmis_sec(_e=None):
+                    s_ = tv.selection()
+                    if s_:
+                        secim.sec(f"gecmis:{s_[0]}" if f"gecmis:{s_[0]}" in secim.kaynaklar else None)
+
+                def _gecmis_ac(e=None):
+                    if e is not None and getattr(e, "num", None) == 1:
+                        iid_ = tv.identify_row(e.y)
+                        if not iid_:
+                            return
+                        tv.selection_set(iid_)
+                    _gecmis_sec()
+                    if secim.selection():
+                        cubuk.calistir("ayrinti")
+
+                def _gecmis_menu(e):
+                    iid_ = tv.identify_row(e.y)
+                    if iid_ and f"gecmis:{iid_}" in secim.kaynaklar:
+                        tv.selection_set(iid_)
+                        return secim._menu(f"gecmis:{iid_}", e)
+
+                tv.bind("<<TreeviewSelect>>", _gecmis_sec)
+                tv.bind("<Double-1>", _gecmis_ac)
+                tv.bind("<Return>", _gecmis_ac)
+                tv.bind("<Button-3>", _gecmis_menu)
         else:
             gecmis_frm.pack_forget()
 
     _yenile()
+
+    def _kredi_olayi(olay):
+        _yenile()
+        cubuk.mesaj(olay.get("mesaj") or "")
+
+    dinle(ay_dis, _kredi_olayi, ad="odeme_durumu")
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: odeme_durumu_sayfasi_goster(app))

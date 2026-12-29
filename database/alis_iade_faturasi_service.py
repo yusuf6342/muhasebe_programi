@@ -97,20 +97,10 @@ def kaynak_imzasi(urun_kodu: str, temel_miktar, cari_id, depo: str) -> str:
 
 
 def _no_uret(session) -> str:
-    """AIF000001 biçiminde, firma veritabanında artan iade numarası (eşzamanlıda unique kısıtı korur)."""
-    from database.belge_no_sql import max_sayisal_kuyruk
+    """AIF000001 biçiminde, ortak firma sayacından artan iade numarası."""
+    from database.fatura_no_service import ayir
 
-    onek = "AIF"
-    try:
-        en_buyuk = max_sayisal_kuyruk(
-            session,
-            tablo="alis_iade_faturalari",
-            kolon="iade_no",
-            onek=onek,
-        )
-    except Exception:  # noqa: BLE001
-        en_buyuk = None
-    return f"{onek}{int(en_buyuk or 0) + 1:06d}"
+    return ayir(session, "alis_iade")
 
 
 class AlisIadeFaturasiService:
@@ -127,8 +117,9 @@ class AlisIadeFaturasiService:
 
     @staticmethod
     def iade_no() -> str:
-        with get_session() as session:
-            return _no_uret(session)
+        from database.fatura_no_service import onizle
+
+        return onizle("alis_iade")
 
     @staticmethod
     def onayli_mi(iade) -> bool:
@@ -488,6 +479,10 @@ class AlisIadeFaturasiService:
                     iade.iade_nedeni = veriler.get("iade_nedeni")
                     iade.row_version = int(iade.row_version or 1) + 1
                     session.flush()
+                    return int(iade.id)
+                from database.fatura_cari_tasima_service import kayit_oncesi
+
+                if kayit_oncesi(session, "alis_iade", iade, veriler, satir_verileri):
                     return int(iade.id)
                 eski_tercihler = {
                     (s.urun_kodu, s.kaynak_onay_imza): (s.kaynak_onaylayan, s.kaynak_onay_tarihi)
@@ -1215,8 +1210,13 @@ class AlisIadeFaturasiService:
     def _tahsilat_yaz(session, iade, tutar: Decimal, tarih: date, hesap_adi, odeme_sekli) -> str:
         if not (hesap_adi or "").strip():
             raise ValueError("Tahsilat için kasa/banka hesabı seçin.")
-        sira = len(session.execute(select(CariIslem.id).where(
-            CariIslem.belge_no.like(f"{iade.iade_no}-T%"))).all()) + 1
+        mevcut = [n for (n,) in session.execute(select(CariIslem.belge_no).where(
+            CariIslem.belge_no.like(f"{iade.iade_no}-T%"))).all()]
+        sira = len(mevcut) + 1
+        for n in mevcut:
+            ek = (n or "")[len(iade.iade_no) + 2:]
+            if (n or "").startswith(f"{iade.iade_no}-T") and ek.isdigit():
+                sira = max(sira, int(ek) + 1)
         belge_no = f"{iade.iade_no}-T{sira}"
         FinansService.hareket_ekle(session, belge_no, tarih, tutar, "ALIŞ İADE TAHSİLATI", hesap_adi,
                                    f"{iade.iade_no} iade bedeli tahsilatı"

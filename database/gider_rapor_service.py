@@ -353,6 +353,9 @@ class GiderRaporService:
             satirlar.extend(
                 GelirFisiService.gider_rapor_satirlari(baslangic, bitis, session=session)
             )
+            from database.banka_dekont_service import BankaDekontService
+
+            satirlar.extend(BankaDekontService.gider_satirlari(baslangic, bitis, session))
         return satirlar
 
     @staticmethod

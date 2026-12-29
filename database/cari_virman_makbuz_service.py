@@ -268,6 +268,15 @@ class CariVirmanMakbuzService:
                 if kayit.durum == "IPTAL":
                     raise ValueError("İptal edilmiş cari virman düzenlenemez.")
                 eski_durum = kayit_durumu(kayit)
+                from database.islem_saati import ortak_bacak_saati
+
+                korunan_saat = ortak_bacak_saati(
+                    session.scalars(
+                        select(CariIslem.islem_saati).where(
+                            CariIslem.belge_no.in_((kayit.tahsilat_belge_no, kayit.odeme_belge_no))
+                        )
+                    ).all()
+                )
                 cls._cari_etkilerini_geri_al(session, kayit)
 
             if otomatik:
@@ -277,6 +286,8 @@ class CariVirmanMakbuzService:
             ):
                 raise ValueError(f"{makbuz_no} numaralı makbuz bu firmada zaten var. Farklı bir numara girin.")
 
+            if virman_id is None:
+                korunan_saat = None
             if kayit is None:
                 belge_no = cls._belge_no_sonraki(session, tarih)
                 kayit = CariVirmanMakbuzu(
@@ -298,7 +309,15 @@ class CariVirmanMakbuzService:
             kayit.musteri_id = musteri_id
             kayit.tedarikci_id = tedarikci_id
             kayit.aciklama = aciklama
-            cls._cari_etkilerini_yaz(session, kayit, musteri, tedarikci)
+            from database.islem_saati import ZAMAN_CELISKI, yeni_olay_saati
+
+            if virman_id is None:
+                saat = yeni_olay_saati(tarih)
+            elif korunan_saat and korunan_saat != ZAMAN_CELISKI:
+                saat = korunan_saat
+            else:
+                saat = None
+            cls._cari_etkilerini_yaz(session, kayit, musteri, tedarikci, islem_saati=saat)
             session.flush()
             from database.muhasebe_entegrasyon import muhasebe_hook
 
@@ -307,7 +326,7 @@ class CariVirmanMakbuzService:
             return int(kayit.id)
 
     @staticmethod
-    def _cari_etkilerini_yaz(session, kayit: CariVirmanMakbuzu, musteri: Cari, tedarikci: Cari) -> None:
+    def _cari_etkilerini_yaz(session, kayit: CariVirmanMakbuzu, musteri: Cari, tedarikci: Cari, islem_saati=None) -> None:
         from database.cari_service import CariService
 
         tutar = Decimal(str(kayit.tutar))
@@ -329,6 +348,7 @@ class CariVirmanMakbuzService:
                 alacak=tutar,
                 karsi_cari_id=tedarikci.id,
                 para_birimi=_TL,
+                islem_saati=islem_saati,
             )
         )
 
@@ -348,6 +368,7 @@ class CariVirmanMakbuzService:
                 alacak=Decimal("0"),
                 karsi_cari_id=musteri.id,
                 para_birimi=_TL,
+                islem_saati=islem_saati,
             )
         )
 

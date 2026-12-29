@@ -281,6 +281,10 @@ def _buton(parent, metin, komut, *, vurgu=False, **kw):
 
 
 # ----------------------------------------------------------------------------- ayrıntı listesi
+def _kredi_kalemi_mi(k: dict) -> bool:
+    return k.get("satir") == go.KREDI or bool(k.get("taksit_id") and k.get("kredi_id"))
+
+
 class AyrintiPenceresi(tk.Toplevel):
     """Kalem listesi; alt toplam ekrandaki rakamla aynı kapsamdır. CSV dışa aktarma.
 
@@ -298,8 +302,11 @@ class AyrintiPenceresi(tk.Toplevel):
         aciklama: str = "",
         panel=None,
         odenmis_kalemler: list[dict] | None = None,
+        borc_kapsami: dict | None = None,
     ):
         super().__init__(parent)
+        self._borc_kapsami = dict(borc_kapsami) if borc_kapsami else None
+        self._kredi_cubuk = None
         self.title(baslik)
         self.configure(bg=ACIK_BG)
         self.minsize(860, 360)
@@ -383,8 +390,19 @@ class AyrintiPenceresi(tk.Toplevel):
                 font=FONT_KUCUK,
                 selectcolor=BEYAZ,
             ).pack(side="left", padx=(12, 0))
-        self._ozet_lbl = tk.Label(alt, text="", bg=ACIK_BG, fg=LACIVERT, font=FONT_UI_BOLD)
-        self._ozet_lbl.pack(side="left")
+        kredi_var = any(_kredi_kalemi_mi(k) for k in (*self._acik_kalemler, *self._odenmis_kalemler)) or (
+            self._borc_kapsami is not None and self._borc_kapsami.get("satir") in (None, go.KREDI)
+            and self._borc_kapsami.get("sutun") != "vadesiz"
+        )
+        if kredi_var:
+            self._ozet_lbl = tk.Label(self, text="", bg=ACIK_BG, fg=LACIVERT, font=FONT_UI_BOLD,
+                                      justify="left", anchor="w", wraplength=1100)
+            self._ozet_lbl.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
+            self._kredi_bar = tk.Frame(self, bg=ACIK_BG)
+            self._kredi_bar.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
+        else:
+            self._ozet_lbl = tk.Label(alt, text="", bg=ACIK_BG, fg=LACIVERT, font=FONT_UI_BOLD)
+            self._ozet_lbl.pack(side="left")
         _buton(alt, "Kapat", self.destroy).pack(side="right", padx=(6, 0))
         _buton(alt, "CSV olarak kaydet", self.csv_kaydet, vurgu=True).pack(side="right")
         _buton(alt, "Kolon Ayarları", self._kolon_ayarlari_ac).pack(side="right", padx=(0, 6))
@@ -429,6 +447,18 @@ class AyrintiPenceresi(tk.Toplevel):
         self.tablo.bind("<Double-1>", self._belge_cift_tik)
         self.tablo.bind("<Return>", self._belge_enter)
         self.tablo.bind("<KP_Enter>", self._belge_enter)
+        if kredi_var:
+            from kredi_erisim_ui import KrediIslemCubugu
+
+            yalniz_kredi = bool(self._borc_kapsami and self._borc_kapsami.get("satir") == go.KREDI)
+            self._kredi_cubuk = KrediIslemCubugu(
+                self._kredi_bar, self.tablo, self._kredi_kaynagi, gecmis_fn=self._kredi_gecmis_kapsami,
+                cift_tik=False, enter=False, karma=not yalniz_kredi,
+                bos_mesaj="İşlem için listeden bir kredi taksidi seçin.",
+            )
+            self._kredi_cubuk.pack(side="left", fill="x")
+            if not yalniz_kredi:
+                self._kredi_cubuk.mesaj("Kredi taksidi seçildiğinde kullanılabilir.")
         self.bind("<Escape>", lambda _e: self.destroy())
         self.bind("<Configure>", self._pencere_sar, add="+")
         self.protocol("WM_DELETE_WINDOW", self._kapat)
@@ -437,6 +467,81 @@ class AyrintiPenceresi(tk.Toplevel):
                 orta, text="", bg=BEYAZ, fg=PASIF, font=FONT_UI,
             )
             # Tablo boşken ortada gösterilir (_satirlari_doldur)
+
+    def _kredi_kaynagi(self, iid):
+        k = self._iid_kalem.get(iid)
+        if not k or not _kredi_kalemi_mi(k):
+            return None
+        if not k.get("taksit_id"):
+            return {"hata": "Bu kredi satırının taksit kimliği yok.", "belge_no": k.get("belge_no"),
+                    "tutar": k.get("tutar"), "tur": k.get("kaynak")}
+        from kredi_erisim_ui import kaynak_taksit
+
+        return kaynak_taksit(k["taksit_id"], k.get("kredi_id"), odenebilir=not k.get("odenmis"))
+
+    def _kredi_gecmis_kapsami(self) -> dict:
+        from datetime import timedelta
+
+        kapsam = self._borc_kapsami or {}
+        d = kapsam.get("tarih") or self._rapor_tarihi()
+        sutun = kapsam.get("sutun") or "ay1"
+        if sutun == "bugun":
+            return {"bas": go.ay_araliklari(d)["ay1"][0], "bit": d}
+        if sutun == "gecikmis":
+            return {"bit": d - timedelta(days=1)}
+        if sutun in ("ay1", "ay2", "ay3"):
+            bas, bit = go.ay_araliklari(d)[sutun]
+            return {"bas": bas, "bit": bit}
+        if sutun == "plan_uc":
+            ar = go.ay_araliklari(d)
+            return {"bas": ar["ay1"][0], "bit": ar["ay3"][1]}
+        return {}
+
+    def _kredi_mesaji(self, metin: str) -> None:
+        if self._kredi_cubuk is not None:
+            self._kredi_cubuk.mesaj(metin)
+
+    def _borc_kapsamindan(self, sonuc: dict):
+        from database.session_manager import oturum
+
+        kapsam = self._borc_kapsami
+        if tuple(kapsam["firma"]) != (oturum.company_id, oturum.db_path):
+            return [], "Firma değişti; ayrıntıyı yeniden açın."
+        if sonuc.get("tarih") != kapsam["tarih"] or sonuc.get("sube_id") != kapsam.get("sube_id"):
+            return None
+        bolum = sonuc.get("borc") or {}
+        if bolum.get("durum") in (go.HATA, go.YETKISIZ):
+            return [], bolum.get("mesaj") or "Ödeme yükü yüklenemedi."
+        if "kalemler" not in bolum:
+            return None
+        d, sutun, satir = kapsam["tarih"], kapsam["sutun"], kapsam.get("satir")
+        kalemler = bolum.get("kalemler") or []
+        if satir is not None:
+            kalemler = [x for x in kalemler if x.get("satir") == satir]
+        if sutun == "plan_uc":
+            plan = [x for x in kalemler if not x["gercek_borc"]]
+            acik = [x for s in ("ay1", "ay2", "ay3") for x in go.sutun_kalemleri(plan, d, s)]
+        else:
+            acik = go.sutun_kalemleri(kalemler, d, sutun)
+        if kapsam.get("odenmis"):
+            odenmis = go.sutun_kalemleri(bolum.get("odenmis_kredi_kalemleri") or [], d, sutun, yalniz_acik=False)
+            return acik, None, odenmis
+        return acik, None
+
+    def _odeme_uyarilarini_yaz(self, uyarilar) -> None:
+        """Ödeme raporundaki tutarsızlıkları ayrıntıda da göster."""
+        ilgili = [str(u) for u in uyarilar if "İnceleyin" in str(u) or "Dağıtım tutarsız" in str(u)]
+        metin = "\n".join(ilgili)
+        lbl = getattr(self, "_odeme_uyari_lbl", None)
+        if lbl is None:
+            if not metin:
+                return
+            lbl = tk.Label(self, text=metin, bg=ACIK_BG, fg=UYARI, font=FONT_KUCUK,
+                           justify="left", wraplength=900)
+            lbl.pack(side="bottom", anchor="w", padx=14)
+            self._odeme_uyari_lbl = lbl
+        else:
+            lbl.configure(text=metin)
 
     def _geometri_ayarla(self) -> None:
         """İlk açılışta kritik sütunlar (tür, no, tarih, saat, cari, tutar) sığsın."""
@@ -458,10 +563,12 @@ class AyrintiPenceresi(tk.Toplevel):
     def _pencere_sar(self, event=None):
         if event is not None and event.widget is not self:
             return
-        if self._aciklama_lbl is None:
-            return
         try:
             gen = max(400, int(self.winfo_width()) - 40)
+            if self._kredi_cubuk is not None and self._ozet_lbl is not None:
+                self._ozet_lbl.configure(wraplength=gen)
+            if self._aciklama_lbl is None:
+                return
             self._aciklama_lbl.configure(wraplength=gen)
         except tk.TclError:
             pass
@@ -664,6 +771,8 @@ class AyrintiPenceresi(tk.Toplevel):
         return out
 
     def _secim_anahtari(self, k: dict):
+        if _kredi_kalemi_mi(k) and k.get("taksit_id"):
+            return ("kredi_taksit", k.get("kredi_id"), k.get("taksit_id"))
         return (k.get("belge_turu"), k.get("belge_id"), k.get("belge_no"))
 
     @staticmethod
@@ -703,7 +812,12 @@ class AyrintiPenceresi(tk.Toplevel):
         tarih = k.get("tarih")
         if not isinstance(tarih, _date):
             tarih = _date.min
-        saat = (k.get("islem_saati") or "").strip()
+        from database.islem_saati import saat_ayikla, SaatHatasi
+
+        try:
+            saat = saat_ayikla(k.get("islem_saati")) or ""
+        except SaatHatasi:
+            saat = ""
         kimlik = k.get("belge_id") or k.get("id") or 0
         try:
             kimlik = int(kimlik)
@@ -743,7 +857,19 @@ class AyrintiPenceresi(tk.Toplevel):
         elif self._tahsilat_saat_listesi_mi():
             self._kalemler.sort(key=self._tahsilat_saat_anahtar)
         self._satirlari_doldur()
-        if secili is not None:
+        if getattr(self, "_kredi_cubuk", None) is not None:
+            try:
+                self.tablo.yview_moveto(kaydir[0])
+                if secili is not None:
+                    for iid, k in self._iid_kalem.items():
+                        if self._secim_anahtari(k) == secili:
+                            self.tablo.selection_set(iid)
+                            self.tablo.focus(iid)
+                            break
+                self._kredi_cubuk.guncelle()
+            except tk.TclError:
+                pass
+        elif secili is not None:
             for iid, k in self._iid_kalem.items():
                 if self._secim_anahtari(k) == secili:
                     try:
@@ -902,6 +1028,29 @@ class AyrintiPenceresi(tk.Toplevel):
                     bas = (
                         f"{sayi_tr(len(self._kalemler))} cari · "
                         f"Genel toplam {para_tr(_toplam(acik_kaynak))} TL"
+                    )
+            elif getattr(self, "_odeme_kapsami", None) is not None:
+                belgeler = set()
+                for i, k in enumerate(self._kalemler):
+                    kimlik = k.get("odeme_kimligi")
+                    no = (k.get("belge_no") or "").strip()
+                    if kimlik:
+                        belgeler.add(tuple(kimlik))
+                    elif no:
+                        belgeler.add(("belge", no))
+                    else:
+                        belgeler.add(("satir", i))
+                ad = self._odeme_kapsami.get("tur")
+                etiket = "Toplam" if ad in (go.VIRMAN, go.MUS_TED) else "Ödeme toplamı"
+                bas = (
+                    f"{sayi_tr(len(self._kalemler))} satır · {sayi_tr(len(belgeler))} belge · "
+                    f"{sayi_tr(len(belgeler))} ödeme/işlem · "
+                    f"{etiket} {para_tr(_toplam(self._kalemler))} TL"
+                )
+                if arama_acik:
+                    bas = (
+                        f"Arama sonucu: {bas}  |  Genel liste: "
+                        f"{para_tr(_toplam(getattr(self, '_tum_kalemler', self._kalemler) or []))} TL"
                     )
             elif self._likit_liste:
                 kapsam = f"{sayi_tr(len(self._kalemler))} satır · {sayi_tr(belge_say)} belge"
@@ -1140,6 +1289,14 @@ class AyrintiPenceresi(tk.Toplevel):
         if not kalem:
             messagebox.showinfo("Belge", "Lütfen açılacak satırı seçin.", parent=self)
             return
+        if _kredi_kalemi_mi(kalem):
+            if self._kredi_cubuk is not None:
+                self._kredi_cubuk.calistir("ayrinti")
+            else:
+                from kredi_erisim_ui import islem_calistir
+
+                islem_calistir(self, "ayrinti", self._kredi_kaynagi(self.tablo.selection()[0]))
+            return
         hesap_id = kalem.get("hesap_id")
         belge_id = kalem.get("belge_id")
         belge_no = (kalem.get("belge_no") or "").strip()
@@ -1175,6 +1332,26 @@ class AyrintiPenceresi(tk.Toplevel):
                 KkEkstreDetayDialog(parent, {"source_id": kaynak}, yenile_cb=self._kayit_sonrasi_yenile)
                 return
             from belge_onizleme_ui import belge_id_ile_ac, hareket_belgeyi_ac
+
+            kimlik = kalem.get("odeme_kimligi")
+            kapsam = getattr(self, "_odeme_kapsami", None)
+            if kapsam is not None:
+                from database.session_manager import oturum
+
+                if tuple(kapsam["firma"]) != (oturum.company_id, oturum.db_path):
+                    raise ValueError("Firma değişti; ödeme ayrıntısını yeniden açın.")
+            if kimlik:
+                from database.database import get_session
+                from database.models.finans import KasaMakbuzu, KrediKartiOdeme
+
+                model = {"kasa_makbuzlari": KasaMakbuzu, "kredi_karti_odemeleri": KrediKartiOdeme}.get(kimlik[0])
+                if model is not None:
+                    with get_session() as s:
+                        kayit = s.get(model, int(kimlik[1]))
+                        if kayit is None or (kayit.belge_no or "").strip() != belge_no:
+                            raise ValueError("Kaynak ödeme belgesi değişmiş veya bulunamadı. Raporu yenileyin.")
+                        if model is KasaMakbuzu and kayit.makbuz_turu != "ODEME":
+                            raise ValueError("Kaynak belge ödeme makbuzu değil.")
 
             acildi = False
             if belge_id:
@@ -1277,6 +1454,49 @@ class AyrintiPenceresi(tk.Toplevel):
         Dönüş: ``(kalemler, hata)`` veya ``(kalemler, hata, odenmis)``; kapsam dışıysa None.
         """
         baslik = self._baslik or ""
+        if getattr(self, "_borc_kapsami", None) is not None:
+            try:
+                return self._borc_kapsamindan(sonuc)
+            except Exception as hata:
+                import logging
+
+                logging.getLogger("giris_paneli").exception("Borç ayrıntısı yenilenemedi (%s)", baslik)
+                return [], str(hata)[:120]
+        kapsam = getattr(self, "_odeme_kapsami", None)
+        if kapsam is not None:
+            from database.session_manager import oturum
+
+            if tuple(kapsam["firma"]) != (oturum.company_id, oturum.db_path):
+                return [], "Firma değişti; ödeme ayrıntısını yeniden açın."
+            try:
+                if sonuc.get("tarih") != kapsam["tarih"] or sonuc.get("sube_id") != kapsam["sube_id"]:
+                    sonuc = go.ozet(kapsam["tarih"], kapsam["sube_id"], zorla=True, dahil={"odeme"})
+                bolum = sonuc.get("odeme") or {}
+                if bolum.get("durum") in (go.HATA, go.YETKISIZ):
+                    return [], bolum.get("mesaj") or "Ödeme özeti yüklenemedi."
+                if bolum.get("yuklenmedi"):
+                    return None
+                ad = kapsam["tur"]
+                if ad.startswith("Gerçek ödeme"):
+                    liste = bolum.get("gercek_toplam")
+                    if liste is None:
+                        liste = bolum.get("gercek") or []
+                elif ad == go.VIRMAN:
+                    liste = bolum.get("virmanlar") or []
+                elif ad == go.MUS_TED:
+                    liste = bolum.get("mus_ted") or []
+                elif ad == go.BELIRSIZ:
+                    liste = [x for x in (bolum.get("kalemler") or []) if x.get("yontem") == go.BELIRSIZ]
+                else:
+                    liste = [x for x in (bolum.get("gercek") or []) if x.get("yontem") == ad]
+                aralik = go.donemler(kapsam["tarih"])[kapsam["aralik"]]
+                self._odeme_uyarilarini_yaz(bolum.get("uyarilar") or [])
+                return [x for x in liste if go._icinde(x["tarih"], aralik)], None
+            except Exception as hata:
+                import logging
+
+                logging.getLogger("giris_paneli").exception("Ödeme ayrıntısı yenilenemedi (%s)", baslik)
+                return [], str(hata)[:120]
         try:
             if baslik.startswith("Net satış"):
                 bolum = sonuc.get("satis") or {}
@@ -1385,6 +1605,8 @@ class LikitHesapHareketDialog(tk.Toplevel):
                 font=FONT_KUCUK,
             ).pack(anchor="w", padx=12, pady=(6, 0))
 
+        alt = tk.Frame(self, bg=ACIK_BG)
+        alt.pack(side="bottom", fill="x", padx=12, pady=(0, 10))
         orta = tk.Frame(self, bg=BEYAZ)
         orta.pack(fill="both", expand=True, padx=12, pady=8)
         tablo = ttk.Treeview(
@@ -1407,7 +1629,12 @@ class LikitHesapHareketDialog(tk.Toplevel):
         tablo.configure(yscrollcommand=kaydir.set)
         tablo.pack(side="left", fill="both", expand=True)
         kaydir.pack(side="right", fill="y")
-        try:
+        from kredi_erisim_ui import HareketKaynaklari, KrediIslemCubugu, bagla_yenileme, gorunum_koru
+
+        kaynaklar = HareketKaynaklari(int(hesap_id))
+
+        def _doldur():
+            tablo.delete(*tablo.get_children())
             for har in FinansService.hareketler(hesap_id=int(hesap_id), limit=300):
                 isaret = FinansService.hareket_isareti(har.hareket_turu)
                 giris = para_tr(har.tutar) if isaret > 0 else ""
@@ -1415,6 +1642,7 @@ class LikitHesapHareketDialog(tk.Toplevel):
                 tablo.insert(
                     "",
                     "end",
+                    iid=str(har.id),
                     values=(
                         _tarih_tr(har.tarih),
                         har.hareket_turu or "",
@@ -1424,14 +1652,24 @@ class LikitHesapHareketDialog(tk.Toplevel):
                         (har.aciklama or "")[:80],
                     ),
                 )
+
+        try:
+            _doldur()
         except Exception as hata:
             import logging
 
             logging.getLogger("giris_paneli").exception("Likit hesap hareketleri (id=%s)", hesap_id)
             messagebox.showerror("Hareketler", f"Hareketler yüklenemedi:\n{hata}", parent=self)
-        alt = tk.Frame(self, bg=ACIK_BG)
-        alt.pack(fill="x", padx=12, pady=(0, 10))
         _buton(alt, "Kapat", self.destroy).pack(side="right")
+        self.geometry("1100x560")
+        self._kredi_cubuk = KrediIslemCubugu(alt, tablo, kaynaklar, karma=True)
+        self._kredi_cubuk.pack(side="left")
+
+        def _yenile():
+            kaynaklar.yenile()
+            gorunum_koru(tablo, _doldur)
+
+        bagla_yenileme(self, _yenile, ad="likit_hareket")
         self.bind("<Escape>", lambda _e: self.destroy())
 
 
@@ -2693,6 +2931,14 @@ class GirisPaneli(tk.Frame):
         self._imza = None
         self._imza_sorgusu = False
         self._ayrinti_pencereleri: list[AyrintiPenceresi] = []
+        try:
+            from kredi_erisim_ui import dinle
+
+            dinle(self, self._kredi_degisti, ad="giris_paneli")
+        except Exception:
+            import logging
+
+            logging.getLogger("giris_paneli").exception("Kredi yenileme bağlanamadı")
         self._yokla_after = None
         self._boyut_after = None
         self.after(50, lambda: self.yenile())
@@ -2716,7 +2962,7 @@ class GirisPaneli(tk.Frame):
         sag.pack(side="right", padx=12, pady=6)
         self.yenile_btn = _buton(sag, "Yenile", lambda: self.yenile(zorla=True), vurgu=True, padx=16)
         self.yenile_btn.pack(side="right", padx=(8, 0))
-        _buton(sag, "Eski giriş ekranı", self._eski_ekran).pack(side="right", padx=(8, 0))
+        _buton(sag, "Eski Eski Giriş Ekranı", self._eski_ekran).pack(side="right", padx=(8, 0))
 
         orta = tk.Frame(bar, bg=BEYAZ)
         orta.pack(side="right", padx=8)
@@ -3406,9 +3652,9 @@ class GirisPaneli(tk.Frame):
             messagebox.showwarning("Yetki", str(hata), parent=self)
 
     def _eski_ekran(self):
-        from ana_panel_ui import eski_giris_dashboard_goster
+        from kar_zarar_tablo_ui import kar_zarar_tablosu_goster
 
-        eski_giris_dashboard_goster(self.app)
+        kar_zarar_tablosu_goster(self.app)
 
     # --- yenileme ---
     def _parametreler(self) -> tuple[date, int | None]:
@@ -3447,6 +3693,14 @@ class GirisPaneli(tk.Frame):
         arka_planda(self, lambda: go.ozet(d, sube, zorla=zorla, dahil=GIRIS_OZET_DAHIL),
                     on_ok=lambda s, j=jeton: self._geldi(j, s),
                     on_err=lambda e, j=jeton: self._hata(j, e))
+
+    def _kredi_degisti(self, olay: dict) -> None:
+        """Kredi kaydından sonra paneli ve açık ayrıntıları arka planda yeniler."""
+        acik = [p for p in self._ayrinti_pencereleri if p.winfo_exists()]
+        for p in acik:
+            p._kredi_mesaji(olay.get("mesaj") or "")
+        if self.winfo_ismapped() or acik:
+            self.yenile(zorla=True)
 
     def _bitti(self, jeton) -> bool:
         if jeton != self._istek or not self.winfo_exists():
@@ -3551,7 +3805,17 @@ class GirisPaneli(tk.Frame):
         if not self.winfo_exists():
             return
         try:
-            if self._sonuc is not None and self._calisan is None and self.winfo_ismapped():
+            acik_odeme = False
+            if not self.winfo_ismapped():
+                for pencere in getattr(self, "_ayrinti_pencereleri", ()):
+                    try:
+                        if (getattr(pencere, "_odeme_kapsami", None) is not None
+                                or getattr(pencere, "_borc_kapsami", None) is not None) and pencere.winfo_exists():
+                            acik_odeme = True
+                            break
+                    except tk.TclError:
+                        continue
+            if self._sonuc is not None and self._calisan is None and (self.winfo_ismapped() or acik_odeme):
                 if go.degisim_sayaci() != self._sayac:
                     self.bayat_lbl.configure(text="Güncel değil")
                     self.yenile()
@@ -3597,7 +3861,14 @@ class GirisPaneli(tk.Frame):
         arka_planda(self, metin, on_ok=goster, on_err=lambda _e: None)
 
     # --- ayrıntı ---
-    def _ac(self, baslik, kalemler, aciklama="", *, odenmis_kalemler=None):
+    def _borc_kapsami_yap(self, sutun, d, satir=None, *, odenmis=False) -> dict:
+        from database.session_manager import oturum
+
+        return {"sutun": sutun, "satir": satir, "tarih": d, "odenmis": odenmis,
+                "sube_id": (self._sonuc or {}).get("sube_id"),
+                "firma": (oturum.company_id, oturum.db_path)}
+
+    def _ac(self, baslik, kalemler, aciklama="", *, odenmis_kalemler=None, odeme_kapsami=None, borc_kapsami=None):
         liste = list(kalemler)
         not_metin = aciklama or ""
         if (baslik or "").startswith("Net satış"):
@@ -3615,7 +3886,12 @@ class GirisPaneli(tk.Frame):
             aciklama=not_metin,
             panel=self,
             odenmis_kalemler=odenmis_kalemler,
+            borc_kapsami=borc_kapsami,
         )
+        if odeme_kapsami is not None:
+            pencere._odeme_kapsami = dict(odeme_kapsami)
+            pencere._odeme_uyarilarini_yaz(odeme_kapsami.get("uyarilar") or [])
+            pencere._ozet_guncelle()
         self._ayrinti_pencereleri.append(pencere)
 
         def _unut(event, p=pencere):
@@ -3627,6 +3903,7 @@ class GirisPaneli(tk.Frame):
                 pass
 
         pencere.bind("<Destroy>", _unut, add="+")
+        return pencere
 
     def _acik_ayrintilari_yenile(self, sonuc: dict) -> None:
         """Panel yenilenince açık net satış ayrıntısı eski kapanan/kalan satırını tutmasın."""
@@ -3646,13 +3923,21 @@ class GirisPaneli(tk.Frame):
                 odenmis = None
             pencere.kalemleri_yenile(kalemler, hata=hata, odenmis_kalemler=odenmis)
 
-    def _hucre(self, tutar, baslik, kalemler, *, kalin=False, aciklama="", renk=None):
+    def _hucre(self, tutar, baslik, kalemler, *, kalin=False, aciklama="", renk=None, odeme_kapsami=None,
+               borc_kapsami=None):
         h = {"m": _tl(tutar), "kalin": kalin}
         if renk:
             h["renk"] = renk
         if tutar is not None and kalemler is not None:
             kopya = list(kalemler)
-            h["cmd"] = lambda k=kopya, b=baslik, a=aciklama: self._ac(b, k, a)
+            if borc_kapsami is not None:
+                h["cmd"] = lambda k=kopya, b=baslik, a=aciklama, o=dict(borc_kapsami): self._ac(
+                    b, k, a, borc_kapsami=o)
+            elif odeme_kapsami is not None:
+                kapsam = dict(odeme_kapsami)
+                h["cmd"] = lambda k=kopya, b=baslik, a=aciklama, o=kapsam: self._ac(b, k, a, odeme_kapsami=o)
+            else:
+                h["cmd"] = lambda k=kopya, b=baslik, a=aciklama: self._ac(b, k, a)
         return h
 
     # --- çizim ---
@@ -4059,8 +4344,8 @@ class GirisPaneli(tk.Frame):
                 f"vadesi geçmiş {para_tr(t['gecikmis'])} · vadesiz {para_tr(t['vadesiz'])}"
                 + f" · İçinde KMH: {para_tr(b.get('kmh') or 0)}",
                 " · ".join(rozet),
-                cmd=lambda k=borc_kal, o=odenmis_kal: self._ac(
-                    "Bu ay ödenecek toplam", k, odenmis_kalemler=o
+                cmd=lambda k=borc_kal, o=odenmis_kal, bk=self._borc_kapsami_yap("ay1", d, odenmis=True): self._ac(
+                    "Bu ay ödenecek toplam", k, odenmis_kalemler=o, borc_kapsami=bk
                 ),
             )
 
@@ -4297,12 +4582,28 @@ class GirisPaneli(tk.Frame):
             go.BELIRSIZ: [x for x in (th.get("kalemler") or []) if x.get("yontem") == go.BELIRSIZ],
         }
 
+        from database.session_manager import oturum
+
+        sonuc = getattr(self, "_sonuc", None) or {}
+        sube = sonuc.get("sube_id")
+        if not sonuc:
+            try:
+                _d, sube = self._parametreler()
+            except Exception:
+                sube = None
+
         def hucreler(liste, ad, deger, aralik_kod):
             aralik = dn[aralik_kod]
             sec = [x for x in liste if go._icinde(x["tarih"], aralik)]
+            kapsam = {
+                "tur": ad, "aralik": aralik_kod, "tarih": d, "sube_id": sube,
+                "firma": (oturum.company_id, oturum.db_path),
+                "uyarilar": list(th.get("uyarilar") or []),
+            }
             return [
                 sayi_tr(deger["adet"]),
-                self._hucre(deger["tutar"], f"{ad} — {_tarih_tr(aralik[0])}–{_tarih_tr(aralik[1])}", sec),
+                self._hucre(deger["tutar"], f"{ad} — {_tarih_tr(aralik[0])}–{_tarih_tr(aralik[1])}", sec,
+                            odeme_kapsami=kapsam),
             ]
 
         satirlar = []
@@ -4325,11 +4626,21 @@ class GirisPaneli(tk.Frame):
             self._hucre(
                 tb["onceki_tutar"], "Gerçek ödeme — önceki ay aynı gün",
                 [x for x in gercek_toplam if go._icinde(x["tarih"], dn["onceki_gun"])],
+                odeme_kapsami={
+                    "tur": "Gerçek ödeme", "aralik": "onceki_gun", "tarih": d, "sube_id": sube,
+                    "firma": (oturum.company_id, oturum.db_path),
+                    "uyarilar": list(th.get("uyarilar") or []),
+                },
             ),
             sayi_tr(ta["onceki_adet"]),
             self._hucre(
                 ta["onceki_tutar"], "Gerçek ödeme — önceki ay aynı dönem",
                 [x for x in gercek_toplam if go._icinde(x["tarih"], dn["onceki_ay"])],
+                odeme_kapsami={
+                    "tur": "Gerçek ödeme", "aralik": "onceki_ay", "tarih": d, "sube_id": sube,
+                    "firma": (oturum.company_id, oturum.db_path),
+                    "uyarilar": list(th.get("uyarilar") or []),
+                },
             ),
         ])
         satirlar.append([
@@ -4349,12 +4660,13 @@ class GirisPaneli(tk.Frame):
         return ["Kalem", f"Bugün\n{_tarih_tr(d)}", go.ay_etiket(ar["ay1"][0]),
                 go.ay_etiket(ar["ay2"][0]), go.ay_etiket(ar["ay3"][0])]
 
-    def _sutun_satiri(self, ad, toplamlar, kalemler, d, *, durum=go.HAZIR, kalin=False):
+    def _sutun_satiri(self, ad, toplamlar, kalemler, d, *, durum=go.HAZIR, kalin=False, kod=None):
         if durum in (go.TARIHSEL_YOK, go.YETKISIZ, go.HATA):
             metin = go.GECMIS_METNI if durum == go.TARIHSEL_YOK else go.DURUM_ADI[durum]
             return [ad, {"m": metin, "renk": PASIF}, "", "", ""]
         return [ad] + [self._hucre(toplamlar[s], f"{ad} — {self._sutun_adi(s, d)}",
-                                   go.sutun_kalemleri(kalemler, d, s), kalin=kalin) for s in go.AYLIK_SUTUNLAR]
+                                   go.sutun_kalemleri(kalemler, d, s), kalin=kalin,
+                                   borc_kapsami=self._borc_kapsami_yap(s, d, kod)) for s in go.AYLIK_SUTUNLAR]
 
     @staticmethod
     def _sutun_adi(s, d):
@@ -4378,7 +4690,7 @@ class GirisPaneli(tk.Frame):
             return
         if self._takvim_gorunum.get() == "takvim":
             satirlar = [self._sutun_satiri(r["ad"], r, [x for x in b["kalemler"] if x.get("satir") == r["kod"]], d,
-                                           durum=r["durum"]) for r in b["satirlar"]]
+                                           durum=r["durum"], kod=r["kod"]) for r in b["satirlar"]]
             satirlar.append(self._sutun_satiri("Aylık ödeme toplamı", b["toplam"], b["kalemler"], d, kalin=True))
             self._panel_tablo(
                 k.govde, self._sutun_basliklari(d), satirlar,
@@ -4392,14 +4704,15 @@ class GirisPaneli(tk.Frame):
                 plan_liste.extend(go.sutun_kalemleri(plan, d, s))
             # Alt özet: aynı hizada çizgili hücreler (TL yok)
             alt_satirlar = []
-            for ad, deger, liste in (
-                    ("Vadesi geçmiş açık ödemeler", t["gecikmis"], go.sutun_kalemleri(b["kalemler"], d, "gecikmis")),
-                    ("Vadesiz tutar", t["vadesiz"], go.sutun_kalemleri(b["kalemler"], d, "vadesiz")),
-                    ("Tamamı kayıtlı kapsam", t["tamami"], go.sutun_kalemleri(b["kalemler"], d, "tamami")),
-                    ("Üç aylık planlanan ek çıkış", plan_uc, plan_liste)):
+            for ad, deger, liste, sutun in (
+                    ("Vadesi geçmiş açık ödemeler", t["gecikmis"], go.sutun_kalemleri(b["kalemler"], d, "gecikmis"), "gecikmis"),
+                    ("Vadesiz tutar", t["vadesiz"], go.sutun_kalemleri(b["kalemler"], d, "vadesiz"), "vadesiz"),
+                    ("Tamamı kayıtlı kapsam", t["tamami"], go.sutun_kalemleri(b["kalemler"], d, "tamami"), "tamami"),
+                    ("Üç aylık planlanan ek çıkış", plan_uc, plan_liste, "plan_uc")):
                 alt_satirlar.append([
                     ad,
-                    self._hucre(deger, ad, liste, renk=UYARI if deger and deger > 0 else None),
+                    self._hucre(deger, ad, liste, renk=UYARI if deger and deger > 0 else None,
+                                borc_kapsami=self._borc_kapsami_yap(sutun, d)),
                 ])
             tk.Frame(k.govde, bg=BEYAZ, height=6).pack(fill="x")
             self._panel_tablo(
@@ -4414,6 +4727,8 @@ class GirisPaneli(tk.Frame):
                                           "renk": PASIF}])
                 elif liste is not None and abs(_toplam(liste) - deger) <= Decimal("0.01"):
                     satirlar.append([ad, self._hucre(deger, ad, liste)])
+                elif ad.startswith("Kredi borcu") and deger:
+                    satirlar.append([ad, {"m": _tl(deger), "cmd": self._kredi_borcu_ac}])
                 else:
                     satirlar.append([ad, _tl(deger)])
             gb = b.get("gercek_borc")
@@ -4427,6 +4742,20 @@ class GirisPaneli(tk.Frame):
             k.notlar(b.get("uyarilar") or [], (f"{_tarih_tr(d)} itibarıyla",))
             return
         k.notlar(b.get("uyarilar") or [], ())
+
+    def _kredi_borcu_ac(self):
+        """Kredi borcu toplamından açık taksitleri seçtirir."""
+        from kredi_erisim_ui import TaksitSecimPenceresi, _guvenli
+        from database.kredi_erisim_service import firma_kimligi
+
+        b = (self._sonuc or {}).get("borc") or {}
+        idler = sorted({x["kredi_id"] for x in b.get("kalemler") or [] if x.get("kredi_id")})
+        if not idler:
+            messagebox.showinfo("Kredi borcu", "Açık kredi taksidi bulunamadı.", parent=self)
+            return None
+        return _guvenli(self, lambda: TaksitSecimPenceresi(
+            self.winfo_toplevel(), {"kredi_idler": idler}, firma=firma_kimligi(),
+            baslik="Kredi borcu — taksitler"))
 
     def _mutabakat_ciz(self, m: dict):
         k = self.k_mutabakat
@@ -4620,9 +4949,16 @@ def giris_rapor_penceresi_ac(app, *, tur: str = "alis") -> None:
         sahte._hazirla = GirisPaneli._hazirla.__get__(sahte, GirisPaneli)
         sahte._hucre = lambda *a, **kw: GirisPaneli._hucre(sahte, *a, **kw)
         sahte._panel_tablo = lambda *a, **kw: GirisPaneli._panel_tablo(sahte, *a, **kw)
-        sahte._ac = lambda baslik_, kalemler, aciklama="": AyrintiPenceresi(
-            win, baslik_, list(kalemler), aciklama=aciklama, panel=None,
-        )
+        def _ac(baslik_, kalemler, aciklama="", *, odenmis_kalemler=None, odeme_kapsami=None, borc_kapsami=None):
+            p = AyrintiPenceresi(win, baslik_, list(kalemler), aciklama=aciklama, panel=None,
+                                 odenmis_kalemler=odenmis_kalemler, borc_kapsami=borc_kapsami)
+            if odeme_kapsami is not None:
+                p._odeme_kapsami = dict(odeme_kapsami)
+                p._odeme_uyarilarini_yaz(odeme_kapsami.get("uyarilar") or [])
+                p._ozet_guncelle()
+            return p
+
+        sahte._ac = _ac
 
     _bagla()
 

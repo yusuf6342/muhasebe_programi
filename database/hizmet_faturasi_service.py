@@ -136,6 +136,8 @@ def odeme_sekli_hesap_uygun_mu(
     return "Seçilen hesap bu ödeme/tahsilat şekline uygun değil."
 
 
+from database.fatura_no_service import kayit_korumasi as _fatura_no_kayit_korumasi
+
 class HizmetFaturasiService:
     @staticmethod
     def aktif_cariler(fatura_turu: str):
@@ -169,25 +171,9 @@ class HizmetFaturasiService:
 
     @staticmethod
     def fatura_no(fatura_turu: str) -> str:
-        tur = (fatura_turu or "GIDER").upper()
-        onek = {
-            "GELIR": "HSG",
-            "GELIR_IADE": "HSI",
-            "GIDER": "HAG",
-            "GIDER_IADE": "HAI",
-        }.get(tur, "HAG")
-        with get_session() as session:
-            numaralar = session.scalars(
-                select(HizmetFaturasi.fatura_no).where(
-                    HizmetFaturasi.fatura_no.like(f"{onek}%")
-                )
-            ).all()
-            max_sira = 0
-            for no in numaralar:
-                kuyruk = str(no)[len(onek) :]
-                if kuyruk.isdigit():
-                    max_sira = max(max_sira, int(kuyruk))
-            return f"{onek}{max_sira + 1:06d}"
+        from database.fatura_no_service import hizmet_serisi, onizle
+
+        return onizle(hizmet_serisi(fatura_turu))
 
     @staticmethod
     def toplam(satirlar) -> dict[str, Decimal]:
@@ -295,6 +281,7 @@ class HizmetFaturasiService:
             )
 
     @staticmethod
+    @_fatura_no_kayit_korumasi("hizmet")
     def kaydet(
         veriler: dict,
         satir_verileri: list[dict],
@@ -336,6 +323,12 @@ class HizmetFaturasiService:
                     raise ValueError("Fatura bulunamadı.")
                 if fatura.durum == "İPTAL":
                     raise ValueError("İptal edilmiş fatura düzenlenemez.")
+                from database.fatura_cari_tasima_service import kayit_oncesi
+
+                if kayit_oncesi(session, "hizmet_faturasi", fatura, veriler, satir_verileri):
+                    tasinan_id = int(fatura.id)
+                    session.commit()
+                    return HizmetFaturasiService.getir(tasinan_id)
                 eski_odeme = Decimal(str(fatura.odeme_tutari or 0)).quantize(Decimal("0.01"))
                 yeni_odeme = decimal(
                     veriler.get("odeme_tutari", 0), "Ödeme", Decimal("0")
@@ -358,9 +351,10 @@ class HizmetFaturasiService:
                 )
                 fatura.satirlar.clear()
             else:
+                from database.fatura_no_service import hizmet_serisi, yeni_numara_hazirla
+
                 fatura = HizmetFaturasi(
-                    fatura_no=(veriler.get("fatura_no") or "").strip()
-                    or HizmetFaturasiService.fatura_no(tur),
+                    fatura_no=yeni_numara_hazirla(session, "hizmet", veriler, hizmet_serisi(tur)),
                     fatura_turu=tur,
                 )
                 session.add(fatura)

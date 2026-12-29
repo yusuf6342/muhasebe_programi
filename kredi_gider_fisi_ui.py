@@ -47,17 +47,18 @@ def kredi_gider_fisini_ac(
             parent=parent,
         )
         return False
-    dlg = KrediGiderFisiDialog(parent, ozet)
+    dlg = KrediGiderFisiDialog(parent, ozet, fis_id=fis_id)
     parent.wait_window(dlg)
     return True
 
 
 class KrediGiderFisiDialog(tk.Toplevel):
-    def __init__(self, parent, ozet: dict):
+    def __init__(self, parent, ozet: dict, fis_id: int | None = None):
         super().__init__(parent)
         self.ozet = ozet
+        self._fis_id = fis_id
         self.title("Gider Fişi — Kredi / Finansman")
-        self.geometry("720x520")
+        self.geometry("900x560")
         self.minsize(640, 440)
         self.transient(parent)
         self.grab_set()
@@ -90,17 +91,23 @@ class KrediGiderFisiDialog(tk.Toplevel):
 
         ozet_f = ttk.LabelFrame(self, text="Tutarlar (anapara gider toplamına dahil değil)", padding=8)
         ozet_f.pack(fill="x", padx=10, pady=4)
-        for etiket, deger in (
-            ("Banka çıkışı (toplam ödeme)", _para(ozet.get("toplam_odeme"))),
-            ("Anapara borcu azalması", _para(ozet.get("anapara"))),
-            ("Faiz gideri", _para(ozet.get("faiz"))),
-            ("Masraf gideri", _para(ozet.get("masraf"))),
-            ("Gider toplamı (rapora giren)", _para(ozet.get("toplam_gider"))),
+        self._tutarlar = {}
+        for etiket, alan in (
+            ("Banka çıkışı (toplam ödeme)", "toplam_odeme"),
+            ("Anapara borcu azalması", "anapara"),
+            ("Faiz gideri", "faiz"),
+            ("Masraf gideri", "masraf"),
+            ("Gider toplamı (rapora giren)", "toplam_gider"),
         ):
             sat = ttk.Frame(ozet_f)
             sat.pack(fill="x", pady=1)
             ttk.Label(sat, text=etiket, width=32).pack(side="left")
-            ttk.Label(sat, text=deger, font=("Segoe UI", 9, "bold")).pack(side="left")
+            lbl = ttk.Label(sat, text=_para(ozet.get(alan)), font=("Segoe UI", 9, "bold"))
+            lbl.pack(side="left")
+            self._tutarlar[alan] = lbl
+
+        alt = ttk.Frame(self, padding=10)
+        alt.pack(side="bottom", fill="x")
 
         tab_f = ttk.LabelFrame(self, text="Gider satırları / muhasebe hesapları", padding=8)
         tab_f.pack(fill="both", expand=True, padx=10, pady=4)
@@ -119,11 +126,31 @@ class KrediGiderFisiDialog(tk.Toplevel):
         self._fis_map: dict[str, int] = {}
         self._yenile_tablo()
 
-        alt = ttk.Frame(self, padding=10)
-        alt.pack(fill="x")
         ttk.Button(alt, text="Hesap Ata / Değiştir", command=self._hesap_ata).pack(side="left")
         ttk.Button(alt, text="Belge Önizleme", command=self._onizle).pack(side="left", padx=8)
         ttk.Button(alt, text="Kapat", command=self.destroy).pack(side="right")
+        from kredi_erisim_ui import cubuk_bagla, gider_kaynagi
+
+        ilk = str(fis_id) if fis_id and str(fis_id) in self._fis_map else next(iter(self._fis_map), None)
+        kaynak = gider_kaynagi(int(ilk)) if ilk else None
+        self._kredi_cubuk = None
+        if kaynak:
+            self.tablo.selection_set(ilk)
+            self._kredi_cubuk = cubuk_bagla(
+                self.tablo, lambda iid: gider_kaynagi(self._fis_map.get(iid)), self._ozet_yenile,
+                kap=self, kredi_id=kaynak.get("kredi_id"), ad="kredi_gider_fisi", karma=True)
+            self._kredi_cubuk.guncelle()
+
+    def _ozet_yenile(self):
+        fid = self._fis_id or next(iter(self._fis_map.values()), None)
+        yeni = KrediGiderFisiService.ozet(odeme_belge_no=self.ozet.get("odeme_belge_no"), fis_id=fid)
+        if yeni:
+            self.ozet = yeni
+        else:
+            self.ozet = {**self.ozet, "satirlar": []}
+        for alan, lbl in self._tutarlar.items():
+            lbl.configure(text=_para(self.ozet.get(alan)))
+        self._yenile_tablo()
 
     def _yenile_tablo(self):
         for i in self.tablo.get_children():
@@ -173,12 +200,21 @@ class KrediGiderFisiDialog(tk.Toplevel):
             self._yenile_tablo()
 
     def _onizle(self):
+        from belge_onizleme_ui import gider_fisi_onizle
+
+        fid = self._secili_fis_id()
+        if fid:
+            gider_fisi_onizle(self, str(self.tablo.set(str(fid), "belge")), fis_id=fid)
+            return
         belge = self.ozet.get("gider_belge_no") or self.ozet.get("odeme_belge_no")
         if not belge:
             return
-        from belge_onizleme_ui import gider_fisi_onizle
-
         gider_fisi_onizle(self, belge)
+
+    def _bagli_odeme(self):
+        if self._kredi_cubuk is not None:
+            return self._kredi_cubuk.calistir("odemeler")
+        return None
 
 
 class HesapAtaDialog(tk.Toplevel):

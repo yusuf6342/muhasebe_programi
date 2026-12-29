@@ -273,7 +273,7 @@ def kaynak_belge_ac(parent, kaynak_turu: str, kaynak_id: int, belge_no: str | No
         except (tk.TclError, KeyError):
             onceki = None
         try:
-            if not belge_no or not gider_fisi_onizle(parent, belge_no):
+            if not belge_no or not gider_fisi_onizle(parent, belge_no, fis_id=int(kaynak_id)):
                 messagebox.showerror("Gider fişi", "Gider fişi bulunamadı.", parent=parent)
         finally:
             if onceki is not None and onceki.winfo_exists():

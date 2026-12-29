@@ -795,6 +795,14 @@ class FisDialog(tk.Toplevel):
                 text=f"{data['fis_no']}   |   Kaynak evrak: {kaynak['evrak_adi']} "
                      f"{kaynak.get('belge_no') or '#' + str(kaynak['kaynak_id'])}{durum}"
             )
+        if (data.get("kaynak_turu") or "") == "banka_dekont" and data.get("kaynak_id"):
+            from banka_dekont_ui import banka_dekont_formu_ac
+
+            ttk.Button(
+                self,
+                text="Kaynak Dekontu Aç",
+                command=lambda: banka_dekont_formu_ac(self, dekont_id=int(data["kaynak_id"])),
+            ).pack(anchor="w", padx=10)
         self.tarih.delete(0, "end")
         self.tarih.insert(0, data["fis_tarihi"].strftime("%d.%m.%Y"))
         self.tur.set(data["fis_turu"])

@@ -530,9 +530,11 @@ class GirisPaneliUITest(unittest.TestCase):
         import ana_panel_ui
 
         with patch.dict(os.environ, {"CIN_ESKI_GIRIS": "1"}), \
+                patch.object(gp, "giris_paneli_goster") as yeni, \
                 patch.object(ana_panel_ui, "eski_giris_dashboard_goster") as eski:
             ana_panel_ui.giris_dashboard_goster(self.kok)
-        eski.assert_called_once()
+        yeni.assert_called_once()
+        eski.assert_not_called()
         with patch.dict(os.environ, {"CIN_ESKI_GIRIS": ""}), patch.object(gp, "giris_paneli_goster") as yeni:
             ana_panel_ui.giris_dashboard_goster(self.kok)
         yeni.assert_called_once()

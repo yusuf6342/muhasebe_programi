@@ -1,0 +1,7 @@
+---
+description: Fatura kimliği ve çok kullanıcılı iç fatura numarası
+alwaysApply: true
+---
+# Fatura Numarası
+
+Fatura kimliği ile görünen iç numara ayrıdır. Ortak seri numarası çok kullanıcıda atomik ve veritabanınca benzersiz üretilir. Yeni belgenin gerçek otomatik numara çakışması taslak korunarak yeniden tahsisle çözülür; aynı işlemin veya kayıtlı belgenin tekrarı yeni fatura yaratmaz. Elle iç numara düzeltmesi izinli, doğrulanmış ve izlenebilir olmalı; iç numara kurtarma işlemi tedarikçi/resmî belge kimliklerini değiştirmez. Numara değişimi mali hareketleri çoğaltamaz.

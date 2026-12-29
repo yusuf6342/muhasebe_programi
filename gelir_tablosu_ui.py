@@ -33,7 +33,7 @@ def _tarih_oku(entry, *, zorunlu: bool = True) -> date | None:
     return datetime.strptime(metin, "%d.%m.%Y").date()
 
 
-def gelir_tablosu_sayfasi_goster(app):
+def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None):
     from ozet_tablolar_ui import _ozet_tablolar_menu_isaretle, ozet_tablolar_menusu_goster
 
     app._icerigi_temizle()
@@ -63,19 +63,23 @@ def gelir_tablosu_sayfasi_goster(app):
     ttk.Label(filtre, text="A başlangıç:").pack(side="left")
     b_c = ttk.Frame(filtre)
     b_c.pack(side="left")
-    baslangic = ttk.Entry(b_c, width=11)
-    baslangic.pack(side="left")
+    baslangic_e = ttk.Entry(b_c, width=11)
+    baslangic_e.pack(side="left")
     bugun = date.today()
-    baslangic.insert(0, date(bugun.year, 1, 1).strftime("%d.%m.%Y"))
-    takvim_butonu(b_c, baslangic)
+    bas_ilk = baslangic or date(bugun.year, 1, 1)
+    bit_ilk = bitis or bugun
+    baslangic_e.insert(0, bas_ilk.strftime("%d.%m.%Y") if hasattr(bas_ilk, "strftime") else str(bas_ilk))
+    takvim_butonu(b_c, baslangic_e)
 
     ttk.Label(filtre, text="A bitiş:").pack(side="left", padx=(8, 0))
     e_c = ttk.Frame(filtre)
     e_c.pack(side="left")
-    bitis = ttk.Entry(e_c, width=11)
-    bitis.pack(side="left")
-    bitis.insert(0, bugun.strftime("%d.%m.%Y"))
-    takvim_butonu(e_c, bitis)
+    bitis_e = ttk.Entry(e_c, width=11)
+    bitis_e.pack(side="left")
+    bitis_e.insert(0, bit_ilk.strftime("%d.%m.%Y") if hasattr(bit_ilk, "strftime") else str(bit_ilk))
+    takvim_butonu(e_c, bitis_e)
+    baslangic = baslangic_e
+    bitis = bitis_e
 
     karsilastir_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(filtre, text="Karşılaştır", variable=karsilastir_var).pack(side="left", padx=(12, 4))
@@ -148,6 +152,20 @@ def gelir_tablosu_sayfasi_goster(app):
 
     for metin, mod in (("Bu ay", "bu_ay"), ("Önceki ay", "onceki_ay"), ("Yılbaşından bugüne", "yilbasi")):
         ttk.Button(filtre2, text=metin, command=lambda m=mod: _kisayol(m)).pack(side="left", padx=2)
+
+    def _ortak_kisayol(anahtar):
+        from database.islem_saati import bugun_istanbul
+        from database.rapor_donem import donem_hesap_araligi
+
+        b, e = donem_hesap_araligi(anahtar, bugun_istanbul())
+        baslangic.delete(0, "end")
+        baslangic.insert(0, b.strftime("%d.%m.%Y"))
+        bitis.delete(0, "end")
+        bitis.insert(0, e.strftime("%d.%m.%Y"))
+        _zamanla_yenile()
+
+    for anahtar, etiket in (("bugun", "Bugün"), ("bu_hafta", "Bu Hafta"), ("gecen_hafta", "Geçen Hafta")):
+        ttk.Button(filtre2, text=etiket, command=lambda a=anahtar: _ortak_kisayol(a)).pack(side="left", padx=2)
 
     ttk.Label(filtre2, text="Stok maliyet:").pack(side="left", padx=(12, 0))
     yontem = ttk.Combobox(filtre2, values=list(MALIYET_YONTEMLERI_RAPOR), state="readonly", width=28)
@@ -655,6 +673,21 @@ def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapo
             if callable(yukleyici):
                 yukleyici(zorla=True)
 
+        from kredi_erisim_ui import GiderKaynaklari, cubuk_bagla
+
+        def _gider_id(iid):
+            ac = (pencere._gt["kayit"].get(iid) or {}).get("ac") or {}
+            return int(ac["id"]) if ac.get("modul") == "gider_fis" and ac.get("id") else None
+
+        def _kredi_yenile():
+            yukleyici = getattr(pencere, "_gt_yukle", None)
+            if callable(yukleyici):
+                pencere._gt_koru = (_gider_id(agac.selection()[0]) if agac.selection() else None, agac.yview()[0])
+                yukleyici(zorla=True)
+
+        cubuk_bagla(agac, GiderKaynaklari(_gider_id), _kredi_yenile, kap=pencere, karma=True, cift_tik=False,
+                    secimde=True, ad="gelir_tablosu_detay")
+
     else:
         pencere.deiconify()
         pencere.lift()
@@ -786,6 +819,15 @@ def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapo
             )
             kayitlar[iid] = s
         pencere._gt["kayit"] = kayitlar
+        koru = getattr(pencere, "_gt_koru", None)
+        if koru is not None:
+            pencere._gt_koru = None
+            for iid, s in kayitlar.items():
+                ac = s.get("ac") or {}
+                if koru[0] and ac.get("modul") == "gider_fis" and ac.get("id") == koru[0]:
+                    agac.selection_set(iid)
+                    break
+            agac.yview_moveto(koru[1])
         if uyari and callable(yenile_rapor):
             yenile_rapor()
 

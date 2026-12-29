@@ -399,4 +399,5 @@ class CariKaynakEngel(Base):
 
 # Cari hareket kaydedilirken USD karşılığını yazan oturum dinleyicisi
 from database import cari_usd_karsilik_service as _cari_usd_karsilik_service  # noqa: E402,F401
+from database import fatura_cari_tasima_service as _fatura_cari_tasima_service  # noqa: E402,F401
 from database.models import cari_risk as _cari_risk  # noqa: E402,F401

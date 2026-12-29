@@ -318,6 +318,11 @@ def gider_fisi_onizle(parent, belge_no: str, *, fis_id: int | None = None) -> bo
             alanlar,
             muhasebe=("gider_fisi", ilk_id) if ilk_id else None,
         )
+        from kredi_erisim_ui import belge_cubugu, gider_kaynagi
+
+        secili = next((s.get("id") for s in ozet["satirlar"] if (s.get("belge_no") or "").strip() == belge_no), ilk_id)
+        if secili:
+            belge_cubugu(dialog, gider_kaynagi(secili), once=dialog._alt_serit)
         if dialog.winfo_exists():
             parent.wait_window(dialog)
         return True
@@ -375,6 +380,12 @@ def gider_fisi_onizle(parent, belge_no: str, *, fis_id: int | None = None) -> bo
     alanlar = _alanlar_kur(fis)
 
     def _duzenle():
+        from kredi_erisim_ui import gider_kaynagi, islem_calistir
+
+        kredi_k = gider_kaynagi(fis.id)
+        if kredi_k:
+            islem_calistir(dialog, "odemeler" if kredi_k.get("odeme_id") else "masraf", kredi_k)
+            return
         from gider_fisi_ui import GiderFisiDuzenleDialog
 
         dlg = GiderFisiDuzenleDialog(dialog, fisi_id=int(fis.id))
@@ -456,6 +467,14 @@ def gider_fisi_onizle(parent, belge_no: str, *, fis_id: int | None = None) -> bo
         ek_butonlar=ek,
         dipnot=dip,
     )
+    from kredi_erisim_ui import belge_cubugu, gider_kaynagi
+
+    def _kredi_yenile():
+        yen = FinansService.gider_fisi_getir(int(fis.id))
+        if yen:
+            dialog.alanlari_yenile(_alanlar_kur(yen))
+
+    belge_cubugu(dialog, gider_kaynagi(fis.id), once=dialog._alt_serit, yenile=_kredi_yenile)
     if dialog.winfo_exists():
         parent.wait_window(dialog)
     return True
@@ -528,6 +547,10 @@ def gider_fisi_sil(parent, *, gider_fisi_id: int | None = None, belge_no: str | 
             if not fis:
                 raise ValueError("Gider fişi bulunamadı.")
             gider_fisi_id = int(fis.id)
+        from kredi_erisim_ui import gider_kaynagi, kredi_silme_yonlendir
+
+        if kredi_silme_yonlendir(parent, gider_kaynagi(int(gider_fisi_id))):
+            return False
         ozet = gk.gider_fisi_silme_ozeti(int(gider_fisi_id))
     except (ValueError, TypeError) as hata:
         messagebox.showerror("Silinemedi", str(hata), parent=parent)
@@ -611,11 +634,14 @@ def kk_odeme_kalici_sil_ui(parent, *, belge_no: str) -> bool:
 def _cari_virman_alanlari(belge_no: str) -> list[tuple[str, str]]:
     from database.cari_service import CariService
 
+    from database.islem_saati import saat_metni
+
     kayit = CariService.virman_getir(belge_no)
     return [
         ("Belge no", belge_no),
         ("Tür", "Cari Virman"),
         ("Tarih", _tarih(kayit["tarih"])),
+        ("İşlem Saati", saat_metni(kayit.get("islem_saati"))),
         ("Kaynak cari", f"{kayit['kaynak_kodu']} — {kayit['kaynak_unvan']}"),
         ("Hedef cari", f"{kayit['hedef_kodu']} — {kayit['hedef_unvan']}"),
         ("Tutar", _para(kayit["tutar"])),
@@ -1212,16 +1238,20 @@ def _kredi_belge_ac(parent, belge_no: str, *, tur: str = "") -> bool:
             parent=parent,
         ):
             return
+        from database.kredi_erisim_service import kayit_baglami
+        from kredi_erisim_ui import kayit_sonrasi
+
         try:
-            BankaKrediService.odeme_iptal(
-                odeme_id=int(kaynak["kaynak_id"]),
-                neden="Kullanıcı — banka hareketinden ödeme iptal",
-            )
+            with kayit_baglami(baglam_kutu[0]):
+                BankaKrediService.odeme_iptal(
+                    odeme_id=int(kaynak["kaynak_id"]),
+                    neden="Kullanıcı — banka hareketinden ödeme iptal",
+                )
         except Exception as exc:
             messagebox.showerror("İptal", str(exc), parent=parent)
             return
         messagebox.showinfo("İptal", "Kredi ödemesi iptal edildi.", parent=parent)
-        dialog.destroy()
+        kayit_sonrasi(dialog, baglam, mesaj="Kredi ödemesi iptal edildi.")
 
     if kaynak.get("kaynak_turu") == "BANKA_KREDI":
         det = BankaKrediService.kredi_detay(int(kaynak["kaynak_id"])) or {}
@@ -1244,6 +1274,10 @@ def _kredi_belge_ac(parent, belge_no: str, *, tur: str = "") -> bool:
             sil_komut=sil,
             dipnot="Sil = kullandırım iptal (iki hesap etkisi birlikte). Düzenleme: Krediler ekranı.",
         )
+        from kredi_erisim_ui import belge_cubugu, kaynak_kapsam
+
+        belge_cubugu(dialog, kaynak_kapsam(kredi_idler=[int(kaynak["kaynak_id"])], baslik="Kredinin taksitleri"),
+                     once=dialog._alt_serit)
     else:
         odeme_id = int(kaynak["kaynak_id"])
         from database.database import get_session
@@ -1270,20 +1304,39 @@ def _kredi_belge_ac(parent, belge_no: str, *, tur: str = "") -> bool:
             ("Açıklama", od_acik),
         ]
 
-        def _duzenle_gider():
-            from kredi_gider_fisi_ui import kredi_gider_fisini_ac
+        from database import kredi_erisim_service as KE
+        from kredi_erisim_ui import belge_cubugu, islem_calistir
 
-            kredi_gider_fisini_ac(parent, odeme_belge_no=kaynak.get("belge_no"))
+        try:
+            baglam = KE.baglam_al(odeme_id=odeme_id)
+        except (ValueError, PermissionError) as hata:
+            messagebox.showerror("Kredi Ödemesi", str(hata), parent=parent)
+            return True
+        baglam_kutu = [baglam]
+        k = {"kredi_id": baglam.kredi_id, "taksit_id": baglam.taksit_id, "odeme_id": odeme_id}
+
+        def _duzenle_odeme():
+            islem_calistir(dialog, "odemeler", dict(k), firma=baglam.firma)
+
+        def _yenile():
+            baglam_kutu[0] = KE.baglam_yenile(baglam)
+            o = KE.odeme_detay(odeme_id)
+            yeni = dict(dialog.alanlar)
+            yeni["Durum"] = o["durum"]
+            yeni["Toplam"] = _para(o["pay"])
+            yeni["Açıklama"] = o["aciklama"] or "—"
+            dialog.alanlari_yenile(list(yeni.items()))
 
         sil = _sil_odeme if (kaynak.get("durum") or "").upper() != "IPTAL" else None
         dialog = BelgeOnizlemeDialog(
             parent,
             "Kredi Ödemesi",
             alanlar,
-            duzenle_komut=_duzenle_gider,
+            duzenle_komut=_duzenle_odeme,
             sil_komut=sil,
-            dipnot="Düzenle = gider fişi; Sil = ödeme iptal (anapara + faiz/masraf birlikte).",
+            dipnot="Düzenle = bu ödeme; Sil = ödeme iptal (anapara + faiz/masraf birlikte).",
         )
+        belge_cubugu(dialog, k, once=dialog._alt_serit, yenile=_yenile)
     if dialog.winfo_exists():
         parent.wait_window(dialog)
     return True
@@ -1485,6 +1538,12 @@ def finans_belge_ac(parent, tur: str, belge_no: str) -> bool:
     tur = (tur or "").strip()
     if not belge_no:
         return False
+
+    tur_u = (tur or "").upper()
+    if "BANKA BORÇ DEKONTU" in tur_u or "BANKA ALACAK DEKONTU" in tur_u:
+        from banka_dekont_ui import banka_dekont_belge_ac
+
+        return banka_dekont_belge_ac(parent, belge_no)
 
     if belge_no.startswith("KKC-") or tur == "KK Çekimi":
         from app import KkCekimiDialog
@@ -1895,6 +1954,10 @@ def evo_banka_hareket_onizle(parent, belge_no: str, tur: str = "", *, hareket_id
         dlg = dialog_ref["dlg"]
         if dlg is None or not dlg.winfo_exists():
             return
+        from kredi_erisim_ui import hareket_kaynagi, kredi_silme_yonlendir
+
+        if kredi_silme_yonlendir(dlg, hareket_kaynagi(har.get("id"))):
+            return
         n = _kalici_sil_uyari_penceresi(
             dlg,
             baslik="Evrakı Sil",
@@ -1937,6 +2000,9 @@ def evo_banka_hareket_onizle(parent, belge_no: str, tur: str = "", *, hareket_id
         sil_etiket="Evrakı Sil",
     )
     dialog_ref["dlg"] = dlg
+    from kredi_erisim_ui import belge_cubugu, hareket_kaynagi
+
+    belge_cubugu(dlg, hareket_kaynagi(har.get("id")), once=dlg._alt_serit)
     if dlg.winfo_exists():
         parent.wait_window(dlg)
     return True
@@ -2040,6 +2106,7 @@ def hareket_belgeyi_ac(
     kaynak: str | None = None,
     kayit_id: int | None = None,
     cari_id: int | None = None,
+    yazdir: bool = False,
 ) -> bool:
     """Cari/kasa hareket satırından belge aç — finans + fatura/iade.
 
@@ -2050,6 +2117,13 @@ def hareket_belgeyi_ac(
     tur = (tur or "").strip()
     if not belge_no:
         return False
+    tur_u = tur.upper()
+    if kayit_id and (kaynak or "") == "finans_hareketi" and (
+        "BANKA BORÇ DEKONTU" in tur_u or "BANKA ALACAK DEKONTU" in tur_u
+    ):
+        from banka_dekont_ui import banka_dekont_belge_ac
+
+        return banka_dekont_belge_ac(parent, belge_no, hareket_id=int(kayit_id))
     if kayit_id:
         from database.evrak_kimlik import (
             cari_islem_dogrula,
@@ -2064,6 +2138,18 @@ def hareket_belgeyi_ac(
             satis_hareketi_dogrula(int(kayit_id), belge_no)
         elif kaynak_ad == "finans_hareketi":
             finans_hareketi_dogrula(int(kayit_id), belge_no)
+            from kredi_erisim_ui import hareket_kaynagi, islem_calistir
+
+            kredi_k = None if yazdir else hareket_kaynagi(int(kayit_id))
+            if kredi_k:
+                w = islem_calistir(parent, "ayrinti", kredi_k)
+                if w is not None and w.winfo_exists():
+                    parent.wait_window(w)
+                return True
+        if kaynak_ad in ("cari_islem", "satis_hareketi") and cari_id is not None:
+            from database.evrak_kimlik import cari_hareket_sahibini_dogrula
+
+            cari_hareket_sahibini_dogrula(kaynak_ad, int(kayit_id), belge_no, cari_id)
 
     # Aynı numarada birden fazla kaynak varsa önce seçtir (POS + satış faturası vb.)
     tur_cf = (tur or "").casefold()
@@ -2162,6 +2248,28 @@ def hareket_belgeyi_ac(
         from cari_dekont_ui import dekont_evragi_ac
 
         return dekont_evragi_ac(parent, dekont_hedef, duzenle=False)
+
+    if (
+        kayit_id
+        and (kaynak or "") == "cari_islem"
+        and not belge_no.startswith(("TMK-", "OMK-", "VRM-", "KKC-", "CVR-", "POS-"))
+        and tur in ("Tahsilat", "Ödeme", "CARİ TAHSİLAT", "CARİ ÖDEME")
+    ):
+        from database.database import get_session
+        from database.models.cari import CariIslem
+        from sqlalchemy import select
+
+        with get_session() as session:
+            secilen = session.get(CariIslem, int(kayit_id))
+            if secilen is None:
+                raise ValueError(
+                    f"Cari hareket kaydı {kayit_id} bulunamadı. Başka evrak açılmadı."
+                )
+            ayni = list(session.scalars(
+                select(CariIslem.id).where(CariIslem.belge_no == belge_no)
+            ).all())
+        if len(ayni) > 1:
+            return cari_islem_onizle(parent, belge_no, tur=tur, islem_id=int(kayit_id))
 
     if finans_belge_ac(parent, tur, belge_no):
         return True

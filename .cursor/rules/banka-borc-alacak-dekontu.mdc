@@ -1,0 +1,14 @@
+---
+description: Banka borç/alacak dekontu gelir/gider bağlantısı olmadan tamamlanamaz
+alwaysApply: true
+---
+
+# Banka Borç/Alacak Dekontu
+
+Banka borç/alacak dekontu, geçerli gelir/gider hesabı bağlantısı, dengeli tekil muhasebe etkisi ve izlenebilir kapatma/iptal ilişkisi olmadan tamamlanamaz.
+
+- Dekont bütün banka ve kart ekranlarından aynı ortak form ve `database/banka_dekont_service.py` servisiyle açılır, güncellenir, eşleştirilir, iptal edilir ve silinir. Ekrana özel ikinci kayıt veya silme mantığı yazılmaz.
+- Güncelleme kayıt sürümünü denetler; eşzamanlı değişiklikte eski kaydın üzerine sessizce yazılmaz.
+- Yetkili kalıcı silme yalnız o dekontun kendi hareketini, fişini, gelir/gider hareketini ve tahsisini kaldırır. Banka kartı, gelir/gider hesabı ve başka ödemeler silinmez.
+- Dekont nakit ödeme veya tahsilat sayılmaz. Küçük bakiye kendiliğinden silinmez.
+- Geçmiş borç, devir, ekstre ve mevcut ödemeler şema geçişinde değiştirilmez.

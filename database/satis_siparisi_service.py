@@ -690,7 +690,14 @@ class SatisSiparisiService:
             raise ValueError(f"{para_birimi} siparişte kur sıfırdan büyük olmalıdır.")
         with get_session() as session:
             from database.stok_service import StokService
+            from sqlalchemy import text as _kilit_text
 
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(_kilit_text("SELECT pg_advisory_xact_lock(28122026, 1)"))
+            import sys as _sys
+
+            if "mobil.islem" in _sys.modules:
+                _sys.modules["mobil.islem"].islem_baslangici(session)
             yeni = False
             eski = session.get(SatisSiparisi, siparis_id) if siparis_id else None
             taslak_kalir = not veriler.get("onayla") and (eski is None or (eski.durum or "") == "TASLAK")

@@ -180,6 +180,12 @@ def aktivite_hub_goster(app) -> None:
     tk_buton(alt, "Günlük Sefer / Rota…", lambda: sefer_ekrani_goster(app), rol="yeni").pack(
         side="left", padx=8
     )
+    tk_buton(
+        alt,
+        "Hatırlatma Notları",
+        lambda: __import__("hatirlatma_notu_ui", fromlist=["hatirlatma_notlari_goster"]).hatirlatma_notlari_goster(app),
+        rol="yeni",
+    ).pack(side="left", padx=2)
     harita = AktiviteService.harita_saglayici_durumu()
     ttk.Label(
         alt,

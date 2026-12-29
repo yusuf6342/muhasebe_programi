@@ -155,6 +155,8 @@ def kapanma_sekli_metni(
     return sekil
 
 
+from database.fatura_no_service import kayit_korumasi as _fatura_no_kayit_korumasi
+
 class SatisFaturasiService:
     @staticmethod
     def _tahsilat_saati(tahsilat_tarihi, girilen, ayni_kayit_saati=None, mevcut=None):
@@ -815,10 +817,12 @@ class SatisFaturasiService:
             )
 
         # Sipariş rezerv avansı bu faturaya bağlanır (ikinci kasa yok); serbest FIFO avans sonra.
-        AcikKalemService.siparis_avansini_faturaya_tasi(session, fatura)
-        AcikKalemService.avanslari_uygula(session, fatura.cari_id)
+        if session.info.get("_fatura_cari_avans_atla") != int(fatura.cari_id):
+            AcikKalemService.siparis_avansini_faturaya_tasi(session, fatura)
+            AcikKalemService.avanslari_uygula(session, fatura.cari_id)
 
     @staticmethod
+    @_fatura_no_kayit_korumasi("satis")
     def kaydet(veriler, satir_verileri, fatura_id=None, tahsilat_verileri=None):
         """Faturayı onaysız/taslak kaydeder: satırlar + tahsilat satırları (aynı transaction).
 
@@ -865,6 +869,7 @@ class SatisFaturasiService:
             except ValueError:
                 sp_id = int(sp_raw)
                 sp_ad = (veriler.get("sales_person_full_name") or "").strip() or None
+        tahsilat_verildi = tahsilat_verileri is not None
         tahsilat_verileri = list(tahsilat_verileri or [])
         beklenen_versiyon = veriler.get("row_version")
         from database.alis_fatura_kimlik import (
@@ -878,7 +883,7 @@ class SatisFaturasiService:
         sistem_indeks_dene(_firma_engine, "satis_faturalari")
         istenen_no = sistem_no_temizle(veriler.get("fatura_no"))
         with get_session() as session:
-            if istenen_no:
+            if istenen_no and fatura_id:
                 cakisan = sistem_cakisan(
                     session, SatisFaturasi, istenen_no, haric_id=fatura_id
                 )
@@ -900,6 +905,15 @@ class SatisFaturasiService:
                         "Bu fatura başka bir ekranda veya kullanıcıda değiştirilmiş. "
                         "Listeyi yenileyip faturayı tekrar açın."
                     )
+                from database.fatura_cari_tasima_service import kayit_oncesi
+
+                if kayit_oncesi(
+                    session, "satis_faturasi", fatura, veriler, satir_verileri,
+                    tahsilat_verileri if tahsilat_verildi else None,
+                ):
+                    tasinan_id = int(fatura.id)
+                    session.commit()
+                    return SatisFaturasiService.getir(tasinan_id)
                 onceki_irsaliye_satirlari = [
                     int(s.irsaliye_satiri_id) for s in fatura.satirlar if s.irsaliye_satiri_id
                 ]
@@ -913,9 +927,10 @@ class SatisFaturasiService:
             else:
                 onceki_irsaliye_satirlari = []
                 yeni = True
+                from database.fatura_no_service import yeni_numara_hazirla
+
                 fatura = SatisFaturasi(
-                    fatura_no=istenen_no
-                    or SatisFaturasiService.fatura_no_ayir(session),
+                    fatura_no=yeni_numara_hazirla(session, "satis", veriler),
                     row_version=1,
                 )
                 session.add(fatura)
@@ -958,13 +973,15 @@ class SatisFaturasiService:
                             f"{belge} birimiyle aynı olmalıdır ({kaynak_birim})."
                         )
                 if irs_id:
-                    kaynak = session.get(SatisIrsaliyesiSatiri, int(irs_id))
+                    from database.ortak_islem import kaynak_kilitle
+                    kaynak = kaynak_kilitle(session, SatisIrsaliyesiSatiri, int(irs_id))
                     if not kaynak or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                         raise ValueError("Fatura miktarı irsaliyenin kalan miktarından büyük olamaz.")
                     kaynak.faturalanan_miktar += miktar
                     kaynak.fatura_belge_baglantisi = fatura.fatura_no
                     if kaynak.siparis_satiri_id:
-                        siparis_satiri = session.get(SatisSiparisiSatiri, kaynak.siparis_satiri_id)
+                        from database.ortak_islem import kaynak_kilitle
+                        siparis_satiri = kaynak_kilitle(session, SatisSiparisiSatiri, kaynak.siparis_satiri_id)
                         if siparis_satiri:
                             if miktar > siparis_satiri.miktar - siparis_satiri.faturalanan_miktar:
                                 raise ValueError("Fatura miktarı siparişin kalan miktarından büyük olamaz.")
@@ -972,7 +989,8 @@ class SatisFaturasiService:
                             siparis_satiri.fatura_belge_baglantisi = fatura.fatura_no
                         sip_id = kaynak.siparis_satiri_id
                 elif sip_id:
-                    kaynak = session.get(SatisSiparisiSatiri, int(sip_id))
+                    from database.ortak_islem import kaynak_kilitle
+                    kaynak = kaynak_kilitle(session, SatisSiparisiSatiri, int(sip_id))
                     if not kaynak or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                         raise ValueError("Fatura miktarı siparişin kalan miktarından büyük olamaz.")
                     kaynak.faturalanan_miktar += miktar
@@ -1319,7 +1337,18 @@ class SatisFaturasiService:
             session.flush()
 
             # Cari borç + finans: onay anında (tekrar onayda senkron tek kaynak)
-            SatisFaturasiService._cari_borc_ve_finans_senkron(session, fatura)
+            from database.fatura_cari_tasima_service import (
+                _askidaki_tahsisler, satis_yeniden_onay_geri_bagla,
+            )
+
+            _aski, _ = _askidaki_tahsisler(session, "satis_faturasi", fatura, onay_sirasinda=True)
+            if _aski is not None and _aski.islem == "ASKI_TASI":
+                session.info["_fatura_cari_avans_atla"] = int(fatura.cari_id)
+            try:
+                SatisFaturasiService._cari_borc_ve_finans_senkron(session, fatura)
+                satis_yeniden_onay_geri_bagla(session, fatura)
+            finally:
+                session.info.pop("_fatura_cari_avans_atla", None)
 
             for satir in fatura.satirlar:
                 # İrsaliyeden stok çıkışı yapılmışsa fatura satırında tekrar çıkış yapma
@@ -1445,6 +1474,9 @@ class SatisFaturasiService:
             FinansService.fatura_tahsilatini_geri_al(session, fatura.fatura_no)
             from database.acik_kalem_service import AcikKalemService
 
+            from database.fatura_cari_tasima_service import satis_onay_kaldirma_kaydet
+
+            satis_onay_kaldirma_kaydet(session, fatura)
             AcikKalemService.belge_kalemlerini_sil(
                 session,
                 fatura.fatura_no,
@@ -1748,14 +1780,16 @@ class SatisFaturasiService:
         for satir in satirlar:
             miktar = Decimal(str(satir.miktar or 0))
             if satir.irsaliye_satiri_id:
-                kaynak = session.get(SatisIrsaliyesiSatiri, satir.irsaliye_satiri_id)
+                from database.ortak_islem import kaynak_kilitle
+                kaynak = kaynak_kilitle(session, SatisIrsaliyesiSatiri, satir.irsaliye_satiri_id)
                 if kaynak is None or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                     raise ValueError(
                         f"{satir.urun_kodu}: irsaliyenin kalan miktarı başka faturaya aktarılmış; geri yüklenemez."
                     )
                 kaynak.faturalanan_miktar += miktar
                 if kaynak.siparis_satiri_id:
-                    siparis_satiri = session.get(SatisSiparisiSatiri, kaynak.siparis_satiri_id)
+                    from database.ortak_islem import kaynak_kilitle
+                    siparis_satiri = kaynak_kilitle(session, SatisSiparisiSatiri, kaynak.siparis_satiri_id)
                     if siparis_satiri is not None:
                         if miktar > siparis_satiri.miktar - siparis_satiri.faturalanan_miktar:
                             raise ValueError(
@@ -1763,7 +1797,8 @@ class SatisFaturasiService:
                             )
                         siparis_satiri.faturalanan_miktar += miktar
             elif satir.siparis_satiri_id:
-                kaynak = session.get(SatisSiparisiSatiri, satir.siparis_satiri_id)
+                from database.ortak_islem import kaynak_kilitle
+                kaynak = kaynak_kilitle(session, SatisSiparisiSatiri, satir.siparis_satiri_id)
                 if kaynak is None or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                     raise ValueError(
                         f"{satir.urun_kodu}: siparişin kalan miktarı başka faturaya aktarılmış; geri yüklenemez."
@@ -2021,45 +2056,17 @@ class SatisFaturasiService:
 
     @staticmethod
     def fatura_no_ayir(session) -> str:
-        """Aynı transaction içinde artan fatura no (PG: advisory lock ile yarışsız).
+        """Ortak firma sayacından satış fatura numarası tahsis eder."""
+        from database.fatura_no_service import ayir
 
-        MAX+1 kuralı korunur; eşzamanlı kayıtlarda aynı no üretilmez.
-        SQLite'ta kilit yok — tek kullanıcı yerel kullanım varsayılır; unique indeks güvence.
-        """
-        from sqlalchemy import text
-
-        from database.belge_no_sql import max_sayisal_kuyruk
-
-        onek = SATIS_FATURA_ONEKI
-        bind = session.get_bind()
-        if bind is not None and bind.dialect.name == "postgresql":
-            # Transaction-scoped; kaydet() commit'ine kadar tutulur
-            session.execute(text("SELECT pg_advisory_xact_lock(hashtext('cin_satis_fatura_no'))"))
-        try:
-            max_sira = max_sayisal_kuyruk(
-                session,
-                tablo="satis_faturalari",
-                kolon="fatura_no",
-                onek=onek,
-            )
-        except Exception:
-            numaralar = session.scalars(
-                select(SatisFaturasi.fatura_no).where(
-                    SatisFaturasi.fatura_no.like(f"{onek}%")
-                )
-            ).all()
-            max_sira = 0
-            for no in numaralar:
-                kuyruk = str(no)[len(onek) :]
-                if kuyruk.isdigit():
-                    max_sira = max(max_sira, int(kuyruk))
-        return f"{onek}{max_sira + 1:05d}"
+        return ayir(session, "satis")
 
     @staticmethod
     def fatura_no():
-        """RAY-00001 formatında sonraki satış fatura numarası (önizleme / UI)."""
-        with get_session() as session:
-            return SatisFaturasiService.fatura_no_ayir(session)
+        """RAY-00001 formatında sonraki satış fatura numarası (tüketmeyen önizleme)."""
+        from database.fatura_no_service import onizle
+
+        return onizle("satis")
 
     # ── Sevkiyat / teslimat kopyaları (faturaya kalıcı, kaynak irsaliyeden bağımsız) ──
 

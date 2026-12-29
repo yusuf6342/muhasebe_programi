@@ -79,6 +79,82 @@ def finans_hareketi_dogrula(kayit_id: int, belge_no: str) -> None:
         )
 
 
+def finans_hareketi_coz(kayit_id: int, belge_no: str = "", tur: str = "") -> dict:
+    """Finans hareketinin kalıcı kimliğinden belgeyi ve türü çözer; mali kayıt üretmez."""
+    from database.models.finans import FinansHareketi
+
+    with get_session() as session:
+        kayit = session.get(FinansHareketi, int(kayit_id))
+        if kayit is None:
+            raise EvrakKimlikHatasi(
+                f"Finans hareketi kaydı {kayit_id} bulunamadı. Başka evrak açılmadı."
+            )
+        gercek = (kayit.belge_no or "").strip()
+        gercek_tur = (kayit.hareket_turu or "").strip()
+        secilen = (belge_no or "").strip()
+        if secilen in ("—", "-", "None"):
+            secilen = ""
+        if secilen and secilen != gercek:
+            raise EvrakKimlikHatasi(
+                f"Seçilen evrak {secilen} ile finans hareketi kaydı {kayit_id} "
+                f"({gercek or 'belge numarası yok'}) aynı belge değil. Başka evrak açılmadı."
+            )
+        secilen_tur = (tur or "").strip()
+        if (
+            secilen_tur
+            and secilen_tur not in ("—", "-", "FİNANS")
+            and gercek_tur
+            and secilen_tur.casefold() != gercek_tur.casefold()
+        ):
+            raise EvrakKimlikHatasi(
+                f"Seçilen tür {secilen_tur}, finans hareketi kaydı {kayit_id} türü "
+                f"{gercek_tur}. Başka evrak açılmadı."
+            )
+        if not gercek:
+            raise EvrakKimlikHatasi(
+                f"Finans hareketi kaydı {kayit_id} için kaynak belge bulunamadı. "
+                "Başka evrak açılmadı."
+            )
+        return {
+            "id": int(kayit.id),
+            "belge_no": gercek,
+            "hareket_turu": gercek_tur,
+            "hesap_id": kayit.hesap_id,
+        }
+
+
+def cari_hareket_sahibini_dogrula(kaynak: str, kayit_id: int, belge_no: str, cari_id: int | None) -> None:
+    """Seçilen cari hareket hâlâ aynı belgeye ve aynı cari karta ait olmalı."""
+    from database.models.cari import CariIslem, SatisHareketi
+
+    model = {"cari_islem": CariIslem, "satis_hareketi": SatisHareketi}.get((kaynak or "").strip())
+    if model is None:
+        return
+    with get_session() as session:
+        kayit = session.get(model, int(kayit_id))
+        if kayit is None:
+            raise EvrakKimlikHatasi(
+                f"Cari hareket kaydı {kayit_id} bulunamadı. Başka evrak açılmadı."
+            )
+        gercek = (kayit.belge_no or "").strip()
+        secilen = (belge_no or "").strip()
+        if secilen != gercek:
+            raise EvrakKimlikHatasi(
+                f"Seçilen evrak {secilen} ile cari hareket kaydı {kayit_id} "
+                f"({gercek}) aynı belge değil. Başka evrak açılmadı."
+            )
+        if cari_id is not None:
+            sahipler = {int(kayit.cari_id)} if kayit.cari_id is not None else set()
+            karsi = getattr(kayit, "karsi_cari_id", None)
+            if karsi:
+                sahipler.add(int(karsi))
+            if int(cari_id) not in sahipler:
+                raise EvrakKimlikHatasi(
+                    f"{gercek} belgesinin cari bağlantısı değişmiş. Cari kartı yenileyin. "
+                    "Başka evrak açılmadı."
+                )
+
+
 def gider_fisi_id_ile(fis_id: int, belge_no: str = ""):
     """Gider fişini kayıt numarasından okur. Belge no verilmişse birebir eşit olmalıdır."""
     from database.finans_service import FinansService

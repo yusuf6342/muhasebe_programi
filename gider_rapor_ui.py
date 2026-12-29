@@ -180,7 +180,8 @@ def gider_rapor_ayarlari_goster(app):
 
 
 # --------------------------------------------------------------------------- ortak rapor kabuğu
-def _rapor_kabuk(app, baslik: str, aciklama: str, hesapla_fn, kolonlar, doldur_fn, *, karsilastirma=False):
+def _rapor_kabuk(app, baslik: str, aciklama: str, hesapla_fn, kolonlar, doldur_fn, *, karsilastirma=False,
+                 gider_kimlik=False):
     from gelir_gider_ui import _menu_isaretle
 
     app._icerigi_temizle()
@@ -277,7 +278,7 @@ def _rapor_kabuk(app, baslik: str, aciklama: str, hesapla_fn, kolonlar, doldur_f
                     atla = True
                     break
             if not atla:
-                tablo.insert("", "end", values=vals)
+                tablo.insert("", "end", iid=s.get("iid"), values=vals)
         basliklari_filtre_isaretle(tablo, baslik_map, _liste_filtre)
 
     def yenile(_e=None):
@@ -304,13 +305,23 @@ def _rapor_kabuk(app, baslik: str, aciklama: str, hesapla_fn, kolonlar, doldur_f
             if istek != durum["istek"] or not app.winfo_exists():
                 return
             durum["son"] = veri
-            for i in tablo.get_children():
-                tablo.delete(i)
-            doldur_fn(tablo, ozet, veri)
-            _ham_satirlar.clear()
-            for iid in tablo.get_children():
-                _ham_satirlar.append({"values": tablo.item(iid, "values")})
-            _gorunumu_uygula()
+
+            def _doldur():
+                for i in tablo.get_children():
+                    tablo.delete(i)
+                doldur_fn(tablo, ozet, veri)
+                _ham_satirlar.clear()
+                for iid in tablo.get_children():
+                    _ham_satirlar.append({"values": tablo.item(iid, "values"),
+                                          "iid": iid if gider_kimlik else None})
+                _gorunumu_uygula()
+
+            if gider_kimlik:
+                from kredi_erisim_ui import gorunum_koru
+
+                gorunum_koru(tablo, _doldur)
+            else:
+                _doldur()
 
         def _err(exc):
             if istek == durum["istek"] and app.winfo_exists():
@@ -345,9 +356,19 @@ def _rapor_kabuk(app, baslik: str, aciklama: str, hesapla_fn, kolonlar, doldur_f
             w.bind("<FocusOut>", lambda _e: yenile())
             w.bind("<Return>", lambda _e: yenile())
     yontem.bind("<<ComboboxSelected>>", lambda _e: yenile())
+    if gider_kimlik:
+        from kredi_erisim_ui import GiderKaynaklari, cubuk_bagla
+
+        def _gider_id(iid):
+            tur, _, no = str(iid).partition(":")
+            return int(no) if tur == "gider_fis" and no.isdigit() else None
+
+        cubuk_bagla(tablo, GiderKaynaklari(_gider_id), yenile, kap=app.icerik, karma=True, secimde=True,
+                    ad="gider_detay_raporu")
     yenile()
     if hasattr(app, "nav_sayfa_isaretle"):
-        app.nav_sayfa_isaretle(lambda: _rapor_kabuk(app, baslik, aciklama, hesapla_fn, kolonlar, doldur_fn, karsilastirma=karsilastirma))
+        app.nav_sayfa_isaretle(lambda: _rapor_kabuk(app, baslik, aciklama, hesapla_fn, kolonlar, doldur_fn,
+                                                    karsilastirma=karsilastirma, gider_kimlik=gider_kimlik))
 
 
 def r01_goster(app):
@@ -573,9 +594,11 @@ def r06_goster(app):
         )
         kaynak_map.clear()
         for s in f.get("detay") or []:
+            sabit = f"{s.get('kaynak')}:{s.get('kaynak_id')}" if s.get("kaynak_id") else None
             iid = tablo.insert(
                 "",
                 "end",
+                iid=sabit if sabit and not tablo.exists(sabit) else None,
                 values=(
                     s.get("belge_no"),
                     s.get("tarih").strftime("%d.%m.%Y") if s.get("tarih") else "",
@@ -592,7 +615,9 @@ def r06_goster(app):
                 ),
             )
             if s.get("kaynak") == "gider_fis" and s.get("kaynak_id"):
-                kaynak_map[iid] = int(s["kaynak_id"])
+                kaynak_map[iid] = ("gider_fis", int(s["kaynak_id"]))
+            elif s.get("kaynak") == "banka_dekont" and s.get("kaynak_id"):
+                kaynak_map[iid] = ("banka_dekont", int(s["kaynak_id"]))
 
     def _fisi_ac(tablo):
         sec = tablo.selection()
@@ -602,6 +627,13 @@ def r06_goster(app):
         if not fid:
             messagebox.showinfo("Gider Fişi", "Bu satırdan fiş açılamıyor.", parent=app)
             return
+        if isinstance(fid, tuple) and fid[0] == "banka_dekont":
+            from banka_dekont_ui import banka_dekont_formu_ac
+
+            banka_dekont_formu_ac(app, dekont_id=fid[1])
+            return
+        if isinstance(fid, tuple):
+            fid = fid[1]
         from kredi_gider_fisi_ui import kredi_gider_fisini_ac
 
         kredi_gider_fisini_ac(app, fis_id=fid)
@@ -686,6 +718,14 @@ def r06_goster(app):
     alt.pack(fill="x", pady=6)
     ttk.Button(alt, text="Gider Fişini Aç", command=lambda: _fisi_ac(tablo)).pack(side="left")
     ttk.Button(alt, text="Yenile", command=yenile).pack(side="right")
+    from kredi_erisim_ui import GiderKaynaklari, cubuk_bagla
+
+    def _gider_id(iid):
+        k = kaynak_map.get(iid)
+        return k[1] if k and k[0] == "gider_fis" else None
+
+    cubuk_bagla(tablo, GiderKaynaklari(_gider_id), yenile, kap=app.icerik, karma=True, cift_tik=False,
+                ad="finansman_raporu")
     for w in (bas, bit):
         w.bind("<FocusOut>", lambda _e: yenile())
         w.bind("<Return>", lambda _e: yenile())
@@ -745,9 +785,11 @@ def r08_goster(app):
             )
         )
         for s in v["satirlar"]:
+            sabit = f"{s.get('kaynak')}:{s.get('kaynak_id')}" if s.get("kaynak") == "gider_fis" else None
             tablo.insert(
                 "",
                 "end",
+                iid=sabit if sabit and not tablo.exists(sabit) else None,
                 values=(
                     s.get("belge_no"),
                     s.get("tarih").strftime("%d.%m.%Y") if s.get("tarih") else "",
@@ -774,4 +816,5 @@ def r08_goster(app):
             ("kaynak", "Kaynak", 100, "w"),
         ),
         doldur,
+        gider_kimlik=True,
     )

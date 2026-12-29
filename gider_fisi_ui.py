@@ -1056,6 +1056,10 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
         return "break"
 
     tablo.bind("<Double-1>", _cift_tik)
+    from kredi_erisim_ui import GiderKaynaklari, cubuk_bagla
+
+    cubuk_bagla(tablo, GiderKaynaklari(lambda iid: (state["satir_meta"].get(iid) or {}).get("id")), yenile,
+                kap=govde, karma=True, cift_tik=False, secimde=True, ad="gider_fisleri")
 
     yenile()
     if hasattr(app, "nav_sayfa_isaretle"):

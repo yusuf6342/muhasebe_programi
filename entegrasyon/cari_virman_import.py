@@ -177,6 +177,7 @@ def aktar_dosyadan(yol: str | Path) -> VirmanImportSonuc:
                 tutar,
                 aciklama=_temiz(satir.get("aciklama")) or None,
                 belge_no=belge[:50],
+                islem_saati=None,
             )
             sonuc.olusturulan += 1
         except Exception as exc:  # noqa: BLE001

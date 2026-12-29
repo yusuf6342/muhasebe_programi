@@ -263,6 +263,11 @@ def servis_sistem_goster(app) -> None:
 
     app._icerigi_temizle()
     ttk.Label(app.icerik, text="SERVİS VE SİSTEM", style="Baslik.TLabel").pack(anchor="w")
+    if oturum.role_kod == "YONETICI" or oturum.has_permission("sistem_ayarlari"):
+        def _mobil_durum():
+            from mobil_durum_ui import goster
+            goster(app)
+        ttk.Button(app.icerik, text="Mobil bağlantı durumu", command=_mobil_durum).pack(anchor="w", pady=(4, 4))
     ttk.Label(
         app.icerik,
         text=(

@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from database.database import get_session
 from database.access import yazma_zorunlu
+from database.islem_saati import OTOMATIK
 from database.finans_service import FinansService
 from database.models.cari import Cari, CariIslem, SatisHareketi
 # SatisFaturasi ilişkileri — önce hedef sınıflar kayda alınmalı
@@ -1009,16 +1010,24 @@ class CariService:
                 "cari_id": cari_id,
                 "hareket_kaynak": "cari_islem",
                 "hareket_id": int(islem.id),
+                "islem_saati": getattr(islem, "islem_saati", None),
             })
         from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
+        from database.islem_saati import cari_belge_saatleri, cari_olay_turu_mu
 
         saatler = belge_saatleri(
             session,
             [k.get("belge_no") for k in kayitlar if tahsilat_belgesi_mi(k.get("belge_no"), k.get("tur"))],
         )
+        olay_saatleri = cari_belge_saatleri(
+            session,
+            [k.get("belge_no") for k in kayitlar if cari_olay_turu_mu(k.get("tur"))],
+        )
         for kayit in kayitlar:
             if tahsilat_belgesi_mi(kayit.get("belge_no"), kayit.get("tur")):
                 kayit["islem_saati"] = saatler.get((kayit.get("belge_no") or "").strip())
+            elif cari_olay_turu_mu(kayit.get("tur")):
+                kayit["islem_saati"] = olay_saatleri.get((kayit.get("belge_no") or "").strip())
         # Kronolojik çalışan bakiye → Kalan Bakiye kolonu
         kayitlar.sort(key=lambda item: (item["tarih"], item["belge_no"], item["tur"]))
         calisan = Decimal("0")
@@ -2188,6 +2197,7 @@ class CariService:
         tutar,
         aciklama: str | None = None,
         belge_no: str | None = None,
+        islem_saati=OTOMATIK,
     ) -> tuple[CariIslem, CariIslem]:
         tutar = CariService._tutar(tutar)
         if tutar <= 0:
@@ -2217,17 +2227,25 @@ class CariService:
 
             CariService._alacak_uygula(session, kaynak_id, tutar, belgeno, tarih, kaynak_tur="VIRMAN")
             AcikKalemService.borc_etkisi(session, hedef_id, tutar, belge_no=belgeno, tarih=tarih)
+            from database.islem_saati import OTOMATIK, saat_ayikla, yeni_olay_saati
+
+            if islem_saati is None:
+                saat = None
+            elif islem_saati is OTOMATIK:
+                saat = yeni_olay_saati(tarih)
+            else:
+                saat = saat_ayikla(islem_saati)
             kaynak_islem = CariIslem(
                 cari_id=kaynak_id, tarih=tarih, islem_turu="Cari Virman", belge_no=belgeno,
                 aciklama=aciklama or f"Alacak → borç: {hedef.cari_kodu} {hedef.unvan}",
                 borc=Decimal("0"), alacak=tutar,
-                karsi_cari_id=hedef_id,
+                karsi_cari_id=hedef_id, islem_saati=saat,
             )
             hedef_islem = CariIslem(
                 cari_id=hedef_id, tarih=tarih, islem_turu="Cari Virman", belge_no=belgeno,
                 aciklama=aciklama or f"Borç ← alacak: {kaynak.cari_kodu} {kaynak.unvan}",
                 borc=tutar, alacak=Decimal("0"),
-                karsi_cari_id=kaynak_id,
+                karsi_cari_id=kaynak_id, islem_saati=saat,
             )
             session.add(kaynak_islem)
             session.add(hedef_islem)
@@ -2249,12 +2267,16 @@ class CariService:
                 .order_by(CariIslem.tarih.desc(), CariIslem.id.desc())
             ).all()
             sonuc = []
+            from database.islem_saati import cari_belge_saatleri
+
+            saatler = cari_belge_saatleri(session, [i.belge_no for i in islemler])
             for islem in islemler:
                 kaynak = session.get(Cari, islem.cari_id)
                 hedef = session.get(Cari, islem.karsi_cari_id) if islem.karsi_cari_id else None
                 kayit = {
                     "belge_no": islem.belge_no,
                     "tarih": islem.tarih,
+                    "islem_saati": saatler.get((islem.belge_no or "").strip()),
                     "tutar": islem.alacak,
                     "aciklama": islem.aciklama or "",
                     "kaynak_id": islem.cari_id,
@@ -2294,6 +2316,9 @@ class CariService:
             hedef_islem = next((i for i in islemler if i.borc > 0), None)
             if kaynak_islem is None or hedef_islem is None:
                 raise ValueError("Virman fişi eksik kayıtlı.")
+            from database.islem_saati import cari_belge_saatleri
+
+            saat = cari_belge_saatleri(session, [belge_no]).get(belge_no)
             kaynak = session.get(Cari, kaynak_islem.cari_id)
             hedef = session.get(Cari, hedef_islem.cari_id)
             return {
@@ -2309,6 +2334,7 @@ class CariService:
                 "kaynak_unvan": kaynak.unvan if kaynak else "",
                 "hedef_kodu": hedef.cari_kodu if hedef else "",
                 "hedef_unvan": hedef.unvan if hedef else "",
+                "islem_saati": saat,
             }
 
     @staticmethod

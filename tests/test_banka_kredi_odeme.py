@@ -98,9 +98,12 @@ class BankaKrediOdemeTest(unittest.TestCase):
             self.mev_id = mev.id
             self.kred_id = kred.id
 
+        self._orig_bks = {
+            ad: bks.BankaKrediService.__dict__[ad]
+            for ad in ("_izin", "_iptal_izni", "schema_hazirla")
+        }
         bks.BankaKrediService._izin = staticmethod(lambda *a, **k: None)
         bks.BankaKrediService._iptal_izni = staticmethod(lambda: None)
-        bks.BankaKrediService._muhasebe_fis_olustur = staticmethod(lambda *a, **k: None)
         bks.BankaKrediService.schema_hazirla = staticmethod(lambda: None)
 
         from database.finans_service import FinansService
@@ -178,6 +181,8 @@ class BankaKrediOdemeTest(unittest.TestCase):
         from database.finans_service import FinansService
         import database.finans_service as fs
 
+        for ad, deger in self._orig_bks.items():
+            setattr(bks.BankaKrediService, ad, deger)
         FinansService.cikis_kontrol = self._orig_cikis
         fs.get_session = self._orig_fs_session
         self.engine.dispose()

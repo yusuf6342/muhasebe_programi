@@ -104,6 +104,7 @@ class CariVirmanImporter(BaseImporter):
             v["tutar"],
             aciklama=v.get("aciklama"),
             belge_no=v.get("belge_no"),
+            islem_saati=None,
         )
         hedef_id = None
         if isinstance(sonuc_v, tuple) and sonuc_v:

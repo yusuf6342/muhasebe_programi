@@ -65,7 +65,13 @@ def _onceki_ay(d: date | None = None) -> tuple[date, date]:
     return bitis.replace(day=1), bitis
 
 
-def satis_kar_analizi_goster(app) -> None:
+def satis_kar_analizi_goster(
+    app,
+    *,
+    baslangic=None,
+    bitis=None,
+    maliyet_yontemi=None,
+) -> None:
     if not (maliyet_izinli() and kar_izinli()):
         messagebox.showwarning(
             "Yetki",
@@ -104,11 +110,17 @@ def satis_kar_analizi_goster(app) -> None:
     arac = tk.Frame(app.icerik, bg=ACIK_BG)
     arac.pack(fill="x", padx=8, pady=(8, 0))
 
-    bas_var = tk.StringVar(value=_ay_basi().strftime("%d.%m.%Y"))
-    bit_var = tk.StringVar(value=date.today().strftime("%d.%m.%Y"))
+    bas_var = tk.StringVar(
+        value=(baslangic or _ay_basi()).strftime("%d.%m.%Y")
+        if not isinstance(baslangic, str)
+        else baslangic
+    )
+    bit_var = tk.StringVar(
+        value=(bitis or date.today()).strftime("%d.%m.%Y") if not isinstance(bitis, str) else bitis
+    )
     kbas_var = tk.StringVar(value="")
     kbit_var = tk.StringVar(value="")
-    yontem_var = tk.StringVar(value="FIFO")
+    yontem_var = tk.StringVar(value=maliyet_yontemi or "FIFO")
     karlilik_var = tk.StringVar(value="tumu")
     urun_var = tk.StringVar()
     depo_var = tk.StringVar()
@@ -178,6 +190,24 @@ def satis_kar_analizi_goster(app) -> None:
             messagebox.showwarning("Tarih", str(exc), parent=app)
 
     ttk.Button(s1, text="Önceki eş dönem", command=onceki_oner).pack(side="left", padx=6)
+
+    def _kisayol(anahtar):
+        from database.islem_saati import bugun_istanbul
+        from database.rapor_donem import donem_hesap_araligi
+
+        b, e = donem_hesap_araligi(anahtar, bugun_istanbul())
+        bas_var.set(b.strftime("%d.%m.%Y"))
+        bit_var.set(e.strftime("%d.%m.%Y"))
+
+    for anahtar, etiket in (
+        ("bugun", "Bugün"),
+        ("bu_hafta", "Bu Hafta"),
+        ("gecen_hafta", "Geçen Hafta"),
+        ("bu_ay", "Bu Ay"),
+        ("gecen_ay", "Geçen Ay"),
+        ("bu_yil", "Bu Yıl"),
+    ):
+        ttk.Button(s1, text=etiket, command=lambda a=anahtar: _kisayol(a)).pack(side="left", padx=2)
 
     s2 = _satir(filtre)
     ttk.Label(s2, text="Ürün:").pack(side="left")

@@ -242,6 +242,11 @@ class KkEkstreDetayDialog(tk.Toplevel):
         btn = ttk.Frame(self)
         btn.pack(fill="x", padx=10, pady=4)
         ttk.Button(btn, text="Ödeme Yap", command=self._odeme).pack(side="left", padx=2)
+        ttk.Button(
+            btn,
+            text="Gelir/Gider Hesabına Bağlı Dekont ile Kapat",
+            command=self._dekont_kapat,
+        ).pack(side="left", padx=2)
         ttk.Button(btn, text="Kısmi Ödeme", command=self._kismi).pack(side="left", padx=2)
         ttk.Button(btn, text="Tamamını Öde", command=self._tamami).pack(side="left", padx=2)
         ttk.Button(btn, text="PDF Kaydet", command=self._pdf_kaydet).pack(side="left", padx=2)
@@ -316,6 +321,7 @@ class KkEkstreDetayDialog(tk.Toplevel):
             self.tv_odeme.heading(k, text=b)
             self.tv_odeme.column(k, width=w, anchor="w" if k in ("hesap", "durum") else "center")
         self.tv_odeme.pack(fill="x", padx=10, pady=(2, 8))
+        self.tv_odeme.bind("<Double-1>", self._kapatma_ac)
         try:
             from treeview_excel_cizgi import tabloya_izgara_bagla
 
@@ -352,7 +358,9 @@ class KkEkstreDetayDialog(tk.Toplevel):
         elif d.get("banka_kapandi") and pc_fark > 0 and Decimal(str(d.get("kalan") or 0)) <= 0:
             durum_metin = f"Banka ekstresi ödendi · PC farkı {_para(pc_fark)} ödeme yükünde değil"
         self.lbl_ekstre.configure(text=(
-            f"Ekstre toplamı: {_para(d.get('tl_tutar'))}  ·  Ödenen: {_para(d.get('odenen'))}  ·  "
+            f"Ekstre toplamı: {_para(d.get('tl_tutar'))}  ·  "
+            f"Ödemeyle kapanan: {_para(d.get('odemeyle_kapanan', d.get('odenen')))}  ·  "
+            f"Dekontla kapanan: {_para(d.get('dekontla_kapanan') or 0)}  ·  "
             f"{durum_metin}"))
         oz = d.get("kart_ozeti") or {}
         if oz.get("limit_tanimli"):
@@ -420,6 +428,18 @@ class KkEkstreDetayDialog(tk.Toplevel):
         kayitlar = self.detay.get("odemeler") or []
         mahsuplar = self.detay.get("mahsup_odemeleri", [o for o in kayitlar if not o.get("iptal")])
         asil_belgeler = {o["belge_no"] for o in kayitlar}
+        for kapat in self.detay.get("dekont_kapatmalari") or []:
+            self._odeme_ham.append({
+                "iid": kapat.get("belge_no"),
+                "values": (
+                    _tarih(kapat.get("tarih")),
+                    kapat.get("belge_no") or "",
+                    _para(kapat.get("tutar")),
+                    kapat.get("kapatma_sebebi") or "Dekont ile kapandı",
+                    "Dekont ile kapandı",
+                    "Geçerli",
+                ),
+            })
         for o in [*mahsuplar, *(o for o in kayitlar if o.get("iptal"))]:
             durum = "Geçerli"
             if o["belge_no"] not in asil_belgeler or o.get("odeme_belge_tutari", o["tutar"]) != o["tutar"]:
@@ -452,6 +472,27 @@ class KkEkstreDetayDialog(tk.Toplevel):
             self._detay_ham.append({"values": values})
         self._detay_filtre_yenile()
 
+    def _dekont_kapat(self):
+        from database.database import get_session
+        from database.models.finans import KrediKartiTanimi
+        from banka_dekont_ui import banka_dekont_formu_ac
+
+        kid = self.detay.get("kredi_karti_id")
+        with get_session() as session:
+            kart = session.get(KrediKartiTanimi, int(kid)) if kid else None
+            hid = int(kart.bagli_hesap_id) if kart and kart.bagli_hesap_id else None
+        if not hid:
+            messagebox.showinfo("Dekont", "Kartın bağlı finans hesabı yok.", parent=self)
+            return
+        banka_dekont_formu_ac(
+            self,
+            finans_hesap_id=hid,
+            tur="BORC",
+            ekstre_id=int(self.detay["ekstre_id"]),
+            tutar=self.detay.get("kalan"),
+            yenile_cb=self._yenile_detay,
+        )
+
     def _yenile_detay(self):
         from database.kredi_karti_ekstre_service import KrediKartiEkstreService
 
@@ -462,6 +503,18 @@ class KkEkstreDetayDialog(tk.Toplevel):
                 self.yenile_cb()
         except Exception as exc:
             messagebox.showerror("Ekstre", str(exc), parent=self)
+
+    def _kapatma_ac(self, _e=None):
+        secim = self.tv_odeme.selection()
+        if not secim:
+            return
+        belge = str(self.tv_odeme.item(secim[0], "values")[1] if self.tv_odeme.item(secim[0], "values") else "")
+        for kapat in self.detay.get("dekont_kapatmalari") or []:
+            if kapat.get("belge_no") == belge and kapat.get("dekont_id"):
+                from banka_dekont_ui import banka_dekont_formu_ac
+
+                banka_dekont_formu_ac(self, dekont_id=int(kapat["dekont_id"]), yenile_cb=self._yenile_detay)
+                return
 
     def _odeme_iptal(self):
         from tkinter import simpledialog
@@ -656,6 +709,13 @@ class KkEkstreOdemeDialog(tk.Toplevel):
             value="BANKAMATIK",
             command=self._yontem_degisti,
         ).pack(anchor="w")
+        ttk.Radiobutton(
+            yontem_fr,
+            text="Gelir/Gider Hesabına Bağlı Dekont ile Kapat",
+            variable=self._yontem,
+            value="DEKONT",
+            command=self._yontem_degisti,
+        ).pack(anchor="w")
 
         yardim = ttk.LabelFrame(self, text="Tutar yardımcısı (serbest değiştirilebilir)", padding=8)
         yardim.pack(fill="x", padx=12, pady=(4, 4))
@@ -737,6 +797,12 @@ class KkEkstreOdemeDialog(tk.Toplevel):
 
     def _yontem_degisti(self):
         yontem = self._yontem.get()
+        if yontem == "DEKONT":
+            self.hesap.set("")
+            self.hesap.configure(state="disabled")
+            self._kaynak_etiket.configure(text="Dekont başka banka/kasa hesabı kullanmaz")
+            return
+        self.hesap.configure(state="readonly")
         self._hesaplar = _odeme_hesaplari(yontem=yontem)
         self.hesap.configure(values=[h[1] for h in self._hesaplar])
         self.hesap.set("")
@@ -819,6 +885,28 @@ class KkEkstreOdemeDialog(tk.Toplevel):
         except ValueError as exc:
             messagebox.showerror("Tutar", str(exc), parent=self)
             return
+        yontem = self._yontem.get()
+        if yontem == "DEKONT":
+            from database.database import get_session
+            from database.models.finans import KrediKartiTanimi
+            from banka_dekont_ui import banka_dekont_formu_ac
+
+            kid = self.detay.get("kredi_karti_id") or (self.detay.get("kart_ozeti") or {}).get("kredi_karti_id")
+            with get_session() as session:
+                kart = session.get(KrediKartiTanimi, int(kid)) if kid else None
+                hid = int(kart.bagli_hesap_id) if kart and kart.bagli_hesap_id else None
+            if not hid:
+                messagebox.showerror("Dekont", "Kartın bağlı finans hesabı yok.", parent=self)
+                return
+            banka_dekont_formu_ac(
+                self,
+                finans_hesap_id=hid,
+                tur="BORC",
+                ekstre_id=int(self.detay["ekstre_id"]),
+                tutar=tutar,
+                yenile_cb=self.yenile_cb,
+            )
+            return
         secili = self.hesap.current()
         if secili < 0 or not self._hesaplar:
             messagebox.showerror(
@@ -827,7 +915,6 @@ class KkEkstreOdemeDialog(tk.Toplevel):
                 parent=self,
             )
             return
-        yontem = self._yontem.get()
         try:
             kid = self.detay.get("kredi_karti_id") or (self.detay.get("kart_ozeti") or {}).get(
                 "kredi_karti_id"
@@ -935,6 +1022,10 @@ class KkSerbestOdemeDialog(tk.Toplevel):
             yontem_fr, text="Bankamatikten Nakit Yatırma", variable=self._yontem,
             value="BANKAMATIK", command=self._yontem_degisti,
         ).pack(anchor="w")
+        ttk.Radiobutton(
+            yontem_fr, text="Gelir/Gider Hesabına Bağlı Dekont ile Kapat", variable=self._yontem,
+            value="DEKONT", command=self._yontem_degisti,
+        ).pack(anchor="w")
 
         frm = ttk.Frame(self, padding=8)
         frm.pack(fill="x", padx=4)
@@ -993,6 +1084,12 @@ class KkSerbestOdemeDialog(tk.Toplevel):
 
     def _yontem_degisti(self):
         y = self._yontem.get()
+        if y == "DEKONT":
+            self.hesap.set("")
+            self.hesap.configure(state="disabled")
+            self._kaynak_etiket.configure(text="Dekont başka banka/kasa hesabı kullanmaz")
+            return
+        self.hesap.configure(state="readonly")
         self._hesaplar = _odeme_hesaplari(yontem=y)
         self.hesap.configure(values=[h[1] for h in self._hesaplar])
         self.hesap.set("")
@@ -1066,11 +1163,27 @@ class KkSerbestOdemeDialog(tk.Toplevel):
         except ValueError as exc:
             messagebox.showerror("Tutar", str(exc), parent=self)
             return
+        yontem = self._yontem.get()
+        if yontem == "DEKONT":
+            from database.database import get_session
+            from database.models.finans import KrediKartiTanimi
+            from banka_dekont_ui import banka_dekont_formu_ac
+
+            with get_session() as session:
+                kart = session.get(KrediKartiTanimi, int(self.kredi_karti_id))
+                hid = int(kart.bagli_hesap_id) if kart and kart.bagli_hesap_id else None
+            if not hid:
+                messagebox.showerror("Dekont", "Kartın bağlı finans hesabı yok.", parent=self)
+                return
+            # Serbest kapatmada seçili ekstre yoktur; diğer ekstreler kendiliğinden kapanmaz.
+            banka_dekont_formu_ac(
+                self, finans_hesap_id=hid, tur="BORC", tutar=tutar, yenile_cb=self.yenile_cb
+            )
+            return
         secili = self.hesap.current()
         if secili < 0 or not self._hesaplar:
             messagebox.showerror("Kaynak", "Ödemenin çıkacağı hesabı / kasayı seçin.", parent=self)
             return
-        yontem = self._yontem.get()
         try:
             sonuc = KrediKartiEkstreService.serbest_odeme_yap(
                 kredi_karti_id=self.kredi_karti_id,

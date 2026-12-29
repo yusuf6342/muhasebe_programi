@@ -112,6 +112,8 @@ class MukerrerTedarikciFaturaHatasi(ValueError):
         self.fatura_no = fatura_no
 
 
+from database.fatura_no_service import kayit_korumasi as _fatura_no_kayit_korumasi
+
 class AlisFaturasiService:
     @staticmethod
     def _schema_hazirla() -> None:
@@ -472,6 +474,7 @@ class AlisFaturasiService:
         )
 
     @staticmethod
+    @_fatura_no_kayit_korumasi("alis")
     def kaydet(veriler, satir_verileri, fatura_id=None):
         AlisFaturasiService._schema_hazirla()
         yazma_zorunlu("alis_fatura_duzenleme", "alis_duzenleme", "yeni_kayit")
@@ -492,6 +495,28 @@ class AlisFaturasiService:
             from database.masraf_dagitim_service import MasrafDagitimService
 
             MasrafDagitimService.kilit_kontrol(alis_fatura_id=int(fatura_id))
+            from database.fatura_cari_tasima_service import kayit_oncesi
+
+            with get_session() as _tasima:
+                _f = _tasima.get(AlisFaturasi, int(fatura_id))
+                if (
+                    _f is not None
+                    and veriler.get("cari_id")
+                    and int(_f.cari_id or 0) != int(veriler["cari_id"])
+                ):
+                    from database.fatura_cari_tasima_service import yalniz_cari_degisti
+
+                    if yalniz_cari_degisti(_f, veriler, satir_verileri):
+                        if kayit_oncesi(_tasima, "alis_faturasi", _f, veriler, satir_verileri):
+                            _tasinan_id = int(_f.id)
+                        else:
+                            _tasinan_id = None
+                    else:
+                        _tasinan_id = None
+                else:
+                    _tasinan_id = None
+            if _tasinan_id is not None:
+                return AlisFaturasiService.getir(_tasinan_id)
             yalniz_aciklama_id = AlisFaturasiService._bagli_alis_duzenleme(
                 int(fatura_id), veriler, satir_verileri, beklenen_versiyon
             )
@@ -515,7 +540,9 @@ class AlisFaturasiService:
                         "Listeyi yenileyip tekrar açın."
                     )
                 from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
+                from database.fatura_cari_tasima_service import kayit_oncesi
 
+                kayit_oncesi(session, "alis_faturasi", fatura, veriler, satir_verileri)
                 AlisIrsaliyeStokService.fatura_maliyetini_geri_al(session, fatura)
                 AlisFaturasiService._baglantilari_geri_al(session, fatura.satirlar)
                 StokService.fatura_girislerini_geri_al(session, fatura.fatura_no)
@@ -527,15 +554,10 @@ class AlisFaturasiService:
                 fatura.satirlar.clear()
                 fatura.row_version = mevcut_v + 1
             else:
-                from database.alis_fatura_kimlik import sistem_cakisan, sistem_cakisma_metni, sistem_no_temizle
+                from database.fatura_no_service import yeni_numara_hazirla
 
-                istenen_no = sistem_no_temizle(veriler.get("fatura_no"))
-                if istenen_no:
-                    cakisan = sistem_cakisan(session, AlisFaturasi, istenen_no)
-                    if cakisan is not None:
-                        raise ValueError(sistem_cakisma_metni(session, cakisan, istenen_no))
                 fatura = AlisFaturasi(
-                    fatura_no=istenen_no or AlisFaturasiService.fatura_no_ayir(session),
+                    fatura_no=yeni_numara_hazirla(session, "alis", veriler),
                     row_version=1,
                 )
                 session.add(fatura)
@@ -617,13 +639,15 @@ class AlisFaturasiService:
                             f"{belge} birimiyle aynı olmalıdır ({kaynak_birim})."
                         )
                 if irs_id:
-                    kaynak = session.get(AlisIrsaliyesiSatiri, int(irs_id))
+                    from database.ortak_islem import kaynak_kilitle
+                    kaynak = kaynak_kilitle(session, AlisIrsaliyesiSatiri, int(irs_id))
                     if not kaynak or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                         raise ValueError("Fatura miktarı irsaliyenin kalan miktarından büyük olamaz.")
                     kaynak.faturalanan_miktar += miktar
                     kaynak.fatura_belge_baglantisi = fatura.fatura_no
                     if kaynak.siparis_satiri_id:
-                        siparis_satiri = session.get(AlisSiparisiSatiri, kaynak.siparis_satiri_id)
+                        from database.ortak_islem import kaynak_kilitle
+                        siparis_satiri = kaynak_kilitle(session, AlisSiparisiSatiri, kaynak.siparis_satiri_id)
                         if siparis_satiri:
                             if miktar > siparis_satiri.miktar - siparis_satiri.faturalanan_miktar:
                                 raise ValueError("Fatura miktarı siparişin kalan miktarından büyük olamaz.")
@@ -631,7 +655,8 @@ class AlisFaturasiService:
                             siparis_satiri.fatura_belge_baglantisi = fatura.fatura_no
                         sip_id = kaynak.siparis_satiri_id
                 elif sip_id:
-                    kaynak = session.get(AlisSiparisiSatiri, int(sip_id))
+                    from database.ortak_islem import kaynak_kilitle
+                    kaynak = kaynak_kilitle(session, AlisSiparisiSatiri, int(sip_id))
                     if kaynak is not None and kaynak.siparis.durum == "TASLAK":
                         raise ValueError("Taslak sipariş faturaya çevrilemez; önce siparişi kesinleştirin.")
                     if not kaynak or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
@@ -1607,25 +1632,17 @@ class AlisFaturasiService:
 
     @staticmethod
     def fatura_no_ayir(session) -> str:
-        """Aynı transaction içinde artan alış fatura no (PG: advisory lock).
+        """Ortak firma sayacından alış fatura numarası tahsis eder.
 
         İptal belgelerinin numarası da sayılır; silinen numara yeniden açılmaz.
         """
-        from sqlalchemy import text
+        from database.fatura_no_service import ayir
 
-        from database.belge_no_sql import max_sayisal_kuyruk
-
-        onek = "ARAY"
-        bind = session.get_bind()
-        if bind is not None and bind.dialect.name == "postgresql":
-            session.execute(text("SELECT pg_advisory_xact_lock(hashtext('cin_alis_fatura_no'))"))
-        max_sira = max_sayisal_kuyruk(
-            session, tablo="alis_faturalari", kolon="fatura_no", onek=onek
-        )
-        return f"{onek}{max_sira + 1:06d}"
+        return ayir(session, "alis")
 
     @staticmethod
     def fatura_no():
-        """ARAY000001 formatında sonraki alış fatura numarası (önizleme / UI)."""
-        with get_session() as session:
-            return AlisFaturasiService.fatura_no_ayir(session)
+        """ARAY000001 formatında sonraki alış fatura numarası (tüketmeyen önizleme)."""
+        from database.fatura_no_service import onizle
+
+        return onizle("alis")

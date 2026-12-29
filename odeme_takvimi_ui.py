@@ -120,8 +120,20 @@ class OdemeTakvimiSayfasi(tk.Frame):
         self.tablo.tag_configure("gecikmis", foreground=UYARI)
         self.tablo.tag_configure("tahmini", foreground=PASIF)
         self.tablo.bind("<<TreeviewSelect>>", lambda _e: self._detay_goster())
-        self.tablo.bind("<Double-1>", lambda _e: self.odeme_ac())
+        self.tablo.bind("<Double-1>", self._cift_tik)
         govde.add(f, minsize=200, stretch="always")
+        from kredi_erisim_ui import KrediIslemCubugu, dinle
+
+        self._kredi_cubuk = KrediIslemCubugu(self, self.tablo, self._kredi_kaynagi, karma=True, cift_tik=False,
+                                             gecmis_fn=self._kredi_gecmisi)
+        self._kredi_cubuk.pack(side="bottom", fill="x", padx=12, pady=(0, 6), before=govde)
+
+        def _olay(olay):
+            self.yenile()
+            self._kredi_cubuk.guncelle()
+            self._kredi_cubuk.mesaj(olay.get("mesaj") or "")
+
+        dinle(self, _olay, ad="odeme_takvimi")
 
         alt = tk.Frame(govde, bg=ACIK_BG)
         sol = tk.Frame(alt, bg=BEYAZ, highlightthickness=1, highlightbackground=CIZGI)
@@ -230,6 +242,7 @@ class OdemeTakvimiSayfasi(tk.Frame):
 
     def _tablo_doldur(self, secili: str | None) -> None:
         v = self._veri
+        kaydir = self.tablo.yview()[0]
         self.tablo.delete(*self.tablo.get_children())
         self._kalemler.clear()
         if v["gecmis"]:
@@ -252,10 +265,38 @@ class OdemeTakvimiSayfasi(tk.Frame):
                 "Tahmini ekstre dahil" if a["tahmini_var"] else "", para_tr(a["toplam"])))
         self.tablo.insert("", "end", iid="_genel", tags=("toplam",),
                           values=("Genel toplam", "", "", "4 ay", para_tr(v["genel_toplam"])))
+        self.tablo.yview_moveto(kaydir)
         if secili and secili in self._kalemler:
             self.tablo.selection_set(secili)
             self.tablo.see(secili)
         self._detay_goster()
+        self._kredi_cubuk.guncelle()
+
+    def _kredi_kaynagi(self, iid):
+        from kredi_erisim_ui import kaynak_kapsam, kaynak_taksit
+
+        k = self._kalemler.get(iid)
+        if k is not None:
+            if k.get("kaynak") == ots.KAYNAK_KREDI and k.get("taksit_id"):
+                return kaynak_taksit(k["taksit_id"], k.get("kredi_id"))
+            return None
+        v = self._veri or {}
+        kalemler = []
+        if iid in ("_gecmis", "_gecmis_toplam"):
+            kalemler = v.get("gecmis") or []
+        elif iid == "_genel":
+            kalemler = [x for a in v.get("aylar") or [] for x in a["kalemler"]]
+        else:
+            for a in v.get("aylar") or []:
+                kod = f"_ay_{a['yil']}_{a['ay']}"
+                if iid in (kod, kod + "_toplam"):
+                    kalemler = a["kalemler"]
+        idler = [x["taksit_id"] for x in kalemler if x.get("kaynak") == ots.KAYNAK_KREDI and x.get("taksit_id")]
+        return kaynak_kapsam(taksit_idler=idler, baslik="Toplamdaki kredi taksitleri") if idler else None
+
+    def _kredi_gecmisi(self):
+        v = self._veri or {}
+        return {"bit": v.get("bitis")}
 
     def _eksik_yaz(self) -> None:
         self.eksik.configure(state="normal")
@@ -287,10 +328,22 @@ class OdemeTakvimiSayfasi(tk.Frame):
         self.detay.configure(state="disabled")
 
     # ------------------------------------------------------------------ ödeme
+    def _cift_tik(self, e):
+        iid = self.tablo.identify_row(e.y)
+        if iid and self._kredi_kaynagi(iid):
+            self.tablo.selection_set(iid)
+            self._kredi_cubuk.calistir("ayrinti")
+            return "break"
+        self.odeme_ac()
+        return None
+
     def odeme_ac(self) -> None:
         k = self.secili_kalem()
         if k is None:
             messagebox.showinfo("Ödeme Takvimi", "Önce tek bir borç satırı seçin.", parent=self)
+            return
+        if k.get("kaynak") == ots.KAYNAK_KREDI:
+            self._kredi_cubuk.calistir("odeme")
             return
         try:
             odeme_evraki_ac(self.winfo_toplevel(), k, self.yenile)

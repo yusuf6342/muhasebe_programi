@@ -530,8 +530,7 @@ def _muhasebe_durumlari(evrak: str, kayitlar) -> dict[str, str]:
 
 def _kby_yeni_fis(app):
     dialog = KasadanBankayaYatirDialog(app)
-    app.wait_window(dialog)
-    if dialog.result:
+    if _fis_dialog_bekle(app, dialog):
         kasadan_bankaya_yatirilan_sayfasi_goster(app)
 
 
@@ -541,8 +540,7 @@ def _kby_guncelle_fis(app, tablo):
         messagebox.showinfo("Güncelle", "Lütfen güncellenecek fişi seçin.", parent=app)
         return
     dialog = KasadanBankayaYatirDialog(app, belge_no=secim[0])
-    app.wait_window(dialog)
-    if dialog.result:
+    if _fis_dialog_bekle(app, dialog):
         kasadan_bankaya_yatirilan_sayfasi_goster(app)
 
 
@@ -622,9 +620,9 @@ def _finans_satir_kimligini_dogrula(iid, belge_no: str) -> None:
     metin = str(iid or "")
     if not (metin.startswith("h") and metin[1:].isdigit()):
         return
-    from database.evrak_kimlik import finans_hareketi_dogrula
+    from database.evrak_kimlik import finans_hareketi_coz
 
-    finans_hareketi_dogrula(int(metin[1:]), belge_no)
+    finans_hareketi_coz(int(metin[1:]), belge_no)
 
 
 def _tablo_satir_alanlari(tablo, iid) -> dict:
@@ -711,6 +709,11 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
         messagebox.showinfo("Evrakı Sil", "Bu satırda belge numarası yok.", parent=parent)
         return "break"
     tur_ust = tur.upper()
+    try:
+        _finans_satir_kimligini_dogrula(iid, belge_no)
+    except ValueError as hata:
+        messagebox.showerror("Evrakı Sil", str(hata), parent=parent)
+        return "break"
     if belge_no.startswith("GLF-") or tur_ust in ("GELİR FİŞİ", "GELIR FISI"):
         return _gelir_fisi_listeden_sil(parent, belge_no, yenile)
     if belge_no.startswith("GDF-") or tur_ust in ("GİDER FİŞİ", "GIDER FISI", "GIDER FİŞİ"):
@@ -759,6 +762,11 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
                 messagebox.showerror("Evrakı Sil", str(hata), parent=parent)
                 return "break"
             raise
+    if hareket_id:
+        from kredi_erisim_ui import hareket_kaynagi, kredi_silme_yonlendir
+
+        if kredi_silme_yonlendir(parent, hareket_kaynagi(hareket_id)):
+            return "break"
     oniz = evo_banka_hareket_onizleme(hareket_id=hareket_id, belge_no=belge_no)
     if not oniz.get("bulundu"):
         messagebox.showinfo(
@@ -769,6 +777,11 @@ def _hareket_listesi_evrak_sil(parent, tablo, yenile=None, *, belge_alan="belge"
         )
         return "break"
     har = oniz["hareket"]
+    if not hareket_id and har.get("id"):
+        from kredi_erisim_ui import hareket_kaynagi, kredi_silme_yonlendir
+
+        if kredi_silme_yonlendir(parent, hareket_kaynagi(har["id"])):
+            return "break"
     bagli = oniz.get("bagli") or []
     bagli_metin = (
         "; ".join(f"{b.get('tur')} {b.get('belge_no') or b.get('id')}" for b in bagli)
@@ -902,6 +915,10 @@ def _hareket_listesi_belge_bagla(tablo, parent, yenile=None, *, belge_alan="belg
         if row:
             tablo.selection_set(row)
             tablo.focus(row)
+        menu.delete(2, "end")
+        cubuk = getattr(parent, "_kredi_cubuk", None)
+        if cubuk is not None and row:
+            cubuk.menu_ekle(menu)
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -914,6 +931,16 @@ def _hareket_listesi_belge_bagla(tablo, parent, yenile=None, *, belge_alan="belg
     tablo.bind("<Button-3>", _sag_tik)
     parent._hareket_evrak_ac = _ac
     parent._hareket_evrak_sil = _sil
+    if isinstance(parent, tk.Toplevel) and callable(yenile):
+        from kredi_erisim_ui import HareketKaynaklari, cubuk_bagla
+
+        def _kimlik(iid):
+            m = str(iid)
+            return int(m[1:]) if m.startswith("h") and m[1:].isdigit() else None
+
+        parent._kredi_cubuk = cubuk_bagla(tablo, HareketKaynaklari(kimlik=_kimlik), yenile, kap=parent,
+                                          karma=True, sag_tik=False, cift_tik=False, enter=False,
+                                          ad="banka_hareket")
 
 
 # --- Banka hareket listeleri: Excel'e Gönder / Hesap Ekstresi / kolon filtreleri ---------
@@ -1496,6 +1523,72 @@ def _pos_hareket_araclari_kur(dlg, ust) -> None:
     )
 
 
+def _fis_formu_kurulamadi(pencere, parent, hata) -> None:
+    """Yarım kalan fiş penceresini kapatır; ana pencere kilidi bırakılır."""
+    import logging
+
+    logging.getLogger("finans_ui").exception("Fiş formu kurulamadı")
+    try:
+        pencere.grab_release()
+    except tk.TclError:
+        pass
+    try:
+        pencere.destroy()
+    except tk.TclError:
+        pass
+    messagebox.showerror(
+        "Form açılamadı",
+        f"Fiş formu tamamlanamadı.\n{hata}",
+        parent=parent,
+    )
+
+
+def _fis_dialog_bekle(parent, dialog):
+    """Kurulumda kapanmış fiş penceresinde wait_window çağırılmaz."""
+    if dialog is not None and dialog.winfo_exists():
+        parent.wait_window(dialog)
+        return dialog.result
+    return None
+
+
+def _pasif_hesabi_listeye_ekle(combo, id_map: dict, hesap_id, *, kasa: bool = False) -> None:
+    """Kayıtlı pasif hesap ilk aktif hesabın yerine yazılmasın."""
+    if not hesap_id or hesap_id in id_map.values():
+        return
+    h = FinansService.hesap_getir(hesap_id)
+    if not h:
+        return
+    bak = FinansService.bakiye(h)
+    if kasa:
+        etiket = f"{h.hesap_adi}  (pasif, {_para(bak)})"
+    else:
+        etiket = f"{h.hesap_adi} (pasif, {_para(bak)})"
+    id_map[etiket] = h.id
+    degerler = list(combo.cget("values") or ())
+    combo.configure(values=degerler + [etiket])
+
+
+def _pasif_banka_kartini_ekle(combo, id_map: dict, banka_karti_id) -> None:
+    if not banka_karti_id or banka_karti_id in id_map.values():
+        return
+    from database.database import get_session
+    from database.models.finans import BankaKarti
+
+    with get_session() as session:
+        kart = session.get(BankaKarti, int(banka_karti_id))
+        if kart is None:
+            return
+        etiket = kart.banka_adi or f"Banka {kart.id}"
+        if kart.sube:
+            etiket = f"{etiket} / {kart.sube}"
+        if kart.hesap_no:
+            etiket = f"{etiket} ({kart.hesap_no})"
+        etiket = f"{etiket} (pasif)"
+    id_map[etiket] = int(banka_karti_id)
+    degerler = list(combo.cget("values") or ())
+    combo.configure(values=degerler + [etiket])
+
+
 class KasadanBankayaYatirDialog(tk.Toplevel):
     """Kasadan bankaya yatırılan fiş formu."""
 
@@ -1517,6 +1610,7 @@ class KasadanBankayaYatirDialog(tk.Toplevel):
         self.result = None
         self.belge_no = belge_no
         self._mevcut = None
+        self._kayit_suruyor = False
         if belge_no:
             try:
                 self._mevcut = FinansService.banka_islem_fis_getir(belge_no)
@@ -1533,132 +1627,127 @@ class KasadanBankayaYatirDialog(tk.Toplevel):
 
         pencere_os_krom_ac(self)
 
-        self._kasa_map = {}
-        self._banka_map = {}
-        self._hesap_map = {}
+        try:
+            self._kasa_map = {}
+            self._banka_map = {}
+            self._hesap_map = {}
 
-        row = 0
-        ttk.Label(self, text="Tarih *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        tarih_c = ttk.Frame(self)
-        tarih_c.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-        self.tarih = ttk.Entry(tarih_c, width=14)
-        self.tarih.pack(side="left")
-        self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
-        takvim_butonu(tarih_c, self.tarih)
-        if tur == "ahv":
-            ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
-            self.saat = ttk.Entry(tarih_c, width=10)
-            self.saat.pack(side="left")
-            from database.islem_saati import simdi_istanbul
+            row = 0
+            ttk.Label(self, text="Tarih *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            tarih_c = ttk.Frame(self)
+            tarih_c.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+            self.tarih = ttk.Entry(tarih_c, width=14)
+            self.tarih.pack(side="left")
+            self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
+            takvim_butonu(tarih_c, self.tarih)
 
-            self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
-            self._saat_otomatik = self.saat.get()
-            self.tarih.bind(
-                "<FocusOut>",
-                lambda _e: _saat_alani_tarihe_gore(self.tarih, self.saat, self),
-                add="+",
-            )
+            row = 1
+            kasalar = FinansService.hesaplar(hesap_turu="KASA")
+            ttk.Label(self, text="Kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.kasa = ttk.Combobox(self, state="readonly", width=42)
+            self.kasa.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            self._kasa_map = {}
+            kasa_etiketleri = []
+            for h in kasalar:
+                bak = FinansService.bakiye(h)
+                etiket = f"{h.hesap_adi}  ({_para(bak)})"
+                self._kasa_map[etiket] = h.id
+                kasa_etiketleri.append(etiket)
+            self.kasa.configure(values=kasa_etiketleri)
+            if kasa_etiketleri:
+                self.kasa.set(kasa_etiketleri[0])
+            self.kasa.bind("<<ComboboxSelected>>", lambda _e: self._kasa_bilgi())
 
-        row = 1
-        kasalar = FinansService.hesaplar(hesap_turu="KASA")
-        ttk.Label(self, text="Kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.kasa = ttk.Combobox(self, state="readonly", width=42)
-        self.kasa.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        self._kasa_map = {}
-        kasa_etiketleri = []
-        for h in kasalar:
-            bak = FinansService.bakiye(h)
-            etiket = f"{h.hesap_adi}  ({_para(bak)})"
-            self._kasa_map[etiket] = h.id
-            kasa_etiketleri.append(etiket)
-        self.kasa.configure(values=kasa_etiketleri)
-        if kasa_etiketleri:
-            self.kasa.set(kasa_etiketleri[0])
-        self.kasa.bind("<<ComboboxSelected>>", lambda _e: self._kasa_bilgi())
+            row = 2
+            self.kasa_bilgi = ttk.Label(self, text="", foreground="#555")
+            self.kasa_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
 
-        row = 2
-        self.kasa_bilgi = ttk.Label(self, text="", foreground="#555")
-        self.kasa_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
+            row = 3
+            kartlar = FinansService.banka_kartlari(aktif_only=True)
+            ttk.Label(self, text="Banka *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.banka = ttk.Combobox(self, state="readonly", width=42)
+            self.banka.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            self._banka_map = {}
+            banka_etiketleri = []
+            for k in kartlar:
+                etiket = k.banka_adi
+                if k.sube:
+                    etiket = f"{etiket} / {k.sube}"
+                if k.hesap_no:
+                    etiket = f"{etiket} ({k.hesap_no})"
+                self._banka_map[etiket] = k.id
+                banka_etiketleri.append(etiket)
+            self.banka.configure(values=banka_etiketleri)
+            if banka_etiketleri:
+                self.banka.set(banka_etiketleri[0])
+            self.banka.bind("<<ComboboxSelected>>", lambda _e: self._hesaplari_doldur())
 
-        row = 3
-        kartlar = FinansService.banka_kartlari(aktif_only=True)
-        ttk.Label(self, text="Banka *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.banka = ttk.Combobox(self, state="readonly", width=42)
-        self.banka.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        self._banka_map = {}
-        banka_etiketleri = []
-        for k in kartlar:
-            etiket = k.banka_adi
-            if k.sube:
-                etiket = f"{etiket} / {k.sube}"
-            if k.hesap_no:
-                etiket = f"{etiket} ({k.hesap_no})"
-            self._banka_map[etiket] = k.id
-            banka_etiketleri.append(etiket)
-        self.banka.configure(values=banka_etiketleri)
-        if banka_etiketleri:
-            self.banka.set(banka_etiketleri[0])
-        self.banka.bind("<<ComboboxSelected>>", lambda _e: self._hesaplari_doldur())
-
-        row = 4
-        ttk.Label(self, text="Banka hesabı *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.hesap = ttk.Combobox(self, state="readonly", width=42)
-        self.hesap.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        self.hesap.bind("<<ComboboxSelected>>", lambda _e: self._hesap_bilgi())
-        ttk.Label(
-            self,
-            text="(Mevduat, KMH, kredi kartı, vadeli)",
-            foreground="#555",
-        ).grid(row=row, column=3, sticky="w")
-
-        row = 5
-        bilgi_c = ttk.Frame(self)
-        bilgi_c.grid(row=row, column=0, columnspan=4, padx=12, sticky="w")
-        self.hesap_bilgi = ttk.Label(bilgi_c, text="", foreground="#555")
-        self.hesap_bilgi.pack(anchor="w")
-        from kk_ekstre_ui import EkstreSecici
-
-        self.ekstre = EkstreSecici(bilgi_c)
-        self.istek_anahtari = uuid.uuid4().hex
-
-        row = 6
-        ttk.Label(self, text="Tutar *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.tutar = ttk.Entry(self, width=18)
-        self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-
-        row = 7
-        ttk.Label(self, text="Dekont / makbuz no").grid(
-            row=row, column=0, padx=12, pady=6, sticky="w"
-        )
-        self.dekont = ttk.Entry(self, width=24)
-        self.dekont.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-
-        row = 8
-        ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.aciklama = ttk.Entry(self, width=44)
-        self.aciklama.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-
-        if self.belge_no:
+            row = 4
+            ttk.Label(self, text="Banka hesabı *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.hesap = ttk.Combobox(self, state="readonly", width=42)
+            self.hesap.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            self.hesap.bind("<<ComboboxSelected>>", lambda _e: self._hesap_bilgi())
             ttk.Label(
                 self,
-                text=f"Belge: {self.belge_no}",
+                text="(Mevduat, KMH, kredi kartı, vadeli)",
                 foreground="#555",
-            ).grid(row=9, column=0, columnspan=2, padx=12, sticky="w")
+            ).grid(row=row, column=3, sticky="w")
 
-        butonlar = ttk.Frame(self)
-        butonlar.grid(row=10, column=0, columnspan=3, padx=12, pady=14, sticky="ew")
-        _banka_fis_sil_dugmesi_ekle(self, butonlar)
-        ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(
-            butonlar,
-            text="Kaydet",
-            command=self.kaydet,
-        ).pack(side="right")
-        _muhasebe_dugmesi_ekle(self, butonlar, "kasa_banka_virman", self.belge_no)
+            row = 5
+            bilgi_c = ttk.Frame(self)
+            bilgi_c.grid(row=row, column=0, columnspan=4, padx=12, sticky="w")
+            self.hesap_bilgi = ttk.Label(bilgi_c, text="", foreground="#555")
+            self.hesap_bilgi.pack(anchor="w")
+            from kk_ekstre_ui import EkstreSecici
 
-        self._hesaplari_doldur()
-        self._kasa_bilgi()
-        self._mevcutu_yukle()
+            self.ekstre = EkstreSecici(bilgi_c)
+            self.istek_anahtari = uuid.uuid4().hex
+
+            row = 6
+            ttk.Label(self, text="Tutar *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.tutar = ttk.Entry(self, width=18)
+            self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+
+            row = 7
+            ttk.Label(self, text="Dekont / makbuz no").grid(
+                row=row, column=0, padx=12, pady=6, sticky="w"
+            )
+            self.dekont = ttk.Entry(self, width=24)
+            self.dekont.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+
+            row = 8
+            ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.aciklama = ttk.Entry(self, width=44)
+            self.aciklama.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+
+            if self.belge_no:
+                ttk.Label(
+                    self,
+                    text=f"Belge: {self.belge_no}",
+                    foreground="#555",
+                ).grid(row=9, column=0, columnspan=2, padx=12, sticky="w")
+
+            butonlar = ttk.Frame(self)
+            butonlar.grid(row=10, column=0, columnspan=3, padx=12, pady=14, sticky="ew")
+            _banka_fis_sil_dugmesi_ekle(self, butonlar)
+            ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
+            ttk.Button(
+                butonlar,
+                text="Kaydet",
+                command=self.kaydet,
+            ).pack(side="right")
+            _muhasebe_dugmesi_ekle(self, butonlar, "kasa_banka_virman", self.belge_no)
+
+            self._hesaplari_doldur()
+            self._kasa_bilgi()
+            if not self._kasa_map:
+                self.kasa_bilgi.configure(text="Kullanılabilir kasa hesabı yok.")
+            if not self._banka_map:
+                self.hesap_bilgi.configure(text="Kullanılabilir banka hesabı yok.")
+            self._mevcutu_yukle()
+            self.minsize(560, 420)
+        except Exception as hata:
+            _fis_formu_kurulamadi(self, parent, hata)
 
     def _mevcutu_yukle(self):
         m = self._mevcut
@@ -1677,10 +1766,13 @@ class KasadanBankayaYatirDialog(tk.Toplevel):
         elif not acik.startswith(tuple(self._kasa_map.keys())):
             # kullanıcı açıklaması olabilir
             self.aciklama.insert(0, acik)
+        _pasif_hesabi_listeye_ekle(self.kasa, self._kasa_map, m.get("kasa_id"), kasa=True)
         _combobox_id_sec(self.kasa, self._kasa_map, m.get("kasa_id"))
         self._kasa_bilgi()
+        _pasif_banka_kartini_ekle(self.banka, self._banka_map, m.get("banka_karti_id"))
         _combobox_id_sec(self.banka, self._banka_map, m.get("banka_karti_id"))
         self._hesaplari_doldur()
+        _pasif_hesabi_listeye_ekle(self.hesap, self._hesap_map, m.get("banka_hesap_id"))
         _combobox_id_sec(self.hesap, self._hesap_map, m.get("banka_hesap_id"))
         self._hesap_bilgi()
         # Açıklamayı hesaplar seçildikten sonra düzgün bas
@@ -1764,6 +1856,9 @@ class KasadanBankayaYatirDialog(tk.Toplevel):
             self.ekstre.pack_forget()
 
     def kaydet(self):
+        if self._kayit_suruyor:
+            return
+        self._kayit_suruyor = True
         try:
             tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
             kasa_id = self._kasa_map.get(self.kasa.get())
@@ -1786,8 +1881,12 @@ class KasadanBankayaYatirDialog(tk.Toplevel):
                 istek_anahtari=self.istek_anahtari,
             )
         except ValueError as hata:
+            self._kayit_suruyor = False
             messagebox.showerror("Fiş", str(hata), parent=self)
             return
+        except Exception:
+            self._kayit_suruyor = False
+            raise
         self.result = belge
         messagebox.showinfo(
             "Kaydedildi" if not self.belge_no else "Güncellendi",
@@ -1805,6 +1904,7 @@ class KasalarArasiVirmanDialog(tk.Toplevel):
         self.result = None
         self.belge_no = belge_no
         self._mevcut = None
+        self._kayit_suruyor = False
         self._on_kaynak = kaynak_kasa_id
         if belge_no:
             try:
@@ -1820,84 +1920,90 @@ class KasalarArasiVirmanDialog(tk.Toplevel):
 
         pencere_os_krom_ac(self)
 
-        self._kasa_map = {}
-        row = 0
-        ttk.Label(self, text="Tarih *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        tarih_c = ttk.Frame(self)
-        tarih_c.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-        self.tarih = ttk.Entry(tarih_c, width=14)
-        self.tarih.pack(side="left")
-        self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
-        takvim_butonu(tarih_c, self.tarih)
+        try:
+            self._kasa_map = {}
+            row = 0
+            ttk.Label(self, text="Tarih *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            tarih_c = ttk.Frame(self)
+            tarih_c.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+            self.tarih = ttk.Entry(tarih_c, width=14)
+            self.tarih.pack(side="left")
+            self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
+            takvim_butonu(tarih_c, self.tarih)
 
-        kasalar = FinansService.hesaplar(hesap_turu="KASA")
-        kasa_etiketleri = []
-        for h in kasalar:
-            bak = FinansService.bakiye(h)
-            etiket = f"{h.hesap_adi}  ({_para(bak)})"
-            self._kasa_map[etiket] = h.id
-            kasa_etiketleri.append(etiket)
+            kasalar = FinansService.hesaplar(hesap_turu="KASA")
+            kasa_etiketleri = []
+            for h in kasalar:
+                bak = FinansService.bakiye(h)
+                etiket = f"{h.hesap_adi}  ({_para(bak)})"
+                self._kasa_map[etiket] = h.id
+                kasa_etiketleri.append(etiket)
 
-        row = 1
-        ttk.Label(self, text="Kaynak kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.kaynak = ttk.Combobox(self, state="readonly", width=42, values=kasa_etiketleri)
-        self.kaynak.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        self.kaynak.bind("<<ComboboxSelected>>", lambda _e: self._kaynak_bilgi())
+            row = 1
+            ttk.Label(self, text="Kaynak kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.kaynak = ttk.Combobox(self, state="readonly", width=42, values=kasa_etiketleri)
+            self.kaynak.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            self.kaynak.bind("<<ComboboxSelected>>", lambda _e: self._kaynak_bilgi())
 
-        row = 2
-        self.kaynak_bilgi = ttk.Label(self, text="", foreground="#555")
-        self.kaynak_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
+            row = 2
+            self.kaynak_bilgi = ttk.Label(self, text="", foreground="#555")
+            self.kaynak_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
 
-        row = 3
-        ttk.Label(self, text="Hedef kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.hedef = ttk.Combobox(self, state="readonly", width=42, values=kasa_etiketleri)
-        self.hedef.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        self.hedef.bind("<<ComboboxSelected>>", lambda _e: self._hedef_bilgi())
+            row = 3
+            ttk.Label(self, text="Hedef kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.hedef = ttk.Combobox(self, state="readonly", width=42, values=kasa_etiketleri)
+            self.hedef.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            self.hedef.bind("<<ComboboxSelected>>", lambda _e: self._hedef_bilgi())
 
-        row = 4
-        self.hedef_bilgi = ttk.Label(self, text="", foreground="#555")
-        self.hedef_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
+            row = 4
+            self.hedef_bilgi = ttk.Label(self, text="", foreground="#555")
+            self.hedef_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
 
-        row = 5
-        ttk.Label(self, text="Tutar *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.tutar = ttk.Entry(self, width=18)
-        self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+            row = 5
+            ttk.Label(self, text="Tutar *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.tutar = ttk.Entry(self, width=18)
+            self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
 
-        row = 6
-        ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.aciklama = ttk.Entry(self, width=44)
-        self.aciklama.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            row = 6
+            ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.aciklama = ttk.Entry(self, width=44)
+            self.aciklama.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
 
-        if self.belge_no:
-            ttk.Label(self, text=f"Belge: {self.belge_no}", foreground="#555").grid(
-                row=7, column=0, columnspan=2, padx=12, sticky="w"
-            )
+            if self.belge_no:
+                ttk.Label(self, text=f"Belge: {self.belge_no}", foreground="#555").grid(
+                    row=7, column=0, columnspan=2, padx=12, sticky="w"
+                )
 
-        butonlar = ttk.Frame(self)
-        butonlar.grid(row=8, column=0, columnspan=3, padx=12, pady=14, sticky="ew")
-        _banka_fis_sil_dugmesi_ekle(self, butonlar)
-        ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(
-            butonlar,
-            text="Kaydet",
-            command=self.kaydet,
-        ).pack(side="right")
-        _muhasebe_dugmesi_ekle(self, butonlar, "kasa_banka_virman", self.belge_no)
+            butonlar = ttk.Frame(self)
+            butonlar.grid(row=8, column=0, columnspan=3, padx=12, pady=14, sticky="ew")
+            _banka_fis_sil_dugmesi_ekle(self, butonlar)
+            ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
+            ttk.Button(
+                butonlar,
+                text="Kaydet",
+                command=self.kaydet,
+            ).pack(side="right")
+            _muhasebe_dugmesi_ekle(self, butonlar, "kasa_banka_virman", self.belge_no)
 
-        if kasa_etiketleri:
-            if self._on_kaynak:
-                _combobox_id_sec(self.kaynak, self._kasa_map, self._on_kaynak)
-            else:
-                self.kaynak.set(kasa_etiketleri[0])
-            hedef_aday = next(
-                (e for e in kasa_etiketleri if self._kasa_map[e] != self._kasa_map.get(self.kaynak.get())),
-                kasa_etiketleri[-1] if len(kasa_etiketleri) > 1 else "",
-            )
-            if hedef_aday:
-                self.hedef.set(hedef_aday)
-        self._kaynak_bilgi()
-        self._hedef_bilgi()
-        self._mevcutu_yukle()
+            if kasa_etiketleri:
+                if self._on_kaynak:
+                    _combobox_id_sec(self.kaynak, self._kasa_map, self._on_kaynak)
+                else:
+                    self.kaynak.set(kasa_etiketleri[0])
+                hedef_aday = next(
+                    (e for e in kasa_etiketleri if self._kasa_map[e] != self._kasa_map.get(self.kaynak.get())),
+                    kasa_etiketleri[-1] if len(kasa_etiketleri) > 1 else "",
+                )
+                if hedef_aday:
+                    self.hedef.set(hedef_aday)
+            self._kaynak_bilgi()
+            self._hedef_bilgi()
+            if not self._kasa_map:
+                self.kaynak_bilgi.configure(text="Kullanılabilir kasa hesabı yok.")
+            self._mevcutu_yukle()
+            self.minsize(520, 360)
+        except Exception as hata:
+            _fis_formu_kurulamadi(self, parent, hata)
 
     def _mevcutu_yukle(self):
         m = self._mevcut
@@ -1910,6 +2016,8 @@ class KasalarArasiVirmanDialog(tk.Toplevel):
         acik = m.get("aciklama") or ""
         if " → " not in acik:
             self.aciklama.insert(0, acik)
+        _pasif_hesabi_listeye_ekle(self.kaynak, self._kasa_map, m.get("kaynak_kasa_id"), kasa=True)
+        _pasif_hesabi_listeye_ekle(self.hedef, self._kasa_map, m.get("hedef_kasa_id"), kasa=True)
         _combobox_id_sec(self.kaynak, self._kasa_map, m.get("kaynak_kasa_id"))
         _combobox_id_sec(self.hedef, self._kasa_map, m.get("hedef_kasa_id"))
         self._kaynak_bilgi()
@@ -1938,6 +2046,9 @@ class KasalarArasiVirmanDialog(tk.Toplevel):
             )
 
     def kaydet(self):
+        if self._kayit_suruyor:
+            return
+        self._kayit_suruyor = True
         try:
             tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
             kaynak_id = self._kasa_map.get(self.kaynak.get())
@@ -1955,8 +2066,12 @@ class KasalarArasiVirmanDialog(tk.Toplevel):
                 belge_no=self.belge_no,
             )
         except ValueError as hata:
+            self._kayit_suruyor = False
             messagebox.showerror("Fiş", str(hata), parent=self)
             return
+        except Exception:
+            self._kayit_suruyor = False
+            raise
         self.result = belge
         messagebox.showinfo(
             "Kaydedildi" if not self.belge_no else "Güncellendi",
@@ -2040,8 +2155,7 @@ def bankadan_cekilen_sayfasi_goster(app):
 
 def _bnc_yeni_fis(app):
     dialog = BankadanCekilenDialog(app)
-    app.wait_window(dialog)
-    if dialog.result:
+    if _fis_dialog_bekle(app, dialog):
         bankadan_cekilen_sayfasi_goster(app)
 
 
@@ -2051,8 +2165,7 @@ def _bnc_guncelle_fis(app, tablo):
         messagebox.showinfo("Güncelle", "Lütfen güncellenecek fişi seçin.", parent=app)
         return
     dialog = BankadanCekilenDialog(app, belge_no=secim[0])
-    app.wait_window(dialog)
-    if dialog.result:
+    if _fis_dialog_bekle(app, dialog):
         bankadan_cekilen_sayfasi_goster(app)
 
 
@@ -2066,6 +2179,8 @@ class BankadanCekilenDialog(tk.Toplevel):
         self.result = None
         self.belge_no = belge_no
         self._mevcut = None
+        self._kayit_suruyor = False
+        self.istek_anahtari = uuid.uuid4().hex
         if belge_no:
             try:
                 self._mevcut = FinansService.banka_islem_fis_getir(belge_no)
@@ -2080,111 +2195,119 @@ class BankadanCekilenDialog(tk.Toplevel):
 
         pencere_os_krom_ac(self)
 
-        self._kasa_map = {}
-        self._banka_map = {}
-        self._hesap_map = {}
+        try:
+            self._kasa_map = {}
+            self._banka_map = {}
+            self._hesap_map = {}
 
-        row = 0
-        ttk.Label(self, text="Tarih *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        tarih_c = ttk.Frame(self)
-        tarih_c.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-        self.tarih = ttk.Entry(tarih_c, width=14)
-        self.tarih.pack(side="left")
-        self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
-        takvim_butonu(tarih_c, self.tarih)
+            row = 0
+            ttk.Label(self, text="Tarih *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            tarih_c = ttk.Frame(self)
+            tarih_c.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+            self.tarih = ttk.Entry(tarih_c, width=14)
+            self.tarih.pack(side="left")
+            self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
+            takvim_butonu(tarih_c, self.tarih)
 
-        row = 1
-        kartlar = FinansService.banka_kartlari(aktif_only=True)
-        ttk.Label(self, text="Banka *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.banka = ttk.Combobox(self, state="readonly", width=42)
-        self.banka.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        banka_etiketleri = []
-        for k in kartlar:
-            etiket = k.banka_adi
-            if k.sube:
-                etiket = f"{etiket} / {k.sube}"
-            if k.hesap_no:
-                etiket = f"{etiket} ({k.hesap_no})"
-            self._banka_map[etiket] = k.id
-            banka_etiketleri.append(etiket)
-        self.banka.configure(values=banka_etiketleri)
-        if banka_etiketleri:
-            self.banka.set(banka_etiketleri[0])
-        self.banka.bind("<<ComboboxSelected>>", lambda _e: self._hesaplari_doldur())
+            row = 1
+            kartlar = FinansService.banka_kartlari(aktif_only=True)
+            ttk.Label(self, text="Banka *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.banka = ttk.Combobox(self, state="readonly", width=42)
+            self.banka.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            banka_etiketleri = []
+            for k in kartlar:
+                etiket = k.banka_adi
+                if k.sube:
+                    etiket = f"{etiket} / {k.sube}"
+                if k.hesap_no:
+                    etiket = f"{etiket} ({k.hesap_no})"
+                self._banka_map[etiket] = k.id
+                banka_etiketleri.append(etiket)
+            self.banka.configure(values=banka_etiketleri)
+            if banka_etiketleri:
+                self.banka.set(banka_etiketleri[0])
+            self.banka.bind("<<ComboboxSelected>>", lambda _e: self._hesaplari_doldur())
 
-        row = 2
-        ttk.Label(self, text="Banka hesabı *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.hesap = ttk.Combobox(self, state="readonly", width=42)
-        self.hesap.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        self.hesap.bind("<<ComboboxSelected>>", lambda _e: self._hesap_bilgi())
-        ttk.Label(
-            self,
-            text="(Mevduat, KMH, kredi kartı, vadeli)",
-            foreground="#555",
-        ).grid(row=row, column=3, sticky="w")
-
-        row = 3
-        self.hesap_bilgi = ttk.Label(self, text="", foreground="#555")
-        self.hesap_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
-
-        row = 4
-        kasalar = FinansService.hesaplar(hesap_turu="KASA")
-        ttk.Label(self, text="Kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.kasa = ttk.Combobox(self, state="readonly", width=42)
-        self.kasa.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-        kasa_etiketleri = []
-        for h in kasalar:
-            bak = FinansService.bakiye(h)
-            etiket = f"{h.hesap_adi}  ({_para_ekran(bak)})"
-            self._kasa_map[etiket] = h.id
-            kasa_etiketleri.append(etiket)
-        self.kasa.configure(values=kasa_etiketleri)
-        if kasa_etiketleri:
-            self.kasa.set(kasa_etiketleri[0])
-        self.kasa.bind("<<ComboboxSelected>>", lambda _e: self._kasa_bilgi())
-
-        row = 5
-        self.kasa_bilgi = ttk.Label(self, text="", foreground="#555")
-        self.kasa_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
-
-        row = 6
-        ttk.Label(self, text="Tutar *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.tutar = ttk.Entry(self, width=18)
-        self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-
-        row = 7
-        ttk.Label(self, text="Dekont / makbuz no").grid(
-            row=row, column=0, padx=12, pady=6, sticky="w"
-        )
-        self.dekont = ttk.Entry(self, width=24)
-        self.dekont.grid(row=row, column=1, padx=12, pady=6, sticky="w")
-
-        row = 8
-        ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=12, pady=6, sticky="w")
-        self.aciklama = ttk.Entry(self, width=44)
-        self.aciklama.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
-
-        if self.belge_no:
+            row = 2
+            ttk.Label(self, text="Banka hesabı *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.hesap = ttk.Combobox(self, state="readonly", width=42)
+            self.hesap.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            self.hesap.bind("<<ComboboxSelected>>", lambda _e: self._hesap_bilgi())
             ttk.Label(
                 self,
-                text=f"Belge: {self.belge_no}",
+                text="(Mevduat, KMH, kredi kartı, vadeli)",
                 foreground="#555",
-            ).grid(row=9, column=0, columnspan=2, padx=12, sticky="w")
+            ).grid(row=row, column=3, sticky="w")
 
-        butonlar = ttk.Frame(self)
-        butonlar.grid(row=10, column=0, columnspan=3, padx=12, pady=14, sticky="ew")
-        _banka_fis_sil_dugmesi_ekle(self, butonlar)
-        ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(
-            butonlar,
-            text="Kaydet",
-            command=self.kaydet,
-        ).pack(side="right")
-        _muhasebe_dugmesi_ekle(self, butonlar, "kasa_banka_virman", self.belge_no)
+            row = 3
+            self.hesap_bilgi = ttk.Label(self, text="", foreground="#555")
+            self.hesap_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
 
-        self._hesaplari_doldur()
-        self._kasa_bilgi()
-        self._mevcutu_yukle()
+            row = 4
+            kasalar = FinansService.hesaplar(hesap_turu="KASA")
+            ttk.Label(self, text="Kasa *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.kasa = ttk.Combobox(self, state="readonly", width=42)
+            self.kasa.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+            kasa_etiketleri = []
+            for h in kasalar:
+                bak = FinansService.bakiye(h)
+                etiket = f"{h.hesap_adi}  ({_para_ekran(bak)})"
+                self._kasa_map[etiket] = h.id
+                kasa_etiketleri.append(etiket)
+            self.kasa.configure(values=kasa_etiketleri)
+            if kasa_etiketleri:
+                self.kasa.set(kasa_etiketleri[0])
+            self.kasa.bind("<<ComboboxSelected>>", lambda _e: self._kasa_bilgi())
+
+            row = 5
+            self.kasa_bilgi = ttk.Label(self, text="", foreground="#555")
+            self.kasa_bilgi.grid(row=row, column=1, columnspan=2, padx=12, sticky="w")
+
+            row = 6
+            ttk.Label(self, text="Tutar *").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.tutar = ttk.Entry(self, width=18)
+            self.tutar.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+
+            row = 7
+            ttk.Label(self, text="Dekont / makbuz no").grid(
+                row=row, column=0, padx=12, pady=6, sticky="w"
+            )
+            self.dekont = ttk.Entry(self, width=24)
+            self.dekont.grid(row=row, column=1, padx=12, pady=6, sticky="w")
+
+            row = 8
+            ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=12, pady=6, sticky="w")
+            self.aciklama = ttk.Entry(self, width=44)
+            self.aciklama.grid(row=row, column=1, columnspan=2, padx=12, pady=6, sticky="w")
+
+            if self.belge_no:
+                ttk.Label(
+                    self,
+                    text=f"Belge: {self.belge_no}",
+                    foreground="#555",
+                ).grid(row=9, column=0, columnspan=2, padx=12, sticky="w")
+
+            butonlar = ttk.Frame(self)
+            butonlar.grid(row=10, column=0, columnspan=3, padx=12, pady=14, sticky="ew")
+            _banka_fis_sil_dugmesi_ekle(self, butonlar)
+            ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
+            ttk.Button(
+                butonlar,
+                text="Kaydet",
+                command=self.kaydet,
+            ).pack(side="right")
+            _muhasebe_dugmesi_ekle(self, butonlar, "kasa_banka_virman", self.belge_no)
+
+            self._hesaplari_doldur()
+            self._kasa_bilgi()
+            if not self._banka_map:
+                self.hesap_bilgi.configure(text="Kullanılabilir banka hesabı yok.")
+            if not self._kasa_map:
+                self.kasa_bilgi.configure(text="Kullanılabilir kasa hesabı yok.")
+            self._mevcutu_yukle()
+            self.minsize(560, 420)
+        except Exception as hata:
+            _fis_formu_kurulamadi(self, parent, hata)
 
     def _mevcutu_yukle(self):
         m = self._mevcut
@@ -2196,10 +2319,13 @@ class BankadanCekilenDialog(tk.Toplevel):
         self.tutar.insert(0, str(m["tutar"]))
         if m.get("dekont_no"):
             self.dekont.insert(0, m["dekont_no"])
+        _pasif_banka_kartini_ekle(self.banka, self._banka_map, m.get("banka_karti_id"))
         _combobox_id_sec(self.banka, self._banka_map, m.get("banka_karti_id"))
         self._hesaplari_doldur()
+        _pasif_hesabi_listeye_ekle(self.hesap, self._hesap_map, m.get("banka_hesap_id"))
         _combobox_id_sec(self.hesap, self._hesap_map, m.get("banka_hesap_id"))
         self._hesap_bilgi()
+        _pasif_hesabi_listeye_ekle(self.kasa, self._kasa_map, m.get("kasa_id"), kasa=True)
         _combobox_id_sec(self.kasa, self._kasa_map, m.get("kasa_id"))
         self._kasa_bilgi()
         self.aciklama.delete(0, "end")
@@ -2267,6 +2393,9 @@ class BankadanCekilenDialog(tk.Toplevel):
         )
 
     def kaydet(self):
+        if self._kayit_suruyor:
+            return
+        self._kayit_suruyor = True
         try:
             tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
             if not self._banka_map.get(self.banka.get()):
@@ -2285,10 +2414,15 @@ class BankadanCekilenDialog(tk.Toplevel):
                 aciklama=self.aciklama.get().strip() or None,
                 dekont_no=self.dekont.get().strip() or None,
                 belge_no=self.belge_no,
+                istek_anahtari=self.istek_anahtari,
             )
         except ValueError as hata:
+            self._kayit_suruyor = False
             messagebox.showerror("Fiş", str(hata), parent=self)
             return
+        except Exception:
+            self._kayit_suruyor = False
+            raise
         self.result = belge
         messagebox.showinfo(
             "Kaydedildi" if not self.belge_no else "Güncellendi",
@@ -5066,6 +5200,8 @@ class AltHesapIslemDialog(tk.Toplevel):
         ttk.Button(butonlar, text="Giriş (+)", command=lambda: self._hareket("giris")).pack(side="left")
         ttk.Button(butonlar, text="Çıkış (−)", command=lambda: self._hareket("cikis")).pack(side="left", padx=8)
         ttk.Button(butonlar, text="Yenile", command=self.listeyi_yenile).pack(side="left")
+        ttk.Button(butonlar, text="Borç Dekontu", command=lambda: self._dekont("BORC")).pack(side="left", padx=8)
+        ttk.Button(butonlar, text="Alacak Dekontu", command=lambda: self._dekont("ALACAK")).pack(side="left")
 
         cerceve = ttk.Frame(self, padding=10)
         cerceve.pack(fill="both", expand=True)
@@ -5092,6 +5228,15 @@ class AltHesapIslemDialog(tk.Toplevel):
         _hareket_tablo_stil(self.tablo)
         _hareket_listesi_belge_bagla(self.tablo, self, self.listeyi_yenile)
         self.listeyi_yenile()
+
+    def _dekont(self, tur):
+        _kart, hesap = self._hesap()
+        if not hesap:
+            messagebox.showinfo("Dekont", "Hesap bulunamadı.", parent=self)
+            return
+        from banka_dekont_ui import banka_dekont_formu_ac
+
+        banka_dekont_formu_ac(self, finans_hesap_id=int(hesap.id), tur=tur, yenile_cb=self.listeyi_yenile)
 
     def _hesap(self):
         kart = FinansService.banka_karti_getir(self.kart_id)
@@ -5128,6 +5273,7 @@ class AltHesapIslemDialog(tk.Toplevel):
             self.tablo.insert(
                 "",
                 "end",
+                iid=f"h{har.id}",
                 values=(
                     _tarih(har.tarih),
                     har.hareket_turu,
@@ -5174,6 +5320,7 @@ class MevduatEvrakDialog(tk.Toplevel):
         self.tur = tur
         self.mevduat_hesap_id = mevduat_hesap_id
         self.result = None
+        self.istek_anahtari = uuid.uuid4().hex
         basliklar = {
             "kby": "Kasadan Bankaya Yatan",
             "ahv": "Alınan Havale",
@@ -5458,6 +5605,7 @@ class MevduatEvrakDialog(tk.Toplevel):
                     tarih,
                     self.tutar.get(),
                     acik,
+                    istek_anahtari=self.istek_anahtari,
                 )
             elif self.tur == "ahv":
                 if self._cari_id is None:
@@ -5497,6 +5645,7 @@ class MevduatEvrakDialog(tk.Toplevel):
                     tarih,
                     self.tutar.get(),
                     acik,
+                    istek_anahtari=self.istek_anahtari,
                 )
             elif self.tur == "bvr":
                 kaynak_id, hedef_id, kaynak_ad, hedef_ad = self._bvr_kaynak_hedef()
@@ -5982,11 +6131,12 @@ class MevduatIslemleriDialog(tk.Toplevel):
         dlg = KrediTaksitOdemePenceresi(
             self,
             int(taksit_id),
-            yenile_cb=self.listeyi_yenile,
+            yenile_cb=None if getattr(self, "_kredi_cubuk", None) is not None else self.listeyi_yenile,
             banka_hesap_id=int(hesap.id),
         )
         self.wait_window(dlg)
-        self.listeyi_yenile()
+        if getattr(self, "_kredi_cubuk", None) is None:
+            self.listeyi_yenile()
 
     def _kk_odeme_ac(self):
         """Seçili mevduat/KMH'den karta serbest ödeme — FIFO; açık ekstre zorunlu değil."""
@@ -6697,6 +6847,10 @@ class YatirimHesaplariDialog(tk.Toplevel):
         hk.pack(side="right", fill="y")
         _hareket_tablo_stil(self.hareket_tablo)
         self.tablo.bind("<<TreeviewSelect>>", lambda _e: self._hareketleri_yenile())
+        from kredi_erisim_ui import HareketKaynaklari, cubuk_bagla
+
+        cubuk_bagla(self.hareket_tablo, HareketKaynaklari(), self._hareketleri_yenile, karma=True,
+                    secimde=True, ad="yatirim_hareketleri")
         self.listeyi_yenile()
 
     def listeyi_yenile(self):
@@ -6852,6 +7006,8 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             side="left", padx=4
         )
         ttk.Button(menu, text="Yenile", command=self.listeyi_yenile).pack(side="left", padx=4)
+        ttk.Button(menu, text="Borç Dekontu", command=lambda: self._dekont_ac("BORC")).pack(side="left", padx=4)
+        ttk.Button(menu, text="Alacak Dekontu", command=lambda: self._dekont_ac("ALACAK")).pack(side="left", padx=4)
 
         self.esleme_uyari = ttk.Label(self, text="", foreground="#a15c00")
         self.esleme_uyari.pack(anchor="w", padx=12, pady=(0, 2))
@@ -7086,6 +7242,23 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             except ValueError:
                 return
         self._detay_yenile()
+
+    def _dekont_ac(self, tur):
+        from database.database import get_session
+        from database.models.finans import KrediKartiTanimi
+        from banka_dekont_ui import banka_dekont_formu_ac
+
+        kid = self._secim if isinstance(self._secim, int) else self._acilis_kk_id
+        if not kid:
+            messagebox.showinfo("Dekont", "Önce bir kredi kartı seçin.", parent=self)
+            return
+        with get_session() as session:
+            kart = session.get(KrediKartiTanimi, int(kid))
+            hid = int(kart.bagli_hesap_id) if kart and kart.bagli_hesap_id else None
+        if not hid:
+            messagebox.showinfo("Dekont", "Kartın bağlı finans hesabı yok.", parent=self)
+            return
+        banka_dekont_formu_ac(self, finans_hesap_id=hid, tur=tur, yenile_cb=self.listeyi_yenile)
 
     def listeyi_yenile(self):
         """Kart listesi + seçime göre özet/taksit/hareket yenile."""
@@ -7463,6 +7636,10 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
     def _hareket_belge_ac(self, _e=None):
         secim = self.tablo.selection()
         if not secim:
+            return
+        cubuk = getattr(self, "_hareket_cubuk", None)
+        if cubuk is not None and cubuk.secili():
+            cubuk.calistir("ayrinti")
             return
         belge = (self._hareket_belge.get(secim[0]) or "").strip()
         if not belge or belge in ("—", "-", "TOPLAM", "ARA TOPLAM", "DEVİR"):
@@ -10148,9 +10325,6 @@ class KredilerIslemleriDialog(tk.Toplevel):
         ttk.Button(menu, text="Yeni Kredi Kullandır", command=self._kullandir_ac).pack(
             side="left", padx=4
         )
-        ttk.Button(menu, text="Seçili Taksiti Öde", command=self._taksit_ode).pack(
-            side="left", padx=4
-        )
         ttk.Button(
             menu, text="Ödemeyi Geri Al", command=self._odeme_geri_al
         ).pack(side="left", padx=4)
@@ -10158,6 +10332,12 @@ class KredilerIslemleriDialog(tk.Toplevel):
             menu, text="Kredi Planını Aç / Düzenle", command=self._plan_duzenle_ac
         ).pack(side="left", padx=4)
         ttk.Button(menu, text="Gider Fişini Aç", command=self._gider_fisini_ac).pack(
+            side="left", padx=4
+        )
+        ttk.Button(menu, text="Borç Dekontu", command=lambda: self._dekont_ac("BORC")).pack(
+            side="left", padx=4
+        )
+        ttk.Button(menu, text="Alacak Dekontu", command=lambda: self._dekont_ac("ALACAK")).pack(
             side="left", padx=4
         )
         ttk.Label(menu, text="Durum:").pack(side="left", padx=(12, 4))
@@ -10219,7 +10399,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
         _tablo_izgara(self, self.kredi_tablo, bag_adi="kredi_liste")
 
         taksit_f = ttk.LabelFrame(
-            self, text="Seçili kredinin taksitleri (çift tık = öde)", padding=8
+            self, text="Seçili kredinin taksitleri (çift tık = ayrıntı)", padding=8
         )
         taksit_f.pack(fill="x", padx=10, pady=4)
         self.taksit_tablo = ttk.Treeview(
@@ -10242,8 +10422,16 @@ class KredilerIslemleriDialog(tk.Toplevel):
             self.taksit_tablo.heading(k, text=b)
             self.taksit_tablo.column(k, width=w, anchor="w")
         self.taksit_tablo.pack(fill="x")
-        self.taksit_tablo.bind("<Double-1>", lambda _e: self._taksit_ode())
         _tablo_izgara(self, self.taksit_tablo, bag_adi="kredi_taksit")
+        from kredi_erisim_ui import HareketKaynaklari, KrediIslemCubugu, dinle
+
+        self._taksit_kayit = {}
+        self._kredi_cubuk = KrediIslemCubugu(
+            self, self.taksit_tablo, self._taksit_kaynagi,
+            gecmis_fn=lambda: {"kredi_idler": [self._secili_kredi_id]} if self._secili_kredi_id else None,
+        )
+        self._kredi_cubuk.pack(side="bottom", fill="x", padx=10, pady=(0, 6), before=kredi_f)
+        dinle(self, self._kredi_olayi, ad="krediler_islemleri")
 
         filtre = ttk.Frame(self, padding=(10, 0))
         filtre.pack(fill="x")
@@ -10297,7 +10485,39 @@ class KredilerIslemleriDialog(tk.Toplevel):
         _hareket_tablo_stil(self.tablo)
         self.tablo.bind("<Double-1>", self._hareket_belge_ac)
         _kredi_hareket_araclari_kur(self, filtre)
+        self._hareket_kaynak = HareketKaynaklari(
+            kimlik=lambda iid: int(iid[1:]) if str(iid).startswith("h") and str(iid)[1:].isdigit() else None)
+        self._hareket_cubuk = KrediIslemCubugu(self, self.tablo, self._hareket_kaynak, karma=True, cift_tik=False,
+                                               gecmis_fn=self._kredi_cubuk.gecmis_fn)
+        self._hareket_cubuk.firma = self._kredi_cubuk.firma
+
+        def _aktif(cubuk, diger):
+            if not cubuk.winfo_manager():
+                cubuk.pack(side="bottom", fill="x", padx=10, pady=(0, 6), before=kredi_f)
+                diger.pack_forget()
+            cubuk.guncelle()
+
+        self.tablo.bind("<ButtonRelease-1>", lambda _e: self.tablo.selection() and _aktif(
+            self._hareket_cubuk, self._kredi_cubuk), add="+")
+        self.taksit_tablo.bind("<ButtonRelease-1>", lambda _e: _aktif(self._kredi_cubuk, self._hareket_cubuk),
+                               add="+")
         self.listeyi_yenile()
+
+    def _taksit_kaynagi(self, iid):
+        from banka_kredi_ui import _taksit_kaynak
+
+        t = self._taksit_kayit.get(iid)
+        if not t or t.get("kredi_id") is None or t["kredi_id"] != self._secili_kredi_id:
+            return None
+        return _taksit_kaynak(t)
+
+    def _kredi_olayi(self, olay):
+        self._hareket_kaynak.yenile()
+        self.listeyi_yenile()
+        self._kredi_cubuk.guncelle()
+        self._kredi_cubuk.mesaj(olay.get("mesaj") or "")
+        if hasattr(self.parent_dlg, "bakiyeleri_yenile"):
+            self.parent_dlg.bakiyeleri_yenile()
 
     def _hesap(self):
         kart = FinansService.banka_karti_getir(self.kart_id)
@@ -10329,13 +10549,24 @@ class KredilerIslemleriDialog(tk.Toplevel):
         except (TypeError, ValueError):
             return
         if self._secili_kredi_id == kid:
-            # Aynı seçim — yine de detayı tazele (yenile/filtre sonrası)
-            pass
+            if getattr(self, "_detay_kredi_id", None) == kid:
+                return
         else:
             self._secili_kredi_id = kid
             # Önceki krediden kalan taksit seçimini temizle
             self.taksit_tablo.selection_remove(*self.taksit_tablo.selection())
         self._detaylari_yenile()
+
+    def _dekont_ac(self, tur):
+        from database.finans_service import FinansService
+        from banka_dekont_ui import banka_dekont_formu_ac
+
+        kart = FinansService.banka_karti_getir(self.kart_id)
+        hesap = FinansService.banka_alt_hesap(kart, "KREDILER") if kart else None
+        if hesap is None:
+            messagebox.showinfo("Dekont", "Krediler hesabı bulunamadı.", parent=self)
+            return
+        banka_dekont_formu_ac(self, finans_hesap_id=int(hesap.id), tur=tur, yenile_cb=self.listeyi_yenile)
 
     def listeyi_yenile(self):
         try:
@@ -10443,6 +10674,12 @@ class KredilerIslemleriDialog(tk.Toplevel):
         """Seçili krediye göre taksit + hareket; nesil ile yarış koruması."""
         self._detay_nesil += 1
         nesil = self._detay_nesil
+        ayni = getattr(self, "_detay_kredi_id", None) == self._secili_kredi_id
+        eski_t = self.taksit_tablo.selection() if ayni else ()
+        eski_h = self.tablo.selection() if ayni else ()
+        y_t, y_h = (self.taksit_tablo.yview()[0], self.tablo.yview()[0]) if ayni else (0.0, 0.0)
+        self._detay_kredi_id = self._secili_kredi_id
+        self._taksit_kayit = {}
         for item in self.taksit_tablo.get_children():
             self.taksit_tablo.delete(item)
         self._hareket_belge.clear()
@@ -10488,6 +10725,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
                 return
             sira = t.get("plan_sira") or t.get("taksit_no")
             adet = t.get("plan_adet") or t.get("taksit_sayisi") or 0
+            self._taksit_kayit[str(t["taksit_id"])] = {**t, "kredi_id": self._detay_kredi_id}
             self.taksit_tablo.insert(
                 "",
                 "end",
@@ -10576,6 +10814,12 @@ class KredilerIslemleriDialog(tk.Toplevel):
             )
         self._hareket_ham = ham
         _kredi_hareket_tabloyu_ciz(self)
+        for tablo, secim, y in ((self.taksit_tablo, eski_t, y_t), (self.tablo, eski_h, y_h)):
+            kalan = [i for i in secim if tablo.exists(i)]
+            if kalan:
+                tablo.selection_set(kalan)
+            tablo.yview_moveto(y)
+        self._kredi_cubuk.guncelle()
         if self._eslesmesiz_var.get():
             self.esleme_uyari.configure(
                 text=(
@@ -10619,6 +10863,10 @@ class KredilerIslemleriDialog(tk.Toplevel):
     def _hareket_belge_ac(self, _e=None):
         secim = self.tablo.selection()
         if not secim:
+            return
+        cubuk = getattr(self, "_hareket_cubuk", None)
+        if cubuk is not None and cubuk.secili():
+            cubuk.calistir("ayrinti")
             return
         belge = (self._hareket_belge.get(secim[0]) or "").strip()
         if not belge or belge in ("—", "-", "TOPLAM", "ARA TOPLAM", "DEVİR"):
@@ -10684,51 +10932,11 @@ class KredilerIslemleriDialog(tk.Toplevel):
                 self.parent_dlg.bakiyeleri_yenile()
 
     def _taksit_ode(self):
-        secim = self.taksit_tablo.selection()
-        if not secim:
-            messagebox.showinfo("Taksit", "Ödenecek taksiti seçin.", parent=self)
-            return
-        tid = int(secim[0])
-        try:
-            det = FinansService.banka_kredi_taksit_detay(tid)
-        except ValueError as exc:
-            messagebox.showerror("Taksit", str(exc), parent=self)
-            return
-        if self._secili_kredi_id is not None and int(det.get("kredi_id") or 0) != int(
-            self._secili_kredi_id
-        ):
-            messagebox.showerror(
-                "Taksit",
-                "Seçili taksit bu krediye ait değil. Listeyi yenileyip tekrar seçin.",
-                parent=self,
-            )
-            self._detaylari_yenile()
-            return
-        dialog = BankaKrediTaksitOdemeDialog(self, tid)
-        self.wait_window(dialog)
-        if dialog.result:
-            self.listeyi_yenile()
-            if hasattr(self.parent_dlg, "bakiyeleri_yenile"):
-                self.parent_dlg.bakiyeleri_yenile()
-            gider = (dialog.result.get("gider_belge_no") or "").strip()
-            odeme = (dialog.result.get("odeme_belge_no") or "").strip()
-            if gider or odeme:
-                if messagebox.askyesno(
-                    "Gider Fişi",
-                    "Ödeme kaydedildi. Gider fişini şimdi açmak ister misiniz?",
-                    parent=self,
-                ):
-                    from kredi_gider_fisi_ui import kredi_gider_fisini_ac
-
-                    kredi_gider_fisini_ac(
-                        self,
-                        odeme_belge_no=odeme or None,
-                        gider_belge_no=gider or None,
-                    )
+        return self._kredi_cubuk.calistir("odeme")
 
     def _odeme_geri_al(self):
         secim = self.taksit_tablo.selection()
-        if not secim:
+        if len(secim) != 1:
             messagebox.showinfo("Ödemeyi Geri Al", "Taksit seçin.", parent=self)
             return
         tid = int(secim[0])
@@ -10749,14 +10957,11 @@ class KredilerIslemleriDialog(tk.Toplevel):
             return
         from banka_kredi_ui import KrediOdemeGeriAlDialog
 
-        dialog = KrediOdemeGeriAlDialog(
-            self, tid, yenile_cb=self.listeyi_yenile
-        )
+        dialog = KrediOdemeGeriAlDialog(self, tid)
         self.wait_window(dialog)
-        if getattr(dialog, "result", None):
-            self.listeyi_yenile()
-            if hasattr(self.parent_dlg, "bakiyeleri_yenile"):
-                self.parent_dlg.bakiyeleri_yenile()
+
+    def _masraf_duzenle(self):
+        return self._kredi_cubuk.calistir("masraf")
 
     def _gider_fisini_ac(self):
         """Seçili ödenmiş taksit veya ödeme hareketinden gider fişini açar."""
@@ -11337,184 +11542,12 @@ class BankaKrediKullandirDialog(tk.Toplevel):
         self.destroy()
 
 
-class BankaKrediTaksitOdemeDialog(tk.Toplevel):
-    """Taksit ödeme onayı — anapara kredi borcu, faiz/masraf gider fişi."""
+def BankaKrediTaksitOdemeDialog(parent, taksit_id, banka_hesap_id=None):
+    """Eski giriş noktası; ortak kredi taksit ödeme formunu açar."""
+    from banka_kredi_ui import KrediTaksitOdemePenceresi
 
-    def __init__(self, parent, taksit_id, banka_hesap_id=None):
-        super().__init__(parent)
-        self.taksit_id = int(taksit_id)
-        self.banka_hesap_id = int(banka_hesap_id) if banka_hesap_id else None
-        self.result = None
-        self._kilidi = False
-        self._tx = uuid.uuid4().hex
-        self.title("Kredi Taksit Ödeme")
-        self.transient(parent)
-        self.grab_set()
-        from ui_pencere import pencere_os_krom_ac
-        from database.banka_kredi_service import (
-            ACIK_TAKSIT_DURUMLARI,
-            KAPALI_TAKSIT_DURUMLARI,
-        )
+    return KrediTaksitOdemePenceresi(parent, taksit_id, banka_hesap_id=banka_hesap_id)
 
-        pencere_os_krom_ac(self)
-
-        try:
-            b = FinansService.banka_kredi_taksit_detay(self.taksit_id)
-        except ValueError as hata:
-            messagebox.showerror("Taksit", str(hata), parent=parent)
-            self.destroy()
-            return
-
-        durum = (b.get("durum") or "").strip().upper()
-        try:
-            kalan = Decimal(str(b.get("kalan") if b.get("kalan") is not None else b.get("toplam") or 0))
-        except Exception:
-            messagebox.showerror(
-                "Taksit",
-                "Kalan tutar okunamadı; ödeme yapılamaz.",
-                parent=parent,
-            )
-            self.destroy()
-            return
-
-        # ODENDI / kapalı → engelle. KISMEN_ODENDI / YAKLASIYOR / VADESI_GECTI açık sayılır.
-        # "KISMEN_ODENDI" içinde "ODENDI" geçmesi tam ödenmiş anlamına gelmez (tam eşleşme).
-        if durum in KAPALI_TAKSIT_DURUMLARI:
-            msg = (
-                "Bu taksit zaten ödenmiş."
-                if durum == "ODENDI"
-                else "Bu taksit ödemeye kapalı."
-            )
-            messagebox.showinfo("Taksit", msg, parent=parent)
-            self.destroy()
-            return
-        if durum not in ACIK_TAKSIT_DURUMLARI:
-            messagebox.showinfo(
-                "Taksit",
-                f"Bu taksit ödemeye uygun değil (durum: {durum or '—'}).",
-                parent=parent,
-            )
-            self.destroy()
-            return
-        if kalan <= 0:
-            messagebox.showinfo(
-                "Taksit",
-                "Bu taksitte ödenecek kalan tutar yok.",
-                parent=parent,
-            )
-            self.destroy()
-            return
-
-        toplam = kalan
-        odenen = Decimal(str(b.get("odenen_tutar") or 0))
-        # plan_sira/plan_adet = 1..N; taksit_no banka numarası olabilir (17–24 → 17/8 hatası)
-        sira = b.get("plan_sira") or b.get("taksit_no")
-        adet = b.get("plan_adet") or b.get("taksit_sayisi")
-        baslik = f"{b['kredi_adi']} — {sira}/{adet}. taksit"
-        if b.get("plan_sira") and b.get("taksit_no") and int(b["plan_sira"]) != int(b["taksit_no"]):
-            baslik = f"{b['kredi_adi']} — {sira}/{adet}. taksit (no {b['taksit_no']})"
-        ttk.Label(
-            self,
-            text=baslik,
-            font=("Segoe UI", 11, "bold"),
-        ).grid(row=0, column=0, columnspan=2, padx=14, pady=(14, 6), sticky="w")
-
-        odeme_hesap_metin = b["odeme_hesap_turu"]
-        if self.banka_hesap_id:
-            oh = FinansService.hesap_getir(self.banka_hesap_id)
-            if oh:
-                pb = FinansService.hesap_pb(oh)
-                banka_adi = ""
-                if getattr(oh, "banka_karti_id", None):
-                    bk = FinansService.banka_karti_getir(int(oh.banka_karti_id))
-                    banka_adi = (bk.banka_adi if bk else "") or ""
-                odeme_hesap_metin = (
-                    f"{banka_adi} · {oh.hesap_adi} · {pb}"
-                    if banka_adi
-                    else f"{oh.hesap_adi} · {pb}"
-                )
-
-        bilgiler = [
-            ("Vade", _tarih(b["vade_tarihi"])),
-            ("Durum", durum),
-            ("Anapara (kalan)", _para_ekran(b["anapara"])),
-            ("Faiz (kalan / gider fişi)", _para_ekran(b["faiz"])),
-            ("Masraf (kalan / gider fişi)", _para_ekran(b["masraf"])),
-            ("Ödenecek kalan", _para_ekran(toplam)),
-            ("Ödeme hesabı", odeme_hesap_metin),
-        ]
-        if odenen > 0:
-            bilgiler.insert(
-                2,
-                ("Daha önce ödenen", _para_ekran(odenen)),
-            )
-            plan_toplam = b.get("plan_toplam")
-            if plan_toplam is not None:
-                bilgiler.insert(3, ("Plan toplamı", _para_ekran(plan_toplam)))
-        for i, (etiket, deger) in enumerate(bilgiler, start=1):
-            ttk.Label(self, text=etiket).grid(row=i, column=0, padx=14, pady=3, sticky="w")
-            ttk.Label(self, text=deger, font=("Segoe UI", 9, "bold")).grid(
-                row=i, column=1, padx=14, pady=3, sticky="w"
-            )
-
-        row = len(bilgiler) + 1
-        ttk.Label(self, text="Ödeme tarihi *").grid(row=row, column=0, padx=14, pady=8, sticky="w")
-        tarih_c = ttk.Frame(self)
-        tarih_c.grid(row=row, column=1, padx=14, pady=8, sticky="w")
-        self.tarih = ttk.Entry(tarih_c, width=12)
-        self.tarih.pack(side="left")
-        self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
-        takvim_butonu(tarih_c, self.tarih)
-
-        row += 1
-        ttk.Label(self, text="Açıklama").grid(row=row, column=0, padx=14, pady=4, sticky="w")
-        self.aciklama = ttk.Entry(self, width=40)
-        self.aciklama.grid(row=row, column=1, padx=14, pady=4, sticky="w")
-
-        row += 1
-        butonlar = ttk.Frame(self)
-        butonlar.grid(row=row, column=0, columnspan=2, padx=14, pady=14, sticky="e")
-        ttk.Button(butonlar, text="İptal", command=self.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(butonlar, text="Öde", command=self.kaydet).pack(side="right")
-
-    def kaydet(self):
-        if self._kilidi:
-            return
-        self._kilidi = True
-        try:
-            tarih = datetime.strptime(self.tarih.get().strip(), "%d.%m.%Y").date()
-            from database.banka_kredi_service import BankaKrediService
-
-            self.result = BankaKrediService.taksit_ode(
-                taksit_id=self.taksit_id,
-                odeme_tarihi=tarih,
-                banka_hesap_id=self.banka_hesap_id,
-                aciklama=self.aciklama.get().strip() or None,
-                odeme_turu="TAKSIT",
-                transaction_id=self._tx,
-            )
-        except ValueError as hata:
-            self._kilidi = False
-            messagebox.showerror("Ödeme", str(hata), parent=self)
-            return
-        except Exception as hata:
-            self._kilidi = False
-            messagebox.showerror("Ödeme", str(hata), parent=self)
-            return
-        r = self.result
-        ekstra = "\nKredi tamamen kapandı." if r.get("kredi_kapandi") else ""
-        gider = r.get("gider_belge_no") or "—"
-        messagebox.showinfo(
-            "Ödendi",
-            f"Ödeme belgesi: {r['odeme_belge_no']}\n"
-            f"Gider fişi: {gider}\n"
-            f"Anapara: {_para_ekran(r['anapara'])}\n"
-            f"Faiz gideri: {_para_ekran(r['faiz'])}\n"
-            f"Masraf gideri: {_para_ekran(r['masraf'])}\n"
-            f"Toplam: {_para_ekran(r['toplam'])}{ekstra}",
-            parent=self,
-        )
-        self.destroy()
 
 
 class AltHesapEkleDialog(tk.Toplevel):
@@ -12324,6 +12357,20 @@ class BankaAnaKartDialog(tk.Toplevel):
             "<Double-1>",
             lambda _e: self._islem_ac("KREDILER", "Krediler Hesabı"),
         )
+        from kredi_erisim_ui import cubuk_bagla, kaynak_kapsam
+
+        def _kredi_kapsam(iid):
+            return kaynak_kapsam(kredi_idler=[int(iid)], baslik=str(self.kredi_tablo.set(iid, "ad")))
+
+        def _kredi_yenile():
+            self._kredi_listesini_yenile()
+            self.bakiyeleri_yenile()
+
+        cubuk_bagla(
+            self.kredi_tablo, _kredi_kapsam, _kredi_yenile, kap=f, cift_tik=False, enter=False,
+            ad="banka_karti_krediler", bos_mesaj="Önce bir kredi seçin.",
+            gecmis_fn=lambda: {"kredi_idler": [int(i) for i in self.kredi_tablo.get_children()]},
+        )
 
     def _mutabakat_sekmesini_kur(self):
         f = self._sekme_mutabakat
@@ -12423,6 +12470,14 @@ class BankaAnaKartDialog(tk.Toplevel):
         self.gecmis_tablo.pack(side="left", fill="both", expand=True)
         kaydir.pack(side="right", fill="y")
         _hareket_tablo_stil(self.gecmis_tablo)
+        from kredi_erisim_ui import HareketKaynaklari, cubuk_bagla
+
+        def _yenile():
+            self._gecmisi_yenile()
+            self.bakiyeleri_yenile()
+
+        cubuk_bagla(self.gecmis_tablo, HareketKaynaklari(), _yenile, kap=f, karma=True, secimde=True,
+                    ad="banka_karti_gecmis")
 
     def _sekme_degisti(self, _e=None):
         self._sekmeleri_yenile(zorla=False)
@@ -12894,6 +12949,7 @@ class BankaAnaKartDialog(tk.Toplevel):
             self.gecmis_tablo.insert(
                 "",
                 "end",
+                iid=str(har.id),
                 values=(
                     _tarih(har.tarih),
                     h.hesap_adi or "—",
@@ -13607,12 +13663,18 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         saatler = {}
         if hareket_listesi:
             from database.database import get_session
-            from database.tahsilat_saati import belge_saatleri
+            from database.finans_zaman_service import hareket_zamanlari
 
             try:
                 with get_session() as session:
-                    saatler = belge_saatleri(session, [h.belge_no for h in hareket_listesi if h.belge_no])
+                    saatler = {
+                        hid: z["islem_saati"]
+                        for hid, z in hareket_zamanlari(session, hareket_listesi).items()
+                    }
             except Exception:
+                import logging
+
+                logging.getLogger("cin_muhasebe.finans").exception("Finans hareket saatleri okunamadı")
                 saatler = {}
         hareketleri_goster._saatler = saatler
         evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
@@ -13626,7 +13688,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 saatler = getattr(hareketleri_goster, "_saatler", {})
                 values = (
                     _tarih(har.tarih),
-                    _hareket_saat_hucre({"belge_no": har.belge_no, "hareket_turu": har.hareket_turu, "islem_saati": saatler.get(har.belge_no)}),
+                    _hareket_saat_hucre({"belge_no": har.belge_no, "hareket_turu": har.hareket_turu, "islem_saati": saatler.get(int(har.id))}),
                     har.hareket_turu,
                     har.belge_no,
                     cari_adlari.get(har.id, "—"),
@@ -13639,7 +13701,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             else:
                 values = (
                     _tarih(har.tarih),
-                    _hareket_saat_hucre({"belge_no": har.belge_no, "hareket_turu": har.hareket_turu, "islem_saati": saatler.get(har.belge_no)}),
+                    _hareket_saat_hucre({"belge_no": har.belge_no, "hareket_turu": har.hareket_turu, "islem_saati": saatler.get(int(har.id))}),
                     har.hareket_turu,
                     har.belge_no,
                     _para_ekran(har.tutar, har_pb) if isaret > 0 else "",
@@ -13759,33 +13821,33 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
     def kasadan_bankaya():
         hid = secili_id()
         dialog = KasadanBankayaYatirDialog(app)
-        if hid and getattr(dialog, "_kasa_map", None):
+        if dialog.winfo_exists() and hid and getattr(dialog, "_kasa_map", None):
             _combobox_id_sec(dialog.kasa, dialog._kasa_map, hid)
             dialog._kasa_bilgi()
-        app.wait_window(dialog)
-        if dialog.result and hid:
+        sonuc = _fis_dialog_bekle(app, dialog)
+        if sonuc and hid:
             hareketleri_goster(hid)
             listeyi_yenile()
-        elif dialog.result:
+        elif sonuc:
             listeyi_yenile()
 
     def bankadan_kasaya():
         hid = secili_id()
         dialog = BankadanCekilenDialog(app)
-        if hid and getattr(dialog, "_kasa_map", None):
+        if dialog.winfo_exists() and hid and getattr(dialog, "_kasa_map", None):
             _combobox_id_sec(dialog.kasa, dialog._kasa_map, hid)
-        app.wait_window(dialog)
-        if dialog.result and hid:
+        sonuc = _fis_dialog_bekle(app, dialog)
+        if sonuc and hid:
             hareketleri_goster(hid)
             listeyi_yenile()
-        elif dialog.result:
+        elif sonuc:
             listeyi_yenile()
 
     def kasalar_arasi_virman():
         hid = secili_id()
         dialog = KasalarArasiVirmanDialog(app, kaynak_kasa_id=hid)
-        app.wait_window(dialog)
-        if dialog.result:
+        sonuc = _fis_dialog_bekle(app, dialog)
+        if sonuc:
             listeyi_yenile()
             if hid:
                 try:
@@ -13800,24 +13862,62 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             return None, None, None
         iid = secim[0]
         degerler = hareket_tablo.item(iid, "values")
-        if not degerler or len(degerler) < 3:
+        if not degerler:
             return None, None, None
         har_id = None
         try:
             har_id = int(iid)
         except (TypeError, ValueError):
             har_id = None
-        return har_id, (degerler[1] or "").strip(), (degerler[2] or "").strip()
+        alanlar = _tablo_satir_alanlari(hareket_tablo, iid)
+        return (
+            har_id,
+            str(alanlar.get("tur") or "").strip(),
+            str(alanlar.get("belge") or "").strip(),
+        )
 
-    def hareket_belge_ac(_event=None):
+    def kasa_evrak_islem(islem):
+        return hareket_belge_ac(islem=islem)
+
+    def _kasa_yenile(har_id):
+        try:
+            if not hareket_tablo.winfo_exists():
+                return
+            hid = hareket_kapsam.get("id")
+            listeyi_yenile()
+            if hid:
+                if tablo.exists(str(hid)):
+                    tablo.selection_set(str(hid))
+                hareketleri_goster(hid)
+            if har_id and hareket_tablo.exists(str(har_id)):
+                hareket_tablo.selection_set(str(har_id))
+                hareket_tablo.focus(str(har_id))
+                hareket_tablo.see(str(har_id))
+            else:
+                hareket_tablo.selection_remove(*hareket_tablo.selection())
+        except Exception as hata:
+            import logging
+
+            logging.getLogger("cin_muhasebe.finans").exception("Kasa ekranı yenilenemedi")
+            messagebox.showwarning(
+                "Kasa", f"İşlem kaydedildi; ekran yenilenemedi. Yenile düğmesini kullanın.\n{hata}",
+                parent=app,
+            )
+
+    def hareket_belge_ac(_event=None, *, islem=None):
         if getattr(app, "_belge_aciliyor", False):
             return "break"
         har_id, tur, belge_no = _secili_hareket()
-        if har_id and (not belge_no or not tur):
-            ozet = FinansService.hareket_ozet_getir(har_id)
-            if ozet:
-                tur = ozet["hareket_turu"] or tur
-                belge_no = ozet["belge_no"] or belge_no
+        if har_id:
+            from database.evrak_kimlik import finans_hareketi_coz
+
+            try:
+                kaynak_kayit = finans_hareketi_coz(int(har_id), belge_no, tur)
+            except ValueError as hata:
+                messagebox.showerror("Belge açılamadı", str(hata), parent=app)
+                return "break"
+            tur = kaynak_kayit["hareket_turu"]
+            belge_no = kaynak_kayit["belge_no"]
         if not belge_no:
             messagebox.showinfo(
                 "Belge",
@@ -13825,6 +13925,17 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 parent=app,
             )
             return "break"
+        kredi_cubuk = getattr(hareket_tablo, "_kredi_cubuk", None)
+        if har_id and kredi_cubuk is not None and islem != "yazdir":
+            kaynak = kredi_cubuk.secim_fn(str(har_id))
+            if kaynak:
+                if islem == "sil":
+                    from kredi_erisim_ui import kredi_silme_yonlendir
+
+                    kredi_silme_yonlendir(app, kaynak)
+                else:
+                    kredi_cubuk.calistir("odemeler" if islem == "duzenle" else "ayrinti")
+                return "break"
         from belge_onizleme_ui import hareket_belgeyi_ac
 
         aciklar = getattr(app, "_acik_belge_pencereleri", None)
@@ -13846,13 +13957,57 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         app._belge_aciliyor = True
         t0 = time.perf_counter()
         try:
-            acildi = hareket_belgeyi_ac(
-                app,
-                tur,
-                belge_no,
-                kaynak="finans_hareketi" if har_id else None,
-                kayit_id=har_id,
+            kasa_veri = None
+            if hesap_turu == "KASA" and har_id:
+                from database import kasa_evrak_service
+
+                kasa_veri = kasa_evrak_service.getir(int(har_id))
+                if kasa_veri["belge_no"] != belge_no or kasa_veri["hareket_turu"] != tur:
+                    raise ValueError("Seçilen kasa hareketi değişmiş. Listeyi yenileyin; başka evrak açılmadı.")
+            from kasa_evrak_ui import ORTAK as _kasa_ortak
+
+            yazdir_mevcut = (
+                islem == "yazdir" and kasa_veri is not None
+                and kasa_veri["tur"] not in ("aktarim", "bagimsiz", "eksik")
             )
+            if (
+                kasa_veri is not None and not yazdir_mevcut
+                and (kasa_veri["tur"] in _kasa_ortak or kasa_veri["tur"] == "eksik")
+            ):
+                from kasa_evrak_ui import KasaEvrakDialog
+
+                dialog = KasaEvrakDialog(app, kasa_veri)
+                anahtar = belge_no
+                aciklar[anahtar] = dialog
+                try:
+                    if islem == "duzenle":
+                        dialog.duzenle()
+                    elif islem == "sil":
+                        dialog.after(100, lambda: dialog.sil() if dialog.winfo_exists() else None)
+                    app.wait_window(dialog)
+                finally:
+                    if aciklar.get(anahtar) is dialog:
+                        aciklar.pop(anahtar, None)
+                acildi = True
+                if dialog.degisti:
+                    _kasa_yenile(har_id)
+            else:
+                acildi = hareket_belgeyi_ac(
+                    app,
+                    tur,
+                    belge_no,
+                    kaynak="finans_hareketi" if har_id else None,
+                    kayit_id=har_id,
+                    **({"yazdir": True} if islem == "yazdir" else {}),
+                )
+                if kasa_veri is not None and acildi:
+                    try:
+                        sonraki = kasa_evrak_service.getir(int(har_id))
+                        farkli = sonraki["surum"] != kasa_veri["surum"]
+                    except ValueError:
+                        farkli = True
+                    if farkli:
+                        _kasa_yenile(har_id)
             ms = (time.perf_counter() - t0) * 1000
             if belge_sure_lbl is not None:
                 belge_sure_lbl.configure(text=f"Açılış: {ms:.0f} ms · {belge_no}")
@@ -13880,7 +14035,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 parent=app,
             )
             return
-        hareket_belge_ac()
+        hareket_belge_ac(islem="yazdir")
 
     def _cift_tik_hesap(_e=None):
         secim = tablo.selection()
@@ -13897,8 +14052,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             row = hareket_tablo.identify_row(_event.y)
             if not row:
                 return
-            # columns: tarih=#1, tur=#2, belge=#3
-            if col == "#3":
+            if _tablo_gorunen_kolon(hareket_tablo, col) == "belge":
                 hareket_tablo.selection_set(row)
                 hareket_tablo.focus(row)
                 return hareket_belge_ac()
@@ -13907,12 +14061,45 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         hareket_tablo.bind("<Double-1>", hareket_belge_ac)
         hareket_tablo.bind("<Return>", hareket_belge_ac)
         hareket_tablo.bind("<F2>", hareket_belge_ac)
-        ttk.Button(hareket_butonlar, text="Belgeyi Aç", command=hareket_belge_ac).pack(
-            side="left"
-        )
+        belge_ac_btn = ttk.Button(hareket_butonlar, text="Belgeyi Aç", command=hareket_belge_ac)
+        belge_ac_btn.pack(side="left")
+        if hesap_turu == "KASA":
+            kasa_duzenle_btn = ttk.Button(
+                hareket_butonlar, text="Evrakı Düzenle", command=lambda: kasa_evrak_islem("duzenle")
+            )
+            kasa_duzenle_btn.pack(side="left", padx=(8, 0))
+            kasa_sil_btn = ttk.Button(
+                hareket_butonlar, text="Kalıcı Sil", command=lambda: kasa_evrak_islem("sil")
+            )
+            kasa_sil_btn.pack(side="left", padx=(8, 0))
+
+            def _kasa_secim_dugmeleri(_e=None):
+                secili, _t, _b = _secili_hareket()
+                durum = "normal" if secili else "disabled"
+                for b in (belge_ac_btn, kasa_duzenle_btn, kasa_sil_btn):
+                    b.configure(state=durum)
+
+            hareket_tablo.bind("<<TreeviewSelect>>", _kasa_secim_dugmeleri, add="+")
+            _kasa_secim_dugmeleri()
         ttk.Button(hareket_butonlar, text="Yazdır", command=hareket_belge_yazdir).pack(
             side="left", padx=8
         )
+        if hesap_turu == "BANKA":
+            def _banka_dekont(tur):
+                hid = hareket_kapsam.get("id")
+                if not hid:
+                    messagebox.showinfo("Dekont", "Önce banka hesabını seçin.", parent=app)
+                    return
+                from banka_dekont_ui import banka_dekont_formu_ac
+
+                banka_dekont_formu_ac(app, finans_hesap_id=int(hid), tur=tur, yenile_cb=listeyi_yenile)
+
+            ttk.Button(hareket_butonlar, text="Borç Dekontu", command=lambda: _banka_dekont("BORC")).pack(
+                side="left", padx=(8, 0)
+            )
+            ttk.Button(hareket_butonlar, text="Alacak Dekontu", command=lambda: _banka_dekont("ALACAK")).pack(
+                side="left", padx=(4, 0)
+            )
         ttk.Label(
             hareket_butonlar,
             text="Çift tık / F2 = belge aç · görüntüleme mali yazmaz",
@@ -13920,6 +14107,35 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         ).pack(side="left", padx=8)
         if belge_sure_lbl is not None:
             belge_sure_lbl.pack(side="right", padx=4)
+
+        from kredi_erisim_ui import HareketKaynaklari, KrediIslemCubugu, dinle
+
+        kredi_kaynak = HareketKaynaklari()
+        kredi_cubuk = KrediIslemCubugu(hareket_cerceve, hareket_tablo, kredi_kaynak, karma=True,
+                                       cift_tik=False, enter=False)
+        hareket_tablo._kredi_cubuk = kredi_cubuk
+        hedef_w = hareket_tablo if hareket_tablo.master is hareket_cerceve else hareket_tablo.master
+
+        def _kredi_gorunurluk(_e=None):
+            if kredi_cubuk.secili():
+                if not kredi_cubuk.winfo_manager():
+                    kredi_cubuk.pack(side="bottom", fill="x", pady=(4, 0), before=hedef_w)
+            elif kredi_cubuk.winfo_manager():
+                kredi_cubuk.pack_forget()
+
+        hareket_tablo.bind("<<TreeviewSelect>>", _kredi_gorunurluk, add="+")
+
+        def _kredi_olayi(olay):
+            kredi_kaynak.yenile()
+            y = hareket_tablo.yview()[0]
+            secili, _t, _b = _secili_hareket()
+            _kasa_yenile(secili)
+            hareket_tablo.yview_moveto(y)
+            kredi_cubuk.guncelle()
+            kredi_cubuk.mesaj(olay.get("mesaj") or "")
+            _kredi_gorunurluk()
+
+        dinle(hareket_tablo, _kredi_olayi, ad="hesap_hareketleri")
 
     alt = ttk.Frame(app.icerik)
     if hesap_turu == "KASA":

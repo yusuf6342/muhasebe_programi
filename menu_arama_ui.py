@@ -99,6 +99,22 @@ EK_MENU_KAYITLARI: tuple[tuple[str, str, str, tuple[str, ...], str, tuple[str, .
         ("finans_goruntuleme", "goruntuleme"),
     ),
     (
+        "finans.kk_ekstre_odeme_raporu",
+        "Kredi Kartı Ekstre ve Ödeme Raporu",
+        "Raporlar › Finans › Kredi Kartı Ekstre ve Ödeme Raporu",
+        ("kredi kartı ekstre", "ekstre ödeme", "kart ekstresi"),
+        "fn:finans_ekstre_kredi_rapor_ui.kk_ekstre_odeme_raporu_goster",
+        ("finans_goruntuleme", "odeme_durumu_goruntuleme", "banka_kredi_rapor"),
+    ),
+    (
+        "finans.kredi_taksit_odeme_raporu",
+        "Kredi Taksit ve Ödeme Raporu",
+        "Raporlar › Finans › Kredi Taksit ve Ödeme Raporu",
+        ("kredi taksit", "kredi ödeme", "taksit raporu"),
+        "fn:finans_ekstre_kredi_rapor_ui.kredi_taksit_odeme_raporu_goster",
+        ("finans_goruntuleme", "odeme_durumu_goruntuleme", "banka_kredi_rapor"),
+    ),
+    (
         "stok.konsinye",
         "Konsinye Takibi",
         "Stoklar › Konsinye Takibi",

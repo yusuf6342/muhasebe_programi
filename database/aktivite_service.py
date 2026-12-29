@@ -10,9 +10,13 @@ from sqlalchemy import select
 from database.access import yazma_zorunlu
 from database.database import Base, engine, get_session
 from database.models.aktivite import (
+    HATIRLATMA_TUR_KOD,
     SEFER_DURUMLARI,
     TESLIMAT_TURLERI,
     Aktivite,
+    AktiviteHatirlatmaAlici,
+    AktiviteHatirlatmaNotu,
+    AktiviteHatirlatmaOturum,
     AktiviteSefer,
     AktiviteSeferDurak,
     AktiviteTekillik,
@@ -38,6 +42,7 @@ VARSAYILAN_TURLER: tuple[tuple[str, str, int, bool, bool], ...] = (
     ("ETIKETLEME", "Etiketleme", 15, False, False),
     ("RAF_DUZENLEME", "Raf düzenleme", 30, False, False),
     ("STOK_SAYIMI", "Stok sayımı", 60, False, False),
+    ("HATIRLATMA_NOTU", "Hatırlatma notu", 30, False, False),
 )
 
 
@@ -59,6 +64,9 @@ class AktiviteService:
                 AktiviteTekillik.__table__,
                 AktiviteSefer.__table__,
                 AktiviteSeferDurak.__table__,
+                AktiviteHatirlatmaNotu.__table__,
+                AktiviteHatirlatmaAlici.__table__,
+                AktiviteHatirlatmaOturum.__table__,
             ],
         )
         cls._varsayilan_turleri_doldur()
@@ -116,7 +124,10 @@ class AktiviteService:
             q = (
                 select(Aktivite, AktiviteTuru)
                 .join(AktiviteTuru, AktiviteTuru.id == Aktivite.tur_id)
-                .where(Aktivite.is_deleted.is_(False))
+                .where(
+                    Aktivite.is_deleted.is_(False),
+                    AktiviteTuru.kod != HATIRLATMA_TUR_KOD,
+                )
                 .order_by(Aktivite.plan_tarih.asc(), Aktivite.id.desc())
                 .limit(limit)
             )
