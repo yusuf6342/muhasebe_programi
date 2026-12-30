@@ -84,7 +84,12 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
             diger = Cari(cari_kodu="M200", unvan="Diger", cari_turu="Müşteri", aktif=True)
             tedarikci = Cari(cari_kodu="T100", unvan="Tedarik", cari_turu="Tedarikçi", aktif=True)
             s.add_all([musteri, diger, tedarikci])
+            from database.models.hizmet import HizmetKarti
+            g1 = HizmetKarti(hizmet_kodu="G1", hizmet_adi="Gelir", hizmet_turu="GELIR")
+            g2 = HizmetKarti(hizmet_kodu="D1", hizmet_adi="Gider", hizmet_turu="GIDER", gider_sinifi="ISLETME")
+            s.add_all([g1, g2])
             s.commit()
+            self.gelir, self.gider = int(g1.id), int(g2.id)
             self.musteri = int(musteri.id)
             self.diger = int(diger.id)
             self.tedarikci = int(tedarikci.id)
@@ -125,6 +130,14 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
             db.engine.dispose()
         self._tmpdir.cleanup()
 
+    def _kaydet(self, cari_id, **kw):
+        kw.setdefault("hizmet_id", self.gelir if kw["dekont_tur"] == DEKONT_BORC else self.gider)
+        return CariDekontService.dekont_kaydet(cari_id, **kw)
+
+    def _guncelle(self, islem_id, **kw):
+        kw.setdefault("hizmet_id", CariDekontService.dekont_getir(islem_id)["hizmet_id"])
+        return CariDekontService.dekont_guncelle(islem_id, **kw)
+
     def _net(self, cari_id: int) -> Decimal:
         sonuc = net_bakiye(int(cari_id))
         return Decimal(str(sonuc.get("bakiye") if isinstance(sonuc, dict) else sonuc or 0))
@@ -141,7 +154,7 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
         self.assertTrue(dekont_mi("Alacak Dekontu / Gelir", "CAD-2026-0001"))
 
     def test_borc_dekont_ac_duzenle_vazgec_ve_sil(self):
-        kayit = CariDekontService.dekont_kaydet(
+        kayit = self._kaydet(
             self.musteri,
             dekont_tur=DEKONT_BORC,
             tutar=Decimal("344.53"),
@@ -164,13 +177,12 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
         self.assertEqual(tekrar["tutar"], Decimal("344.53"))
         self.assertEqual(self._islem_say(self.musteri), once)
 
-        guncel = CariDekontService.dekont_guncelle(
+        guncel = self._guncelle(
             islem_id,
             tarih=date(2026, 11, 7),
             tutar=Decimal("300.00"),
             aciklama="Düzeltildi",
             karsi_nitelik="GELIR",
-            karsi_hesap="600",
         )
         self.assertTrue(guncel["degisti"])
         self.assertEqual(guncel["id"], islem_id)
@@ -179,7 +191,7 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
         self.assertEqual(yeniden["tutar"], Decimal("300.00"))
         self.assertEqual(yeniden["tarih"], date(2026, 11, 7))
         self.assertIn("Düzeltildi", yeniden["aciklama"])
-        self.assertIn("[IA:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee]", yeniden["aciklama"])
+        self.assertEqual(yeniden["hizmet_id"], self.gelir)
         self.assertEqual(yeniden["karsi_nitelik"], "GELIR")
         self.assertEqual(self._islem_say(self.musteri), once)
         self.assertEqual(self._net(self.musteri), Decimal("300.00"))
@@ -221,23 +233,23 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
         tekrar_sil = CariDekontService.dekont_kalici_sil(islem_id, neden="Tekrar")
         self.assertFalse(tekrar_sil["silindi"])
         self.assertEqual(self._net(self.musteri), Decimal("0.00"))
-        yeni = CariDekontService.dekont_kaydet(
+        yeni = self._kaydet(
             self.musteri, dekont_tur=DEKONT_BORC, tutar=Decimal("10"), tarih=GUN
         )
         self.assertNotEqual(yeni["belge_no"], kayit["belge_no"])
 
     def test_alacak_dekont_kapatmayi_geri_alir(self):
-        borc = CariDekontService.dekont_kaydet(
+        borc = self._kaydet(
             self.musteri, dekont_tur=DEKONT_BORC, tutar=Decimal("100"), tarih=GUN
         )
-        alacak = CariDekontService.dekont_kaydet(
+        alacak = self._kaydet(
             self.musteri, dekont_tur=DEKONT_ALACAK, tutar=Decimal("40"), tarih=GUN
         )
         self.assertEqual(self._net(self.musteri), Decimal("60.00"))
         acilan = CariDekontService.dekont_getir(int(alacak["id"]))
         self.assertEqual(acilan["alacak"], Decimal("40.00"))
         self.assertEqual(acilan["borc"], Decimal("0.00"))
-        CariDekontService.dekont_guncelle(
+        self._guncelle(
             int(alacak["id"]), tarih=GUN, tutar=Decimal("25"), aciklama="Alacak düzeltme"
         )
         self.assertEqual(self._net(self.musteri), Decimal("75.00"))
@@ -256,10 +268,10 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
         self.assertEqual(Decimal(str(kalan)), Decimal("100.00"))
 
     def test_cari_degisince_eski_ve_yeni_bakiye(self):
-        kayit = CariDekontService.dekont_kaydet(
+        kayit = self._kaydet(
             self.musteri, dekont_tur=DEKONT_BORC, tutar=Decimal("80"), tarih=GUN
         )
-        CariDekontService.dekont_guncelle(
+        self._guncelle(
             int(kayit["id"]),
             tarih=GUN,
             tutar=Decimal("80"),
@@ -271,13 +283,13 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
         self.assertEqual(CariDekontService.dekont_getir(int(kayit["id"]))["cari_id"], self.diger)
 
     def test_tedarikci_alacak_dekont_yonu(self):
-        kayit = CariDekontService.dekont_kaydet(
+        kayit = self._kaydet(
             self.tedarikci, dekont_tur=DEKONT_ALACAK, tutar=Decimal("50"), tarih=GUN
         )
         acilan = CariDekontService.dekont_getir(int(kayit["id"]))
-        self.assertEqual(acilan["borc"], Decimal("50.00"))
-        self.assertEqual(acilan["alacak"], Decimal("0.00"))
-        CariDekontService.dekont_guncelle(
+        self.assertEqual(acilan["borc"], Decimal("0.00"))
+        self.assertEqual(acilan["alacak"], Decimal("50.00"))
+        self._guncelle(
             int(kayit["id"]), tarih=GUN, tutar=Decimal("70"), aciklama="Tedarikçi"
         )
         self.assertEqual(CariDekontService.dekont_getir(int(kayit["id"]))["tutar"], Decimal("70.00"))
@@ -303,7 +315,7 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
             CariDekontService.dekont_getir(tahsilat_id)
         with self.assertRaises(ValueError):
             CariDekontService.dekont_id_bul(belge_no="TMK-TEST-1", cari_id=self.musteri)
-        kayit = CariDekontService.dekont_kaydet(
+        kayit = self._kaydet(
             self.musteri, dekont_tur=DEKONT_BORC, tutar=Decimal("12"), tarih=GUN
         )
         bulunan = CariDekontService.dekont_id_bul(
@@ -316,7 +328,7 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
             )
 
     def test_yetkisiz_duzenleme_ve_silme_yazmaz(self):
-        kayit = CariDekontService.dekont_kaydet(
+        kayit = self._kaydet(
             self.musteri, dekont_tur=DEKONT_BORC, tutar=Decimal("15"), tarih=GUN
         )
         oturum.set_user(
@@ -328,7 +340,7 @@ class DekontAcDuzenleSilTest(unittest.TestCase):
             permissions=set(),
         )
         with self.assertRaises(AccessError):
-            CariDekontService.dekont_guncelle(
+            self._guncelle(
                 int(kayit["id"]), tarih=GUN, tutar=Decimal("99"), aciklama="Yetkisiz"
             )
         with self.assertRaises(AccessError):

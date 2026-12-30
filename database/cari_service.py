@@ -1034,12 +1034,10 @@ class CariService:
         from database.olay_zaman_service import defter_saatlerini_ekle
 
         defter_saatlerini_ekle(session, kayitlar)
-        # Kronolojik çalışan bakiye → Kalan Bakiye kolonu
-        kayitlar.sort(key=lambda item: (item["tarih"], item["belge_no"], item["tur"]))
-        calisan = Decimal("0")
-        for kayit in kayitlar:
-            calisan += Decimal(str(kayit["borc"] or 0)) - Decimal(str(kayit["alacak"] or 0))
-            kayit["kalan"] = calisan
+        # Kronolojik çalışan bakiye (tarih + saat + kaynak/kimlik) → Kalan Bakiye kolonu
+        from database import cari_yuruyen_bakiye
+
+        kayitlar = cari_yuruyen_bakiye.hesapla(kayitlar)
         kayitlar.reverse()  # ekranda yeniden eskiye
         try:
             from database.cari_fatura_detay_service import CariFaturaDetayService

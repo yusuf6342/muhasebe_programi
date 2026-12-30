@@ -540,8 +540,11 @@ class Uygulama:
         return n
 
     def rota(self, method, yol, q, body, o, u, f, eng, donemler):
-        from mobil import alti
+        from mobil import alti, servis_takip
 
+        ek = servis_takip.rota(self, method, yol, q, body, o, u, f, eng)
+        if ek is not servis_takip.YOK:
+            return ek
         ek = alti.rota(self, method, yol, q, body, o, u, f, eng)
         if ek is not alti.YOK:
             return ek
@@ -559,6 +562,7 @@ class Uygulama:
                     "firma": {k: f[k] for k in ("id", "uid", "kod", "ad")},
                     "yetkiler": yetkiler,
                     "islemler": alti.kullanici_islemleri(self),
+                    "servis": servis_takip.yetkiler(self),
                     "yetki_izi": _h(json_metin({"y": yetkiler, "k": kapsam.get(), "p": sorted(u["izinler"])}))[:20],
                     "donemler": donemler, "donem_id": oturum.period_id,
                     "depolar": okuma.depolar() if (izin("stok") or izin("satis")) else [],
@@ -863,7 +867,10 @@ class Istek(BaseHTTPRequestHandler):
                         n = int(self.headers.get("Content-Length") or 0)
                     except ValueError:
                         n = -1
-                    if n < 0 or n > 256 * 1024:
+                    sinir = 256 * 1024
+                    if u.path == "/api/v1/islem/servis_ek" and (self.headers.get("Authorization") or "").startswith("Bearer "):
+                        sinir = 4 * 1024 * 1024
+                    if n < 0 or n > sinir:
                         self._gonder(413, b'{"hata":{"kod":"boyut","mesaj":"Istek cok buyuk."}}')
                         return
                     try:

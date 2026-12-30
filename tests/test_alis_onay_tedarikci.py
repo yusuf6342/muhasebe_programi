@@ -277,14 +277,16 @@ class AlisEkranTest(_Temel):
             a = d._tedarikci_arama
             for sorgu in ("çeli", "ÇELİK", "celik tic", "tic çel"):
                 self._yaz(d, sorgu)
-                kodlar = [c.cari_kodu for c in a.sonuclar]
-                self.assertEqual(kodlar, ["T001"], sorgu)  # müşteri karışmaz
+                kodlar = sorted(c.cari_kodu for c in a.sonuclar)
+                # Evrak seçicisi bütün cari türlerini kapsar (bkz. test_onay_kontrolleri).
+                beklenen = ["T001"] if "tic" in sorgu else ["M001", "T001"]
+                self.assertEqual(kodlar, beklenen, sorgu)
             self.assertTrue(a.acik_mi())
             a._asagi()
             self.assertEqual(a._enter(), "break")
             self.assertEqual(d._secili_tedarikci().id, self.ids["T001"])
             self.assertEqual(d.tedarikci_ad.get(), "Çelik Ticaret")
-            self.assertEqual(d._tedarikci_kod_lbl.cget("text"), "T001")
+            self.assertEqual(d._tedarikci_kod_lbl.get(), "T001")
             self.assertFalse(a.acik_mi())
             # Aynı isimli kartlar: ek bilgiyle ayrışır, fareyle seçilen kimlik bağlanır
             self._yaz(d, "demir")
@@ -301,10 +303,10 @@ class AlisEkranTest(_Temel):
             d._tedarikci_metin.set("Demir A.Ş. X")
             a._tus(SimpleNamespace(keysym="X"))
             self.assertIsNone(d._secili_tedarikci())
-            self.assertIn("geçerli kart", d._tedarikci_kod_lbl.cget("text"))
+            self.assertIn("geçerli kart", d._tedarikci_kod_lbl.get())
             # Sonuç yok
             self._yaz(d, "zzqq")
-            self.assertEqual(a.durum.cget("text"), "Tedarikçi bulunamadı.")
+            self.assertEqual(a.durum.cget("text"), "Cari bulunamadı.")
             self.assertIsNotNone(a.yeni_btn)
             self.assertEqual(a._esc(), "break")
             self.assertFalse(a.acik_mi())
@@ -314,7 +316,7 @@ class AlisEkranTest(_Temel):
             d._tedarikci_metin.set("çelik")
             a.ara("çelik", senkron=True)
             a.sonuc_uygula(eski_seq, "demir", [])
-            self.assertEqual([c.cari_kodu for c in a.sonuclar], ["T001"])
+            self.assertEqual(sorted(c.cari_kodu for c in a.sonuclar), ["M001", "T001"])
         finally:
             d.destroy()
 
@@ -349,7 +351,7 @@ class AlisEkranTest(_Temel):
         d = self._ac()
         try:
             self._yaz(d, "çelik")
-            d._tedarikci_arama.sec(0)
+            d._tedarikci_arama.sec(next(i for i, c in enumerate(d._tedarikci_arama.sonuclar) if c.cari_kodu == "T001"))
             self._satir_ekle(d)
             d.girdiler["tedarikci_fatura_no"].insert(0, "TF-9")
             # İptal: kart kapatılır, seçim ve satırlar değişmez
@@ -380,7 +382,7 @@ class AlisEkranTest(_Temel):
             self.assertIsNotNone(yeni)
             self.assertEqual(d._secili_tedarikci().id, yeni.id)
             self.assertEqual(d.tedarikci_ad.get(), "Yepyeni Tedarik Ltd")
-            self.assertEqual(d._tedarikci_kod_lbl.cget("text"), yeni.cari_kodu)
+            self.assertEqual(d._tedarikci_kod_lbl.get(), yeni.cari_kodu)
             self.assertEqual(len(d.satirlar), 1)
             self.assertEqual(d.girdiler["tedarikci_fatura_no"].get(), "TF-9")
             with get_session() as s:

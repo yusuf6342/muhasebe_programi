@@ -444,13 +444,15 @@ class SatisIadeFaturasiService:
                         "iade_odeme_sekli": iade.iade_odeme_sekli,
                         "iade_odeme_hesabi": iade.iade_odeme_hesabi,
                     }
-                if kayit_oncesi(session, "satis_iade", iade, tasima_verileri, satir_verileri):
+                from database import fatura_duzeltme_service as fds
+
+                # Fark düzeltmesi cari taşımasını da sürüm denetiminden sonra aynı işlemde yapar.
+                fark_yolu = fds.iade_uygun(iade, tasima_verileri)
+                if not fark_yolu and kayit_oncesi(session, "satis_iade", iade, tasima_verileri, satir_verileri):
                     tasinan_id = int(iade.id)
                     session.commit()
                     return SatisIadeFaturasiService.getir(tasinan_id)
-                from database import fatura_duzeltme_service as fds
-
-                if fds.iade_uygun(iade, tasima_verileri):
+                if fark_yolu:
                     fds._belge_kilitle(session, SatisIadeFaturasi, iade.id)
                     detay = fds.satis_iade_duzelt(session, iade, tasima_verileri, satir_verileri)
                     ino = iade.iade_no

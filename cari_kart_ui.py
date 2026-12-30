@@ -2518,6 +2518,7 @@ class CariDialog(tk.Toplevel):
             ("Bekleyen Siparişler", self.bekleyen_siparisler_ac, None),
             ("Açık Kalemler", self.acik_kalemler_ac, None),
             (soz_baslik, self.odeme_sozleri_ac, None),
+            ("Servis Kayıtları", self.servis_kayitlari_ac, ("satis_goruntuleme", "goruntuleme", "satis_duzenleme")),
             ("Yenile", self.yenile, None),
         )
         self._hizli_islem_maddeleri = list(ana) + list(ek)
@@ -3219,12 +3220,12 @@ class CariDialog(tk.Toplevel):
         return (t, str(hareket.get("belge_no") or ""), hid_n)
 
     def _hareket_listeyi_sirala(self, satirlar: list) -> list:
-        from database.islem_siralama import kayitlari_sirala
+        from database import cari_yuruyen_bakiye
 
         kolon = self._hareket_siralama_kolon
         if not kolon or kolon not in self._hareket_kolon_basliklari or kolon in ("tarih", "saat"):
-            return kayitlari_sirala(satirlar, kimlik="hareket_id", kaynak="hareket_kaynak",
-                                    azalan=self._hareket_siralama_azalan if kolon in ("tarih", "saat") else True)
+            return cari_yuruyen_bakiye.sirala(
+                satirlar, azalan=self._hareket_siralama_azalan if kolon in ("tarih", "saat") else True)
         return liste_sirala(
             satirlar,
             anahtar_fn=lambda h: self._hareket_siralama_anahtar(h, kolon),
@@ -4192,25 +4193,17 @@ class CariDialog(tk.Toplevel):
         else:
             gorunen = list(genel_set)
 
-        kronolojik = sorted(
-            gorunen,
-            key=lambda item: (
-                item.get("tarih") or date.min,
-                item.get("belge_no") or "",
-                item.get("tur") or "",
-            ),
-        )
-        calisan = Decimal("0")
-        gosterilecek = []
-        for hareket in kronolojik:
-            calisan += Decimal(str(hareket.get("borc") or 0)) - Decimal(
-                str(hareket.get("alacak") or 0)
-            )
-            satir = dict(hareket)
-            satir["kalan"] = calisan
-            gosterilecek.append(satir)
-        gosterilecek.reverse()
-        meta = {"tur": tur, "ara": ara_ham, "baslangic": baslangic, "bitis": bitis}
+        from database import cari_yuruyen_bakiye
+
+        # Bakiye bütün hareketlerle hesaplanır; filtre yalnız satır gizler.
+        tumu = [dict(h) for h in (getattr(self, "_hareketler_cache", []) or [])]
+        cari_yuruyen_bakiye.hesapla(tumu)
+        bakiye = {id(h): t["kalan"] for h, t in zip(getattr(self, "_hareketler_cache", []) or [], tumu)}
+        gosterilecek = cari_yuruyen_bakiye.sirala(
+            [{**h, "kalan": bakiye[id(h)]} for h in gorunen], azalan=True)
+        devir, donem_sonu = cari_yuruyen_bakiye.donem_bakiyeleri(tumu, baslangic, bitis)
+        meta = {"tur": tur, "ara": ara_ham, "baslangic": baslangic, "bitis": bitis,
+                "devir": devir, "donem_sonu": donem_sonu}
         return True, gosterilecek, genel_set, gorunen, meta
 
     @staticmethod
@@ -4364,6 +4357,7 @@ class CariDialog(tk.Toplevel):
                     ws.append(
                         [
                             tarih_goster(islem_t) if islem_t else "",
+                            "",
                             "  Taksit",
                             hareket.get("belge_no") or "",
                             f"{no}/{n}" if n else str(no),
@@ -4398,6 +4392,7 @@ class CariDialog(tk.Toplevel):
                     ws.append(
                         [
                             "",
+                            "",
                             "  Ürün",
                             "",
                             "",
@@ -4420,27 +4415,17 @@ class CariDialog(tk.Toplevel):
                     )
         t_borc, t_alacak, t_net = self._hareket_tutar_toplamlari(gorunen)
         ws.append([])
+        filtreli = bool(meta.get("ara") or (meta.get("tur") or "Tümü") != "Tümü")
+        donemli = bool(bas or bit)
+        etiket = "FİLTRELENEN TOPLAM" if filtreli else ("DÖNEM TOPLAMI" if donemli else "TOPLAM")
         ws.append(
-            [
-                "TOPLAM",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                float(t_borc),
-                float(t_alacak),
-                float(t_net),
-                f"{len(gorunen)} hareket",
-            ]
+            [etiket] + [""] * 13
+            + [float(t_borc), float(t_alacak), float(t_net), f"{len(gorunen)} hareket"]
         )
+        if bas:
+            ws.append(["DEVİR BAKİYESİ"] + [""] * 15 + [float(meta.get("devir") or 0)])
+        if filtreli or donemli:
+            ws.append(["GERÇEK DÖNEM SONU BAKİYESİ"] + [""] * 15 + [float(meta.get("donem_sonu") or 0)])
         try:
             wb.save(yol)
         except PermissionError:
@@ -4488,11 +4473,19 @@ class CariDialog(tk.Toplevel):
         self._hareket_baslik_isaretlerini_guncelle()
         for sira, hareket in enumerate(gosterilecek):
             self._hareket_satirini_ekle(hareket, tag="tek" if sira % 2 == 0 else "cift")
+        donemli = bool(meta.get("baslangic") or meta.get("bitis"))
+        genel_etiket = "Arama sonucu" if meta.get("ara") else ("Dönem" if donemli else "Genel")
+        net_etiket = "Filtrelenen net" if meta.get("ara") else "Net"
+        ek = ""
+        if meta.get("baslangic"):
+            ek += f"  |  Devir: {para_goster(meta.get('devir') or 0)}"
+        if donemli or meta.get("ara"):
+            ek += f"  |  Gerçek bakiye: {para_goster(meta.get('donem_sonu') or 0)}"
         self.hareket_genel_toplam.configure(
             text=(
-                f"Genel: Borç: {para_goster(g_borc)}  |  "
+                f"{genel_etiket}: Borç: {para_goster(g_borc)}  |  "
                 f"Alacak: {para_goster(g_alacak)}  |  "
-                f"Net: {para_goster(g_net)}  ({len(genel_set)} hareket)"
+                f"{net_etiket}: {para_goster(g_net)}  ({len(genel_set)} hareket){ek}"
             )
         )
         # Yenileme sonrası temel sütun düzeni bozulmasın
@@ -4502,9 +4495,9 @@ class CariDialog(tk.Toplevel):
             a_borc, a_alacak, a_net = self._hareket_tutar_toplamlari(gorunen)
             self.hareket_alt_toplam.configure(
                 text=(
-                    f"{tur} — Borç: {para_goster(a_borc)}  |  "
+                    f"Filtrelenen ({tur}) — Borç: {para_goster(a_borc)}  |  "
                     f"Alacak: {para_goster(a_alacak)}  |  "
-                    f"Net: {para_goster(a_net)}  ({len(gorunen)} hareket)"
+                    f"Filtrelenen net: {para_goster(a_net)}  ({len(gorunen)} hareket)"
                 )
             )
         else:
@@ -5949,6 +5942,14 @@ class CariDialog(tk.Toplevel):
 
         dialog = StokDetayliCariEkstreDialog(self, self.cari)
         self.wait_window(dialog)
+
+    def servis_kayitlari_ac(self):
+        if not self.cari or not getattr(self.cari, "id", None):
+            messagebox.showwarning("Cari", "Önce cari kartı kaydedin.", parent=self)
+            return
+        from servis_takip_ui import servis_listesi_penceresi
+
+        servis_listesi_penceresi(self, cari_id=int(self.cari.id), baslik=getattr(self.cari, "unvan", ""))
 
     def bekleyen_siparisler_ac(self):
         if not self.cari or not getattr(self.cari, "id", None):

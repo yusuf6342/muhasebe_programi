@@ -181,6 +181,8 @@ def _gider_kaydi(s: dict) -> dict[str, Any]:
         modul, tur = "banka_dekont", "Banka dekontu"
     elif kaynak == "sarf_tuketim":
         modul, tur = "sarf_tuketim", "Sarf tüketim fişi"
+    elif kaynak == "cari_dekont":
+        modul, tur = "cari_dekont", "Cari alacak dekontu"
     elif kaynak == "kur_farki":
         modul, tur = "", "Kur farkı"
     elif kaynak == "hesap_hareketi":

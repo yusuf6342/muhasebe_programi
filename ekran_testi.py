@@ -75,6 +75,13 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
         satirlar.append("REDDEDİLDİ: yalnız test kurulumunda çalışır.")
         rapor.write_text("\n".join(satirlar) + "\n", encoding="utf-8")
         return 2
+    from database.baglanti_modu import ayari_yukle
+
+    # Geçici klasör verilse de program klasöründeki bağlantı ayarı merkezi sunucuya gidebilir.
+    if ayari_yukle().ag_mi:
+        satirlar.append("REDDEDİLDİ: ekran testi ağ veritabanına bağlıyken çalışmaz.")
+        rapor.write_text("\n".join(satirlar) + "\n", encoding="utf-8")
+        return 2
 
     mesajlar: list[tuple[str, str, str]] = []
 
@@ -127,6 +134,8 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
         app = MuhasebeApp(startup_bootstrap=bootstrap)
         if not getattr(app, "_cin_basarili", False):
             raise RuntimeError("Giriş / açılış tamamlanamadı")
+        if db.engine.dialect.name != "sqlite" or db.system_engine.dialect.name != "sqlite":
+            raise RuntimeError("Test bağlantısı yerel SQLite değil; deneme durduruldu.")
         app.geometry("1360x760+-6000+-6000")
         app.report_callback_exception = lambda *e: geri_cagri_hatalari.append(
             "".join(traceback.format_exception(*e))
@@ -265,8 +274,13 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
         if ilk_cari is not None:
             _dene("Cari kart (mevcut kayıt)", lambda: CariDialog(app, CariService.getir(ilk_cari)))
 
-        _dene("Müşteri ekstresi: TL / USD karşılığı", lambda: _ekstre_denetimi(app, "rapor_musteri_ekstresi"))
-        _dene("Tedarikçi ekstresi: TL / USD karşılığı", lambda: _ekstre_denetimi(app, "rapor_tedarikci_ekstresi"))
+        def _ekstreler():
+            _dene("Müşteri ekstresi: TL / USD karşılığı", lambda: _ekstre_denetimi(app, "rapor_musteri_ekstresi"))
+            _dene("Tedarikçi ekstresi: TL / USD karşılığı",
+                  lambda: _ekstre_denetimi(app, "rapor_tedarikci_ekstresi"))
+
+        if not kayit_dene:
+            _ekstreler()
         _satin_alma_menuleri(app, _dene)
         _dene("Raporlar menüsü", lambda: _rapor_menusu(app))
         _dene("Stok raporları menüsü", lambda: _stok_raporlari(app))
@@ -277,6 +291,7 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
         _dene("Finans → Tahsilat Makbuzları", lambda: _makbuz_listesi(app, "TAHSILAT"))
         _dene("Finans → Ödeme Makbuzları", lambda: _makbuz_listesi(app, "ODEME"))
         _dene("Sarf tüketim fişleri", lambda: _sarf_listesi(app))
+        _dene("Servis takip listesi", lambda: __import__("servis_takip_ui").servis_takip_goster(app))
         if kayit_dene:
             if db.DB_DIR_KAYNAGI != "MUHASEBE_DB_DIR":
                 basarisiz += 1
@@ -287,6 +302,10 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
                 _dene("Çoklu lot + faturadan makbuz → yeniden aç", lambda: _lot_makbuz_denetimi(app, satirlar))
                 _dene("Fatura düzeltme: listeden aç → satır ekle → yeniden aç",
                       lambda: _duzeltme_denetimi(app, satirlar, mesajlar))
+                _dene("Cari dekont → cari kart → ekstre filtre ve çıktı",
+                      lambda: _dekont_ekstre_denetimi(app, satirlar, mesajlar))
+                _dene("Servis takibi: kabul → form → kart", lambda: _servis_denetimi(app))
+                _ekstreler()  # yeni boş firmada da hareketli müşteri ve tedarikçiyle denenir
     except Exception:
         basarisiz += 1
         satirlar.append("HATA  Program açılışı")
@@ -341,31 +360,225 @@ def _alt_widgetlar(kok):
         yigin.extend(w.winfo_children())
 
 
-def _ekstre_denetimi(app, metod: str):
-    """Müşteri/tedarikçi ekstresi: ilk cari ile TL ve USD karşılığı görünümlerini getirir."""
-    from cari_usd_rapor_ui import GORUNUM_TL, GORUNUM_USD
+def _kontrol(kosul, metin):
+    if not kosul:
+        raise RuntimeError(metin)
+
+
+def _ekstre_ac(app, metod: str, cari):
+    """Cariyi arama kutusuna yazıp listeden seçer ve TL ekstreyi getirir."""
+    from cari_usd_rapor_ui import GORUNUM_TL
 
     getattr(app, metod)()
     _olaylari_isle(app)
-    degerler = list(app.ekstre_musteri.cget("values") or ())
-    if not degerler:
-        return None
-    app.ekstre_musteri.set(degerler[0])
+    arama = app._ekstre_arama
+    sorgu = (cari.cari_kodu if len(cari.cari_kodu or "") >= 2 else cari.unvan).strip()
+    app.ekstre_musteri.delete(0, "end")
+    app.ekstre_musteri.insert(0, sorgu)
+    arama.ara(sorgu)
+    _kontrol(_bekle(app, lambda: arama._sonuc_metin == sorgu), "cari arama listesi yüklenmedi")
+    sira = [i for i, c in enumerate(arama.sonuclar) if c.id == cari.id]
+    _kontrol(sira, f"{cari.cari_kodu} arama sonucunda yok")
+    arama.sec(sira[0])
     dugme = next(
         w for w in _alt_widgetlar(app.icerik)
         if isinstance(w, ttk.Button) and str(w.cget("text")) == "Raporu Getir / Uygula"
     )
     app.ekstre_gorunum.set(GORUNUM_TL)
     dugme.invoke()
-    _olaylari_isle(app)
+    _kontrol(_bekle(app, lambda: app._ekstre_ham is not None), "ekstre yüklenmedi")
+    return dugme
+
+
+def _ekstre_satirlari(app):
+    t = app.ekstre_tablo
+    return [tuple(str(t.set(i, k)) for k in ("tarih", "tur", "belge", "borc", "alacak", "bakiye"))
+            for i in t.get_children()]
+
+
+def _ekstre_denetimi(app, metod: str):
+    """Müşteri/tedarikçi ekstresi: hareketi olan cari ile TL ve USD karşılığı görünümleri."""
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app import para_goster
+    from cari_usd_rapor_ui import GORUNUM_USD
+    from database.cari_service import CariService
+    from database.database import get_session
+    from database.models.cari import Cari, CariIslem, SatisHareketi
+
+    with get_session() as s:
+        q = select(Cari).where(Cari.aktif.is_(True)).order_by(Cari.id)
+        if metod == "rapor_tedarikci_ekstresi":
+            q = q.where(Cari.cari_turu == "Tedarikçi")
+        hareketli = q.where(Cari.id.in_(select(CariIslem.cari_id)) | Cari.id.in_(select(SatisHareketi.cari_id)))
+        cari = s.scalars(hareketli.limit(1)).first() or s.scalars(q.limit(1)).first()
+        if cari is None:
+            s.rollback()
+            getattr(app, metod)()
+            return None
+        defter = CariService._defter(s, cari.id)
+    dugme = _ekstre_ac(app, metod, cari)
+    satirlar = _ekstre_satirlari(app)
+    _kontrol(len(satirlar) == len(defter), f"ekstre satır sayısı {len(satirlar)} ≠ {len(defter)}")
+    for r, h in zip(satirlar, defter):
+        beklenen = (str(h["belge_no"]), para_goster(h["borc"] or 0), para_goster(h["alacak"] or 0),
+                    para_goster(h["kalan"]))
+        _kontrol(r[2:] == beklenen, f"ekstre satırı farklı: {r} ≠ {beklenen}")
+    if defter:
+        toplam = sum((Decimal(str(h["borc"] or 0)) - Decimal(str(h["alacak"] or 0)) for h in defter), Decimal(0))
+        _kontrol(defter[0]["kalan"] == toplam, "son yürüyen bakiye toplamla uyuşmuyor")
     app.ekstre_gorunum.set(GORUNUM_USD)
     dugme.invoke()
-    _olaylari_isle(app)
-    if app._ekstre_usd is None or not app._ekstre_usd.winfo_ismapped():
-        raise RuntimeError("USD karşılığı görünümü açılmadı")
-    if not app._ekstre_usd.tablo.get_children():
-        raise RuntimeError("USD karşılığı tablosu boş (toplam satırı bile yok)")
+    _kontrol(_bekle(app, lambda: app._ekstre_usd is not None and app._ekstre_usd.winfo_ismapped()),
+             "USD karşılığı görünümü açılmadı")
+    _kontrol(_bekle(app, lambda: bool(app._ekstre_usd.tablo.get_children())),
+             "USD karşılığı tablosu boş (toplam satırı bile yok)")
     return None
+
+
+def _dekont_ekstre_denetimi(app, rapor: list, mesajlar: list):
+    """Kartlı dekont → cari kart sırası/kimliği → ekstre filtreleri ve çıktıları."""
+    import tempfile
+    import uuid
+    from datetime import date, timedelta
+    from decimal import Decimal as D
+    from unittest.mock import patch
+
+    import cari_dekont_ui
+    import cari_kart_ui
+    from app import para_goster as P
+    from database.cari_bakiye_service import net_bakiye
+    from database.cari_dekont_service import CariDekontService as S
+    from database.cari_service import CariService
+    from database.database import get_session
+    from database.gelir_gider_kaynak import gelir_gider_ozeti
+    from database.hizmet_service import HizmetService
+    from database.models.cari import Cari
+
+    ek = uuid.uuid4().hex[:5].upper()
+    bugun = date.today()
+    dun = bugun - timedelta(days=1) if bugun.timetuple().tm_yday > 1 else bugun
+    gelir = HizmetService.kaydet({"hizmet_adi": f"Deneme Gelir {ek}", "hizmet_turu": "GELIR"}).id
+    gider = HizmetService.kaydet({"hizmet_adi": f"Deneme Gider {ek}", "hizmet_turu": "GIDER",
+                                  "gider_sinifi": "ISLETME"}).id
+    with get_session() as s:
+        c = Cari(cari_kodu="DK" + ek, unvan=f"Dekont Deneme {ek}", cari_turu="Tedarikçi", aktif=True)
+        s.add(c)
+        s.flush()
+        cid = c.id
+    cari = CariService.getir(cid)
+    once = gelir_gider_ozeti(dun, bugun)
+    b = S.dekont_kaydet(cid, dekont_tur="BORC", tutar=D("444.55"), tarih=dun, hizmet_id=gelir,
+                        islem_saati="00:00:01", istek_anahtari=uuid.uuid4().hex)
+
+    d = cari_dekont_ui.CariDekontDialog(app, cari, dekont_tur="ALACAK")
+    d.tutar.insert(0, "444,55")
+    d.karsi.insert(0, "fiyat")
+    n = len(mesajlar)
+    d.kaydet()
+    red = mesajlar[n:]
+    del mesajlar[n:]
+    _kontrol(red and "zorunlu" in red[0][2] and d.result is None, f"kartsız dekont reddedilmedi: {red}")
+    _kontrol(d.tutar.get() == "444,55", "hata formdaki tutarı sildi")
+    d._kart_uygula(gider)
+    _kontrol(d.kart is not None, f"kart seçilemedi: {mesajlar[-2:]}")
+    _kontrol("Alacak 444,55" in d.onizle_lbl.cget("text"), d.onizle_lbl.cget("text"))
+    d.kaydet()
+    _kontrol(d.result, f"dekont kaydedilemedi: {mesajlar[-2:]}")
+    a = d.result
+    _kontrol(D(str(net_bakiye(cid)["bakiye"])) == 0, "net bakiye sıfır değil")
+    sonra = gelir_gider_ozeti(dun, bugun)
+    _kontrol(sonra["E"] - once["E"] == D("444.55"), "gider rapora bir kez girmedi")
+    _kontrol(sonra["diger_gelir"] - once["diger_gelir"] == D("444.55"), "gelir rapora bir kez girmedi")
+
+    # Cari kart: sıra değişse de seçilen satır kendi belgesini açar.
+    kart = cari_kart_ui.CariDialog(app, cari)
+    try:
+        _kontrol(_bekle(app, lambda: len(getattr(kart, "_hareket_iid_meta", None) or {}) == 2),
+                 "cari hareketler yüklenmedi")
+        sira = lambda: [kart._hareket_iid_meta[i]["belge_no"] for i in kart.hareket_tablosu.get_children()]
+        _kontrol(sira() == [a["belge_no"], b["belge_no"]], f"cari kart sırası: {sira()}")
+        kart._hareket_sutun_sirala("tarih")
+        if sira()[0] == a["belge_no"]:
+            kart._hareket_sutun_sirala("tarih")
+        _kontrol(sira() == [b["belge_no"], a["belge_no"]], f"artan sıra: {sira()}")
+        kart.hareket_tablosu.selection_set(kart.hareket_tablosu.get_children()[1])
+        acilan = []
+
+        def yakala(_p, islem_id, **_k):
+            k = S.dekont_getir(islem_id)
+            w = cari_dekont_ui.CariDekontDialog(app, cari, kayit=k, duzenle=True)
+            acilan.append((k["belge_no"], w.kart["hizmet_id"]))
+            w.kaydet()
+            acilan.append(w.result["degisti"])
+
+        with patch.object(cari_dekont_ui, "dekont_evragi_ac", yakala):
+            kart._hareket_duzenle_veya_acilis()
+        _kontrol(acilan == [(a["belge_no"], gider), False], f"açılan dekont: {acilan}")
+    finally:
+        kart.destroy()
+
+    dugme = _ekstre_ac(app, "rapor_tedarikci_ekstresi", cari)
+    r1 = (f"{bugun:%d.%m.%Y}", a["islem_turu"], a["belge_no"], P(0), P(D("444.55")), P(0))
+    r2 = (f"{dun:%d.%m.%Y}", b["islem_turu"], b["belge_no"], P(D("444.55")), P(0), P(D("444.55")))
+    _kontrol(_ekstre_satirlari(app) == [r1, r2], f"ekstre: {_ekstre_satirlari(app)}")
+    app.ekstre_tur.set(a["islem_turu"])
+    dugme.invoke()
+    _kontrol(_ekstre_satirlari(app) == [r1], "tür filtresi bakiyeyi korumadı")
+    _kontrol("Filtrelenen hareket neti" in app.ekstre_ozet.cget("text"), "filtre toplamı etiketsiz")
+    with tempfile.TemporaryDirectory() as k:
+        x, h = Path(k) / "e.xlsx", Path(k) / "e.html"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(x)):
+            app._ekstre_excel_aktar()
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(h)), patch("webbrowser.open"):
+            app._ekstre_pdf_aktar()
+        from openpyxl import load_workbook
+
+        wb = load_workbook(x)
+        hucre = [list(r) for r in wb.active.iter_rows(values_only=True)]
+        wb.close()
+        _kontrol(any(len(r) > 9 and r[3] == a["belge_no"] and r[8] == 444.55 and r[9] == 0 for r in hucre),
+                 f"Excel: {hucre}")
+        metin = h.read_text(encoding="utf-8")
+        _kontrol(a["belge_no"] in metin and b["belge_no"] not in metin and P(D("444.55")) in metin, "PDF çıktısı")
+    app.ekstre_tur.set("Tümü")
+    app.ekstre_baslangic.insert(0, f"{bugun:%d.%m.%Y}")
+    dugme.invoke()
+    _kontrol(_ekstre_satirlari(app)[0] == r1 and "Devir" in app.ekstre_ozet.cget("text"), "tarih filtresi")
+    if dun < bugun:
+        _kontrol(f"Devir: {P(D('444.55'))}" in app.ekstre_ozet.cget("text"), app.ekstre_ozet.cget("text"))
+    rapor.append(f"      {b['belge_no']} + {a['belge_no']}: net 0,00; gelir ve gider 444,55")
+
+
+def _servis_denetimi(app):
+    import uuid
+    from datetime import date
+
+    import servis_takip_cikti
+    import servis_takip_ui
+    from database import servis_takip_service as srv
+    from database.database import get_session
+    from database.models.personel import Personel
+
+    ek = uuid.uuid4().hex[:5].upper()
+    with get_session() as s:
+        p = Personel(kod="SP" + ek, ad="Servis", soyad="Deneme")
+        s.add(p)
+        s.flush()
+        pid = p.id
+    r = srv.kabul_et({"sahip_ad": "Deneme Sahip", "telefon": "05321112233", "tarih": date.today().isoformat(),
+                      "teslim_alan_id": pid,
+                      "satirlar": [{"urun_adi": "Matkap", "miktar": "1", "birim": "Adet", "ariza": "Çalışmıyor"}]},
+                     uuid.uuid4().hex)
+    k = srv.getir(r["id"])
+    _kontrol(k["teslim_alan_ad"] == "Servis Deneme", "servis personeli kaydedilmedi")
+    _kontrol(servis_takip_cikti.pdf_uret(r["id"], "kabul")[:4] == b"%PDF", "kabul formu üretilemedi")
+    _kontrol(servis_takip_cikti.etiket_uret(r["id"])[:4] == b"%PDF", "servis etiketi üretilemedi")
+    w = servis_takip_ui.servis_karti_ac(app, r["id"], takip_no=k["takip_no"])
+    _kontrol(w is not None, "servis kartı açılmadı")
+    return w
 
 
 def _hub_karti(app, baslik: str):
@@ -593,7 +806,8 @@ def _yeni_moduller():
     for ad in ("alis_siparis_aktarim_ui", "evrak_acilis", "fatura_kaynak_ui", "islem_liste_sira_ui",
                "konsinye_kaynak_ui", "rapor_izleyici_ui", "sarf_tuketim_cikti", "satis_lot_ui",
                "stok_kapsam_ui", "fatura_duzeltme_ui", "database.fatura_duzeltme_service", "stok_kart_islem_ui", "ui_islem_saati", "valor_gun_ui",
-               "database.kar_zarar_izleme", "database.olay_zaman_service", "database.valor_gun_service"):
+               "servis_takip_ui", "servis_takip_cikti", "cari_dekont_ui", "database.cari_dekont_kart",
+               "database.cari_yuruyen_bakiye", "database.kar_zarar_izleme", "database.olay_zaman_service", "database.valor_gun_service"):
         importlib.import_module(ad)
     g = date(2026, 1, 5)
     sira = kayitlari_sirala([{"id": 1, "tarih": g, "islem_saati": "09:00"},

@@ -56,6 +56,7 @@ foreach ($p in $paketler) {
         "",
         "Ana makinede mobil servis de $mobilSurum sürümüne güncellenir. Telefona yeni uygulama kurmanız gerekmez; mobil sayfayı yenileyin.",
         "T2'de yalnız program güncellenir.",
+        "Ortak veritabanı hazırlığı T1 güncellemesinde yapılır. Güncellenmemiş eski sürümler cari borç/alacak dekontu kaydedemez.",
         "Bu bilgisayarın firma, bağlantı, lisans ve kullanıcı ayarları korunur.",
         "Veritabanı sıfırlanmaz, yedek geri yüklenmez. USB gerekmez.",
         "",

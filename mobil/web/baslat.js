@@ -13,11 +13,11 @@ function zxingYukle() {
   return zxingP;
 }
 
-async function cozucuOlustur() {
+async function cozucuOlustur(qr = false) {
   if ("BarcodeDetector" in window) {
     try {
       const destek = await window.BarcodeDetector.getSupportedFormats();
-      const istenen = ["ean_13", "ean_8", "code_128"];
+      const istenen = qr ? ["qr_code"] : ["ean_13", "ean_8", "code_128"];
       if (istenen.every(f => destek.includes(f))) {
         const d = new window.BarcodeDetector({formats: istenen});
         return async video => {
@@ -29,7 +29,8 @@ async function cozucuOlustur() {
   }
   const Z = await zxingYukle();
   const hints = new Map();
-  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.CODE_128]);
+  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, qr ? [Z.BarcodeFormat.QR_CODE] :
+    [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.CODE_128]);
   hints.set(Z.DecodeHintType.TRY_HARDER, true);
   const reader = new Z.MultiFormatReader();
   reader.setHints(hints);
@@ -95,7 +96,7 @@ async function kameraSonucu(kod, manuel = false) {
     K.mesgul = false;
   }
 }
-async function kameraAc(fn) {
+async function kameraAc(fn, qr = false) {
   kameraKapat();
   const no = ++K.no;
   K.fn = fn; K.aktif = true; K.gorulen.clear(); K.flash = false;
@@ -113,9 +114,9 @@ async function kameraAc(fn) {
     const video = $("video");
     video.srcObject = stream;
     await video.play();
-    const coz = await cozucuOlustur();
+    const coz = await cozucuOlustur(qr);
     if (!K.aktif || no !== K.no) return;
-    $("kameraMesaj").textContent = "Barkodu çerçevenin içine getirin.";
+    $("kameraMesaj").textContent = qr ? "Servis etiketindeki QR kodu okutun." : "Barkodu çerçevenin içine getirin.";
     const dongu = async () => {
       if (!K.aktif || no !== K.no) return;
       try {

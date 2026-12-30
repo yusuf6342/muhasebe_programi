@@ -551,11 +551,23 @@ def tasi(session, tur: str, fatura, yeni_cari_id: int, *, eski_cari_id: int | No
     iade_degisen: dict[str, list] = defaultdict(list)
     iade_odeme_nolari: set[str] = set()
     # Satış iadesinin müşteriye yapılan para iadeleri aynı iadeye aittir.
-    if tur == "satis_iade":
+    if tur in ("satis_iade", "alis_iade"):
+        from types import SimpleNamespace
+
         from database.models.satis_iade_faturasi import SatisIadeOdemesi
 
-        for io in _liste(session, SatisIadeOdemesi, SatisIadeOdemesi.iade_id == fid,
-                         SatisIadeOdemesi.iptal.is_(False), kilit=True):
+        if tur == "satis_iade":
+            iade_odemeleri = _liste(session, SatisIadeOdemesi, SatisIadeOdemesi.iade_id == fid,
+                                    SatisIadeOdemesi.iptal.is_(False), kilit=True)
+        else:
+            # Alış iadesinin tahsilatları "<iade no>-T<sıra>" numarasıyla yazılır.
+            iade_odemeleri = [
+                SimpleNamespace(belge_no=b) for b in sorted({
+                    c.belge_no for c in _liste(session, CariIslem, CariIslem.cari_id == eski_id,
+                                               CariIslem.islem_turu == "Alış İade Tahsilatı",
+                                               CariIslem.belge_no.like(f"{no}-T%"), kilit=True)
+                    if c.belge_no.startswith(f"{no}-T") and c.belge_no[len(no) + 2:].isdigit()})]
+        for io in iade_odemeleri:
             for mdl in (SatisHareketi, CariIslem):
                 for r in _liste(session, mdl, mdl.cari_id == eski_id, mdl.belge_no == io.belge_no, kilit=True):
                     if _liste(session, mdl, mdl.cari_id == yeni_id, mdl.belge_no == io.belge_no):

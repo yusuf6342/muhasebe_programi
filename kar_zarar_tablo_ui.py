@@ -370,6 +370,10 @@ def kaynak_evrak_ac(parent, ac: dict | None) -> bool:
             from sarf_tuketim_ui import sarf_fisi_ac
 
             return sarf_fisi_ac(parent, int(kimlik), belge_no=belge)
+        elif modul == "cari_dekont":
+            from cari_dekont_ui import dekont_evragi_ac
+
+            return dekont_evragi_ac(parent, int(kimlik), belge_no=belge)
         elif modul == "banka_dekont":
             from banka_dekont_ui import banka_dekont_belge_ac
 

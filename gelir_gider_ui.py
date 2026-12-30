@@ -1492,6 +1492,15 @@ class HizmetKartiDialog(tk.Toplevel):
         vals = self.hareket_tablo.item(sec[0], "values") or ()
         tur = str(vals[1] if len(vals) > 1 else "")
         belge = str(vals[2] if len(vals) > 2 else "")
+        if tur == "CARİ DEKONT":
+            from cari_dekont_ui import dekont_evragi_ac
+            from database.cari_dekont_service import CariDekontService
+
+            try:
+                dekont_evragi_ac(self, CariDekontService.dekont_id_bul(belge_no=belge))
+            except ValueError as hata:
+                messagebox.showerror("Dekont", str(hata), parent=self)
+            return
         if "BANKA DEKONT" not in tur.upper():
             return
         from database.banka_dekont_service import BankaDekontService

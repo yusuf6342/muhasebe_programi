@@ -1,10 +1,28 @@
 # Çalışma Durumu
 
-Güncelleme: 30.12.2026 — sürüm 1.1.151, mobil 1.2.0
+Güncelleme: 30.12.2026 — sürüm 1.1.152, mobil 1.2.1
+
+## Aktif iş: Birleşik tamamlama ve genel kurulum (t647u) — Sürüyor
+
+- Kaynak kontrolleri bitti. 1.1.152 derlemesi, EXE kabulü ve kurulum sürüyor. Günlükler `C:\CinMuhasebeDerleme` altında.
+
+## Arızalı ürün / servis takibi (t641u) — Kaynakta tamamlandı
+
+- Talimat: `Cin_Muhasebe_Arizali_Urun_Servis_Takibi_Cursor_Talimati_2026-12-29.txt`.
+- Erişim: Aktivite › Arızalı Ürün / Servis Takibi; cari kartı Hızlı İşlemler › Servis Kayıtları; stok kartı › Servis Geçmişi; mobil Özet ekranı.
+- Akış: kabul → servise gönderim (kargo/yolda) → servis teslim aldı → dönüş → kontrol → müşteriye teslim. Kısmi miktar, aksesuar, yönlendirme, doğrudan teslim, değişim, istisna, tekrar arıza, gerekçeli düzeltme, teklif/onay, mali belge bağı, ekler, üç form, QR etiket, WhatsApp metni, filtre, hatırlatma ve özetler.
+- Emanet ayrı izlenir; stok, FIFO, cari, kasa ve muhasebe hareketi üretilmez.
+- Ortak kaynaklar: personel, cari ve stok kartları, `fatura_no_sayaclari` (SRV-YYYY-NNNN), `ortak_islem`, yetki ve denetim, hatırlatma notları, stok kartı kullanım kontrolü, yazdırma altyapısı, mobil işlem anahtarı ve şifreli taslak deposu.
+- Yeni dosyalar: `database/servis_takip_sema.py`, `database/servis_takip_service.py`, `servis_takip_ui.py`, `servis_takip_cikti.py`, `mobil/servis_takip.py`, `mobil/web/servis.js`, `tests/test_servis_takip.py`, `tests/test_servis_takip_ui.py`, `tests/test_servis_mobil_web.py`.
+- Değişen: `database/modul_sema.py`, `database/stok_kart_kullanim_service.py`, `stok_kart_islem_ui.py`, `ana_panel_ui.py`, `aktivite_ui.py`, `cari_kart_ui.py`, `stok_ui.py`, `mobil/sunucu.py`, `mobil/okuma.py`, `mobil/web/*`.
+- Şema: altı yeni `servis_*` tablosu; mevcut tablolar değişmez.
+- Kontrol (izole SQLite): 12 senaryo, mobil API, masaüstü ekran akışı ve başsız tarayıcıda mobil web akışı geçti. Canlıya deneme kaydı yazılmadı.
+- Sınırlar: DNM D2 yedeğinde (13:20) personel kartı yok. Mobilde değişim, istisna, düzeltme, yeni teklif ve çıktı yok (masaüstünde). Şube/depo kısıtlı mobil kullanıcıya kapalı. Android kabuğunda fotoğraf yalnız kamerayla. PostgreSQL üzerinde çalıştırma denenmedi; belge sütunları yedek şemasıyla karşılaştırıldı.
+- T1: son kaynak 13:54'te `.venv\Scripts\pythonw.exe main.py` ile açıldı, giriş bekliyor. Açık 1.1.151 EXE kapatılmadı. EXE/kurulum yapılmadı, ana makinedeki mobil servis güncellenmedi.
 
 ## Son teslim eşleştirme tablosu (30.12.2026)
 
-Kapsam: bu konuşmaya ulaşan talimatlar (son: t635u, t610u tesliminin devamı). Arayüz kuyruğuna erişim yok. Ayrıntılar aşağıdaki numaralı maddelerde.
+Kapsam: bu konuşmaya ulaşan talimatlar (son: t641u; öncesinde t635u, t610u tesliminin devamı). Arayüz kuyruğuna erişim yok. Ayrıntılar aşağıdaki numaralı maddelerde.
 
 | Konu | Geçerli talimat/son ek | Uygulama durumu | İlgili kontrol kanıtı | Kalan somut adım/engel | Dağıtıma hazırlık |
 |---|---|---|---|---|---|
@@ -17,7 +35,7 @@ Kapsam: bu konuşmaya ulaşan talimatlar (son: t635u, t610u tesliminin devamı).
 | Aylara Göre Ödeme Durumu / KMH | t587u / t607u | Doğrulandı | 10/10; D2 üç ekran 154.343,81 | QNB KMH limiti tanımsız | Hazır |
 | Kredi ödeme ve masraf erişimi | 29.12 ek talimat | Doğrulandı | 1.1.150, `2f22eba`, 46/46 | — | Hazır |
 | Konsinye, sarf, satın alma aktarımı | t572u, t573u, t576u | Doğrulandı | 5/5 sarf, 8/8 aktarım, konsinye testleri | — | Hazır |
-| Arızalı ürün / servis takibi | Gönderilmedi | Bekliyor | Konuşmada böyle bir talimat yok | Talimat gönderilmedi | Kapsam dışı |
+| Arızalı ürün / servis takibi | t641u | Doğrulandı (izole) | 12 kabul senaryosu + mobil API + masaüstü ekran + mobil web akışı, 15/15 | DNM D2'de personel kartı açılmalı; gerçek telefon denemesi | Yalnız kaynakta; 1.1.151'de yok |
 | Finans menüsü ve ortak makbuz | t542u | Doğrulandı (kısmi kapsam) | `test_ortak_makbuz` 8/8; D2 salt okunur ODM-2026-0002 | Gömülü ödeme yolları uyum katmanında (madde 11) | Hazır |
 | Kâr/Zarar tablosu | t568u | Doğrulandı | 27/27 | — | Hazır |
 | İşlem saati ve Valör Gün | t561u | Doğrulandı | 12/12 + 66/66 | — | Hazır |

@@ -411,7 +411,7 @@ def _fiyat(belge, v, eski, tur):
     dv = v.get("birim_fiyat_doviz")
     if eski is not None and ham is None and dv in (None, ""):
         return _d(eski.birim_fiyat), _d(eski.birim_fiyat_doviz)
-    if tur in (SATIS, SATIS_IADE) and v.get("tl_esas") and ham is not None:
+    if tur in (SATIS, SATIS_IADE, ALIS_IADE) and v.get("tl_esas") and ham is not None:
         tl = _sayi(ham, "Birim fiyat")
         if eski is not None and q(tl) == q(eski.birim_fiyat):
             return _d(eski.birim_fiyat), _d(eski.birim_fiyat_doviz)
@@ -2221,10 +2221,13 @@ def _satis_uygula(ctx: Baglam, satirlar, tahsilatlar):
 # ---------------------------------------------------------------- SATIŞ İADESİ
 
 def iade_uygun(belge, veriler, odeme_alani="iade_odeme_tutari") -> bool:
-    """Cari, para birimi veya iade ödemesi değişen kayıtlarda mevcut tam akış kullanılır."""
-    if belge is None or _pb(belge) != "TRY" or (veriler.get("para_birimi") or "TRY").upper() not in ("TRY", "TL"):
+    """Para birimi, kur veya gömülü iade ödemesi açıkça değişen kayıtlarda mevcut tam akış kullanılır."""
+    if belge is None:
         return False
-    if veriler.get("cari_id") and int(veriler["cari_id"]) != int(belge.cari_id):
+    pb = (veriler.get("para_birimi") or _pb(belge)).upper()
+    if ("TRY" if pb == "TL" else pb) != _pb(belge):
+        return False
+    if _pb(belge) != "TRY" and veriler.get("kur") not in (None, "") and q(veriler["kur"]) != q(belge.kur):
         return False
     if odeme_alani in veriler and k2(veriler.get(odeme_alani)) != k2(getattr(belge, odeme_alani)):
         return False
@@ -2433,6 +2436,19 @@ def satis_iade_duzelt(s, b, veriler, satirlar):
                                          "tutarının altında.")
         cari = alacak_farki(ctx, yeni_toplam - eski_toplam, tarih, "Satış İadesi", "alacak",
                             lambda x: S._iade_kapatma_dagitim(s, b, x))
+        if _pb(b) != "TRY":
+            from database.models.cari import CariIslem
+
+            # Satış iadesinde döviz ara toplamı iskonto düşülmeden tutulur.
+            b.doviz_ara_toplam = k2(sum((_d(x.miktar) * _d(x.birim_fiyat_doviz) for x in b.satirlar), SIFIR))
+            ek = _d(S.ek_fon_bedeli_toplami(b))
+            ci = s.scalar(select(CariIslem).where(
+                CariIslem.belge_no == b.iade_no, CariIslem.cari_id == b.cari_id,
+                CariIslem.islem_turu == "Satış İadesi").order_by(CariIslem.id))
+            if ci is not None:
+                ci.para_birimi, ci.kur = _pb(b), _d(b.kur)
+                ci.borc_esasi = b.borc_esasi or "TL_SABIT"
+                ci.doviz_alacak = b.doviz_ara_toplam + (k2(ek / _d(b.kur)) if ek > 0 and _d(b.kur) > 0 else SIFIR)
         b.durum = "KAPALI" if k2(b.iade_odeme_tutari) >= yeni_toplam else "AÇIK"
         if odemeler:
             odeme._durum_yenile(s, b)
@@ -2569,10 +2585,29 @@ def alis_iade_duzelt(s, b, veriler, satirlar):
     if "iade_tarihi" in ctx.baslik:
         for g in s.scalars(select(StokHareketi).where(StokHareketi.belge_no == b.iade_no)):
             g.tarih = tarih
+    dovizli = _pb(b) != "TRY"
+    if "cari_id" in ctx.baslik:
+        for e in b.satirlar:
+            for d in e.dagilimlar:
+                if d.kaynak_fatura_satiri_id:
+                    S._kaynak_dogrula(s, int(d.kaynak_fatura_satiri_id), b.cari_id, e.urun_kodu)
+            if not e.kaynak_fatura_satiri_id and e.kaynak_onay_imza:
+                e.kaynak_onay_imza = mod.kaynak_imzasi(e.urun_kodu, _d(e.temel_miktar), b.cari_id, b.depo)
     yeni_toplam, cari = eski_toplam, {}
-    if any(f.tur in ("yeni", "kaldirilan") or f.fiziksel or f.mali for f in plan) or "iade_tarihi" in ctx.baslik:
+    if any(f.tur in ("yeni", "kaldirilan") or f.fiziksel or f.mali for f in plan) or "iade_tarihi" in ctx.baslik \
+            or (dovizli and "cari_id" in ctx.baslik):
         t = S.toplam(b.satirlar)
         _toplam_yaz(b, {a: k2(x) for a, x in t.items()})
+        if dovizli:
+            from database.kur_farki_service import KAPATMA_ALIS_IADE, KAPATMA_ALIS_IADE_KAYNAKSIZ, KurFarkiService
+
+            _doviz_ara(b)
+            # Onay anındaki KDV kuru yöntemi korunur.
+            S._kdv_kuru_uygula(s, b, yontem=b.kdv_kur_yontemi or "")
+            t = S.belge_toplami(b)
+            KurFarkiService.kapatma_belgesi_iptal(s, (KAPATMA_ALIS_IADE, KAPATMA_ALIS_IADE_KAYNAKSIZ), b.iade_no,
+                                                  f"Alış iade düzeltmesi {b.iade_no}")
+            S._kur_farki_yaz(s, b)
         yeni_toplam = k2(t["genel_toplam"])
         odenen = k2(b.iade_odeme_tutari)
         if odenen > yeni_toplam:

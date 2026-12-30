@@ -1403,7 +1403,7 @@ class AlisIadeFaturasiService:
         return (pay / toplam).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
 
     @staticmethod
-    def _kdv_kuru_uygula(session, iade) -> None:
+    def _kdv_kuru_uygula(session, iade, yontem=None) -> None:
         """Onayda: firma KDV kuru yöntemini iadeye yazar, satır KDV'sinin TL karşılığını hesaplar.
 
         TL iade ve yöntem seçilmemiş dövizli iade değişmez (KDV belge kuruyla; kesin fiş yazılmaz).
@@ -1416,7 +1416,8 @@ class AlisIadeFaturasiService:
             s.kdv_kuru, s.kdv_tl = None, None
         if (iade.para_birimi or "TRY").upper() == "TRY":
             return
-        yontem = AlisIadeFaturasiService._firma_kdv_kur_yontemi(session)
+        if yontem is None:
+            yontem = AlisIadeFaturasiService._firma_kdv_kur_yontemi(session)
         if not yontem:
             return
         ik = _d(iade.kur)

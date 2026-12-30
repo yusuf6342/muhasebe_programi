@@ -116,6 +116,8 @@ MENU_ALT_OGELERI: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         ("Hatırlatma Notları", "aktivite_hatirlatma_ac", ("satis_goruntuleme", "goruntuleme")),
         ("Dış İşler", "aktivite_dis_isler_ac", ("satis_goruntuleme", "goruntuleme")),
         ("Günlük Sefer / Rota", "aktivite_sefer_ac", ("satis_goruntuleme", "goruntuleme")),
+        ("Arızalı Ürün / Servis Takibi", "aktivite_servis_ac",
+         ("satis_goruntuleme", "goruntuleme", "satis_duzenleme")),
     ),
     "personel": (
         ("Personel Kartları", "personel_kartlari_ac", ("personel_goruntuleme", "personel_duzenleme", "goruntuleme")),
@@ -1560,6 +1562,10 @@ class AnaPanelKabuk:
             try:
                 if alt_anahtar == "aktivite_sefer_ac":
                     sefer_ekrani_goster(self.app)
+                elif alt_anahtar == "aktivite_servis_ac":
+                    from servis_takip_ui import servis_takip_goster
+
+                    servis_takip_goster(self.app)
                 elif alt_anahtar == "aktivite_hatirlatma_ac":
                     from hatirlatma_notu_ui import hatirlatma_notlari_goster
 

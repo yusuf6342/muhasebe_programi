@@ -17490,10 +17490,10 @@ class SatisIadeFaturasiDialog(SatisFaturasiDialog):
             if doviz:
                 veri["birim_fiyat_doviz"] = s.get("birim_fiyat_doviz") or 0
                 veri["tl_esas"] = True
-            elif iade is not None:
+            if iade is not None:
                 veri["satir_id"], veri["satir_uid"] = s.get("satir_id"), s.get("satir_uid")
             satirlar.append(veri)
-        if iade is not None and not doviz:
+        if iade is not None:
             import fatura_duzeltme_ui as fdu
 
             fdu.kimlikler(self, iade, veriler, satirlar, self.satirlar)
@@ -21442,7 +21442,7 @@ class MuhasebeApp(tk.Tk):
     def _cari_ekstre_arama_bagla(self, entry, *, cari_etiketi: str, cari_turu: str | None) -> None:
         from cari_arama_alani import CariAramaAlani
 
-        CariAramaAlani(
+        self._ekstre_arama = CariAramaAlani(
             self,
             entry,
             cari_turu=(cari_turu or "EVRAK"),
@@ -21719,20 +21719,19 @@ class MuhasebeApp(tk.Tk):
         if self._ekstre_usd is not None:
             self._ekstre_usd.pack_forget()
         self._ekstre_tl_kutu.pack(fill="both", expand=True)
-        # Cari değiştiyse veya henüz yüklenmediyse yeniden çek
-        if self._ekstre_cari is None or self._ekstre_cari.id != cari.id or self._ekstre_ham is None:
-            try:
-                rapor = RaporService.musteri_ekstresi(cari.id)
-            except ValueError as hata:
-                messagebox.showerror("Rapor", str(hata), parent=self)
-                return
-            self._ekstre_cari = cari
-            self._ekstre_ham = rapor
-            # Bu carideki belge türlerini combobox'a ekle
-            turler = sorted({s["tur"] for s in rapor["satirlar"] if s.get("tur")})
-            self.ekstre_tur.configure(values=("Tümü", *turler))
-            if self.ekstre_tur.get() not in ("Tümü", *turler):
-                self.ekstre_tur.set("Tümü")
+        # Her uygulamada güncel defter okunur; kayıt sonrası eski önbellek kalmaz.
+        try:
+            rapor = RaporService.musteri_ekstresi(cari.id)
+        except ValueError as hata:
+            messagebox.showerror("Rapor", str(hata), parent=self)
+            return
+        self._ekstre_cari = cari
+        self._ekstre_ham = rapor
+        # Bu carideki belge türlerini combobox'a ekle
+        turler = sorted({s["tur"] for s in rapor["satirlar"] if s.get("tur")})
+        self.ekstre_tur.configure(values=("Tümü", *turler))
+        if self.ekstre_tur.get() not in ("Tümü", *turler):
+            self.ekstre_tur.set("Tümü")
 
         rapor = self._ekstre_ham
 
@@ -21763,8 +21762,12 @@ class MuhasebeApp(tk.Tk):
                     parent=self,
                 )
 
+        from database.cari_yuruyen_bakiye import donem_bakiyeleri
+
         vade = tarih_goster(rapor["ortalama_vade"]) if rapor["ortalama_vade"] else "-"
         gercek_kapanis = rapor["bakiye"]
+        devir, donem_sonu = donem_bakiyeleri(rapor["satirlar"], baslangic, bitis)
+        ust_filtre = bool(belge_filtre or (tur_filtre and tur_filtre != "Tümü"))
         self._ekstre_filtrelenmis = list(satirlar)
         ham = []
         for s in satirlar:
@@ -21822,7 +21825,19 @@ class MuhasebeApp(tk.Tk):
                 f"Gösterilen: {len(gorunen)}/{len(ham_all)}  |  "
                 f"Borç: {para_goster(borc_t)}  |  Alacak: {para_goster(alacak_t)}"
             )
-            if filtre:
+            if baslangic:
+                metin += f"  |  Devir: {para_goster(devir)}"
+            if bitis:
+                metin += f"  |  Dönem sonu: {para_goster(donem_sonu)}"
+            self._ekstre_filtrelenmis = [g["meta"] for g in gorunen]
+            self._ekstre_cikti_ozeti = []
+            if baslangic:
+                self._ekstre_cikti_ozeti.append(("Devir bakiyesi", devir))
+            if bitis:
+                self._ekstre_cikti_ozeti.append(("Dönem sonu bakiyesi", donem_sonu))
+            if filtre or ust_filtre:
+                self._ekstre_cikti_ozeti.append(("Filtrelenen hareket neti", borc_t - alacak_t))
+            if filtre or ust_filtre:
                 metin += (
                     f"  |  Filtrelenen hareket neti: {para_goster(borc_t - alacak_t)}"
                 )
@@ -22076,6 +22091,8 @@ class MuhasebeApp(tk.Tk):
                             "",
                         ]
                     )
+        for ozet_ad, ozet_tutar in getattr(self, "_ekstre_cikti_ozeti", None) or []:
+            ws.append([ozet_ad, "", "", "", "", "", "", "", "", float(ozet_tutar)])
         try:
             wb.save(yol)
         except OSError as exc:
@@ -22175,6 +22192,7 @@ tr.detay td{{color:#333;background:#fafafa}}
 </tr></thead><tbody>
 {''.join(satir_html)}
 </tbody></table>
+{''.join(f"<p><b>{ad}:</b> {para_goster(t)}</p>" for ad, t in getattr(self, "_ekstre_cikti_ozeti", None) or [])}
 <p>Yazdır / PDF için tarayıcıdan yazdırın.</p>
 </body></html>"""
         try:
@@ -22436,7 +22454,14 @@ tr.detay td{{color:#333;background:#fafafa}}
                 f"Gösterilen belge: {gorunen}/{len(durum['ham'])}  |  "
                 f"Borç: {para_goster(borc_t)}  |  Alacak: {para_goster(alacak_t)}"
             )
-            if filtre:
+            from database.cari_yuruyen_bakiye import donem_bakiyeleri
+
+            devir, donem_sonu = donem_bakiyeleri(rapor["belgeler"], baslangic, bitis)
+            if baslangic:
+                metin += f"  |  Devir: {para_goster(devir)}"
+            if bitis:
+                metin += f"  |  Dönem sonu: {para_goster(donem_sonu)}"
+            if filtre or stok_filtre or (tur_filtre and tur_filtre != "Tümü"):
                 metin += f"  |  Filtrelenen hareket neti: {para_goster(borc_t - alacak_t)}"
             self.stok_ekstre_ozet.configure(text=metin)
 

@@ -402,7 +402,17 @@ def cari_hareketleri(cid, q, tum=False):
         islemler = {}
         for h in s.scalars(select(CariIslem).where(CariIslem.cari_id == cid).order_by(CariIslem.id)).all():
             islemler.setdefault(h.belge_no or "", []).append(h)
-        sonuc = []
+        from database import cari_yuruyen_bakiye
+        from database.cari_service import CariService
+
+        # Sıra ve yürüyen bakiye masaüstüyle aynı anahtardan; kapsam net bakiyeyle aynı.
+        defter = CariService._defter(s, cid)
+        ci_saat = {k["hareket_id"]: k.get("islem_saati") for k in defter if k["hareket_kaynak"] == "cari_islem"}
+        sh_kayit = {}
+        for k in defter:
+            if k["hareket_kaynak"] == "satis_hareketi":
+                sh_kayit.setdefault(k["belge_no"] or "", []).append(k)
+        tumu = []
         kullanilan = {}
         for i, (t, belge, borc, alacak) in enumerate(kayitlar):
             if isinstance(t, datetime):
@@ -414,19 +424,23 @@ def cari_hareketleri(cid, q, tum=False):
             h = aday[0] if aday else None
             if h:
                 kullanilan[h.id] = True
-            if not _tarih_uygun(t, bas, son):
-                continue
-            v = {
+            sh = None if h or not sh_kayit.get(belge or "") else sh_kayit[belge or ""].pop()
+            tumu.append({
                 "id": f"ci-{h.id}" if h else f"b-{i}",
                 "tarih": t, "belge_no": belge, "borc": D(borc), "alacak": D(alacak),
-                "islem_saati": h.islem_saati if h else None,
+                "islem_saati": (ci_saat.get(h.id, h.islem_saati) if h else (sh or {}).get("islem_saati")),
                 "aciklama": (h.aciklama or h.islem_turu) if h else "",
                 "tur": h.islem_turu if h else "",
-            }
-            if _eslesir(q.get("q") or "", belge, v["aciklama"], v["tur"]):
-                sonuc.append((i, v))
-        sonuc.sort(key=lambda x: (x[1]["tarih"] or date.min, x[0]), reverse=True)
-        liste = [v for _, v in sonuc]
+                "hareket_kaynak": "cari_islem" if h else "satis_hareketi",
+                "hareket_id": h.id if h else (sh or {}).get("hareket_id", i),
+            })
+        liste = []
+        for v in reversed(cari_yuruyen_bakiye.hesapla(tumu, "bakiye")):
+            for alan in ("hareket_kaynak", "hareket_id", "kronolojik_sira"):
+                v.pop(alan)
+            if _tarih_uygun(v["tarih"], bas, son) and _eslesir(
+                    q.get("q") or "", v["belge_no"], v["aciklama"], v["tur"]):
+                liste.append(v)
     return liste if tum else sayfa_listesi(liste, q)
 
 
@@ -1066,6 +1080,8 @@ def revizyon(engine) -> str:
         "cari_virman_makbuzlari": ["id", "durum", "tutar"],
         "kasa_makbuzlari": ["id", "durum", "tutar", "updated_at"],
         "pos_valor_kayitlari": ["id", "durum", "net_tutar"],
+        "servis_kabulleri": ["id", "surum", "durum"],
+        "servis_ekleri": ["id"],
     }
     sonuc = {}
     with engine.connect() as c:

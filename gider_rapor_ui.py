@@ -624,8 +624,8 @@ def r06_goster(app):
                 kaynak_map[iid] = ("gider_fis", int(s["kaynak_id"]))
             elif s.get("kaynak") == "banka_dekont" and s.get("kaynak_id"):
                 kaynak_map[iid] = ("banka_dekont", int(s["kaynak_id"]))
-            elif s.get("kaynak") == "sarf_tuketim" and s.get("kaynak_id"):
-                kaynak_map[iid] = ("sarf_tuketim", int(s["kaynak_id"]))
+            elif s.get("kaynak") in ("sarf_tuketim", "cari_dekont") and s.get("kaynak_id"):
+                kaynak_map[iid] = (s["kaynak"], int(s["kaynak_id"]))
 
     def _fisi_ac(tablo):
         sec = tablo.selection()
@@ -634,6 +634,11 @@ def r06_goster(app):
         fid = kaynak_map.get(sec[0])
         if not fid:
             messagebox.showinfo("Gider Fişi", "Bu satırdan fiş açılamıyor.", parent=app)
+            return
+        if isinstance(fid, tuple) and fid[0] == "cari_dekont":
+            from cari_dekont_ui import dekont_evragi_ac
+
+            dekont_evragi_ac(app, fid[1])
             return
         if isinstance(fid, tuple) and fid[0] == "sarf_tuketim":
             from sarf_tuketim_ui import sarf_fisi_ac

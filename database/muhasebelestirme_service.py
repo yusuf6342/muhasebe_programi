@@ -95,6 +95,7 @@ TEMEL_ANAHTARLAR: dict[str, tuple[str, ...]] = {
     "nakit_avans_taksit": ("nakit_avans_borcu",),
     "kur_farki": (),
     "sarf_tuketim": (),
+    "cari_dekont": (),
 }
 
 KESINLESME_OLAYLARI = {t["fn"]: evrak for evrak, t in EVRAKLAR.items()}
@@ -116,6 +117,7 @@ IPTAL_OLAYLARI = {
     "nakit_avans_taksit_iptal": "nakit_avans_taksit",
     "kur_farki_iptal": "kur_farki",
     "sarf_tuketim_iptal": "sarf_tuketim",
+    "cari_dekont_iptal": "cari_dekont",
 }
 
 
@@ -665,6 +667,14 @@ class MuhasebelestirmeService:
                         SarfTuketimFisi.kullanim_yeri, SarfTuketimFisi.gider_tutari, text("'TRY'"))
                  .where(SarfTuketimFisi.durum == DURUM_ONAYLI, SarfTuketimFisi.gider_tutari > 0))
 
+        from database import cari_dekont_kart as dk
+
+        if dk.var(session):
+            c = dk.T.c
+            ekle("cari_dekont",
+                 select(c.id, c.belge_no, c.tarih, c.cari_id, c.cari_adi, c.tutar, text("'TRY'"))
+                 .where(c.durum == dk.AKTIF, c.mevcut_kaynak.is_(None)))
+
         return sonuc
 
     @staticmethod
@@ -1152,6 +1162,15 @@ class MuhasebelestirmeService:
                 "iptal": (t.durum or "").upper() == "IPTAL" or not bool(t.aktif),
                 "kesin": (t.durum or "").upper() == "KARTA_ISLENDI",
             }
+        if evrak == "cari_dekont":
+            from database import cari_dekont_kart as dk
+
+            r = dk.kimlikle(session, kid)
+            if r is None:
+                return None
+            return {"no": r["belge_no"], "tarih": r["tarih"], "cari_id": r["cari_id"], "cari_adi": r["cari_adi"],
+                    "tutar": decimal(r["tutar"] or 0), "para_birimi": "TRY",
+                    "iptal": r["durum"] != dk.AKTIF, "kesin": r["durum"] == dk.AKTIF}
         if evrak == "sarf_tuketim":
             from database.models.sarf_tuketim import DURUM_IPTAL, DURUM_ONAYLI, SarfTuketimFisi
 

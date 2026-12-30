@@ -2918,6 +2918,12 @@ class StokKartiDialog(tk.Toplevel):
             stok_tk_buton(kayit_ic, "Kolon Ayarları", self._hareket_kolon_ayarlari_ac, rol="ikincil").pack(
                 side="left", padx=(8, 0)
             )
+            from database.access import yetki_var as _servis_yetki
+
+            if _servis_yetki("satis_goruntuleme", "goruntuleme", "satis_duzenleme"):
+                stok_tk_buton(kayit_ic, "Servis Geçmişi", self._servis_gecmisi_ac, rol="ikincil").pack(
+                    side="left", padx=(8, 0)
+                )
         self._kayit_ic = kayit_ic
         self.kalici_sil_btn = None
         if self.stok:
@@ -7261,6 +7267,14 @@ class StokKartiDialog(tk.Toplevel):
         stok_id = self.stok.id if self.stok else None
         dialog = StokFiyatAnalizDialog(self, stok_id)
         self.wait_window(dialog)
+
+    def _servis_gecmisi_ac(self):
+        if not self.stok:
+            messagebox.showinfo("Servis Geçmişi", "Önce stok kartını kaydedin.", parent=self)
+            return
+        from servis_takip_ui import servis_listesi_penceresi
+
+        servis_listesi_penceresi(self, stok_id=int(self.stok.id), baslik=getattr(self.stok, "stok_adi", ""))
 
     def _lot_kar_zarar_ac(self):
         if not self.stok:

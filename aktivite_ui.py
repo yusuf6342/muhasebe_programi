@@ -186,6 +186,12 @@ def aktivite_hub_goster(app) -> None:
         lambda: __import__("hatirlatma_notu_ui", fromlist=["hatirlatma_notlari_goster"]).hatirlatma_notlari_goster(app),
         rol="yeni",
     ).pack(side="left", padx=2)
+    tk_buton(
+        alt,
+        "Arızalı Ürün / Servis Takibi",
+        lambda: __import__("servis_takip_ui", fromlist=["servis_takip_goster"]).servis_takip_goster(app),
+        rol="yeni",
+    ).pack(side="left", padx=2)
     harita = AktiviteService.harita_saglayici_durumu()
     ttk.Label(
         alt,

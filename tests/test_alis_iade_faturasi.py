@@ -698,7 +698,8 @@ class S09MuhasebeTest(_MuhasebeTaban):
             with get_session() as s:
                 no = AlisFaturasiService.getir(f).fatura_no
                 h = s.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == no))
-                return D(str(AcikKalemService._guncel_kalan(s, h)))
+                # Tedarikçi alış kalemi negatif saklanır; açık borç tutarı bunun tersidir.
+                return -D(str(AcikKalemService._guncel_kalan(s, h)))
 
         # KAYNAK: yalnız kaynak alışın borcu kapanır (FIFO olsa ilk alış kapanırdı)
         iade = S.onayla(self._iade(ks2, miktar="5", mahsup_modu="KAYNAK").id)

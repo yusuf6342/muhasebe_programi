@@ -40,7 +40,11 @@ def ek_tablolari_hazirla(engine) -> list[str]:
     """
     from database import kayit_kaynagi, satis_lot_service
 
-    tablolar = [kayit_kaynagi.tablo, satis_lot_service.T, satis_lot_service.I, satis_lot_service.R]
+    from database import cari_dekont_kart, servis_takip_sema
+
+    tablolar = [kayit_kaynagi.tablo, satis_lot_service.T, satis_lot_service.I, satis_lot_service.R,
+                *servis_takip_sema.TABLOLAR,
+                *cari_dekont_kart.TABLOLAR]
     mevcut = set(inspect(engine).get_table_names())
     eksik = [t for t in tablolar if t.name not in mevcut]
     if eksik:
@@ -51,6 +55,7 @@ def ek_tablolari_hazirla(engine) -> list[str]:
                 t.create(conn, checkfirst=True)
     kayit_kaynagi.schema_hazirla(engine)
     satis_lot_service.schema_hazirla(engine)
+    cari_dekont_kart.schema_hazirla(engine)
     return [t.name for t in eksik]
 
 

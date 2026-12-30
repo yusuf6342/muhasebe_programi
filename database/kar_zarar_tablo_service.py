@@ -745,7 +745,9 @@ def ayrinti_saatleri(satirlar: list[dict[str, Any]]) -> dict[int, str]:
     from database.models.sarf_tuketim import SarfTuketimFisi
     from database.olay_zaman_service import olay_zamanlari
 
-    modeller = {"sarf_tuketim": SarfTuketimFisi, "satis_fatura": SatisFaturasi, "satis_iade": SatisIadeFaturasi, "hizmet_fatura": HizmetFaturasi,
+    from database.models.cari import CariIslem
+
+    modeller = {"cari_dekont": CariIslem, "sarf_tuketim": SarfTuketimFisi, "satis_fatura": SatisFaturasi, "satis_iade": SatisIadeFaturasi, "hizmet_fatura": HizmetFaturasi,
                 "gider_fis": GiderFisi, "gelir_fis": GelirFisi, "banka_dekont": BankaBorcAlacakDekont}
     gruplar: dict[str, set[int]] = {}
     for r in satirlar:

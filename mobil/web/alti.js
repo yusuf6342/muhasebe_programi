@@ -30,6 +30,7 @@ function islemAcik(t) {
 function islemAdi(t) {
   if (t === "avans_mahsup") return "Avans mahsubu";
   if (t === "cari_yeni") return "Yeni cari";
+  if (SERVIS_ISLEM[t]) return SERVIS_ISLEM[t];
   const a = ALTI[temelTur(t)];
   if (!a) return t;
   return a.ad + (t.endsWith("_duzenle") ? " düzeltme" : t.endsWith("_onay") ? " onay" : "");
@@ -178,6 +179,7 @@ async function altiTaslak(tur, c, veri) {
   return t;
 }
 function taslakEkrani(t) {
+  if (t.servis) return "servisForm";
   if (t.alti) return "altiForm";
   return t.tur === "tahsilat" ? "tahsilatForm" : "siparisForm";
 }
@@ -340,6 +342,7 @@ async function tahsilatSonrasiFatura(r) {
 
 function taslakOzeti(t) {
   const r = t.sonuc || {};
+  if (t.servis) return el("div", {class: "kucuk soluk"}, [r.belge_no || t.takip_no, t.ozet].filter(Boolean).join(" · "));
   if (t.tur === "satis_fatura") {
     const tercih = TERCIHLER[r.tahsilat_tercihi || t.veri.tahsilat_tercihi];
     return el("div", {class: "kucuk soluk"}, [r.belge_no, tercih].filter(Boolean).join(" · "));

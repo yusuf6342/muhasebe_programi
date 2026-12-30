@@ -19,7 +19,7 @@ _Q = Decimal("0.01")
 _YANSIMA_TURLERI = frozenset({
     "HİZMET ALIŞ (GİDER)", "HİZMET SATIŞ (GELİR)", "HİZMET ALIŞ İADE", "HİZMET SATIŞ İADE",
     "GİDER FİŞİ", "GIDER FISI", "GELİR FİŞİ", "GELIR FISI",
-    "BANKA DEKONT", "BANKA DEKONT İPTAL",
+    "BANKA DEKONT", "BANKA DEKONT İPTAL", "CARİ DEKONT",
 })
 _ACILIS_IZI = ("AÇILIŞ", "ACILIS", "DEVİR", "DEVIR")
 
@@ -122,6 +122,23 @@ def bagimsiz_hareketler(session, baslangic: date, bitis: date) -> dict[str, list
                                  cari=f"Sarf tüketim — {f.kullanim_yeri}", net=f.gider_tutari, sinif=sinif,
                                  gider_turu="SARF_TUKETIM")
             kayit["sube_id"] = f.sube_id
+            gider.append(kayit)
+
+    from database import cari_dekont_kart as dk
+
+    for r in dk.rapor_kayitlari(session, baslangic, bitis):
+        kimlik = int(r["cari_islem_id"])
+        if r["nitelik"] == "GELIR":
+            gelir.append(_gelir_kaydi(
+                tarih=r["tarih"], tur="Cari borç dekontu", belge_no=r["belge_no"],
+                hesap=f"{r['hizmet_kodu']} — {r['hizmet_adi']}", aciklama=r["aciklama"], tutar=r["tutar"],
+                gelir_turu=r["hizmet_adi"], kimlik=kimlik, cari=r["cari_adi"],
+                ac={"modul": "cari_dekont", "id": kimlik, "belge_no": r["belge_no"]}))
+        else:
+            kayit = _gider_kaydi(kaynak="cari_dekont", kimlik=kimlik, tarih=r["tarih"], belge_no=r["belge_no"],
+                                 cari=r["cari_adi"], net=r["tutar"], sinif=dk.gider_sinifi(r),
+                                 gider_turu="CARI_DEKONT")
+            kayit["cari_id"] = r["cari_id"]
             gider.append(kayit)
 
     hareketler = session.execute(

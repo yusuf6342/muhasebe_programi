@@ -89,16 +89,20 @@ class RaporService:
         ozet = next((o for o in CariService.listele(hizli=True) if o["cari"].id == cari_id), None)
         vade_ozet = SatisFaturasiService.bakiye_ozeti(cari_id)
 
-        # Kronolojik sırada çalışan bakiye
-        hareketler = sorted(detay["hareketler"], key=lambda h: (h["tarih"], h["belge_no"]))
-        calisan = Decimal("0")
+        from database import cari_yuruyen_bakiye
+
+        # Kronolojik sırada çalışan bakiye (cari kartla aynı anahtar)
+        hareketler = cari_yuruyen_bakiye.hesapla([dict(h) for h in detay["hareketler"]])
+        calisan = hareketler[-1]["kalan"] if hareketler else Decimal("0")
         satirlar = []
         for h in hareketler:
             borc = h["borc"] or Decimal("0")
             alacak = h["alacak"] or Decimal("0")
-            calisan += borc - alacak
             gun = (date.today() - h["tarih"]).days
             satirlar.append({
+                "hareket_kaynak": h.get("hareket_kaynak"),
+                "hareket_id": h.get("hareket_id"),
+                "kronolojik_sira": h["kronolojik_sira"],
                 "tarih": h["tarih"],
                 "tur": h["tur"],
                 "belge_no": h["belge_no"],
@@ -106,7 +110,7 @@ class RaporService:
                 "aciklama": h.get("aciklama") or "",
                 "borc": borc,
                 "alacak": alacak,
-                "bakiye": calisan,
+                "bakiye": h["kalan"],
                 "gun": gun,
                 "kalan": h.get("kalan"),
                 "para_birimi": h.get("para_birimi") or "TRY",
@@ -325,95 +329,41 @@ class RaporService:
                     "sira": iade.id,
                 })
 
-            # Ortak mali kaynak: SatisHareketi borç + sessiz/defter alacak (net_bakiye / cari defter)
-            from database.cari_bakiye_service import (
-                _defterde_kapanan_toplamlari,
-                _fatura_ici_ci_maskesi,
-                _satis_hareketi_borc_alacak,
-            )
+            # Ortak mali kaynak: cari defter. Tutar, yön, sıra ve bakiye defterden gelir;
+            # fatura kayıtları yalnız stok ayrıntısını ve belge türü adını sağlar.
+            from database import cari_yuruyen_bakiye
 
-            sh_list = list(
-                session.scalars(
-                    select(SatisHareketi).where(SatisHareketi.cari_id == cari_id)
-                ).all()
-            )
-            islemler = list(
-                session.scalars(
-                    select(CariIslem)
-                    .where(CariIslem.cari_id == cari_id)
-                    .order_by(CariIslem.tarih, CariIslem.id)
-                ).all()
-            )
-            islem_belgeleri = {(i.belge_no or "") for i in islemler}
-            sh_belgeleri = {(h.belge_no or "") for h in sh_list}
-            fatura_ci_mask = _fatura_ici_ci_maskesi(
-                session, islem_belgeleri=islem_belgeleri, sh_belgeleri=sh_belgeleri
-            )
-            defterde = _defterde_kapanan_toplamlari(
-                session,
-                [int(h.id) for h in sh_list if getattr(h, "id", None)],
-                islem_belgeleri,
-            )
-            sh_map = {(h.belge_no or "").strip(): h for h in sh_list}
-            for belge in belgeler:
-                if belge.get("tur") != "Satış Faturası":
-                    continue
-                h = sh_map.get((belge.get("belge_no") or "").strip())
-                if h is None:
-                    continue
-                borc, alacak = _satis_hareketi_borc_alacak(
-                    h.satis_tutari,
-                    getattr(h, "kalan_acik_tutar", None),
-                    defterde_kapanan=defterde.get(int(h.id), Decimal("0")),
-                )
-                belge["borc"] = borc
-                belge["alacak"] = alacak
-
-            for islem in islemler:
-                # İade faturaları stok satırlarıyla eklendi; CariIslem çift sayılmasın.
-                if islem.islem_turu == "Satış İadesi" and islem.belge_no in iade_belge_nolari:
-                    continue
-                if islem.islem_turu == "Alış İadesi" and islem.belge_no in alis_iade_nolari:
-                    continue
-                # Fatura içi peşin/POS CI (aynı fatura_no) — tutarlar fatura başlığında
-                if (islem.belge_no or "") in fatura_ci_mask:
-                    continue
+            ayrinti = {(b.get("belge_no") or "").strip(): b for b in belgeler}
+            defter = cari_yuruyen_bakiye.sirala(CariService._defter(session, cari_id), azalan=False)
+            # Aynı numarada birden çok hareket varsa ayrıntı en büyük tutarlı harekete bağlanır.
+            sahip: dict[str, dict] = {}
+            for h in defter:
+                no = (h.get("belge_no") or "").strip()
+                if no in ayrinti:
+                    onceki = sahip.get(no)
+                    buyukluk = lambda k: max(Decimal(str(k["borc"] or 0)), Decimal(str(k["alacak"] or 0)))
+                    if onceki is None or buyukluk(h) > buyukluk(onceki):
+                        sahip[no] = h
+            belgeler = []
+            for h in defter:
+                no = (h.get("belge_no") or "").strip()
+                ek = ayrinti.get(no) if sahip.get(no) is h else None
                 belgeler.append({
-                    "tarih": islem.tarih,
-                    "tur": islem.islem_turu,
-                    "belge_no": islem.belge_no,
-                    "aciklama": islem.aciklama or "",
-                    "borc": islem.borc or Decimal("0"),
-                    "alacak": islem.alacak or Decimal("0"),
-                    "stok_satirlari": [],
-                    "sira": islem.id,
+                    "tarih": h["tarih"],
+                    "tur": ek["tur"] if ek else h["tur"],
+                    "belge_no": h["belge_no"],
+                    "aciklama": (ek["aciklama"] if ek else h.get("aciklama")) or "",
+                    "borc": h["borc"] or Decimal("0"),
+                    "alacak": h["alacak"] or Decimal("0"),
+                    "bakiye": h["kalan"],
+                    "islem_saati": h.get("islem_saati"),
+                    "hareket_kaynak": h.get("hareket_kaynak"),
+                    "hareket_id": h.get("hareket_id"),
+                    "kronolojik_sira": h.get("kronolojik_sira"),
+                    "stok_satirlari": ek["stok_satirlari"] if ek else [],
+                    "sira": h.get("hareket_id"),
                 })
-
-            def _sira_tur(tur: str) -> int:
-                if tur in ("Satış Faturası", "Alış Faturası"):
-                    return 0
-                if tur in ("Satış İadesi", "Alış İadesi"):
-                    return 1
-                return 2
-
-            from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
-
-            saatler = belge_saatleri(
-                session,
-                [b.get("belge_no") for b in belgeler if tahsilat_belgesi_mi(b.get("belge_no"), b.get("tur"))],
-            )
-            for belge in belgeler:
-                if tahsilat_belgesi_mi(belge.get("belge_no"), belge.get("tur")):
-                    belge["islem_saati"] = saatler.get((belge.get("belge_no") or "").strip())
-            from database.olay_zaman_service import defter_saatlerini_ekle
-
-            defter_saatlerini_ekle(session, belgeler)
-
-            belgeler.sort(key=lambda b: (b["tarih"], _sira_tur(b["tur"]), b["sira"]))
-            calisan = Decimal("0")
-            for belge in belgeler:
-                calisan += (belge["borc"] or Decimal("0")) - (belge["alacak"] or Decimal("0"))
-                belge["bakiye"] = calisan
+            calisan = belgeler[-1]["bakiye"] if belgeler else Decimal("0")
 
             ozet = next((o for o in CariService.listele(hizli=True) if o["cari"].id == cari_id), None)
             return {

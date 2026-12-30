@@ -1,6 +1,6 @@
 "use strict";
-const ONBELLEK = "cin-mobil-kabuk-1.2.0";
-const DOSYALAR = ["/", "/index.html", "/style.css", "/depo.js", "/app.js", "/formlar.js", "/alti.js",
+const ONBELLEK = "cin-mobil-kabuk-1.2.1";
+const DOSYALAR = ["/", "/index.html", "/style.css", "/depo.js", "/app.js", "/formlar.js", "/alti.js", "/servis.js",
   "/baslat.js", "/zxing.min.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/logo.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(ONBELLEK).then(c => c.addAll(DOSYALAR)).then(() => self.skipWaiting()));

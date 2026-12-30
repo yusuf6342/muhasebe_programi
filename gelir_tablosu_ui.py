@@ -664,7 +664,7 @@ def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapo
                         return
                     dlg = SatisFaturasiDialog(pencere, fatura=fatura)
                     pencere.wait_window(dlg)
-                elif modul in ("satis_iade", "banka_dekont", "sarf_tuketim"):
+                elif modul in ("satis_iade", "banka_dekont", "sarf_tuketim", "cari_dekont"):
                     from kar_zarar_tablo_ui import kaynak_evrak_ac
 
                     if not kaynak_evrak_ac(pencere, ac):

@@ -88,6 +88,9 @@ KAYNAKLAR = {
     "invoice_import_lines": ("Fatura aktarım taslağı", BAG, ("stok_id",), ("stok_kodu",),
                              ("draft_id", "invoice_import_drafts", "belge_no", "belge_tarihi", None)),
     "sorulan_urun_adaylari": ("Sorulan ürün kaydı", BAG, ("stok_id",), (), None),
+    # Kod yalnız kabul anı görüntüsüdür; bağ stok kimliğiyle kurulur.
+    "servis_satirlari": ("Servis takibi", BAG, ("stok_id",), (),
+                         ("kabul_id", "servis_kabulleri", "takip_no", "kabul_tarihi", "servis_takip")),
 }
 
 # Miktar anlamını değiştirmeyen, yalnız kalıcı silmeyi engelleyen bağlar.

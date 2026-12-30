@@ -77,6 +77,10 @@ def engel_ac(parent, e: dict) -> bool:
             from sarf_tuketim_ui import sarf_fisi_ac
 
             return sarf_fisi_ac(parent, int(kimlik), belge_no=e.get("no"))
+        if tur == "servis_takip":
+            from servis_takip_ui import servis_karti_ac
+
+            return bool(servis_karti_ac(parent, int(kimlik), takip_no=e.get("no")))
         if tur == "stok_sayim":
             from stok_sayim_detay_ui import sayim_fis_detay_penceresi
 

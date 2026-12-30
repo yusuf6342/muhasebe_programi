@@ -686,7 +686,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         for w in (self.depo, self.para_birimi, self.mahsup, self.sube):
             w.configure(state="disabled" if kilit else "readonly")
         if self._duzeltmede():
-            for w in (self.tedarikci, self.kur, self.para_birimi, self.mahsup):
+            for w in (self.kur, self.para_birimi, self.mahsup):
                 w.configure(state="disabled")
         if self._duzeltilebilir() and not self._duzeltmede():
             if not self.duzelt_btn.winfo_manager():
@@ -747,7 +747,8 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         self._bakiye_guncelle()
         if self._yukleniyor:
             return
-        if self.satirlar and onceki is not None:
+        if self.satirlar and onceki is not None and not self._duzeltmede():
+            # Düzeltmede kaynak bağları korunur; uygunluğu kayıt servisi denetler.
             for s in self.satirlar:
                 for k in ("kaynak_fatura_satiri_id", "kaynaklar", "kaynak_durumu", "kaynak_gerekce", "kaynak_lot_id"):
                     s.pop(k, None)
@@ -1081,6 +1082,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
                      "kaynak_etiket": f"{a['fatura_no']} · {a['tarih']:%d.%m.%Y}" if a.get("tarih") else a["fatura_no"]})
         if (self.para_birimi.get() or "TRY") != "TRY" and _d(a.get("birim_fiyat_doviz")) > 0:
             yeni["birim_fiyat_doviz"] = a["birim_fiyat_doviz"] / (carpan if birim != a.get("birim") else 1)
+            yeni["_kaynak_doviz"] = _d(fiyat)
         for k in ("kaynak_durumu", "kaynak_gerekce", "kaynak_lot_id", "kaynaklar", "kaynak_onay_imza"):
             yeni.pop(k, None)
         return yeni
@@ -1415,9 +1417,13 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         try:
             veriler, satirlar = self._veriler(), self._satir_verileri()
             if duzeltme:
+                # Kur kilitlidir; ekrandaki yuvarlanmış gösterim kayıtlı kurun yerine geçmez.
+                veriler["kur"] = _d(self.iade.kur or 1)
                 for s, v in zip(self.satirlar, satirlar):
                     v["satir_id"], v["satir_uid"] = s.get("_id"), s.get("satir_uid")
                     v.setdefault("kaynak_fatura_satiri_id", None)
+                    if veriler["para_birimi"] != "TRY" and s.get("_kaynak_doviz") != _d(s.get("birim_fiyat")):
+                        v["tl_esas"] = True  # ekranda TL fiyat düzenlenir
                 fdu.kimlikler(self, self.iade, veriler, satirlar, self.satirlar)
                 fdu.istek_ekle(self, veriler, satirlar)
             iade = fdu.guvenli(veriler, S.getir, lambda: S.kaydet(

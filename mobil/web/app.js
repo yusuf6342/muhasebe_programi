@@ -1,5 +1,5 @@
 "use strict";
-const SURUM = "1.2.0";
+const SURUM = "1.2.1";
 const $ = id => document.getElementById(id);
 const S = {
   profil: null, oturum: null, firma: null, donem: null, ben: null, key: null,
@@ -286,7 +286,7 @@ async function api(path, opts = {}) {
   const kapsam = firmaKapsami();
   const donem = S.donem;
   const cacheKey = `onbellek:${kapsam}|${donem}|${path}`;
-  const onbellek = !opts.method && /^(stok|cari)(\/|\?|$)/.test(path);
+  const onbellek = !opts.method && /^(stok|cari|servis)(\/|\?|$)/.test(path) && !path.startsWith("servis/etiket");
   try {
     const r = await apiHam(path, opts);
     if (onbellek && S.key && kapsam === firmaKapsami()) {
@@ -533,7 +533,7 @@ async function ciz(koru = false) {
 }
 function formMu() {
   const v = S.yigin[S.yigin.length - 1];
-  return v && (v.tur === "siparisForm" || v.tur === "tahsilatForm" || v.tur === "altiForm");
+  return v && (v.tur === "siparisForm" || v.tur === "tahsilatForm" || v.tur === "altiForm" || v.tur === "servisForm");
 }
 
 const EKRAN = {};
@@ -560,6 +560,7 @@ EKRAN.ozet = async (kok, v, aktif) => {
   if (!aktif()) return;
   kok.append(el("h1", {}, "Özet"));
   if (Object.keys(ALTI).some(islemYetkili)) kok.append(btn("Yeni İşlem", yeniIslemMenusu, "ana tam"));
+  if (servisYetki("gor")) kok.append(btn("Arızalı Ürün / Servis Takibi", () => git("servis"), "koyu tam"));
   const gun = input(o.tarih, {type: "date", onchange: e => { v.tarih = e.target.value; ciz(); }});
   kok.append(alan("Gün", gun));
   const g = el("div", {class: "izgara"});
@@ -738,7 +739,8 @@ function hareketKart(h, finans = false) {
       h.aciklama && (finans || h.aciklama !== h.tur) ? el("div", {class: "kucuk"}, h.aciklama) : null),
     el("div", {}, finans ? el("strong", {}, para(h.tutar, h.para_birimi)) :
       [sabit(h.borc) !== 0n ? el("div", {}, "Borç ", para(h.borc)) : null,
-       sabit(h.alacak) !== 0n ? el("div", {}, "Alacak ", para(h.alacak)) : null])));
+       sabit(h.alacak) !== 0n ? el("div", {}, "Alacak ", para(h.alacak)) : null,
+       h.bakiye != null ? el("div", {class: "kucuk soluk"}, "Bakiye ", para(h.bakiye)) : null])));
 }
 
 EKRAN.cariDetay = async (kok, v, aktif) => {

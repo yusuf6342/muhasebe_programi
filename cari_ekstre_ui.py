@@ -171,7 +171,7 @@ class StokDetayliCariEkstreDialog(tk.Toplevel):
         self.stok_ara.pack(side="left", padx=4)
         self.stok_ara.bind("<Return>", lambda _e: self.yenile())
 
-        ttk.Button(filtre, text="Uygula", command=self.yenile).pack(side="left", padx=(8, 4))
+        ttk.Button(filtre, text="Uygula", command=lambda: (setattr(self, "_ham", None), self.yenile())).pack(side="left", padx=(8, 4))
         ttk.Button(filtre, text="Tümünü Aç", command=self._hepsini_ac).pack(side="left", padx=2)
         ttk.Button(filtre, text="Tümünü Kapat", command=self._hepsini_kapat).pack(side="left", padx=2)
         ttk.Button(filtre, text="Excel", command=self._excel_aktar).pack(side="left", padx=(12, 0))
@@ -743,6 +743,13 @@ class StokDetayliCariEkstreDialog(tk.Toplevel):
             f"Alacak: {_para(alacak_t) or '0,00'}  |  "
             f"Gerçek kapanış bakiyesi: {_para(gercek_kapanis) or '0,00'}"
         )
+        from database.cari_yuruyen_bakiye import donem_bakiyeleri
+
+        devir, donem_sonu = donem_bakiyeleri(belgeler, baslangic, bitis)
+        if baslangic:
+            alt += f"  |  Devir: {_para(devir) or '0,00'}"
+        if bitis:
+            alt += f"  |  Dönem sonu: {_para(donem_sonu) or '0,00'}"
         if self._liste_filtre or stok_filtre:
             alt += f"  |  Filtrelenen hareket neti: {_para(filtre_net) or '0,00'}"
         self.alt_ozet.configure(text=alt)

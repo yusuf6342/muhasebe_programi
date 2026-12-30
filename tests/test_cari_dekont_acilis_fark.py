@@ -4,6 +4,14 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _guncel_bakiye():
+    with patch("database.cari_bakiye_service.net_bakiye", return_value={"bakiye": Decimal("0")}):
+        yield
+
 from database.cari_acilis_anlam import CARI_ALACAKLI, CARI_BORCLU
 from database.cari_dekont_service import (
     DEKONT_ALACAK,
@@ -32,11 +40,11 @@ def test_dekont_musteri_yonleri():
 
 
 def test_dekont_tedarikci_yonleri():
-    # Tedarikçi: A = borcumuz (kalem borç), B = avans/alacak tarafı
+    # Defter sütunları cari türünden bağımsızdır; yalnız açık kalem yönü değişir.
     b, a = CariDekontService.dekont_cari_tutarlari("Tedarikçi", DEKONT_ALACAK, Decimal("100"))
-    assert b == Decimal("100.00") and a == 0
+    assert b == 0 and a == Decimal("100.00")
     b, a = CariDekontService.dekont_cari_tutarlari("Tedarikçi", DEKONT_BORC, Decimal("40"))
-    assert b == 0 and a == Decimal("40.00")
+    assert b == Decimal("40.00") and a == 0
 
 
 class _Sess:

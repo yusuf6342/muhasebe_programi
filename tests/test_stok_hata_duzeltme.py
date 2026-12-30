@@ -340,9 +340,15 @@ class SayimTest(_Taban):
 
         time.sleep(0.01)
         self.o.satis(4, 200, D(2026, 3, 2))
-        StokSayimService.kaydet_ve_onayla(depo_id, D(2026, 3, 3), [
-            {"stok_id": stok_id, "sistem_miktar": Decimal("10"), "sayilan_miktar": Decimal("10")}],
-            sayim_zamani=sayim_ani)
+        from database.stok_sayim_service import SayimReferansDegistiHatasi
+
+        # Güncel kural: referanstan sonraki harekette eski sayım uygulanmaz, yeniden doğrulama istenir.
+        with self.assertRaises(SayimReferansDegistiHatasi) as e:
+            StokSayimService.kaydet_ve_onayla(depo_id, D(2026, 3, 3), [
+                {"stok_id": stok_id, "sistem_miktar": Decimal("10"), "sayilan_miktar": Decimal("10")}],
+                sayim_zamani=sayim_ani)
+        r = e.exception.satirlar[0]
+        self.assertEqual((r["referans_miktar"], r["guncel_miktar"]), (Decimal("10"), Decimal("6")))
         self.assertEqual(self.o.lot_toplam(), Decimal("6"))
         self.assertEqual(self.o.hareket_sayisi("SAYIM ÇIKIŞ"), 0)
         self.assertEqual(self.o.hareket_sayisi("SAYIM GİRİŞ"), 0)
