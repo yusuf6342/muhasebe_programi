@@ -2,11 +2,70 @@
 
 Güncelleme: 30.12.2026 — sürüm 1.1.152, mobil 1.2.1
 
-## Aktif iş: Birleşik tamamlama ve genel kurulum (t647u) — Sürüyor
+## Aktif iş: Birleşik tamamlama ve genel kurulum (t647u) — T1 kuruldu; ana makine, T2 ve mobil için somut engel var
 
-- Kaynak kontrolleri bitti. 1.1.152 derlemesi, EXE kabulü ve kurulum sürüyor. Günlükler `C:\CinMuhasebeDerleme` altında.
+Talimat: `Cin_Muhasebe_Birlesik_Tamamlama_ve_Genel_Kurulum_Talimati_2026-12-30.txt`. Çalışan arka plan işi yok.
 
-## Arızalı ürün / servis takibi (t641u) — Kaynakta tamamlandı
+| Konu | Geçerli istek | Gerçek durum | Kanıtlanan kontrol | Kalan somut adım/engel | Son sürüme dahil mi? |
+|---|---|---|---|---|---|
+| Cari dekontta zorunlu hizmet kartı ve yön | t647u §3 | Doğrulandı | 24 dekont/bakiye testi; izole PostgreSQL; EXE'de kayıt ve güncelleme | — | Evet |
+| Cari yürüyen bakiye | t647u §4 | Doğrulandı | İzole kopyada 26 caride defter = net; EXE ekstre; mobil tarayıcı | — | Evet |
+| En yeni işlem üstte | t584u / §5 | Doğrulandı | Kesişim koşusunda `test_islem_siralama` | — | Evet |
+| Fatura düzeltme, dövizli iade, iadede cari | t609u / §6 | Doğrulandı | 4 yeni iade testi, 16 cari taşıma testi, EXE kabulü | Para birimi, kur veya gömülü ödeme açıkça değişirse eski yol; kaynağa bağlı ya da mahsuplu iadede cari değişmez | Evet |
+| Evrak açılış hızı | t597u / §7 | Somut engel var (kısmi hedef) | Canlı salt okunur ölçüm: satış 3,1–7,3 sn | 1–2 sn hedefi; kalan süre çoğunlukla arayüz kurulumu | Evet |
+| Kâr/Zarar tablosu | t568u, t611u / §8 | Doğrulandı | İzole kopyada 532 sorgu, 10,1 sn; dekont kesişimi | — | Evet |
+| Mobil satış, tahsilat, Açık Hesap, kullanıcı/cihaz | t585u / §9 | Uygulandı, kontrol bekliyor | Kesişim koşusunda `test_mobil_satis_tahsilat` | Ana makinede kurulum ve gerçek telefon | Evet |
+| Satış faturası lot seçimi | t605u / §10 | Doğrulandı | EXE'de çoklu lot + makbuz | Mobilde manuel lot seçici yok | Evet |
+| Stok arama, pasif filtre, hareketsiz kart | t571u, t578u / §11 | Doğrulandı | Önceki 51 + 15 + 7 test; servis bağı kesişimi | — | Evet |
+| Arızalı ürün / servis takibi | t641u / §12 | Doğrulandı (izole) | 15 test, izole PostgreSQL, EXE'de kabul, form, QR | DNM D2'de personel kartı açılmalı; mobil için ana makine kurulumu | Evet |
+| Kredi ödeme ve masraf erişimi | 29.12 / §13.1 | Doğrulandı | Önceki 46/46 | — | Evet |
+| Aylara Göre Ödeme Durumu / KMH | t587u / §13.2 | Doğrulandı | Kesişim koşusunda `test_kmh_ortak_tuketiciler` | QNB KMH limiti kullanıcı tarafından girilmeli | Evet |
+| Finans menüsü ve ortak makbuz | t542u / §13.2 | Doğrulandı (kısmi kapsam) | Önceki 8/8; EXE'de makbuz listeleri | Gömülü ödeme yolları uyum katmanında (madde 11) | Evet |
+| Konsinye, sarf, satın alma aktarımı | t572u, t573u, t576u / §13.3 | Doğrulandı | Önceki testler; EXE'de sarf listesi | — | Evet |
+| İşlem saati, Valör Gün, manuel şifre | t561u, 29.12 / §13.3 | Doğrulandı | Önceki 12/12 + 66/66; `2f22eba` | — | Evet |
+| Mobil bağlantı | t563u / §13.3 | Uygulandı, kontrol bekliyor | Önceki 6/6 | Ana makinede kurulum | Evet |
+| Dört eski test ve iki EXE ekstre kontrolü | §14 | Doğrulandı | Aşağıdaki tablo | — | Evet |
+| T1 güncellemesi | §17.1 | Doğrulandı | Eski kısayoldan 1.1.152, 192.168.1.114 bağlantısı | Kullanıcı girişi | Evet |
+| Ana makine, T2, mobil servis | §17.2–17.3 | Somut engel var | Paket hazırlandı, izole prova geçti | Uzak kurulum erişimi yok; aktarılmadı, kurulmadı, telefonda denenmedi | Evet |
+
+### Dekont ve yürüyen bakiye
+
+- Ters yön gerçek kayıt hatasıydı: `dekont_cari_tutarlari` açık kalem yönünü (`acilis_anlami`) defter sütununa yazıyordu; tedarikçide alacak dekontu borç oluyordu. Artık Borç Dekontu her zaman borç + gelir, Alacak Dekontu her zaman alacak + gider.
+- Dosyalar: `database/cari_dekont_kart.py`, `cari_dekont_service.py`, `cari_dekont_ui.py`, `gelir_gider_kaynak.py`, `muhasebe_entegrasyon.py`, `tests/test_cari_dekont_kart_bakiye.py`.
+- Yürüyen bakiye belge numarasına göre hesaplanıp saate göre gösteriliyordu. `database/cari_yuruyen_bakiye.py` tarih, saat, kaynak ve kimlik sırasıyla hesaplar; saati bilinmeyen günün başındadır. Cari kart, ekstre ve mobil aynı hesabı kullanır.
+- CANEX (13:20 yedeği): OMK-2026-0179 11:24:07 (16.120,77), ARAY000184 12:30 (8.364,55). Görseldeki 444,55'ten 7.920,00 farklı; veriye dokunulmadı.
+
+### Test sonuçları (1.1.152)
+
+| Test/akış | Gerçek neden | Yapılan işlem | Sonuç | Dağıtıma etkisi |
+|---|---|---|---|---|
+| `test_stok_hata_duzeltme::test_sayim_referans_zamanindan_sonraki_satis_korunur` | Güncel kural referans sonrası harekette eski sayımı reddediyor | `SayimReferansDegistiHatasi` beklenir; stok 6 ve sıfır sayım hareketi korunur | Geçti | Yok |
+| `test_alis_iade_faturasi::test_mahsup_secimi_ve_sonradan_tahsilat` | Tedarikçi açık kalemi negatif saklanıyor | Yardımcı işareti çevirir; tutarlar aynı | Geçti | Yok |
+| `test_alis_onay_tedarikci::test_otomatik_arama_turkce_klavye_fare_ve_ayni_isim` | Evrak seçicisi tüm cari türlerini kapsıyor; kod alanı metin kutusu | Beklenen liste ve alan erişimi güncellendi | Geçti | Yok |
+| `test_alis_onay_tedarikci::test_yeni_tedarikci_kart_formu_ile_secilir_iptal_guvenli` | Aynı iki neden | Kart kodla seçilir, alan erişimi düzeltildi | Geçti | Yok |
+| EXE müşteri ve tedarikçi ekstresi | Yardımcı metin kutusundan açılır liste değeri okuyordu | Yardımcı düzeltildi; belge, borç, alacak, bakiye karşılaştırılır | İkisi de geçti | Yok |
+| Dekont ve bakiye / kesişim / cari taşıma / iade | — | İzole SQLite | 24, 50/50, 16/16, 4/4 geçti | Yok |
+| İlk kaynak ekran testi | SQLite kipi verilmedi, canlı D2'ye bağlandı | Girişte durdu; ağ bağlantısını reddeden koruma eklendi | 8 boş yeni tablo erken oluştu, mali kayıt yok | Yok |
+| Kaynakta tam ekran testi | Tk erişim ihlaliyle kapandı | Odaklı kontroller ve EXE koşusu | Kaynak koşusu tamamlanmadı; EXE 42/42 | Yok |
+| İlk derleme `20261230_143235` | QR etiket için reportlab barkod modülü eksikti | `c304b23`, yeniden derleme | Geçti | Hatalı aday dağıtılmadı |
+
+### Ölçümler
+
+Canlı salt okunur ilk/tekrar sn: satış 4330 7,27/3,14; 4299 5,39/4,85; 4280 3,76/3,25; alış 476 5,39/2,07; satış iade 257 3,04/2,47; satış sipariş 2,10/2,12; alış sipariş 2,36/2,04; alış irsaliye 2,60/2,24. Satışta yaklaşık 100 sorgu, 0,7–2,8 sn veritabanı. Bu turda yeni hız iyileştirmesi yapılmadı. Kâr/Zarar izole kopyada 532 sorgu, 10,1 sn.
+
+### Teslim kaydı 1.1.152
+
+- Commit `dd68b01`, `c304b23` (`origin/feature/yerel-ag-postgresql`). Mobil API/web 1.2.1, en düşük istemci 1.1.0.
+- Derleme `C:\CinMuhasebeDerleme\20261230_144108\dist\CinMuhasebe`; EXE 29.097.071 bayt `4A062F2381BAAAC5F5DC3F9D4971EF07DFB0812CCC58166B8C0AF79737559D65`; 1019 dosya takımı `15C28806F01FAF2EAECE14B6F7209CBC03725B79899A6B9FFB284E733F68F642`.
+- EXE kabulü 42/42: `%LOCALAPPDATA%\CinMuhasebe\kontrol\exe_kabul_1.1.152.txt`.
+- Paket `kurulum\Teslim_1.1.152` ve `C:\Users\cigde\Downloads`. EXE 109.178.955 bayt `118B7616FC4CB5B9DD93836A053801D5768255C36AC6D3D2070770536A3416A7`; ZIP 108.611.955 bayt `CD2BB63DC4BF79B10F84C72608D97C0080C999BE315CEB4CE31641DD80B3C495`; mobil `F69186708871234E4B08E02C788273BCCC559DBBE024D980B7CE5C35F4DB9D4D`. İmzasız.
+- İzole prova: hatada geri alma, 1.1.151 → 1.1.152 T2, aynı sürümü ana makine rolüyle uygulama, mobil adım yalnız ana makinede, sürüm düşürme engeli, ayar koruma.
+- Yedek `kurulum\dnm_d2_20260901\yedek\kurulum_oncesi_20261230_144526` (sistem 277.335, firma 4.456.670 bayt).
+- Canlı şema `cari_dekont_kart` 1 ve `cin_cari_dekont_koru` tetikleyicisi. Finans, cari, stok ve fatura toplamları aynı. Eski sürümler diğer işlerde çalışır; yeni cari dekont yazamaz ve kartlı dekontu değiştiremez.
+- T1: hedefte kuruldu, eski kısayoldan açıldı, giriş ekranında. Geri dönüş `CinMuhasebe_1.1.151_yedek_20261230_144108`.
+- Ana makine, T2, mobil: yalnız hazırlandı.
+
+## Arızalı ürün / servis takibi (t641u) — 1.1.152 sürümünde
 
 - Talimat: `Cin_Muhasebe_Arizali_Urun_Servis_Takibi_Cursor_Talimati_2026-12-29.txt`.
 - Erişim: Aktivite › Arızalı Ürün / Servis Takibi; cari kartı Hızlı İşlemler › Servis Kayıtları; stok kartı › Servis Geçmişi; mobil Özet ekranı.
@@ -17,33 +76,8 @@ Güncelleme: 30.12.2026 — sürüm 1.1.152, mobil 1.2.1
 - Değişen: `database/modul_sema.py`, `database/stok_kart_kullanim_service.py`, `stok_kart_islem_ui.py`, `ana_panel_ui.py`, `aktivite_ui.py`, `cari_kart_ui.py`, `stok_ui.py`, `mobil/sunucu.py`, `mobil/okuma.py`, `mobil/web/*`.
 - Şema: altı yeni `servis_*` tablosu; mevcut tablolar değişmez.
 - Kontrol (izole SQLite): 12 senaryo, mobil API, masaüstü ekran akışı ve başsız tarayıcıda mobil web akışı geçti. Canlıya deneme kaydı yazılmadı.
-- Sınırlar: DNM D2 yedeğinde (13:20) personel kartı yok. Mobilde değişim, istisna, düzeltme, yeni teklif ve çıktı yok (masaüstünde). Şube/depo kısıtlı mobil kullanıcıya kapalı. Android kabuğunda fotoğraf yalnız kamerayla. PostgreSQL üzerinde çalıştırma denenmedi; belge sütunları yedek şemasıyla karşılaştırıldı.
-- T1: son kaynak 13:54'te `.venv\Scripts\pythonw.exe main.py` ile açıldı, giriş bekliyor. Açık 1.1.151 EXE kapatılmadı. EXE/kurulum yapılmadı, ana makinedeki mobil servis güncellenmedi.
-
-## Son teslim eşleştirme tablosu (30.12.2026)
-
-Kapsam: bu konuşmaya ulaşan talimatlar (son: t641u; öncesinde t635u, t610u tesliminin devamı). Arayüz kuyruğuna erişim yok. Ayrıntılar aşağıdaki numaralı maddelerde.
-
-| Konu | Geçerli talimat/son ek | Uygulama durumu | İlgili kontrol kanıtı | Kalan somut adım/engel | Dağıtıma hazırlık |
-|---|---|---|---|---|---|
-| Satış faturası lot seçimi | t605u / t607u | Doğrulandı | 16/16; son kaynakta 6 kesişim testi (çoklu lot, irsaliye, tekrar, konsinye/mobil, eski kayıt, ekran) | Eksik lot tabloları ek şema adımıyla giderildi | Hazır |
-| Mobil satış, tahsilat, Açık Hesap, kullanıcı/cihaz | t585u | Doğrulandı | Son kaynakta senaryo testi geçti | Ana makinede kurulum ve gerçek telefon denemesi | Pakette; ana makinede kurulmadı |
-| Evrak açılış hızı ve hataları | t597u / t607u | Doğrulandı (kısmi hedef) | Evrak açılış + cari taşıma 22/22; satış 4299 30,95 → 6,70 sn | 1–2 sn hedefine ulaşılmadı (satış 4–7,5 sn) | Hazır |
-| En yeni işlem üstte | t584u | Doğrulandı | `test_islem_siralama` 16/16 | — | Hazır |
-| Stok arama, pasif filtre, Stok Durumu | t571u / t575u | Doğrulandı | 51 + 15 test | — | Hazır |
-| Hareketsiz stok kartı | t578u | Doğrulandı | 7/7 | — | Hazır |
-| Aylara Göre Ödeme Durumu / KMH | t587u / t607u | Doğrulandı | 10/10; D2 üç ekran 154.343,81 | QNB KMH limiti tanımsız | Hazır |
-| Kredi ödeme ve masraf erişimi | 29.12 ek talimat | Doğrulandı | 1.1.150, `2f22eba`, 46/46 | — | Hazır |
-| Konsinye, sarf, satın alma aktarımı | t572u, t573u, t576u | Doğrulandı | 5/5 sarf, 8/8 aktarım, konsinye testleri | — | Hazır |
-| Arızalı ürün / servis takibi | t641u | Doğrulandı (izole) | 12 kabul senaryosu + mobil API + masaüstü ekran + mobil web akışı, 15/15 | DNM D2'de personel kartı açılmalı; gerçek telefon denemesi | Yalnız kaynakta; 1.1.151'de yok |
-| Finans menüsü ve ortak makbuz | t542u | Doğrulandı (kısmi kapsam) | `test_ortak_makbuz` 8/8; D2 salt okunur ODM-2026-0002 | Gömülü ödeme yolları uyum katmanında (madde 11) | Hazır |
-| Kâr/Zarar tablosu | t568u | Doğrulandı | 27/27 | — | Hazır |
-| İşlem saati ve Valör Gün | t561u | Doğrulandı | 12/12 + 66/66 | — | Hazır |
-| Manuel şifre | 29.12 | Doğrulandı | 1.1.150, `2f22eba` | — | Hazır |
-| Mobil bağlantı | t563u | Uygulandı, kontrol bekliyor | `test_mobil_baglanti` 6/6 | Ana makinede kurulum | Pakette; ana makinede kurulmadı |
-| Tüm faturalarda satır ekleme ve düzeltme | t609u | Doğrulandı | `test_fatura_duzeltme` 10/10; izole PostgreSQL 6 fatura; madde 13 | Dövizli iade ve iadede cari/ödeme değişikliği eski yolda | Hazır |
-| 1.1.150 Kâr/Zarar bekleme incelemesi | t611u | Doğrulandı | Eski raporda tekrar başlayan hesap; 1.1.151'de tek hesap | — | Hazır |
-| Son teslim 1.1.151 | t610u / t635u | Doğrulandı | `d092c41`; EXE kabulü; T1 eski kısayoldan açık; izole kurulum | Ana makine ve T2'de kullanıcının kurulumu | T1'de kurulu; paket hazır |
+- Sınırlar: DNM D2 yedeğinde (13:20) personel kartı yok. Mobilde değişim, istisna, düzeltme, yeni teklif ve çıktı yok (masaüstünde). Şube/depo kısıtlı mobil kullanıcıya kapalı. Android kabuğunda fotoğraf yalnız kamerayla. İzole PostgreSQL kopyasında akış denendi.
+- T1: 1.1.152 ile kurulu. Ana makinedeki mobil servis güncellenmedi.
 
 ## İş takibi (t579u: `Cin_Muhasebe_Yarim_Isleri_Tamamlama_ve_Talimat_Takibi_2026-12-29.txt`)
 
@@ -178,9 +212,9 @@ Ortak ekler: t575u (sıra ve onaysız devam), t577u (yalnız ilgili CİN Muhaseb
 
 - `database/fatura_duzeltme_service.py`, `fatura_duzeltme_ui.py`; alış, satış ve iade servis/ekranları ile mobil bağlandı. Listeden açılan satış faturasında eski numaranın kalması giderildi.
 - İzole ekran denemesi geçti (72.000 → 79.920; tahsil edilmiş satışta yalnız 600 fark). İzole PostgreSQL kopyasında 3 alış + 3 satış faturası doğru.
-- Sınır: dövizli iadeler ile iadede cari veya ödeme değişikliği eski kayıt yolunu kullanır. Mobil JS yalnız gözle incelendi.
+- 1.1.152'de dövizli iade ve iadede cari değişikliği fark yoluna alındı; sınırlar en üstteki tabloda. Mobil JS yalnız gözle incelendi.
 - Mobil ve ekran regresyonu (mobil satış/tahsilat, mobil altı, uzlaşma, iade ekranları, satır düzenleme): 56/56 geçti.
-- Servis regresyonu: `test_fatura_duzeltme` 10/10, `test_satis_lot_secimi` 16/16. Yarıda kesilen koşunun kalanı tamamlandı (cari taşıma, ortak makbuz, iade borç kapatma 28/28). 116 testin 112'si geçiyor; kalan 4 hata 1.1.150'de de var.
+- Servis regresyonu: `test_fatura_duzeltme` 10/10, `test_satis_lot_secimi` 16/16. Yarıda kesilen koşunun kalanı tamamlandı (cari taşıma, ortak makbuz, iade borç kapatma 28/28). 116 testin 112'si geçiyor; kalan 4 hata 1.1.152'de giderildi.
 
 ### Başarısız testlerin sonucu
 
@@ -213,9 +247,6 @@ Ortak ekler: t575u (sıra ve onaysız devam), t577u (yalnız ilgili CİN Muhaseb
 - `tests/test_stok_karti_birim_arama.py::test_kaydet_yeni_olusturur_tekrar_tik_mukerrer_acmaz`: test ortamında stok kart türü tanımlı değil. Tür tanımlanıp seçilince iki kayıt da başarılı.
 - `tests/test_satis_fatura_liste_ekran.py::test_01_liste_takvim_filtre_baslik_ac_kapat`: test nesnesinde `belgeden_satis_faturasi_olustur` yok.
 - `tests/test_banka_hesap_ekstre_service.py::test_finans_ui_mevduat_hareket_yardimcilari_tk`: Excel başlığı «İşlem tarihi», test «Tarih» bekliyor.
-- `test_stok_hata_duzeltme.py::test_sayim_referans_zamanindan_sonraki_satis_korunur`: sayım referansı değişince uygulama eski farkı reddediyor; 1.1.150'de aynı.
-- `test_alis_onay_tedarikci.py` 2 ekran testi: tedarikçi aramasında müşteri kartı da listeleniyor; 1.1.150'de aynı.
-- `test_alis_iade_faturasi.py::test_mahsup_secimi_ve_sonradan_tahsilat`: tutarlar doğru, test tedarikçi kalemini pozitif bekliyor; 1.1.150'de aynı.
 - `tests/test_sol_menu_satislar.py` 3 hata: menü anahtarları değişmiş.
 - `tests/test_satis_iade_gecmis.py` 3 hata: onaysız faturada cari hareketi ve numara çakışması mesajı beklentisi.
 - `tests/test_odeme_durumu_bes_ay.py` 3 hata yalnız birleşik koşuda; tek başına 15/15 (30.12).
