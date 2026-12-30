@@ -25,7 +25,7 @@ Kapsam: bu konuşmaya ulaşan talimatlar (son: t635u, t610u tesliminin devamı).
 | Mobil bağlantı | t563u | Uygulandı, kontrol bekliyor | `test_mobil_baglanti` 6/6 | Ana makinede kurulum | Pakette; ana makinede kurulmadı |
 | Tüm faturalarda satır ekleme ve düzeltme | t609u | Doğrulandı | `test_fatura_duzeltme` 10/10; izole PostgreSQL 6 fatura; madde 13 | Dövizli iade ve iadede cari/ödeme değişikliği eski yolda | Hazır |
 | 1.1.150 Kâr/Zarar bekleme incelemesi | t611u | Doğrulandı | Eski raporda tekrar başlayan hesap; 1.1.151'de tek hesap | — | Hazır |
-| Son teslim 1.1.151 | t610u / t635u | Sürüyor | Bkz. madde 12 | Derleme ve T1 güncellemesi | Sürüyor |
+| Son teslim 1.1.151 | t610u / t635u | Doğrulandı | `d092c41`; EXE kabulü; T1 eski kısayoldan açık; izole kurulum | Ana makine ve T2'de kullanıcının kurulumu | T1'de kurulu; paket hazır |
 
 ## İş takibi (t579u: `Cin_Muhasebe_Yarim_Isleri_Tamamlama_ve_Talimat_Takibi_2026-12-29.txt`)
 
@@ -138,7 +138,7 @@ Ortak ekler: t575u (sıra ve onaysız devam), t577u (yalnız ilgili CİN Muhaseb
 - Doğrulama: `tests/test_ortak_makbuz.py` 8/8. D2 salt okunur 3.496 tahsilat, 633 ödeme; ODM-2026-0002 bulundu.
 - Uygulanmayan: fatura oluşturulurken girilen gömülü ödemeler, hizmet, iade ve hızlı satış ödemeleri mevcut kayıt yolunda kalır ve listede uyum katmanıyla görünür. Döviz, desteklenmeyen hesap, tedarikçi dışı cari ve finans yetkisi olmayan kullanıcı eski yolu kullanır. Faturaya bağlı POS ve eşleşmeyen eski aktarım kayıtları listeden silinmez. Canlı onarım yapılmadı.
 
-### 12. Son teslim: T1 kısayol/EXE ve Ana Makine–T2 paketi (t608u → t610u → t635u) — Sürüyor
+### 12. Son teslim: T1 kısayol/EXE ve Ana Makine–T2 paketi (t608u → t610u → t635u) — Doğrulandı
 
 - Kaynak: `Cin_Muhasebe_Isler_Tamamlaninca_T1_Kisayol_AnaMakine_T2_Kolay_Kurulum_USBsiz_2026-12-29.txt` (30.12.2026 güncel metin).
 - Sürüm 1.1.151 (önceki en yüksek 1.1.150). Mobil API/web 1.2.0, en düşük istemci 1.1.0.
@@ -146,6 +146,15 @@ Ortak ekler: t575u (sıra ve onaysız devam), t577u (yalnız ilgili CİN Muhaseb
 - Şema: `database/modul_sema.ek_tablolari_hazirla` yalnız `belge_kayit_kaynaklari` ve üç lot tablosunu ekler; yabancı anahtar yok, PostgreSQL kilidiyle tek sefer. İzole kopyada finans, cari, stok ve fatura toplamları değişmedi. Eski EXE bu tabloları kullanmaz.
 - Kesişim: 6 lot testi, mobil satış-tahsilat senaryosu, evrak açılış + cari taşıma 22/22.
 - Kurulum: rol seçimi, sürüm düşürme engeli, SHA-256 doğrulama ve geri alma, yalnız ana makinede `CinMuhasebe_MobilAPI` güncellemesi.
+- Güncel yedek (aradaki yeni kayıtlar için): `kurulum\dnm_d2_20260901\yedek\kurulum_oncesi_20261230_132023` (sistem 276.895, firma 4.409.474 bayt), içerik listesi doğrulandı.
+- Commit `d092c41`, `origin/feature/yerel-ag-postgresql` dalına push edildi.
+- Derleme `C:\CinMuhasebeDerleme\20261230_131243\dist\CinMuhasebe`; EXE 28.700.337 bayt, SHA-256 `98C1E603389C2D49E3170F1326302D605C7F8B89D178DC9693122AE9E0E571DF`.
+- EXE kabulü (izole SQLite, `%LOCALAPPDATA%\CinMuhasebe\kontrol\exe_kabul_1.1.151.txt`): 37 kontrol geçti. Çoklu lot + makbuz, 1,34 sn açılış, 72.000 → 79.920, değişikliksiz kayıt, satışta 600 fark, kaynak sütunları. 2 ekstre kontrolü eski test yardımcısı hatası (giriş kutusunda `-values` okuyor).
+- Canlı şema: dört ek tablo ilk açılışta eklendi; finans, cari, stok ve fatura sayıları/toplamları aynı.
+- T1: `%LOCALAPPDATA%\CinMuhasebe\DNM_D2\CinMuhasebe\CinMuhasebe.exe` 1.1.151, eski `Cin Muhasebe.lnk` ile açıldı, DNM D2. Bağlantı dosyası aynı. Geri dönüş `CinMuhasebe_1.1.150_yedek_20261230_131243`.
+- Paket `kurulum\Teslim_1.1.151` ve `C:\Users\cigde\Downloads`. EXE 108.677.553 bayt `CA8132B9A5B24199F38AD2D2B66595C3CD1F6FD4919892A8E331DFE7544462D7`; ZIP 108.109.529 bayt `C6D25F32DC5293F2D1B78B5B19BBA1E44A52BB39E227246CE2024DDC5AD5A42C`. İmzasız.
+- İzole kurulum: 1.1.150 → 1.1.151, otomatik rol, tekrar kurulum, mobil adım yalnız ana makinede, hatada geri alma, sürüm düşürme engeli, ayar koruma.
+- Mobil 1.2.0 aynı commit'ten (`71607097F7677BE6C413C68F3B71D5BC912CDD45B8046D3C6F6F601EBE5ADE61`). Ana makine ve T2'de kurulmadı; gerçek mobil servis güncellemesi ve telefon denemesi bekliyor.
 
 ### 13. Tüm faturalarda satır ekleme ve düzeltme (t609u) — Doğrulandı
 
