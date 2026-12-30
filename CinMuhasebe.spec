@@ -50,6 +50,8 @@ def _tzdata_zoneinfo_kok() -> Path:
 _TZDATA_ZONEINFO = _tzdata_zoneinfo_kok()
 datas.append((str(_TZDATA_ZONEINFO), "tzdata/zoneinfo"))
 
+from PyInstaller.utils.hooks import collect_submodules  # noqa: E402
+
 a = Analysis(
     ["main.py"],
     pathex=[str(ROOT)],
@@ -409,6 +411,8 @@ a = Analysis(
         "database.cari_yuruyen_bakiye",
         "database.servis_takip_sema",
         "database.servis_takip_service",
+        # Servis QR etiketi: reportlab barkod modüllerini dinamik yükler.
+        *collect_submodules("reportlab.graphics.barcode"),
     ],
     hookspath=[],
     hooksconfig={},
