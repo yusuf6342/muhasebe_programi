@@ -444,3 +444,6 @@ class StokGrupTopluIslemSatiri(Base):
     islem: Mapped["StokGrupTopluIslem"] = relationship(
         "StokGrupTopluIslem", back_populates="satirlar"
     )
+
+
+from database import stok_kart_kilit  # noqa: E402,F401

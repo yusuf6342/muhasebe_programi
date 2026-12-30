@@ -244,7 +244,7 @@ class AcikOnaysizListeTest(unittest.TestCase):
         cocuklar = list(self.app.fatura_tablosu.get_children())
         self.assertEqual(cocuklar[0], "grup:acik-onaysiz")
         faturalar = self._fatura_iidleri()
-        self.assertEqual(faturalar[:3], [str(self.eski.id), str(self.aralik_acik.id), str(self.ileri.id)])
+        self.assertEqual(faturalar[:3], [str(self.ileri.id), str(self.aralik_acik.id), str(self.eski.id)])
         self.assertEqual(len(faturalar), len(set(faturalar)))
         self.assertNotIn(str(self.eski_iptal.id), faturalar)
         self.assertNotIn(str(self.kapali.id), faturalar)

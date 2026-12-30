@@ -1,156 +1,247 @@
 # Çalışma Durumu
 
-Güncelleme: 29.12.2026 — sürüm 1.1.150
+Güncelleme: 30.12.2026 — sürüm 1.1.151, mobil 1.2.0
 
-## Aktif iş: kredi ödeme ve masraf erişimi, manuel şifre, sürüm 1.1.150
+## Son teslim eşleştirme tablosu (30.12.2026)
+
+Kapsam: bu konuşmaya ulaşan talimatlar (son: t635u, t610u tesliminin devamı). Arayüz kuyruğuna erişim yok. Ayrıntılar aşağıdaki numaralı maddelerde.
+
+| Konu | Geçerli talimat/son ek | Uygulama durumu | İlgili kontrol kanıtı | Kalan somut adım/engel | Dağıtıma hazırlık |
+|---|---|---|---|---|---|
+| Satış faturası lot seçimi | t605u / t607u | Doğrulandı | 16/16; son kaynakta 6 kesişim testi (çoklu lot, irsaliye, tekrar, konsinye/mobil, eski kayıt, ekran) | Eksik lot tabloları ek şema adımıyla giderildi | Hazır |
+| Mobil satış, tahsilat, Açık Hesap, kullanıcı/cihaz | t585u | Doğrulandı | Son kaynakta senaryo testi geçti | Ana makinede kurulum ve gerçek telefon denemesi | Pakette; ana makinede kurulmadı |
+| Evrak açılış hızı ve hataları | t597u / t607u | Doğrulandı (kısmi hedef) | Evrak açılış + cari taşıma 22/22; satış 4299 30,95 → 6,70 sn | 1–2 sn hedefine ulaşılmadı (satış 4–7,5 sn) | Hazır |
+| En yeni işlem üstte | t584u | Doğrulandı | `test_islem_siralama` 16/16 | — | Hazır |
+| Stok arama, pasif filtre, Stok Durumu | t571u / t575u | Doğrulandı | 51 + 15 test | — | Hazır |
+| Hareketsiz stok kartı | t578u | Doğrulandı | 7/7 | — | Hazır |
+| Aylara Göre Ödeme Durumu / KMH | t587u / t607u | Doğrulandı | 10/10; D2 üç ekran 154.343,81 | QNB KMH limiti tanımsız | Hazır |
+| Kredi ödeme ve masraf erişimi | 29.12 ek talimat | Doğrulandı | 1.1.150, `2f22eba`, 46/46 | — | Hazır |
+| Konsinye, sarf, satın alma aktarımı | t572u, t573u, t576u | Doğrulandı | 5/5 sarf, 8/8 aktarım, konsinye testleri | — | Hazır |
+| Arızalı ürün / servis takibi | Gönderilmedi | Bekliyor | Konuşmada böyle bir talimat yok | Talimat gönderilmedi | Kapsam dışı |
+| Finans menüsü ve ortak makbuz | t542u | Doğrulandı (kısmi kapsam) | `test_ortak_makbuz` 8/8; D2 salt okunur ODM-2026-0002 | Gömülü ödeme yolları uyum katmanında (madde 11) | Hazır |
+| Kâr/Zarar tablosu | t568u | Doğrulandı | 27/27 | — | Hazır |
+| İşlem saati ve Valör Gün | t561u | Doğrulandı | 12/12 + 66/66 | — | Hazır |
+| Manuel şifre | 29.12 | Doğrulandı | 1.1.150, `2f22eba` | — | Hazır |
+| Mobil bağlantı | t563u | Uygulandı, kontrol bekliyor | `test_mobil_baglanti` 6/6 | Ana makinede kurulum | Pakette; ana makinede kurulmadı |
+| Tüm faturalarda satır ekleme ve düzeltme | t609u | Doğrulandı | `test_fatura_duzeltme` 10/10; izole PostgreSQL 6 fatura; madde 13 | Dövizli iade ve iadede cari/ödeme değişikliği eski yolda | Hazır |
+| 1.1.150 Kâr/Zarar bekleme incelemesi | t611u | Doğrulandı | Eski raporda tekrar başlayan hesap; 1.1.151'de tek hesap | — | Hazır |
+| Son teslim 1.1.151 | t610u / t635u | Sürüyor | Bkz. madde 12 | Derleme ve T1 güncellemesi | Sürüyor |
+
+## İş takibi (t579u: `Cin_Muhasebe_Yarim_Isleri_Tamamlama_ve_Talimat_Takibi_2026-12-29.txt`)
+
+Dal `feature/yerel-ag-postgresql`. Çalışan arka plan kontrolü yok. Arayüz kuyruğuna erişimim yok; yalnız bu konuşmaya ulaşan talimatlar uygulanır.
+Ortak ekler: t575u (sıra ve onaysız devam), t577u (yalnız ilgili CİN Muhasebe penceresi görüntüsü).
+
+### 1. Stok arama, pasif stok filtresi, Stok Durumu kolonu (t571u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Stok_Arama_Pasif_Rapor_Durum_Kolonu_SON_2026-12-25.txt` (Downloads kopyası). Son ek: t575u.
+- Tamamlanan: tam barkod eşleşmesinin aynı değeri stok kodu taşıyan kartı gizlemesi ve 100 sonuç sınırı giderildi; pasif filtresi ve Stok Durumu kolonu eklendi.
+- Dosyalar: `database/stok_kapsam.py`, `stok_kapsam_ui.py`, `database/search_service.py`, `database/stok_service.py`, `urun_sec_ui.py`, `satir_ici_urun_giris.py`, `stok_liste_ui.py`, `app.py`, stok rapor servis ve ekranları.
+- Doğrulama: 51 arama testi ve `tests/test_stok_kapsam.py` 15/15 geçti.
+- Sonraki adım: kullanıcı girişinden sonra Stok Kartları ekranında pasif filtresi ve Stok Durumu kolonunun incelenmesi.
+
+### 2. Konsinye satış–alış bağlantısı (t572u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Konsinye_Satis_Alis_Baglantisi_Cursor_Talimati_2026-12-17.txt`. Son ek: t574u (tek çalışma).
+- Tamamlanan: cari arama, satışta konsinye kaynak seçimi, onayda kesin alım, bekleyen alış faturası hazırlığı.
+- Dosyalar: `database/konsinye_satis_service.py`, `database/konsinye_service.py`, `database/models/konsinye.py`, `konsinye_kaynak_ui.py`, `konsinye_ui.py`, satış/alış/hızlı satış servis ve ekranları.
+- Doğrulama: `tests/test_konsinye_satis_alis.py` ve `tests/test_konsinye.py` geçti (16:11 regresyonu).
+- Sonraki adım: kullanıcı girişinden sonra Konsinye ekranının incelenmesi. D2'de canlı konsinye teslimi yok.
+
+### 3. Sarf tüketim fişi (t573u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Sarf_Tuketim_Fisi_Cursor_Talimati_2026-12-19.txt` (Downloads kopyası). Son ek: t574u (tek çalışma).
+- Tamamlanan: liste, form, taslak/onay/iptal, FIFO çıkışı, muhasebe ve kâr/zarar bağlantısı, A4 çıktı.
+- Dosyalar: `database/models/sarf_tuketim.py`, `database/sarf_tuketim_service.py`, `sarf_tuketim_ui.py`, `sarf_tuketim_cikti.py`, `stoklar_ui.py`, `menu_arama_ui.py`, muhasebe ve rapor bağlantıları.
+- Doğrulama: `tests/test_sarf_tuketim.py` 5/5; liste, form ve A4 izole ortamda görsel kontrol edildi. `test_muhasebelestirme_envanter`, `test_fatura_satir_kolon_prefs`, `test_evrak_kolonlari` geçti.
+- Sonraki adım: kullanıcı girişinden sonra Stoklar → Sarf Tüketim Fişleri ekranının incelenmesi.
+
+### 4. Satın alma siparişinden irsaliye ve faturaya aktarım (t576u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Satinalma_Siparisinden_Alis_Faturasi_Cursor_Talimati_2026-12-17.txt`. Son ek: yok.
+- Tamamlanan: aktarım servisi, miktar sınırları, satır kimliği koruma, sipariş formu/liste düğmeleri, seçim ve bağlı belge pencereleri kodlandı.
+- Dosyalar: `database/alis_siparis_aktarim_service.py`, `alis_siparis_aktarim_ui.py`, `alis_ui.py`, `app.py`, `alis_liste_ui.py`, `fatura_satir_kolon_prefs.py`, `database/alis_siparisi_service.py`, `alis_irsaliyesi_service.py`, `alis_faturasi_service.py`, `fatura_kalici_sil_service.py`, `alis_irsaliye_stok_service.py`, `satin_alma_hub_service.py`, `satin_alma_talep_service.py`, `database.py`, `models/alis_siparisi.py`, `models/alis_irsaliyesi.py`.
+- Şema: `alis_irsaliyesi_satirlari.iskonto_orani_2/_3`, yeni `alis_aktarim_istekleri`.
+- Doğrulama: `tests/test_alis_siparis_aktarim.py` 8/8; ilgili regresyon 37 geçti, 3 önceden var olan hata. Sipariş formu, takip sekmesi, seçim penceresi ve faturadaki Kaynak Sipariş düğmesi izole ortamda görsel kontrol edildi.
+- Sonraki adım: kullanıcı girişinden sonra kayıtlı bir alış siparişinde İrsaliyeye Aktar ve Faturaya Aktar düğmelerinin incelenmesi.
+
+### 5. Hareketsiz stok kartında birim değişikliği, güncelleme ve kalıcı silme (t578u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Hareketsiz_Stok_Birim_Guncelleme_Kalici_Silme_Talimati_2026-12-29.txt`. Son ek: yok.
+- Tamamlanan: ortak kullanım kontrolü, hareketsiz kartta ana birim değişikliği, kart ve listede Kalıcı Sil, belge yazıcılarıyla ortak kilit.
+- Dosyalar: yeni `database/stok_kart_kullanim_service.py`, `database/stok_kart_kilit.py`, `stok_kart_islem_ui.py`; `database/stok_service.py`, `database/models/stok.py`, `stok_ui.py`, `app.py`, `entegrasyon/stok_import.py`, `excel_aktarim/importers/stok_karti.py`.
+- Şema: yeni `stok_kart_islemleri` tablosu ilk birim değişikliği veya kalıcı silmede oluşur.
+- Doğrulama: `tests/test_stok_kart_kullanim.py` 7/7; ilgili stok kartı, konsinye, sarf ve aktarım kontrolleri geçti. Form ve pencereler izole ortamda görsel kontrol edildi. D2 salt okunur: AMBALAJ PAT PAT NAYLON (id 3387) engelsiz; değiştirilmedi.
+- Sonraki adım: kullanıcı girişinden sonra Stok Kartları listesinde ve kart formunda Kalıcı Sil ile Ana Birim alanının incelenmesi.
+
+### 6. İşlem listelerinde en yeni tarih/saat üstte (t584u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Islem_Listeleri_En_Yeni_Saat_Ustte_Ek_Talimat_2026-12-29.txt`. Son ek: yok.
+- Tamamlanan: ortak tarih/saat sıralaması. Tarih ↓, doğrulanmış işlem saati ↓, eşitlikte kaynak türü ve kimlik ↓. Saati bilinmeyenler günün sonunda. Sınırlı listelerde sınır gününün tamamı sıralanıp sonra kesilir. Tarih/Saat başlıkları birlikte sıralar; elle seçilen sıralama ve seçim yenilemede korunur.
+- Dosyalar: yeni `database/islem_siralama.py`, `islem_liste_sira_ui.py`, `tests/test_islem_siralama.py`; `giris_paneli_ui.py`, `database/giris_ozet_service.py`, `sutun_alti_filtre_ui.py`, `ui_tablo_siralama.py`, `app.py`, `fatura_liste_pencere.py`, `alis_iade_ui.py`, `kasa_makbuz_ui.py`, `tahsilat_evraklari_ui.py`, `banka_hareketleri_ui.py`, `banka_hareket_araclar_ui.py`, `finans_ui.py`, `database/finans_service.py`, `pos_islemleri_ui.py`, `gelir_gider_ui.py`, `gider_fisi_ui.py`, `gider_kart_odeme_ui.py`, `kar_zarar_tablo_ui.py`, `gelir_tablosu_ui.py`, `gider_rapor_ui.py`, `satis_kar_analiz_ui.py`, `cari_kart_ui.py`, `cari_urun_arama_ui.py`, `tedarikci_evrak_ui.py`, `sarf_tuketim_ui.py`, `konsinye_ui.py`, `satis_siparisi_ui.py`, `satin_alma_ui.py`, `hizli_satis_gun_sonu_ui.py`, `hizli_satis_iptal_ui.py`, `fon_ui.py`, `personel_ui.py`, `personel_kart_ui.py`, `ana_panel_ui.py`, `mobil/okuma.py` ve ilgili servisler.
+- İstisna: Satış Faturaları listesinde «Açık ve onaysız faturalar — tüm tarihler» grubu üstte kalır; her grup kendi içinde en yeni üstte.
+- Kapsam dışı: kart listeleri, özet ve analiz raporları, plan/vade/taksit listeleri, cari ve stok ekstreleri, çek/senet portföyü, kullanıcı işlem ve iptal raporları, muhasebe fiş listeleri, fatura içi ödeme satırları.
+- Doğrulama: `tests/test_islem_siralama.py` 16/16. D2 salt okunur: Net satış — bugün en yeni saatle açıldı; RAY-01876 15:22, RAY-01874 15:04, RAY-01873 15:01, RAY-01872 15:00, RAY-01871 14:01 bu sırada. Toplam ve kayıt sayısı değişmedi.
+- T1: son kaynak 17:58'de `.venv\Scripts\pythonw.exe` ile açıldı. Girişten sonra «Net satış — bugün» penceresi kendiliğinden açılır.
+- Sonraki adım: kullanıcı girişinden sonra açılan «Net satış — bugün» penceresinin incelenmesi.
+
+### 7. KMH'nin tüm ilgili ekran ve raporlara ortak bağlanması (t587u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Aylara_Gore_Odeme_Durumu_KMH_Eksigi_Kalici_Duzeltme_2026-12-16 (1).txt` (`Downloads` kopyası). Son ek: t607u (devam).
+- Kök neden: Aylara Göre Ödeme Durumu raporu KMH ay sonu planını hiç okumuyordu.
+- Tamamlanan: `kmh_ay_sonu_plan_service` ortak kaynak oldu. Aylık raporda KMH filtresi, «Tümü» kapsamı, «İçinde KMH», Aç/Öde ve 15 sn yenileme. Giriş özeti ve ödeme takvimi aynı TL kuralını ve değişim imzasını kullanır. Banka kartı, bilanço, dönen sermaye ve gelir fişi önizlemesi aynı KMH tanımına bağlandı; döviz KMH ayrı gösterilir.
+- Dosyalar: `database/kmh_ay_sonu_plan_service.py`, `odeme_durumu_service.py`, `giris_ozet_service.py`, `odeme_takvimi_service.py`, `donen_sermaye_service.py`, `finans_service.py`, `rapor_service.py`, `gelir_fisi_service.py`, `odeme_durumu_ui.py`, `odeme_takvimi_ui.py`, `finans_ui.py`, yeni `tests/test_kmh_ortak_tuketiciler.py`.
+- Doğrulama: `tests/test_kmh_ortak_tuketiciler.py` 10/10 (898,42 → 300 ödeme sonrası 598,42, üç ekranda eşit). D2 salt okunur 30.12.2026: açık KMH 0,00; üç ekran 154.343,81. 16.12 kesiti: giriş 420.694,47, takvim ve aylık 397.019,88; fark 23.674,59 kredi kalemi. BVR-2026-0063/0064 yerinde. Regresyon 64 geçti, 5 hata (değişmeyen yollar, aşağıda).
+- Açık: QNB — KMH/MEVDUAT −888,73, limit tanımsız olduğu için plana girmez. Mobilde KMH planı yok; aylık raporun dışa aktarımı yok. Akbank sınıflandırmasına dokunulmadı.
+- Sonraki adım: kullanıcı kontrolü.
+
+### 8. Mobil satış, tahsilat makbuzu, Açık Hesap, kullanıcı ve cihaz (t585u) — Doğrulandı
+
+- Kaynak: `Cin_Muhasebe_Mobil_Satis_Tahsilat_Makbuzu_Acik_Hesap_Kullanici_Cihaz_Talimati_2026-12-29.txt`. Son ek: t586u (mesai sonu durdurma).
+- Tamamlanan: mobil satışta «Faturadan Sonra Tahsilat» / «Açık Hesap» seçimi; fatura kaydından sonra kaynak faturaya bağlı makbuz formu; fatura kaydı kendiliğinden tahsilat oluşturmaz. Kullanıcı oturumdan, cihaz sunucudaki istemci kaydından alınır. Mobil ve PC'de Tahsilat Makbuzları ile Satışı Giren, Kayıt Kaynağı, Cihaz görünür.
+- Dosyalar: yeni `database/kayit_kaynagi.py`, `database/fatura_makbuz_listesi.py`, `fatura_kaynak_ui.py`, `tests/test_mobil_satis_tahsilat.py`; `mobil/sunucu.py`, `mobil/islem.py`, `mobil/ticari.py`, `mobil/makbuz.py`, `mobil/alti.py`, `mobil/__init__.py`, `mobil/web/app.js`, `formlar.js`, `alti.js`, `style.css`, `sw.js`; `app.py`, `fatura_yerlesim.py`, `fatura_liste_pencere.py`, `giris_paneli_ui.py`, `makbuz_kayit_bilgisi_ui.py`, `database/database.py`, `database/satis_faturasi_service.py`, `database/hizli_satis_service.py`, `database/makbuz_kayit_bilgisi.py`, aktarım yolları.
+- Şema: yeni `belge_kayit_kaynaklari`; mobil sunucu kaydında `istemciler`.
+- Doğrulama: `tests/test_mobil_satis_tahsilat.py` 7/7, `tests/test_mobil_alti.py`, `tests/test_mobil_api.py` geçti. İzole ortamda 390×844 mobil akış ve aynı kayıtların PC görünümü kontrol edildi (1.200,00 fatura, 1.000,50 tahsilat, 199,50 kalan). `test_satis_fatura_baslik_gorunur`, `test_tahsilat_hesabi_sutunu` geçti.
+- 30.12 regresyonu (`test_makbuz_kayit_bilgisi`, `test_giris_paneli_ui`, `test_sutun_alti_evo_filtre`, `test_fatura_yerlesim`): 64 geçti.
+- Açık: `test_fatura_yerlesim` 1093×560'ta «Diğer İşlemler» görünmüyor; tek başına çalışınca test numara çakışması veriyor. Mobil 1.2.0 ana makine paketinde; gerçek telefonda denenmedi.
+- Sonraki adım: kullanıcı kontrolü.
+
+### 9. Fatura, sipariş ve irsaliye açılış hızı ve hata düzeltme (t597u) — Doğrulandı
+
+- Kaynak: `C:\Users\cigde\Downloads\Cin_Muhasebe_Fatura_Siparis_Irsaliye_Acilis_Hizi_ve_Hata_Duzeltme_Talimati_2026-12-29.txt`. Son ek: t607u (devam).
+- Tamamlanan: tablo ızgarası ve yerleşim hesapları azaltıldı; cari özet, kapatma ve ödeme sorguları toplu okunuyor; şema kontrolü tekrarlanmıyor; cari özet arka planda. `evrak_acilis.py` çift açılışı engeller, yarım pencereyi kapatır ve hatayı gösterir.
+- Dosyalar: yeni `evrak_acilis.py`, `tests/test_evrak_acilis.py`; `app.py`, `alis_ui.py`, `alis_iade_ui.py`, `hizmet_fatura_ui.py`, `satis_siparisi_ui.py`, `satis_irsaliyesi_ui.py`, `fatura_yerlesim.py`, `treeview_excel_cizgi.py`, `cari_borc_alacak_ozet.py`; `database/` altında `cari_bakiye_service`, `cari_ortalama_valor_service`, `cari_service`, `kapatma_izleme_service`, `fatura_kart_odeme_service`, `alis_faturasi_service`, `invoice_scan_message_service`, `proje_service`.
+- Ölçüm (ilk/tekrar sn): satış 4330 12,22/9,08 → 7,52/5,37; 4299 30,95/29,45 → 6,70/5,82; 4280 8,82/9,25 → 4,16/4,01; alış 476 8,58/6,02 → 5,73/2,86; alış 302 4,97/5,19 → 2,83/3,33; satış iade 257 7,37/6,72 → 4,39/3,54; satış sipariş 78 3,43/3,34 → 2,61/2,36.
+- Doğrulama: 51 test geçti; 65 caride önce/sonra fark 0.
+- Açık: faturalarda 1–2 sn hedefine ulaşılmadı. T2 ölçülmedi. Alış sipariş/irsaliye ve hizmet faturası için önce ölçümü yok.
+- Sonraki adım: kullanıcı kontrolü.
+
+### 10. Satış faturası lot seçimi kontrolü ve düzeltmesi (t605u) — Doğrulandı
+
+- Kaynak: `C:\Users\cigde\Downloads\Cin_Muhasebe_Satis_Faturasi_Lot_Secimi_Kontrol_ve_Duzeltme_Talimati_2026-12-29.txt`. Son ek: t607u (devam).
+- Kök neden: satış satırında lot seçme ekranı ve çoklu lot kaydı yoktu. `lot_no` otomatik dolan bir tercihti, yetmezse sessizce FIFO'ya düşüyordu; hızlı satış `lot_id` alanını kullanmıyordu.
+- Tamamlanan: «Lot Seç» düğmesi, «Lot No» sütunu (çift tık) ve satır menüsü; tek/çoklu lot; katı doğrulama; irsaliye payı; iade aynı lota; sürüm çakışması ve tekrar istek koruması; denetim izi.
+- Dosyalar: yeni `database/satis_lot_service.py`, `satis_lot_ui.py`, `tests/test_satis_lot_secimi.py`; `app.py`, `fatura_satir_kolon_prefs.py`, `fatura_satir_hucre_edit.py`, `fatura_satir_araclar.py`, `satir_ici_urun_giris.py`, `fatura_barkod_ui.py`, `mobil/ticari.py`; `database/` altında `satis_faturasi_service`, `stok_service`, `satis_iade_faturasi_service`, `fatura_no_service`, `hizli_satis_service`, `konsinye_satis_service`, `fatura_kalici_sil_service`, `alis_irsaliye_stok_service`, `stok_kart_kullanim_service`, `stok_kart_kilit`, `database`.
+- Şema: yalnız yeni `satis_lot_tahsisleri`, `satis_lot_iadeleri`, `satis_fatura_guncelleme_istekleri`.
+- Doğrulama: `tests/test_satis_lot_secimi.py` 16/16 (izole SQLite; biri gerçek fatura ekranı akışı). İlgili regresyon 80 geçti, 3 bilinen `test_satis_iade_gecmis` hatası. D2 salt okunur: 5 üründe lot listesi 0,04–0,25 sn; 8 eski fatura satırının lotları bulundu.
+- Sınırlar: satış rezervasyonu ve fatura kopyalama özelliği yok (satır çoğaltma test edildi). Eşzamanlılık SQLite'ta denendi. Mobil lot seçimi sunmaz; manuel lotlu faturayı düzenleyemez. Hızlı satışta yetersiz lot barkodu satışı durdurur.
+- Sonraki adım: kullanıcı kontrolü.
+
+### 11. Finans sol menüsü, makbuz listeleri ve ortak altyapı (t542u) — Uygulandı, kontrol bekliyor
+
+- Kaynak: `Cin_Muhasebe_Finans_Kasalar_Makbuzlar_Ortak_Altyapi_Talimati_2026-12-26.txt` (Downloads kopyası). 28.12.2026'da inceleme aşamasında kesilmişti; 30.12'de tamamlandı.
+- Menü: Finans → Kasalar, Tahsilat Makbuzları, Ödeme Makbuzları, Bankalar, Banka Hareketleri. Sol menü ve Finans ana ekranı aynı yönlendirmeyi kullanır.
+- Dosyalar: yeni `database/ortak_makbuz_service.py`, `ortak_makbuz_ui.py`, `makbuz_liste_ui.py`, `tests/test_ortak_makbuz.py`; `ana_panel_ui.py`, `finans_ui.py`, `kasa_makbuz_ui.py`, `app.py`, `alis_ui.py`, `database/finans_service.py`, `database/satis_faturasi_service.py`.
+- Ortak kayıt: onaylı satış faturasına sonradan girilen tahsilat ve onaylı alış faturasına girilen nakit/havale ödemesi tek makbuz olarak yazılır.
+- Liste: makbuzlar, eski ODM/THS, fatura içi ödemeler, havale, POS, firma kartı, virman ve KK çekimi kaynak kimliğiyle bir kez görünür. Filtreler tüm kayıtlarda çalışır.
+- Kalıcı Sil: yetki, sürüm ve kilit kontrolü; tek veritabanı işlemi; denetim izi ve numara rezervi; eski açık form silinen ödemeyi geri getirmez.
+- Doğrulama: `tests/test_ortak_makbuz.py` 8/8. D2 salt okunur 3.496 tahsilat, 633 ödeme; ODM-2026-0002 bulundu.
+- Uygulanmayan: fatura oluşturulurken girilen gömülü ödemeler, hizmet, iade ve hızlı satış ödemeleri mevcut kayıt yolunda kalır ve listede uyum katmanıyla görünür. Döviz, desteklenmeyen hesap, tedarikçi dışı cari ve finans yetkisi olmayan kullanıcı eski yolu kullanır. Faturaya bağlı POS ve eşleşmeyen eski aktarım kayıtları listeden silinmez. Canlı onarım yapılmadı.
+
+### 12. Son teslim: T1 kısayol/EXE ve Ana Makine–T2 paketi (t608u → t610u → t635u) — Sürüyor
+
+- Kaynak: `Cin_Muhasebe_Isler_Tamamlaninca_T1_Kisayol_AnaMakine_T2_Kolay_Kurulum_USBsiz_2026-12-29.txt` (30.12.2026 güncel metin).
+- Sürüm 1.1.151 (önceki en yüksek 1.1.150). Mobil API/web 1.2.0, en düşük istemci 1.1.0.
+- Yedek: `kurulum\dnm_d2_20260901\yedek\kurulum_oncesi_20261230_114326` (sistem 276.573, firma 4.406.686 bayt); izole PostgreSQL'e geri yüklendi.
+- Şema: `database/modul_sema.ek_tablolari_hazirla` yalnız `belge_kayit_kaynaklari` ve üç lot tablosunu ekler; yabancı anahtar yok, PostgreSQL kilidiyle tek sefer. İzole kopyada finans, cari, stok ve fatura toplamları değişmedi. Eski EXE bu tabloları kullanmaz.
+- Kesişim: 6 lot testi, mobil satış-tahsilat senaryosu, evrak açılış + cari taşıma 22/22.
+- Kurulum: rol seçimi, sürüm düşürme engeli, SHA-256 doğrulama ve geri alma, yalnız ana makinede `CinMuhasebe_MobilAPI` güncellemesi.
+
+### 13. Tüm faturalarda satır ekleme ve düzeltme (t609u) — Doğrulandı
+
+- `database/fatura_duzeltme_service.py`, `fatura_duzeltme_ui.py`; alış, satış ve iade servis/ekranları ile mobil bağlandı. Listeden açılan satış faturasında eski numaranın kalması giderildi.
+- İzole ekran denemesi geçti (72.000 → 79.920; tahsil edilmiş satışta yalnız 600 fark). İzole PostgreSQL kopyasında 3 alış + 3 satış faturası doğru.
+- Sınır: dövizli iadeler ile iadede cari veya ödeme değişikliği eski kayıt yolunu kullanır. Mobil JS yalnız gözle incelendi.
+- Mobil ve ekran regresyonu (mobil satış/tahsilat, mobil altı, uzlaşma, iade ekranları, satır düzenleme): 56/56 geçti.
+- Servis regresyonu: `test_fatura_duzeltme` 10/10, `test_satis_lot_secimi` 16/16. Yarıda kesilen koşunun kalanı tamamlandı (cari taşıma, ortak makbuz, iade borç kapatma 28/28). 116 testin 112'si geçiyor; kalan 4 hata 1.1.150'de de var.
+
+### Başarısız testlerin sonucu
+
+İlk koşu (30.12 11:41, izole SQLite, `pytest -q` ile 10 finans test dosyası): 112 geçti, 6 başarısız. Altı hata 1.1.150 (`2f22eba`) ayrı kopyasında aynı. 7.500 / 195.000 karşılaştırması bu sonuçlarda yoktu.
+
+| Test | Gerçek neden | Kanıtlanan kapsam | Yapılan düzeltme | Son sonuç | Dağıtıma etkisi |
+|---|---|---|---|---|---|
+| `test_1_tahsilatsiz_kaydet_cari_var_stok_yok` | 01.11 kuralı (`08f9c14`) 17.11'de (`7f9f947`) değişti: onaysız kayıt cari yazmaz | Eski beklenti, 1.1.150'de aynı | Aynı cari tutarı onaydan sonra doğrulanır | Geçti | Yok |
+| `test_2_400_tahsilat_kaydet` | Aynı kural değişikliği | Eski beklenti, 1.1.150'de aynı | 400 tahsilat taslakta korunur, mali etki onayda doğrulanır | Geçti | Yok |
+| `test_3_5_tekrar_kaydet_onay_tekrar` | Aynı kural değişikliği | Eski beklenti, 1.1.150'de aynı | Onay kaldırma etkiyi geri alır, tekrar onay bir kez yazar | Geçti | Yok |
+| `test_satis_alis_hizmet_gider_iade_listeleri` | Liste arka planda yükleniyor; birleşik gider kimliği; eksik test bağlaması | Test ortamı, 1.1.150'de aynı | Bekleme, tür+kimlik ve eksik bağlamalar eklendi | Geçti | Yok |
+| `test_virman_havale_kart_odeme_pos_listeleri_inceleme_ve_fis` | POS listesi POS İşlemleri ekranına taşındı | Eski ekran beklentisi, 1.1.150'de aynı | Belge ve tutar yeni ekranda, durum servisten doğrulanır | Geçti | Yok |
+| `test_kasa_karti_muhasebe_hesabi_alani` | Alan adı `hesap_adi` olmuş | Test ortamı, 1.1.150'de aynı | Alan erişimi güncellendi | Geçti | Yok |
+| `test_s06_kismen_satilmis_alis_fiyat_mali_duzeltilebilir` | t609u genel miktar engelini kaldırdı | Bilinçli kural değişikliği | Satılanın altı reddedilir, üstü farkla uygulanır | Geçti | Yok |
+| `test_onay_hareket_uretmez_tekrar_kaydetme_cogaltmaz` | t609u onaylı faturada yerinde düzeltmeye izin verdi | Bilinçli kural değişikliği | Onay korunur, tek hareket, eski sürüm reddedilir | Geçti | Yok |
+| `test_onayli_belge_dogrudan_duzenlenemez` | t609u aynı kuralı iadeye uyguladı | Bilinçli kural değişikliği | Kaynağı aşan iade reddedilir, geçerli fark uygulanır | Geçti | Yok |
+| `test_onay_akisi_kilit_ve_yeniden_acma` | 1.1.150'de kayıt FK hatası veriyordu; yeni yolda kayıt geçti, test eski işaret ve KDV bekliyordu | Eski hata giderildi | Beklenti aynı dosyadaki %0 KDV ve negatif işaret kuralına uyarlandı | Geçti | Yok |
+
+### 1.1.150 Kâr/Zarar «Hesaplanıyor» incelemesi (t611u) — Doğrulandı
+
+- Neden eski raporun kendisi: ilk başarılı hesaptan sonra aynı programda tek yazma olunca `_yokla` her 2 sn'de yeni tam hesap başlatıp öncekilerin sonucunu atıyor. Tek hesap ~30.800 sorgu (çoğu `fifo_cikis_sinifla`).
+- Canlı PostgreSQL salt okunur: bekleyen kilit yok, `select 1` ~5 ms. Testler canlı veritabanına bağlı değildi. 1.1.151 kaynağında tek hesap ve ~530 sorgu.
+
+### Önceden var olan kontrol hataları
+
+- `tests/test_muhasebelestirme_ayarlari.py` 6 hata: kurulum `schema_hazirla(yeni_firma=True)` ile genel muhasebeyi kapalı bırakıyor.
+- `tests/test_stoklar_menu_raporlar.py`: rapor kartı sayısı 18, test 16 bekliyor; `RAPOR_KARTLARI` bu oturumda değişmedi.
+- `tests/test_gelir_tablosu_smm_mutabakat.py` ve `tests/test_gider_raporlari.py` (2 test): hazır firma veritabanı bekliyor.
+- `tests/test_alis_zinciri.py` 3 hata: iki testte tedarikçi bakiyesi işareti eksi; kayıtlı alış faturasını yeniden kaydederken lot barkodu bağlı lotun silinmesi FK hatası veriyor (`fatura_girislerini_geri_al` ve lot barkodu yolu bu işlerde değişmedi).
+- `tests/test_stok_karti_birim_arama.py::test_kaydet_yeni_olusturur_tekrar_tik_mukerrer_acmaz`: test ortamında stok kart türü tanımlı değil. Tür tanımlanıp seçilince iki kayıt da başarılı.
+- `tests/test_satis_fatura_liste_ekran.py::test_01_liste_takvim_filtre_baslik_ac_kapat`: test nesnesinde `belgeden_satis_faturasi_olustur` yok.
+- `tests/test_banka_hesap_ekstre_service.py::test_finans_ui_mevduat_hareket_yardimcilari_tk`: Excel başlığı «İşlem tarihi», test «Tarih» bekliyor.
+- `test_stok_hata_duzeltme.py::test_sayim_referans_zamanindan_sonraki_satis_korunur`: sayım referansı değişince uygulama eski farkı reddediyor; 1.1.150'de aynı.
+- `test_alis_onay_tedarikci.py` 2 ekran testi: tedarikçi aramasında müşteri kartı da listeleniyor; 1.1.150'de aynı.
+- `test_alis_iade_faturasi.py::test_mahsup_secimi_ve_sonradan_tahsilat`: tutarlar doğru, test tedarikçi kalemini pozitif bekliyor; 1.1.150'de aynı.
+- `tests/test_sol_menu_satislar.py` 3 hata: menü anahtarları değişmiş.
+- `tests/test_satis_iade_gecmis.py` 3 hata: onaysız faturada cari hareketi ve numara çakışması mesajı beklentisi.
+- `tests/test_odeme_durumu_bes_ay.py` 3 hata yalnız birleşik koşuda; tek başına 15/15 (30.12).
+- `test_bakiye_isaret_gosterim.py::test_banka_ozet_yonleri` ve `test_odeme_takvimi.py::test_eski_kesimli_odeme_yalniz_bagli_taksit_ve_karta_mahsup_edilir`: 1.1.150 (`2f22eba`) kaynağında da aynı hata (30.12).
+
+### Ortak teslim durumu
+
+- 1–11. işler ve aşağıdaki kâr/zarar, işlem saati, mobil bağlantı değişiklikleri 1.1.151 kaynağında (madde 12).
+
+## Kâr/Zarar Tablosu altı dönem, görünüm ve hesap (t568u) — tamamlandı
+
+- Talimat: `Cin_Muhasebe_Giris_Kar_Zarar_Mobil_Sonrasi_2026-12-28 (1).txt`.
+- Korunan: yeni giriş paneli, «Eski Eski Giriş Ekranı» düğmesi, `database/rapor_donem.py`, mobil kod.
+- Hesap: `database/kar_zarar_tablo_service.py`, yeni `database/gelir_gider_kaynak.py`, `database/kar_zarar_izleme.py`; `rapor_service.py`, `gelir_tablosu_detay.py`, `gider_rapor_service.py`, `gelir_fisi_service.py`, `banka_dekont_service.py`, `satis_kar_analiz_service.py`.
+- Ekran: `kar_zarar_tablo_ui.py`, yeni `rapor_izleyici_ui.py`, `gelir_tablosu_ui.py`, `satis_kar_analiz_ui.py`.
+- Kural: `.cursor/rules/giris-kar-zarar-tablosu.mdc` genişletildi.
+- Testler: `tests/test_kar_zarar_tablosu.py` + `tests/test_kar_zarar_ekran.py` + `tests/test_satis_kar_analiz.py` 27/27.
+- D2 salt okunur: ilk yükleme ~13–16 sn (önce ~68 sn), tekrar açılış ~0,1–1,5 sn. 1920×1080 %100 ölçekte 14 pt ile kaydırmasız sığdı.
+- Kanıt: `%LOCALAPPDATA%\CinMuhasebe\kontrol\kar_zarar_20261229.png`.
+- T1: son kod 14:29'da açıldı (giriş bekliyor). 13:24'teki eski pencere kapatılmadı.
+- Veri eksikleri: 147 satırda maliyet çözülemedi; D2 veri kapsamı 01.09.2026'da başlıyor; RAY-01510'da 0,02 TL birim fiyat yuvarlama farkı.
+- 1.1.151 sürümüne dahil.
+
+## Tüm işlemlerde İşlem Saati + Valör Gün (t561u) — tamamlandı
+
+- Talimat: `Cin_Muhasebe_Tum_Islemlerde_Islem_Saati_Cursor_Talimati_2026-12-25`.
+- İşlem saati: `database/islem_saati.py`, `finans_zaman_service.py`, `olay_zaman_service.py` (yeni `islem_olay_zamanlari`), `tahsilat_saati.py`, finans/cari/fatura/iade servisleri, `mobil/ticari.py`, `mobil/makbuz.py`, aktarım kapsamı.
+- Listeler: `giris_paneli_ui.py` liste türleri; özet ve plan listelerinde İşlem Saati yok. Kart ve kredi hareketlerine İşlem Saati eklendi (`finans_ui.py`, `fatura_satir_kolon_prefs.py`, `banka_hareket_araclar_ui.py`).
+- Valör Gün: `database/valor_gun_service.py`, `valor_gun_ui.py`; giriş cari özetleri, `app.py` müşteri bakiye, `satin_alma_ui.py` tedarikçi bakiye.
+- Kalıcı kural: `.cursor/rules/islem-saati-valor-gun.mdc`.
+- Testler: `tests/test_olay_zamani_valor_gun.py` 12/12; ilgili regresyon 66/66; iade testi geçti. `test_banka_hesap_ekstre_service.py` içindeki «Tarih» başlığı beklentisi bu işten önce de hatalıydı.
+- D2 salt okunur: OMK-2026-0172 14:26:05, OMK-2026-0173 15:25:54. M0527 14, M00118 33, M0073 67 kartla aynı. Hesaplanamayan valör: müşteri alacak 15, tedarikçi borç 11.
+- T1: son kod 14:00'te ikinci pencerede açıldı (giriş bekliyor). 13:24'teki eski pencere kapatılmadı.
+- 1.1.151 sürümüne dahil.
+
+## Kâr/Zarar bağlantı kopması (t564u)
+
+- Ana makine PostgreSQL 17.11 (192.168.1.114) 29.12.2026 12:52:46'da yeniden başladı. Küme istatistikleri 12:52:50'de sıfırlanmış; bu düzgün olmayan kapanışa işaret ediyor.
+- Sunucu günlüğü T1'den okunamadı: `\\192.168.1.114\C` erişim engelli, `cin_app` günlük okuma yetkisiz.
+- Bu oturumun komutlarında canlı PostgreSQL'i durdurma/yeniden başlatma yok; canlı sorgular salt okunurdu.
+- `kar_zarar_tablo_ui.py`: hata sonrası «Hesaplanıyor» kalkar, eski rakam gösterilmez, bağlantı dönünce yeniden hesaplanır.
+- `database/satis_kar_analiz_service.py`: FIFO çıkışları toplu okunur; haftalık karşılaştırma birebir aynı.
+- Testler: 15/15. D2 salt okunur tam rapor ~68 sn'de hesaplandı.
+- Açık kaynak uygulama (13:24) bu değişikliklerden önce açıldı; kapatılmadı.
+
+## Mobil giriş bağlantısı (t563u)
+
+- `melih` hesabı aktif ve DNM_D2 yetkili. Mobil API'ye ait veritabanı bağlantısı görülmedi.
+- Kaynakta yeniden deneme, bağlantı süre sınırı ve ayrı hata mesajları eklendi; 6/6 test geçti.
+- Düzeltme 1.1.151 ana makine paketindeki mobil güncellemede; ana makinede kurulum bekliyor.
+
+## Önceki tamamlanan iş: kredi ödeme ve masraf erişimi, manuel şifre, sürüm 1.1.150
 
 - Talimat: `Cin_Muhasebe_Kredi_Odeme_Masraf_Tum_Ekranlar_Ek_Talimat_2026-12-29.txt` ve manuel şifre belirleme.
-- Ortak erişim `database/kredi_erisim_service.py` ve `kredi_erisim_ui.py`. Ödeme Yap, Ödemeleri Aç / Düzenle, Masrafları Düzenle ve Kredi / Taksit Ayrıntısı firma, kredi, taksit, ödeme, gider ve hareket kimlikleriyle çalışır.
-- Giriş paneli “Kredi taksitleri — bugün” ve diğer borç ayrıntıları, ödeme takvimi, Aylara Göre Ödeme Durumu, Kredi Taksit ve Ödeme Raporu, kredi listesi/ayrıntısı/planı/raporları, banka ve kasa hareketleri ile krediye bağlı gider listeleri aynı işlemlere bağlandı.
-- Kayıt sırasında firma, sürüm ve kalan tutar yeniden doğrulanır. Kayıt sonrası yalnız açık ilgili ekranlar yenilenir.
-- Manuel şifre: Kullanıcı ve Firma Yönetimi → Kullanıcılar → Şifre Sıfırla ve yeni kullanıcı oluşturma. Mevcut pbkdf2_sha256 biçimi ve 6 karakter kuralı korunur; şema değişmez.
-- Birlikte çalışan testlerdeki SQLAlchemy eşleme hatası, flush dinleyicisinin fatura modellerini içe aktarmasından kaynaklanıyordu. Dinleyici artık yalnız yüklenmiş modelleri izler.
-- Testler: `tests/test_kredi_erisim.py`, `tests/test_giris_paneli_ui.py`, `tests/test_fatura_cari_tasima.py` birlikte 46/46 başarılı. Kredi ödeme, geri alma, masraf, rapor, mevduat, belge yönlendirme ve manuel şifre birlikte 67/68 başarılı. Kalan hata `tests/test_kredi_taksit_odeme_kapisi.py` içindeki eski kalan anapara beklentisidir; hesaplama bu sürümde değiştirilmedi.
-- DNM D2 salt okunur: H142 taksit 19 (id 97) açık, anapara 10.466,66 + faiz 2.533,34. Tutar düzeltmesi kapalı eski kayıtlar: aktarılmış KTO-BAG kayıtları, mutabakat kayıtları, taksitsiz KTO-BAG-20511 ve banka hareketi bulunamayan KTO-2026-0007. Canlı deneme ödemesi yazılmadı.
-- Sürüm 1.1.150 yalnız T1'e kuruldu: `%LOCALAPPDATA%\CinMuhasebe\DNM_D2\CinMuhasebe\CinMuhasebe.exe`. Bağlantı ayarı korundu, önceki sürüm yedeklendi. Masaüstü kısayolları yeni sürüme bağlı. Program kısayoldan açıldı (PID 24376). Ana makine ve T2 paketi hazırlanmadı.
-- Canlı pencerede giriş yapılmadan kredi ve şifre ekranları denenmedi.
-
-## Önceki tamamlanan iş: kredi taksit masraflarını düzenleme ve bağlı gider fişi
-
-- Talimat: `Cin_Muhasebe_Kredi_Taksit_Masraflarini_Duzenleme_Ek_Talimat_2026-12-29.txt`. Kurulum, EXE, ZIP ve USB yapılmadı.
-- Taksit ödemesi tek banka çıkışı olarak duruyor. Anapara kredi borcunu azaltır; faiz ve masraf ödeme sırasında gider fişine bağlanır. Gelecek gider yalnız plandır.
-- `database/kredi_taksit_masraf_service.py`: seçili taksit planı, ödeme anındaki plan, ödenmiş fiş düzeltmesi, ek masraf tahsilatı. Plan kaydı banka çıkışı üretmez. Anapara bu yoldan değişmez.
-- Ekranlar: kredi planı, banka kredi taksit listesi, günlük ödeme durumu ve kredi taksit raporundaki gerçek taksitten “Masrafları Düzenle”. Gider fişinde “Bağlı Kredi Ödemesini Aç / Düzenle” yalnız doğrulanmış ödeme bağlantısında açılır.
-- İzole test: `tests/test_kredi_taksit_masraf.py` 12 test başarılı. `tests/test_banka_kredi_odeme.py` ve `tests/test_kredi_odeme_geri_al.py` ayrı süreçte 18 test başarılı.
-- DNM D2 salt okunur: EVB-KR-H142 taksit 19 (id 97), vade 29.12.2026, anapara 10.466,66 + faiz 2.533,34 = 13.000,00. Masraf bileşenleri 0. Kayıt değiştirilmedi.
-- Bağlantısı doğrulanamayan eski kayıtlar: H142 taksit 17 / KTO-2026-0003 gider fişi yok; KTO-BAG-20511 taksit kimliği yok, kredi düzeyi faiz. Otomatik eşleştirilmedi.
-- Canlı D2'ye deneme ödemesi yazılmadı. T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 11788, pencere “Cin Muhasebe”). Giriş yapılmadan masraf ekranı canlıda denenmedi. Commit yapılmadı.
-
-## Önceki tamamlanan iş: kredi kartı ekstre ve kredi taksit ödeme raporları
-
-- Talimat: `Cin_Muhasebe_Kredi_Karti_Ekstre_ve_Kredi_Raporlari_Cursor_Talimati_2026-12-26.txt`. Kurulum, EXE, ZIP ve USB yapılmadı.
-- Finans → Raporlar menüsüne “Kredi Kartı Ekstre ve Ödeme Raporu” ve “Kredi Taksit ve Ödeme Raporu” eklendi. Aylara Göre Ödeme Durumu ve POS Komisyon Giderleri duruyor.
-- Varsayılan durum Tümü: ödenmedi, kısmen ödendi ve ödendi birlikte gelir. Gecikmişlik ayrı göstergedir; vade günü gecikmiş sayılmaz.
-- Salt okunur servis `database/finans_ekstre_kredi_rapor_service.py`. Ekstre hesabı `donem_borclari(..., sema_hazirla=False)` ile okunur; rapor açılışı ekstre yazmaz.
-- İzole test: `tests/test_finans_ekstre_kredi_rapor.py` 16 test başarılı. `tests/test_banka_dekont.py` 10 test başarılı. Canlı D2'ye deneme ödemesi yazılmadı.
-- T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 23464, pencere “Cin Muhasebe”, sürüm 1.1.149). Önceki açık D2 penceresi (PID 248) kapatılmadı. Giriş yapılmadan yeni rapor ekranı canlıda denenmedi.
-- Commit yapılmadı.
-
-## Önceki tamamlanan iş: gelir/gider hesabına bağlı banka borç/alacak dekontu
-
-- Talimat: `Cin_Muhasebe_Banka_Borc_Alacak_Dekontu_Gelir_Gider_Baglantili_Kapatma_Cursor_Talimati_2026-12-25.txt`. Kurulum, EXE, ZIP ve USB yapılmadı.
-- Ortak servis `database/banka_dekont_service.py` ve form `banka_dekont_ui.py`. Gelir/gider hesabı ve muhasebe eşlemesi olmadan dekont tamamlanmaz.
-- Mevduat/KMH, POS, vadeli, kredi kartı ve krediler hesapları kapsanır. Kasa bu yöntemin hedefi değildir. Banka hesabından ödeme ve bankamatik yatırma duruyor.
-- Kart ekstresi yalnız borç dekontu ile ve yalnız seçilen ekstre üzerinden kapanır. Dekont nakit ödeme sayılmaz; asgari ödeme ve banka limiti iç dekontla değişmez.
-- İzole test: `tests/test_banka_dekont.py` 10 test başarılı. Canlı D2'ye 36,66 TL veya başka deneme dekontu yazılmadı.
-- Kalıcı kural: `.cursor/rules/banka-borc-alacak-dekontu.mdc`.
-- T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 248, pencere “Cin Muhasebe”, sürüm 1.1.149). Bağlantı profili DNM D2. Giriş yapılmadan dekont ekranı canlıda denenmedi.
-- Commit yapılmadı.
-
-## Önceki tamamlanan iş: giriş ekranı düğme adı
-
-- Giriş ekranının sağ üstündeki düğme adı “Eski Eski Giriş Ekranı” oldu. Tıklama işlevi ve açtığı kâr/zarar tablosu aynı kaldı.
-- Commit, kurulum, paket ve dağıtım yapılmadı.
-
-## Önceki tamamlanan iş: eski giriş yerine kâr/zarar tablosu
-
-- Talimat: `Cin_Muhasebe_Giris_Kar_Zarar_Mobil_Sonrasi_2026-12-28.txt`. Kurulum, EXE, ZIP ve USB yapılmadı.
-- Varsayılan açılış mevcut yeni giriş ekranıdır. Yeni paneldeki bağlantı ve eski giriş yolu kâr/zarar tablosunu açar. Geri dönüş yeni giriş ekranına gider.
-- Ürün net satış, maliyet ve brüt kâr Satış Kâr Analizi kaynağındandır. Diğer gelir ve dönem giderleri Gelir Tablosu kaynağındandır. Toplam brüt kâr ikinci gelir sayılmaz.
-- DNM D2 salt okunur, 01.12.2026–25.12.2026: net satış 1.146.624,00, maliyet 810.031,58, brüt kâr 340.292,42; hizmet katkısı 888,89 + banka 2.016,73 = diğer gelir 2.905,62. Tablo, Satış Kâr Analizi ve Gelir Tablosu bu kapsamda aynıdır. Eksik maliyet nedeniyle yüzde gösterilmez. Canlı mali kayıt yazılmadı.
-- Test: `tests/test_kar_zarar_tablosu.py` 6 test, giriş yönlendirme testi ve gelir tablosu 8 testi başarılı. El çizimi dosyası bulunamadı. Canlı pencerede tablo görünümü giriş yapılmadığı için kontrol edilmedi.
-- T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 8328, pencere “Cin Muhasebe”, sürüm 1.1.149). Önceki açık pencereler kapatılmadı.
-- Commit, kurulum, paket ve dağıtım yapılmadı.
-
-## Önceki tamamlanan iş: Aktivite hatırlatma notları
-
-- Talimat: `Cin_Muhasebe_Aktivite_Hatirlatma_Notlari_ve_Kurulum_Talimati_2026-12-28.txt`. Öncelikli ek nedeniyle kurulum, EXE, ZIP ve USB yapılmadı.
-- Aktivite altına Hatırlatma Notları eklendi. Not, mevcut aktivite kaydına bağlıdır; eski görevler kendiliğinden hatırlatmaya dönüşmez.
-- Alıcılar uygulama kullanıcı kimliğiyle seçilir. Varsayılan tekrar 30 dakikadır. Aynı kullanıcıda notlar en az 60 saniye arayla açılır. Kapatmak tamamlamaz; Tamamlandı bütün alıcılarda tekrarı durdurur.
-- Program kapalıyken bildirim yoktur. Açılışta geciken not bir kez kuyruğa alınır. Aynı kullanıcı hesabının ikinci oturumu aynı vadeyi çoğaltmaz.
-- Test: `tests/test_hatirlatma_notlari.py` 10 test ve `tests/test_aktivite_service.py` 4 test başarılı. Canlı firmaya not yazılmadı. Canlı pencerede ses ve form kontrolü giriş yapılmadığı için çalıştırılmadı.
-- T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 9312, pencere “Cin Muhasebe”, sürüm 1.1.149). Önceki açık pencere kapatılmadı.
-- Commit, kurulum, paket ve dağıtım yapılmadı.
-
-## Önceki tamamlanan iş: kasa–banka aktarımında kalıcı istek anahtarı
-
-- Kasadan bankaya (KBY) ve bankadan kasaya (BNC) yeni kayıtta `istek_anahtari`, firma ve işlem türü kapsamında `kasa_banka_istekleri` tablosuna yazılır. Anahtar ile iki hesap hareketi aynı veritabanı işleminde kaydolur.
-- Aynı anahtar bağlantı kesintisi veya servis yeniden başladıktan sonra tekrar gelirse mevcut belge no döner; ikinci transfer ve ikinci bakiye etkisi oluşmaz. Aynı anahtar farklı tutar/hesap ile gelirse işlem reddedilir.
-- Fiş silinince yalnız o belgenin anahtarı kalkar. Saat ve kasa–banka form düzeltmeleri korunur.
-- Test: `tests/test_kasa_banka_istek_anahtari.py` 6 test, `tests/test_cari_saat_ve_kasa_banka_formu.py` 7 test ve `tests/test_kasa_evraklari.py` 11 test başarılı. Canlı firmaya deneme transferi yazılmadı.
-- T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 11300, pencere “Cin Muhasebe”). Giriş sonrası firma açılınca `kasa_banka_istekleri` tablosu şema güncellemesiyle eklenir.
-- Commit, kurulum, paket ve dağıtım yapılmadı.
-
-## Önceki tamamlanan iş: cari virman / KKC saati ve Kasadan Bankaya formu
-
-- Talimat: `Cin_Muhasebe_Cari_Islem_Saatleri_ve_Kasa_Banka_Formu_Ek_Talimati_2026-12-28.txt`.
-- Yeni aynı gün cari virman, cari virman makbuzu ve müşteriden tedarikçiye çekiminde ortak servis iki bacağa aynı `cari_islemleri.islem_saati` değerini yazar. Geçmiş tarih ve aktarım boş kalır. Düzenleme ilk saati korur. Kaynakta olmayan saat üretilmez.
-- KKC-2026-0018 salt okunur: kaynak id 20, bacaklar 4679 ve 4680, tutar 12.600,00, iki `islem_saati` boş. 32 KK çekimi bacağının hiçbirinde saat yok. Denetim kaydı yok. Saat “Saati bilinmiyor” kalır. Canlı mali kayıt değiştirilmedi.
-- Kasadan Bankaya Yatırılan formunun yalnız Tarih ile kalması, Tarih alanından sonra tanımsız `tur` değişkeninin `NameError` vermesindendir. Form artık Kasa, Banka, hesap, tutar ve Kaydet/İptal ile açılır. Kurulum hatasında yarım pencere kapanır ve kilit bırakılır.
-- FUAT GÜNER / SATIS rolünde `finans_goruntuleme`, `cari_duzenleme` ve `yeni_kayit` var; `finans_duzenleme` yok. Kasa–banka kaydı ortak serviste yetki ister. Rol değiştirilmedi.
-- Test: `tests/test_cari_saat_ve_kasa_banka_formu.py` 7 test başarılı. İlgili 17 virman/KK düzenleme testi, hizmet kartı modeli yüklüyken başarılı.
-- T1 ölçeği %100. %125 yalnız Tk ölçeğinde denendi; Windows ölçeği değiştirilmedi.
-- Commit, kurulum, paket ve dağıtım yapılmadı.
-
-## Önceki tamamlanan iş: kartla ödeme raporunda çift sayım
-
-- Ortak ödeme raporu, makbuz satırının `kk_odeme_id` bağlantısıyla aynı ödemeyi bir kez sayıyor. DNM D2'de OMK-2026-0171 (makbuz 1398, satır 1421) ve OMK-2026-0171-K1 (kart 681) aynı 50.000,00 TL ödeme; tek cari hareket 4629.
-- Değişen dosyalar: `database/giris_ozet_service.py`, `giris_paneli_ui.py`, `tests/test_kart_odemesi_rapor_tekil.py`, `.cursor/rules/odeme-raporu-tekil-sayim.mdc`.
-- 25.12.2026, tüm şubeler: kartla ödeme 130.000,00 TL'den 80.000,00 TL'ye, genel ödeme 186.600,00 TL'den 136.600,00 TL'ye indi. Canlı mali kayıt değiştirilmedi.
-- Test: yeni 8 test ve 35 ilgili regresyon testi başarılı.
-- T1'de son kaynak `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 4248).
-- Kalan: kullanıcı giriş yapıp 25.12.2026 firma kredi kartıyla ödeme ayrıntısını kontrol edecek. OMK-2026-0137 makbuzunun bağlı olduğu 551 numaralı kart kaydı eksik; rapor uyarı gösteriyor. Kurulum, paket ve dağıtım yapılmadı.
-
-## Önceki tamamlanan iş: mobil altı işlem
-
-- Satış siparişi, satış faturası, alış faturası, alış siparişi, tahsilat makbuzu ve ödeme makbuzu mobil 1.1.0 kaynak kodunda tamamlandı. Kaynak: 51bd6bf + commit edilmemiş yerel değişiklikler.
-- Test: yalıtılmış PostgreSQL 17 ve SQLite üzerinde `tests/test_mobil_alti.py` 10 senaryo başarılı; `tests/test_mobil_api.py` başarılı. Başsız tarayıcıda altı form, taslak koruma, cari kartından sipariş dönüşümü ve bağlı tahsilat kontrol edildi. Canlı D2'ye test verisi yazılmadı.
-- Paket: ana makinede `C:\Users\Public\CinMuhasebe_MobilAPI_1.0.0\Guncelleme_20261228_alti_islem_1.1.0\CinMuhasebe_MobilAPI_1.1.0.zip`; SHA256 `396ace63447ac71ff5bd015dde64e505478498a5c3d3bdc6ae20381244611612`. Yerel kopya `%LOCALAPPDATA%\CinMuhasebe\MobilSurum\Guncelleme_20261228_alti_islem_1.1.0`.
-- Kalan: T1'den ana makinede komut çalıştırılamıyor. Ana makinede aynı klasördeki `guncelle.ps1`, `-YazmayiAc` ile çalıştırılmalı. Canlı mobil servis salt okunur. Gerçek telefonda yeni işlevler denenmedi.
-- T1'de son kaynak ayrı pencerede açıldı (PID 1584); önceki masaüstü penceresi korunuyor.
-- Kalıcı kural: `.cursor/rules/mobil-istemci.mdc`.
-
-## Önceki tamamlanan iş: mobil günlük tahsilat, sipariş ve tahsilat
-
-- Kullanıcı bildirimi: Android telefondan YUSUF hesabıyla ana makinedeki mobil servise Wi-Fi ve mobil internet üzerinden giriş başarılı. Mevcut ana makine kurulumu korundu.
-- Günlük tahsilat farkı: eski mobil hesap yalnız tahsilat makbuzlarını topluyordu. Masaüstü ayrıca fatura içi tahsilatları, brüt POS tahsilatlarını ve müşteriden tedarikçiye ödemeleri içeriyor. Mobil özet, ayrıntı listesi ve masaüstü ana paneli `database/giris_ozet_service.py` içindeki ortak hesaba bağlandı.
-- 28.12.2026 14:45, DNM_D2 (`cin_firma_dnm_d2_20260901`), YUSUF yetkileri, salt okunur kontrol: masaüstü, mobil özet ve mobil ayrıntı 54.185,00 TL (24 belge). Canlı mali kayıt değiştirilmedi.
-- Mobil sipariş ve tahsilat: şube seçimi, seçili evraklara dağıtım ve anlık avans özeti, POS komisyonu değişince yeniden onay, salt okunur dönemde oluşturulan gönderilmemiş taslakların onayla gönderilmesi ve PDF yeniden hazırlama tamamlandı.
-- Test: ayrı SQLite ortamında `tests/test_mobil_api.py` genişletilmiş entegrasyon testi başarılı. Masaüstü `tests/test_giris_ozet.py` ve `tests/test_ana_panel_durum_onbellek.py` 30 test başarılı. JavaScript ve Python sözdizimi kontrolleri başarılı.
-- Yerel test mobil servisi güncel kodla `https://localhost:8444` adresinde açık.
-- T1 masaüstü 1.1.149 güncel kaynak koddan `.venv\Scripts\pythonw.exe main.py` ile ayrı pencerede açıldı (PID 20952). Önceki açık masaüstü (PID 6572) kapatılmadı.
-- Kalan: ana makinedeki mobil servis henüz eski kodda ve salt okunur (canlı veritabanında mobil işlem tabloları yok). Güncelleme paketi T1'de `%LOCALAPPDATA%\CinMuhasebe\MobilSurum\Guncelleme_20261228_tahsilat`; SHA256 `e43baddfd3e1c51c2e2375453bacde0631ef4652910c65632e8fc65e112cec3d`. Aktarılmadı ve kurulmadı. Mobil sipariş/tahsilat kaydı için ana makinede yedekli yazma etkinleştirmesi gerekiyor. Gerçek telefonda yeni sipariş/tahsilat ve iOS denenmedi.
-- İmzalı Android APK: `%LOCALAPPDATA%\CinMuhasebe\MobilSurum\CinMuhasebe-1.0.0.apk`; arayüzü ana makineden yükler.
-
-## Önceki tamamlanan iş: çok kullanıcılı fatura numarası
-
-- Talimat: `Cin_Muhasebe_Fatura_No_Cakismasi_Cok_Kullanici_Otomatik_Elle_Duzeltme_Cursor_Talimati_2026-12-25.txt`.
-- Ortak sayaç ve rezervasyon `database/fatura_no_service.py` içinde. Alış, satış, hızlı satış, hizmet ve alış iadesi ortak sayacı kullanıyor. Alış, satış ve hizmet formlarında çakışma kurtarma, tekil kayıt isteği, elle numara ve kayıtlı numara düzeltmesi var.
-- Kontrol: `tests/test_fatura_no_cok_kullanici.py` 8 test, cari taşıma ve uzlaşma regresyonlarında 30 test başarılı. PostgreSQL kopyasında 12 eşzamanlı rezervasyon ve kayıtlı numara düzeltmesi doğrulandı.
-- Yedek: `%LOCALAPPDATA%\CinMuhasebe\YEDEK_FATURA_NO_20261228_121617`. D2'ye yalnız numara tabloları ve hizmet faturası benzersizlik indeksi eklendi; mevcut faturalar değiştirilmedi.
-- Kalıcı kural: `.cursor/rules/fatura-numarasi.mdc`.
-- T1'de güncel kaynak 1.1.149 `.venv\Scripts\pythonw.exe main.py` ile açıldı (PID 720); D2 bağlantısı doğrulandı.
-- Kalan: kullanıcının giriş yapıp yeni alış faturası ekranını kontrol etmesi. Ana makine ve T2 denenmedi.
-- Kurulum, paket, dağıtım ve commit yapılmadı. Kullanıcının **KONTROLLER TAMAM** mesajı bekleniyor.
-- Bekleyen sonraki talimat: `C:\Users\cigde\Downloads\Cin_Muhasebe_Mobil_Cursor_Talimati_Kontrol_2026-12-28.txt` (mobil uygulama). Okundu; başlanmadı.
-
-## Önceki tamamlanan iş: kasa evrakları ve işlem saati
-
-- Talimat: `Cin_Muhasebe_Kasa_Evraklari_ve_Saat_Duzeltme_Talimati_2026-12-26.txt`.
-- Kullanılmamış talimat dosyalarının başına kurulum yapılmadan güncel programı açma eki eklendi.
-- Yeni kasa hareketlerinin işlem saati `finans_hareket_zamanlari` tablosuna kaydediliyor. Kasalar listesine ortak evrak formu, düzenleme ve kalıcı silme eklendi.
-- Kontrol: ayrı test veritabanında `tests/test_kasa_evraklari.py` 11 test ve 3 ilgili regresyon testi başarılı. D2'de örnek kasa hareketleri salt okunur çözümlendi.
-- Yedek: `%LOCALAPPDATA%\CinMuhasebe\YEDEK_KASA_EVRAK_20261228_115232`. Canlı mali kayıt değiştirilmedi. Saat tablosu ilk yeni finans hareketinde oluşacak.
-- T1'de güncel kaynak 1.1.149 `.venv\Scripts\pythonw.exe main.py` ile ayrı pencerede açıldı (PID 10928); mevcut açık programlar kapatılmadı.
-- Kalan: kullanıcının giriş yapıp Finans > Kasalar ekranını kontrol etmesi. Hizmet faturası ve alış iadesi tahsilatı için ayrı otomatik test yapılmadı.
-- Kurulum, paket ve dağıtım yapılmadı. Kullanıcının **KONTROLLER TAMAM** mesajı bekleniyor.
-
-## Önceki tamamlanan iş: faturada cari değişince bağlı kayıtların taşınması
-
-- Talimat: `Cin_Muhasebe_Fatura_Cari_Degisikligi_Bagli_Odemeler_Kalici_Duzeltme_2026-12-26.txt`.
-- Kurulum, paket ve dağıtım yapılmayacak. Tamamlanınca bu bilgisayarda güncel uygulama açılacak.
-- Durum: kaynak düzeltmesi tamamlandı. Alış, satış, hizmet ve iade faturalarında cari değişikliği ortak taşıma servisine bağlandı; kasa/banka belge açma hatası düzeltildi.
-- Kontrol: `tests/test_fatura_cari_tasima.py` içindeki 15 test ayrı test veritabanında başarılı.
-- D2 canlı onarımı uygulandı: eski caride kalan ARAY000161 artık cari hareketi kaldırıldı; yeni carideki fatura, ODM-2026-0002 ödemesi ve tek kasa çıkışı korundu. Yedek: `%LOCALAPPDATA%\CinMuhasebe\YEDEK_CARI_DEGISIKLIK_20261228_104508`.
-- T1'de güncel kaynak 1.1.149 `.venv\Scripts\pythonw.exe main.py` ile açıldı; D2 bağlantısı doğrulandı, giriş ekranında bekliyor. Açık kurulu program kapatılmadı.
-- Kurulum, paket ve dağıtım yapılmadı. Kullanıcının **KONTROLLER TAMAM** mesajı bekleniyor.
+- Ortak erişim `database/kredi_erisim_service.py` ve `kredi_erisim_ui.py`.
+- Sürüm 1.1.150 T1 kurulumu ve `2f22eba` commit (önceki oturum).

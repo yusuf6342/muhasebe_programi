@@ -14,7 +14,9 @@ from sqlalchemy import func, select
 from database.database import get_session
 from database.donen_sermaye_service import demirbas_mi
 from database.models.stok import Depo, StokGrubu, StokHareketi, StokKarti, StokLotu
+from database.stok_kapsam import AKTIF, kapsam_coz, kapsam_etiketi, kapsam_kosullari, kart_durumu
 from database.stok_service import CIKIS_HAREKETLERI, GIRIS_HAREKETLERI
+from database.turkce_normalize import turkce_normalize
 
 SIFIR = Decimal("0")
 KURUS = Decimal("0.01")
@@ -44,7 +46,7 @@ def rapor(
     *,
     kapsam: str = "demirbas",
     depo: str | None = None,
-    durum: str = "tumu",
+    durum: str | None = AKTIF,
     sifir_goster: bool = True,
     arama: str = "",
     grup_id: int | None = None,
@@ -54,7 +56,7 @@ def rapor(
     kapsam = (kapsam or "demirbas").strip().lower()
     if kapsam not in {"demirbas", "ticari", "tumu"}:
         raise ValueError("Kart türü Ticari Stok, Demirbaş veya Tümü olmalıdır.")
-    durum = (durum or "tumu").strip().lower()
+    durum = kapsam_coz(durum)
     with get_session() as session:
         gruplar = {
             int(g.id): {"ad": g.ad or "", "parent_id": g.parent_id}
@@ -64,7 +66,7 @@ def rapor(
         depolar = {int(d.id): d.ad or "" for d in session.scalars(select(Depo)).all()}
         kartlar = list(
             session.scalars(
-                select(StokKarti).where(StokKarti.is_deleted.is_(False))
+                select(StokKarti).where(*kapsam_kosullari(durum)).order_by(StokKarti.id)
             ).all()
         )
         hareket = _hareketler(session, bakiye_tarihi)
@@ -79,7 +81,7 @@ def rapor(
 
     satirlar = []
     sayim = {"taranan": len(kartlar), "demirbas": 0, "ticari": 0}
-    aranan = (arama or "").casefold()
+    aranan = turkce_normalize((arama or "").strip()).split()
     for kart in kartlar:
         bilgi = {
             "ana_grup_id": kart.ana_grup_id,
@@ -98,10 +100,6 @@ def rapor(
             continue
         if kapsam == "ticari" and demir:
             continue
-        if durum == "aktif" and not kart.aktif:
-            continue
-        if durum == "pasif" and kart.aktif:
-            continue
         if grup_id and grup_id not in {
             kart.ana_grup_id,
             kart.tali_grup_id,
@@ -109,10 +107,12 @@ def rapor(
         }:
             continue
         grup_ad = _grup_adi(kart, gruplar)
-        if aranan and aranan not in " ".join(
-            [kart.stok_kodu or "", kart.stok_adi or "", grup_ad, kart.kart_turu or ""]
-        ).casefold():
-            continue
+        if aranan:
+            metin = turkce_normalize(" ".join(
+                [kart.stok_kodu or "", kart.stok_adi or "", kart.barkod or "", grup_ad, kart.kart_turu or ""]
+            ))
+            if not all(a in metin for a in aranan):
+                continue
         parcalar = hareket.get(int(kart.id)) or {}
         if depo:
             parcalar = {k: v for k, v in parcalar.items() if depolar.get(k) == depo}
@@ -143,7 +143,7 @@ def rapor(
                     "giris": _q(giris),
                     "cikis": _q(cikis),
                     "kalan": _q(kalan),
-                    "durum": "Aktif" if kart.aktif else "Pasif",
+                    "durum": kart_durumu(kart),
                     "deger": tutar,
                     "pb": "TRY" if tutar is not None else "",
                     "acilis": kart.kart_acilis_tarihi.date()
@@ -151,11 +151,12 @@ def rapor(
                     else None,
                 }
             )
-    satirlar.sort(key=lambda r: (r["sinif"], r["kod"], r["depo"]))
+    satirlar.sort(key=lambda r: (r["sinif"], r["kod"], r["depo"], r["stok_id"]))
     return {
         "satirlar": satirlar,
         "sayim": sayim,
-        "kapsam_notu": _not(bakiye_tarihi, maliyet_ok),
+        "stok_kapsami": kapsam_etiketi(durum),
+        "kapsam_notu": f"{kapsam_etiketi(durum)}. " + _not(bakiye_tarihi, maliyet_ok),
         "toplam": _toplam(satirlar),
     }
 

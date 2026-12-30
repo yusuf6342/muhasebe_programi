@@ -319,7 +319,10 @@ def iade_odeme_kaydet(iade_id: int, kalemler: list[dict[str, Any]], *, tarih: da
         from database.session_manager import oturum
 
         kullanici = getattr(oturum, "ad_soyad", None) or getattr(oturum, "kullanici_adi", None)
+        from database.islem_saati import yeni_olay_saati
+
         simdi = simdi_istanbul()
+        olay_saati = yeni_olay_saati(tarih, session)
         yeni = []
         for sira, v in enumerate(satirlar, 1):
             hesap = session.get(FinansHesabi, int(v.get("hesap_id") or 0))
@@ -346,7 +349,7 @@ def iade_odeme_kaydet(iade_id: int, kalemler: list[dict[str, Any]], *, tarih: da
             session.add(CariIslem(
                 cari_id=int(iade.cari_id), tarih=tarih, islem_turu="Ödeme", belge_no=belge_no, aciklama=not_metni,
                 borc=v["tutar"], alacak=SIFIR, hesap_adi=hesap.hesap_adi,
-                islem_saati=simdi.strftime("%H:%M:%S") if tarih == simdi.date() else None))
+                islem_saati=olay_saati))
             session.flush()
             for h in session.scalars(select(FinansHareketi).where(FinansHareketi.belge_no == belge_no)).all():
                 h.sube_id = iade.sube_id

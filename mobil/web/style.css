@@ -26,6 +26,10 @@ textarea{min-height:76px;resize:vertical}
 label{display:block;margin:10px 0;font-size:14px;font-weight:600}
 label input,label select,label textarea{margin-top:4px;font-weight:400}
 label.check{display:flex;align-items:center;gap:10px}label.check input{margin:0;flex:none}
+input[type=radio]{width:23px;min-height:23px;height:23px;padding:0;accent-color:var(--navy)}
+.tercih{display:grid;gap:8px;margin-bottom:8px}
+.tercih label.check{border:1px solid #c8c4b7;border-radius:10px;padding:12px;margin:0}
+.tercih label.secili{border:2px solid var(--navy);font-weight:700}
 .kart{background:white;border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 10px;overflow-wrap:anywhere}
 button.kart{display:block;width:100%;text-align:left;font-weight:400}
 .kart:focus-visible,button:focus-visible{outline:3px solid #b88b00;outline-offset:2px}

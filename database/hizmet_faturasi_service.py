@@ -364,10 +364,9 @@ class HizmetFaturasiService:
             fatura.fatura_tarihi = tarih
             fatura.vade_tarihi = vade
             fatura.vade_gunu = (vade - tarih).days
-            fatura.islem_saati = (
-                (veriler.get("islem_saati") or "").strip()
-                or datetime.now().strftime("%H:%M")
-            )
+            from database.islem_saati import belgeye_saat_yaz
+
+            belgeye_saat_yaz(session, fatura, tarih=tarih, veriler=veriler)
             fatura.cari_id = int(veriler["cari_id"])
             fatura.odeme_tutari = decimal(veriler.get("odeme_tutari", 0), "Ödeme", Decimal("0"))
             fatura.odeme_sekli = veriler.get("odeme_sekli") or None

@@ -1091,6 +1091,55 @@ class StokUyariService:
 
     # ------------------------------------------------------------------ liste
     @staticmethod
+    def _pasif_ihtiyac_kayitlari(session, arama: str = "") -> list[tuple]:
+        """Pasif kartların ihtiyaç durumu; yalnız bellekte hesaplanır, kayıt oluşturmaz."""
+        from database.stok_kapsam import PASIF, kapsam_kosullari
+
+        kartlar = {
+            k.id: k for k in session.scalars(select(StokKarti).where(*kapsam_kosullari(PASIF))).all()
+            if _fiziksel_stok_karti(k) and not getattr(k, "birlestirildi_hedef_id", None)
+        }
+        if arama:
+            barkodlu = {sid for (sid,) in session.execute(
+                select(StokBarkod.stok_id).where(func.lower(StokBarkod.barkod).like(f"%{arama}%")))}
+            kartlar = {i: k for i, k in kartlar.items()
+                       if arama in _tr_kucuk(k.stok_kodu) or arama in _tr_kucuk(k.stok_adi)
+                       or arama in _tr_kucuk(k.barkod) or i in barkodlu}
+        if not kartlar:
+            return []
+        ciftler: set[tuple[int, int]] = set()
+        idler = sorted(kartlar)
+        for i in range(0, len(idler), 500):
+            parca = idler[i:i + 500]
+            ciftler |= {(s, d) for s, d in session.execute(
+                select(StokLotu.stok_id, StokLotu.depo_id).where(StokLotu.stok_id.in_(parca)).distinct())}
+            ciftler |= {(s, d) for s, d in session.execute(
+                select(StokHareketi.stok_id, StokHareketi.depo_id).where(StokHareketi.stok_id.in_(parca)).distinct())}
+            ciftler |= {(s, d) for s, d in session.execute(
+                select(StokUyariAyari.stok_id, StokUyariAyari.depo_id).where(
+                    StokUyariAyari.stok_id.in_(parca), StokUyariAyari.depo_id.is_not(None)))}
+        vid = StokUyariService._varsayilan_depo_id(session)
+        if vid:
+            ciftler |= {(s, vid) for s in set(kartlar) - {s for s, _d in ciftler}}
+        genel = StokUyariService.genel_ayarlar(session)
+        varsayilan_adi = session.get(Depo, vid).ad if vid else None
+        simdi = datetime.now()
+        kayitlar = []
+        for stok_id, depo_id in sorted(ciftler):
+            depo = session.get(Depo, depo_id)
+            if depo is None:
+                continue
+            kart = kartlar[stok_id]
+            h = StokUyariService.hesapla(session, kart, depo, genel, None, varsayilan_adi)
+            if not (h["nedenler"] and h["takip"]):
+                continue
+            gecici = StokIhtiyac(stok_id=stok_id, depo_id=depo_id, aktif=True, olay_no=0,
+                                 ilk_olusma=None, goruldu=True, row_version=None)
+            StokUyariService._degerleri_yaz(gecici, h, simdi)
+            kayitlar.append((gecici, kart, depo))
+        return kayitlar
+
+    @staticmethod
     def listele(filtre: dict[str, Any] | None = None) -> dict[str, Any]:
         """İhtiyaç listesi. filtre: depo_id, arama, marka, grup, tedarikci, neden, durum,
         ertelenenler (bool), kapananlar (bool), donem_gun (30/60/90) veya bas/bit."""
@@ -1122,7 +1171,15 @@ class StokUyariService:
             if neden in NEDEN_ETIKET:
                 q = q.where(StokIhtiyac.nedenler.like(f"%{neden}%"))
             arama = _tr_kucuk(filtre.get("arama"))
-            kayitlar = session.execute(q).all()
+            if "kapsam" in filtre:
+                from database.stok_kapsam import AKTIF, PASIF, kapsam_coz, kapsam_kosullari
+
+                kapsam = kapsam_coz(filtre.get("kapsam"))
+                kayitlar = [] if kapsam == PASIF else list(session.execute(q.where(*kapsam_kosullari(AKTIF))).all())
+                if kapsam != AKTIF:
+                    kayitlar += StokUyariService._pasif_ihtiyac_kayitlari(session, arama)
+            else:
+                kayitlar = session.execute(q).all()
             if arama:
                 barkodlu = {sid for (sid,) in session.execute(
                     select(StokBarkod.stok_id).where(func.lower(StokBarkod.barkod).like(f"%{arama}%")))}
@@ -1143,7 +1200,7 @@ class StokUyariService:
             donem_alis = StokUyariService.alis_gecmisi(session, kodlar, bas, bit)
             donem_satis = StokUyariService.satis_gecmisi(session, kodlar, bas, bit)
             alis_iade, satis_iade = StokUyariService._iade_toplamlari(session, kodlar, bas, bit, kartlar)
-            baglar = StokUyariService._bag_ozeti(session, [r[0].id for r in kayitlar])
+            baglar = StokUyariService._bag_ozeti(session, [r[0].id for r in kayitlar if r[0].id is not None])
             cari_kayitlari = list(session.scalars(select(Cari)).all()) if kayitlar else []
             cariler = {c.id: c.unvan for c in cari_kayitlari}
             sistem_idler = {int(c.id) for c in cari_kayitlari if _sistem_tedarikci_mi(c)}

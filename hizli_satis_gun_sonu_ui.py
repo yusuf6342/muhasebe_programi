@@ -316,6 +316,10 @@ class HizliSatisGunSonuDialog(tk.Toplevel):
             self.tarih_entry.delete(0, "end")
             self.tarih_entry.insert(0, _tarih_metin(self.tarih))
 
+        from database.islem_siralama import kayitlari_sirala
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(self.tablo)
         for i in self.tablo.get_children():
             self.tablo.delete(i)
         self._satirlar = []
@@ -336,7 +340,7 @@ class HizliSatisGunSonuDialog(tk.Toplevel):
             )
             return
 
-        self._satirlar = list(paket.get("faturalar") or [])
+        self._satirlar = kayitlari_sirala(paket.get("faturalar") or [], tarih="fatura_tarihi", kimlik="fatura_id")
         for s in self._satirlar:
             tarih_saat = f"{_tarih_metin(s.get('fatura_tarihi'))} {s.get('islem_saati') or ''}".strip()
             # Ödeme durumu (Kapandı / Ödenmedi / Kısmen); evrak AÇIK ile karıştırma
@@ -360,6 +364,7 @@ class HizliSatisGunSonuDialog(tk.Toplevel):
                 ),
                 tags=(tag,),
             )
+        gorunum_ver(self.tablo, gorunum)
 
         gecerli = int(paket.get("gecerli_adet") or 0)
         toplam = paket.get("gecerli_toplam") or Decimal("0")

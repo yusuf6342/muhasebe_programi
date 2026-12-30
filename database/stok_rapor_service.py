@@ -28,6 +28,9 @@ from database.models.stok import (
     StokKarti,
     StokLotu,
 )
+from database.stok_kapsam import (
+    AKTIF, PASIF, TUMU, kapsam_coz, kapsam_etiketi, kapsam_kosullari, kart_durumu, satir_kapsamda_mi,
+)
 from database.stok_service import CIKIS_HAREKETLERI, GIRIS_HAREKETLERI, StokService
 from database.turkce_normalize import turkce_normalize
 
@@ -85,11 +88,28 @@ def _tablo_var(session, ad: str) -> bool:
         return False
 
 
-def _kartlar(session, arama: str = "", grup_id=None, *, pasif_dahil: bool = False) -> list[StokKarti]:
-    q = select(StokKarti).options(selectinload(StokKarti.birimler))
-    if not pasif_dahil:
-        q = q.where(StokKarti.aktif.is_(True))
-    hedef = turkce_normalize((arama or "").strip())
+def _arama_kosullari(arama: str) -> list:
+    """Rapor ürün araması: kod / ad / barkod (ek ve birim barkodları dahil), çok kelimeli."""
+    from sqlalchemy import or_
+
+    from database.sqlite_funcs import tr_herhangi_icerir, tr_icerir
+
+    kosullar = []
+    for blok in (arama or "").split():
+        kosullar.append(or_(
+            tr_herhangi_icerir((StokKarti.stok_kodu, StokKarti.stok_adi, StokKarti.barkod), blok),
+            StokKarti.id.in_(select(StokBarkod.stok_id).where(tr_icerir(StokBarkod.barkod, blok))),
+            StokKarti.id.in_(select(StokBirim.stok_id).where(
+                StokBirim.birim_barkod.is_not(None), tr_icerir(StokBirim.birim_barkod, blok))),
+        ))
+    return kosullar
+
+
+def _kartlar(session, arama: str = "", grup_id=None, *, pasif_dahil: bool = False,
+             kapsam: str | None = None) -> list[StokKarti]:
+    kapsam = kapsam_coz(kapsam if kapsam is not None else (TUMU if pasif_dahil else AKTIF))
+    q = select(StokKarti).options(selectinload(StokKarti.birimler)).where(
+        *kapsam_kosullari(kapsam), *_arama_kosullari(arama))
     # DOC5: tek id veya üst+alt genişletilmiş id kümesi
     if grup_id in (None, "", set(), [], ()):
         grup_izin = None
@@ -110,11 +130,8 @@ def _kartlar(session, arama: str = "", grup_id=None, *, pasif_dahil: bool = Fals
         except (TypeError, ValueError):
             grup_izin = None
     out = []
-    for k in session.scalars(q.order_by(StokKarti.stok_kodu)).all():
+    for k in session.scalars(q.order_by(StokKarti.stok_kodu, StokKarti.id)).all():
         if getattr(k, "is_deleted", False) or _hizmet(k):
-            continue
-        if hedef and hedef not in turkce_normalize(k.stok_kodu or "") and hedef not in turkce_normalize(
-                k.stok_adi or "") and hedef not in turkce_normalize(k.barkod or ""):
             continue
         if grup_izin and not (grup_izin & {k.ana_grup_id, k.tali_grup_id, k.alt_grup_id}):
             continue
@@ -231,12 +248,13 @@ def _grup_meta(session):
 # 2) Stok durumu / kullanılabilir miktar
 # ---------------------------------------------------------------------------
 
-def stok_durumu(*, depo: str | None = None, arama: str = "", grup_id=None, sifir_dahil: bool = False) -> dict:
+def stok_durumu(*, depo: str | None = None, arama: str = "", grup_id=None, sifir_dahil: bool = False,
+                kapsam: str = AKTIF) -> dict:
     _yetki()
     maliyet_ok = maliyet_gorunur()
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
-        kartlar = _kartlar(s, arama, grup_id)
+        kartlar = _kartlar(s, arama, grup_id, kapsam=kapsam)
         kod_kart = {k.stok_kodu: k for k in kartlar}
         lotlar = _lot_bakiyeleri(s)
         alis, satis, cevrimsiz = _bekleyenler(s, kod_kart)
@@ -272,7 +290,8 @@ def stok_durumu(*, depo: str | None = None, arama: str = "", grup_id=None, sifir
             r = {"urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi, "birim": k.birim or "Adet", "depo": ad,
                  "mevcut": mevcut, "rezervasyon": SIFIR, "bekleyen_satis": bs, "kullanilabilir": kullanilabilir,
                  "bekleyen_alis": ba, "ongorulen": kullanilabilir + ba, "yoldaki": SIFIR,
-                 "deger": _q2(v) if v is not None else None, "aciklama": "; ".join(notlar), "stok_id": k.id}
+                 "deger": _q2(v) if v is not None else None, "aciklama": "; ".join(notlar), "stok_id": k.id,
+                 "stok_durumu": kart_durumu(k)}
             satirlar.append(r)
             toplam["mevcut"] += mevcut
             toplam["bekleyen_satis"] += bs
@@ -294,7 +313,7 @@ def stok_durumu(*, depo: str | None = None, arama: str = "", grup_id=None, sifir
                             "bekleyen_satis": toplam["bekleyen_satis"], "kullanilabilir": ku,
                             "bekleyen_alis": toplam["bekleyen_alis"], "ongorulen": ku + toplam["bekleyen_alis"],
                             "yoldaki": SIFIR, "deger": _q2(toplam["deger"]) if maliyet_ok else None,
-                            "stok_id": k.id})
+                            "stok_id": k.id, "stok_durumu": kart_durumu(k)})
     depolar_l = sorted(depo_ozet.values(), key=lambda o: o["depo"])
     for o in depolar_l:
         o["deger"] = _q2(o["deger"]) if maliyet_ok else None
@@ -358,7 +377,7 @@ def _satis_fiyatlari(session) -> dict[int, Decimal]:
 
 
 def degerleme(*, tarih: date | None = None, yontem: str = FIFO, depo: str | None = None, arama: str = "",
-              grup_id=None, satis_fiyati: bool = False) -> dict:
+              grup_id=None, satis_fiyati: bool = False, kapsam: str = AKTIF) -> dict:
     from database.satis_maliyet_motoru import MaliyetMotoru
 
     _yetki()
@@ -369,7 +388,7 @@ def degerleme(*, tarih: date | None = None, yontem: str = FIFO, depo: str | None
     maliyet_ok = maliyet_gorunur()
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
-        kartlar = {k.id: k for k in _kartlar(s, arama, grup_id, pasif_dahil=True)}
+        kartlar = {k.id: k for k in _kartlar(s, arama, grup_id, kapsam=kapsam)}
         hizmet_sayisi = sum(1 for k in s.scalars(select(StokKarti)).all() if _hizmet(k))
         fifo = StokService.fifo_envanter_degerleri(s, tarih)
         maliyetsiz: dict[tuple[int, int], Decimal] = defaultdict(lambda: SIFIR)
@@ -416,7 +435,7 @@ def degerleme(*, tarih: date | None = None, yontem: str = FIFO, depo: str | None
                 "stok_id": sid, "urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi, "birim": kart.birim or "Adet",
                 "depo": ad, **meta(kart), "miktar": miktar, "birim_maliyet": birim, "toplam_maliyet": tutar,
                 "yontem": yontemler[yontem], "maliyet_kaynagi": kaynak, "durum": durum,
-                "pasif": "" if kart.aktif else "Pasif kart",
+                "pasif": "" if kart.aktif else "Pasif kart", "stok_durumu": kart_durumu(kart),
                 "satis_fiyati": fiyat, "satis_degeri": _q2(miktar * fiyat) if fiyat is not None and miktar > 0 else None,
             })
     if not maliyet_ok:
@@ -445,7 +464,8 @@ def degerleme(*, tarih: date | None = None, yontem: str = FIFO, depo: str | None
         return liste
 
     urunler = ozet(lambda r: r["urun_kodu"], lambda r: {"urun_kodu": r["urun_kodu"], "urun_adi": r["urun_adi"],
-                                                         "birim": r["birim"]})
+                                                         "birim": r["birim"], "stok_id": r["stok_id"],
+                                                         "stok_durumu": r["stok_durumu"]})
     for u in urunler:
         if len({r["birim"] for r in satirlar if r["urun_kodu"] == u["urun_kodu"]}) > 1:
             u["miktar"] = None
@@ -466,7 +486,7 @@ def degerleme(*, tarih: date | None = None, yontem: str = FIFO, depo: str | None
         "Eksik maliyetli satırlar sıfır sayılmaz; değer toplamına katılmaz ve 'Eksik / Negatif' sekmesinde listelenir. "
         "Kısmi eksik satırlarda yalnız maliyeti bilinen katmanların değeri toplama girer.",
         "Negatif stok satırları değerlenmez ve toplama katılmaz.",
-        f"Kapsam: aktif ve pasif stok kartları (pasif olanlar işaretli); hizmet kartları ({hizmet_sayisi}) stok "
+        f"Kapsam: {kapsam_etiketi(kapsam)}; hizmet kartları ({hizmet_sayisi}) stok "
         "tutmadığı için hariçtir.",
     ]
     if yontem != FIFO:
@@ -514,7 +534,7 @@ def _stoksuz_donemler(hareketler: list[tuple[date, str, Decimal]], bugun: date) 
 
 
 def kritik_tukenen(*, donem_gun: int = 90, depo: str | None = None, arama: str = "", grup_id=None,
-                   bugun: date | None = None) -> dict:
+                   bugun: date | None = None, kapsam: str = AKTIF) -> dict:
     from database.models.stok_uyari import StokUyariAyari
     from database.stok_uyari_service import StokUyariService
 
@@ -527,7 +547,7 @@ def kritik_tukenen(*, donem_gun: int = 90, depo: str | None = None, arama: str =
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
         depo_id = next((i for i, a in depolar.items() if a == depo), None) if depo else None
-        kartlar = _kartlar(s, arama, grup_id)
+        kartlar = _kartlar(s, arama, grup_id, kapsam=kapsam)
         kod_kart = {k.stok_kodu: k for k in kartlar}
         lotlar = _lot_bakiyeleri(s)
         alis, sat, _c = _bekleyenler(s, kod_kart)
@@ -562,7 +582,7 @@ def kritik_tukenen(*, donem_gun: int = 90, depo: str | None = None, arama: str =
             else:
                 durum = ""
             son = (son_alis.get(k.stok_kodu) or [None])[0]
-            r = {"stok_id": k.id, "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi, "birim": k.birim or "Adet",
+            r = {"stok_id": k.id, "stok_durumu": kart_durumu(k), "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi, "birim": k.birim or "Adet",
                  "durum": durum, "mevcut": mevcut, "bekleyen_satis": bs, "kullanilabilir": kullanilabilir,
                  "minimum": minimum if minimum and minimum > 0 else None,
                  "minimum_kaynagi": ayar.get("kaynak", {}).get("minimum", "") if minimum else "",
@@ -590,7 +610,7 @@ def kritik_tukenen(*, donem_gun: int = 90, depo: str | None = None, arama: str =
             for sid, liste in har.items():
                 kart = kart_id[sid]
                 for p in _stoksuz_donemler(liste, b)[-10:]:
-                    gecmis.append({"urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi, "bas": p["bas"],
+                    gecmis.append({"stok_id": kart.id, "stok_durumu": kart_durumu(kart), "urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi, "bas": p["bas"],
                                    "bit": p["bit"], "gun": p["gun"],
                                    "durum": "Devam ediyor" if p["devam"] else "Stok yeniden girdi",
                                    "son_satis": son_satis.get(kart.stok_kodu)})
@@ -615,7 +635,8 @@ def kritik_tukenen(*, donem_gun: int = 90, depo: str | None = None, arama: str =
 # ---------------------------------------------------------------------------
 
 def yavas_satilmayan(*, bas: date, bit: date, esik_gun: int = 90, yeni_gun: int = 30, depo: str | None = None,
-                     arama: str = "", grup_id=None, tur: str = "tumu", bugun: date | None = None) -> dict:
+                     arama: str = "", grup_id=None, tur: str = "tumu", bugun: date | None = None,
+                     kapsam: str = AKTIF) -> dict:
     """tur: tumu | hic_satilmayan | yavas | yeni."""
     _yetki()
     b = bugun or date.today()
@@ -625,7 +646,7 @@ def yavas_satilmayan(*, bas: date, bit: date, esik_gun: int = 90, yeni_gun: int 
     son_satis = _son_satislar(b)
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
-        kartlar = _kartlar(s, arama, grup_id)
+        kartlar = _kartlar(s, arama, grup_id, kapsam=kapsam)
         meta = _grup_meta(s)
         lotlar = _lot_bakiyeleri(s)
         fifo = StokService.fifo_envanter_degerleri(s) if maliyet_ok else {}
@@ -658,7 +679,7 @@ def yavas_satilmayan(*, bas: date, bit: date, esik_gun: int = 90, yeni_gun: int 
             continue
         if tur != "tumu" and tur != kod:
             continue
-        satirlar.append({"stok_id": k.id, "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi,
+        satirlar.append({"stok_id": k.id, "stok_durumu": kart_durumu(k), "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi,
                          "birim": k.birim or "Adet", **meta(k), "miktar": mevcut,
                          "maliyet_degeri": _q2(deger) if deger is not None else None,
                          "son_satis": son_t, "son_satis_gun": gun,
@@ -702,13 +723,14 @@ def _kova(gun: int) -> str:
     return YAS_KOVALARI[0][2]
 
 
-def yaslandirma(*, tarih: date | None = None, depo: str | None = None, arama: str = "", grup_id=None) -> dict:
+def yaslandirma(*, tarih: date | None = None, depo: str | None = None, arama: str = "", grup_id=None,
+                kapsam: str = AKTIF) -> dict:
     _yetki()
     tarih = tarih or date.today()
     maliyet_ok = maliyet_gorunur()
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
-        kartlar = {k.id: k for k in _kartlar(s, arama, grup_id, pasif_dahil=True)}
+        kartlar = {k.id: k for k in _kartlar(s, arama, grup_id, kapsam=kapsam)}
         lot_q = _lot_bakiyesi_tarihte(s, tarih)
         lotlar = {int(l.id): l for l in s.scalars(select(StokLotu)).all()}
         lotsuz = {int(sid) for (sid,) in s.execute(select(StokHareketi.stok_id).where(
@@ -721,7 +743,7 @@ def yaslandirma(*, tarih: date | None = None, depo: str | None = None, arama: st
         kart = kartlar.get(int(lot.stok_id))
         if kart is None or not _depo_eslesir(depolar.get(int(lot.depo_id)), depo):
             continue
-        r = urun.setdefault(kart.id, {"stok_id": kart.id, "urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi,
+        r = urun.setdefault(kart.id, {"stok_id": kart.id, "stok_durumu": kart_durumu(kart), "urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi,
                                       "birim": kart.birim or "Adet", "miktar": SIFIR, "deger": SIFIR,
                                       "devir_miktar": SIFIR, "devir_deger": SIFIR, "_yas": SIFIR, "_yas_q": SIFIR,
                                       "en_eski": None,
@@ -778,7 +800,7 @@ def yaslandirma(*, tarih: date | None = None, depo: str | None = None, arama: st
 # ---------------------------------------------------------------------------
 
 def devir_yeterlilik(*, bas: date, bit: date, depo: str | None = None, arama: str = "", grup_id=None,
-                     bugun: date | None = None) -> dict:
+                     bugun: date | None = None, kapsam: str = AKTIF) -> dict:
     _yetki()
     if bit < bas:
         raise ValueError("Bitiş, başlangıçtan önce olamaz.")
@@ -789,7 +811,7 @@ def devir_yeterlilik(*, bas: date, bit: date, depo: str | None = None, arama: st
     satis = satis_ozeti(bas, bit, {"depo": depo} if depo else None)
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
-        kartlar = _kartlar(s, arama, grup_id)
+        kartlar = _kartlar(s, arama, grup_id, kapsam=kapsam)
         kod_kart = {k.stok_kodu: k for k in kartlar}
         lotlar = _lot_bakiyeleri(s)
         _a, sat, _c = _bekleyenler(s, kod_kart)
@@ -831,7 +853,7 @@ def devir_yeterlilik(*, bas: date, bit: date, depo: str | None = None, arama: st
         else:
             devir = (cogs / ort).quantize(Decimal("0.01"))
             kalma = (Decimal(gun) / devir).quantize(Decimal("0.1")) if devir > 0 else None
-        satirlar.append({"stok_id": k.id, "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi,
+        satirlar.append({"stok_id": k.id, "stok_durumu": kart_durumu(k), "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi,
                          "birim": k.birim or "Adet", "net_satis_miktari": net_m,
                          "gunluk_hiz": hiz.quantize(Decimal("0.001")) if hiz else None,
                          "mevcut": mevcut, "kullanilabilir": kullanilabilir, "yeterlilik_gun": yeterlilik,
@@ -861,12 +883,11 @@ def devir_yeterlilik(*, bas: date, bit: date, depo: str | None = None, arama: st
 # ---------------------------------------------------------------------------
 
 def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: str | None = None, arama: str = "",
-                   sadece_farkli: bool = True) -> dict:
+                   sadece_farkli: bool = True, kapsam: str = AKTIF) -> dict:
     from database.models.stok_sayim import StokSayimFisi, StokSayimSatiri
 
     _yetki()
     maliyet_ok = maliyet_gorunur()
-    hedef = turkce_normalize((arama or "").strip())
     satirlar = []
     with get_session() as s:
         if not _tablo_var(s, StokSayimFisi.__tablename__):
@@ -879,6 +900,7 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
              .where(StokSayimFisi.durum.in_(("FARK VAR", "TAMAM")))
              # Sayılmamış (boş) satır = sayılmadı; 0 sayılmış demektir
              .where((StokSayimSatiri.sayilan_miktar.is_not(None)) | (StokSayimSatiri.eski_fark.is_(True))))
+        q = q.where(*kapsam_kosullari(kapsam), *_arama_kosullari(arama))
         if bas:
             q = q.where(StokSayimFisi.fis_tarihi >= bas)
         if bit:
@@ -903,9 +925,6 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
             fark = _d(satir.fark)
             if sadece_farkli and fark == 0:
                 continue
-            if hedef and hedef not in turkce_normalize(kart.stok_kodu or "") and hedef not in turkce_normalize(
-                    kart.stok_adi or ""):
-                continue
             d = duzeltme.get((fis.fis_no, int(kart.id)))
             gecmisten = bool(satir.eski_fark)
             if gecmisten:
@@ -925,7 +944,7 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
             else:
                 bagli = f"{fis.fis_no} ({', '.join(sorted(d['turler']))})"
             satirlar.append({
-                "fis_id": fis.id, "tarih": fis.fis_tarihi, "fis_no": fis.fis_no, "depo": depo_adi,
+                "fis_id": fis.id, "stok_id": kart.id, "stok_durumu": kart_durumu(kart), "tarih": fis.fis_tarihi, "fis_no": fis.fis_no, "depo": depo_adi,
                 "urun_kodu": kart.stok_kodu, "urun_adi": kart.stok_adi, "birim": kart.birim or "Adet",
                 "sistem": None if gecmisten else _d(satir.sistem_miktar),
                 "sayilan": None if gecmisten else _d(satir.sayilan_miktar), "fark": fark,
@@ -958,7 +977,7 @@ def sayim_farklari(*, bas: date | None = None, bit: date | None = None, depo: st
 # ---------------------------------------------------------------------------
 
 def transfer_takibi(*, bas: date | None = None, bit: date | None = None, depo: str | None = None, arama: str = "",
-                    bugun: date | None = None) -> dict:
+                    bugun: date | None = None, kapsam: str = AKTIF) -> dict:
     _yetki()
     b = bugun or date.today()
     hedef = turkce_normalize((arama or "").strip())
@@ -997,6 +1016,8 @@ def transfer_takibi(*, bas: date | None = None, bit: date | None = None, depo: s
                 if hedef and hedef not in turkce_normalize(kod) and hedef not in turkce_normalize(u["urun_adi"] or ""):
                     continue
                 kart = kod_kart.get(kod)
+                if not satir_kapsamda_mi(kart, kapsam):
+                    continue
                 sid = kart.id if kart else -1
                 gonderilen = har.get((f.fis_no, sid, f.cikis_depo, "TRANSFER ÇIKIŞ"), SIFIR)
                 alinan = har.get((f.fis_no, sid, f.giris_depo, "TRANSFER GİRİŞ"), SIFIR)
@@ -1011,7 +1032,8 @@ def transfer_takibi(*, bas: date | None = None, bit: date | None = None, depo: s
                     durum = "Uyumsuz: fiş miktarından farklı"
                 else:
                     durum = "Tamamlandı"
-                satirlar.append({"fis_id": f.id, "tarih": f.fis_tarihi, "fis_no": f.fis_no, "kaynak": f.cikis_depo,
+                satirlar.append({"fis_id": f.id, "stok_id": kart.id if kart else None, "stok_durumu": kart_durumu(kart),
+                                 "tarih": f.fis_tarihi, "fis_no": f.fis_no, "kaynak": f.cikis_depo,
                                  "hedef": f.giris_depo, "urun_kodu": kod, "urun_adi": u["urun_adi"],
                                  "birim": (kart.birim if kart else u["birim"]) or "Adet",
                                  "fis_miktari": u["fis_temel"], "gonderilen": gonderilen, "alinan": alinan,
@@ -1038,7 +1060,7 @@ def _belge_nolari(session, model, alan: str, *kosul) -> set[str]:
     return {n for (n,) in session.execute(select(getattr(model, alan)).where(*kosul)).all() if n}
 
 
-def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None) -> dict:
+def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None, kapsam: str = AKTIF) -> dict:
     from database.models.alis_faturasi import AlisFaturasi, AlisFaturasiSatiri
     from database.models.alis_iade_faturasi import AlisIadeFaturasi, AlisIadeFaturasiSatiri
     from database.models.satis_faturasi import SatisFaturasi, SatisFaturasiSatiri
@@ -1048,18 +1070,37 @@ def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None
     _yetki()
     sorunlar: list[dict] = []
 
-    def ekle(tur, derece, urun="", depo_ad="", belge="", aciklama="", oneri=""):
-        sorunlar.append({"hata_turu": tur, "onem": derece, "urun": urun, "depo": depo_ad, "belge": belge,
-                         "aciklama": aciklama, "oneri": oneri})
+    kapsam = kapsam_coz(kapsam)
+
+    def _bulgu_kapsami(idler) -> str:
+        # Kartı bulunamayan veya silinmiş kart bulguları denetimden düşmesin diye varsayılan görünümde kalır.
+        canli = [kartlar[i] for i in idler if i in kartlar and not kartlar[i].is_deleted]
+        if canli and all(not k.aktif for k in canli):
+            return PASIF
+        return AKTIF
+
+    def ekle(tur, derece, urun="", depo_ad="", belge="", aciklama="", oneri="", idler=None):
+        idler = list(idler) if idler is not None else [getattr(urun, "sid", None)]
+        if kapsam != TUMU and _bulgu_kapsami(idler) != kapsam:
+            return
+        tek = kartlar.get(idler[0]) if len(idler) == 1 else None
+        sorunlar.append({"hata_turu": tur, "onem": derece, "urun": str(urun), "depo": depo_ad, "belge": belge,
+                         "aciklama": aciklama, "oneri": oneri,
+                         "stok_id": tek.id if tek is not None else None, "stok_durumu": kart_durumu(tek)})
 
     with get_session() as s:
         depolar = {d.id: d.ad for d in s.scalars(select(Depo)).all()}
         kartlar = {k.id: k for k in s.scalars(select(StokKarti).options(selectinload(StokKarti.birimler))).all()}
         kod_kart = {k.stok_kodu: k for k in kartlar.values()}
 
+        class _Urun(str):
+            sid: int
+
         def ad(sid):
             k = kartlar.get(int(sid))
-            return f"{k.stok_kodu} — {k.stok_adi}" if k else f"#{sid}"
+            u = _Urun(f"{k.stok_kodu} — {k.stok_adi}" if k else f"#{sid}")
+            u.sid = int(sid)
+            return u
 
         # Negatif stok ve lot / hareket bakiyesi
         lot_b = _lot_bakiyeleri(s)
@@ -1099,7 +1140,7 @@ def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None
             if kart is None or _hizmet(kart):
                 continue
             if _carpan(kart, birim) is None:
-                ekle("Geçersiz birim dönüşümü", "Orta", f"{kart.stok_kodu} — {kart.stok_adi}", "", baslik,
+                ekle("Geçersiz birim dönüşümü", "Orta", ad(kart.id), "", baslik,
                      f"'{birim}' biriminin temel birime ({kart.birim}) çevrimi stok kartında tanımlı değil.",
                      "Stok kartı → Barkod & Birimler → Alternatif Birimler bölümünde çarpanı tanımlayın.")
         # Mükerrer barkod / stok kodu
@@ -1115,7 +1156,7 @@ def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None
             if bk and len(idler) > 1:
                 ekle("Mükerrer barkod", "Yüksek", ", ".join(ad(i) for i in sorted(idler)), "", bk,
                      f"Aynı barkod {len(idler)} farklı stok kartında kayıtlı.",
-                     "Barkodun hangi ürüne ait olduğunu belirleyip diğer karttan kaldırın.")
+                     "Barkodun hangi ürüne ait olduğunu belirleyip diğer karttan kaldırın.", idler=sorted(idler))
         kodlar: dict[str, list[StokKarti]] = defaultdict(list)
         for k in kartlar.values():
             kodlar[turkce_normalize((k.stok_kodu or "").strip())].append(k)
@@ -1123,7 +1164,7 @@ def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None
             if len(liste) > 1:
                 ekle("Mükerrer stok kodu", "Orta", ", ".join(f"{k.stok_kodu} — {k.stok_adi}" for k in liste), "", "",
                      "Büyük/küçük harf veya boşluk farkıyla aynı stok kodu birden çok kartta.",
-                     "Kartları karşılaştırın; gerekirse Stok Birleştir ile güvenli birleştirin.")
+                     "Kartları karşılaştırın; gerekirse Stok Birleştir ile güvenli birleştirin.", idler=[k.id for k in liste])
         # Kaynak evrak ↔ hareket miktarı / depo
         hareketler: dict[tuple[str, str, int], dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: SIFIR))
         tum_hareket = s.execute(select(StokHareketi.id, StokHareketi.hareket_turu, StokHareketi.belge_no,
@@ -1245,6 +1286,11 @@ def tutarlilik_kontrolu(*, onem: str | None = None, hata_turu: str | None = None
                 kaynaklar["PAKET GİRİŞ"] = kaynaklar["PAKET ÇIKIŞ"] = _belge_nolari(s, StokPaketUretim, "fis_no")
         except Exception:  # noqa: BLE001
             pass
+        from database.models.sarf_tuketim import DURUM_ONAYLI as _SARF_ONAYLI, SarfTuketimFisi
+
+        if _tablo_var(s, SarfTuketimFisi.__tablename__):
+            kaynaklar["SARF TÜKETİM ÇIKIŞ"] = set(s.scalars(select(SarfTuketimFisi.fis_no).where(
+                SarfTuketimFisi.durum == _SARF_ONAYLI)))
         goruldu = set()
         for _hid, tur, belge, sid, did, m, *_r in tum_hareket:
             bilinen = kaynaklar.get(tur)
@@ -1661,7 +1707,7 @@ def _siralama_anahtari(alan: str):
 
 def yatirim_verimliligi(*, bas: date, bit: date, yontem: str = FIFO, depo: str | None = None, arama: str = "",
                         ana_grup_id=None, tali_grup_id=None, alt_grup_id=None, grup_seviyesi: str = "ana",
-                        siralama: str = "brut_kar", bugun: date | None = None) -> dict:
+                        siralama: str = "brut_kar", bugun: date | None = None, kapsam: str = AKTIF) -> dict:
     """Ürün / grup bazında stokta bağlı sermayenin ürettiği brüt kâr (GMROI), devir hızı ve stokta kalma süresi."""
     from database.access import maliyet_zorunlu
     from database.satis_kar_analiz_service import SatisKarAnalizService
@@ -1695,7 +1741,8 @@ def yatirim_verimliligi(*, bas: date, bit: date, yontem: str = FIFO, depo: str |
         hizmet_kodlari = {k for k, tur in s.execute(select(StokKarti.stok_kodu, StokKarti.kart_turu)).all()
                           if "hizmet" in (tur or "").casefold()}
         tum_kodlar = {k for (k,) in s.execute(select(StokKarti.stok_kodu)).all()}
-        kartlar = [k for k in _kartlar(s, arama, None, pasif_dahil=True)
+        canli_kodlar = {k for (k,) in s.execute(select(StokKarti.stok_kodu).where(*kapsam_kosullari(TUMU))).all()}
+        kartlar = [k for k in _kartlar(s, arama, None, kapsam=kapsam)
                    if all(not v or getattr(k, a) == int(v) for a, v in gruplar_f.items())]
         kart_id = {k.id: k for k in kartlar}
         meta = _grup_meta(s)
@@ -1733,11 +1780,12 @@ def yatirim_verimliligi(*, bas: date, bit: date, yontem: str = FIFO, depo: str |
         satirlar.append(_verimlilik_satiri(k.stok_kodu, k.stok_adi, k.birim or "Adet", metalar[k.id], t, d,
                                            bas_q, son_q, stok_nedeni, gun,
                                            son_alis.get(k.stok_kodu), son_satis.get(k.stok_kodu),
-                                           stok_id=k.id, pasif="" if k.aktif else "Pasif kart"))
-    if not filtreli:
+                                           stok_id=k.id, pasif="" if k.aktif else "Pasif kart",
+                                           stok_durumu=kart_durumu(k)))
+    if not filtreli and kapsam_coz(kapsam) != PASIF:
         kart_kodlari = {k.stok_kodu for k in kartlar}
         for kod, t in satis.items():
-            if kod in hizmet_kodlari or kod in kart_kodlari:
+            if kod in hizmet_kodlari or kod in kart_kodlari or kod in canli_kodlar:
                 continue
             neden = "Stok kartı bulunamadı — stok değeri yok" if kod not in tum_kodlar else \
                 "Stok kartı silinmiş — stok değeri yok"
@@ -1816,7 +1864,7 @@ def yatirim_verimliligi(*, bas: date, bit: date, yontem: str = FIFO, depo: str |
 
 
 def _verimlilik_satiri(kod, ad, birim, meta, t, d, bas_q, son_q, stok_nedeni, gun, son_alis, son_satis,
-                       stok_id=None, pasif="") -> dict:
+                       stok_id=None, pasif="", stok_durumu="—") -> dict:
     nedenler = list(stok_nedeni)
     net = t["net"] if t else SIFIR
     eksik_satir = t["eksik_satir"] if t else 0
@@ -1836,7 +1884,7 @@ def _verimlilik_satiri(kod, ad, birim, meta, t, d, bas_q, son_q, stok_nedeni, gu
             "ort_stok": _deger(ort), "net_satis": _q2(net),
             "net_miktar": net_miktar if net_miktar is not None else HESAPLANAMADI,
             "smm": _deger(smm), "brut_kar": _deger(kar), **oran, "son_alis": son_alis, "son_satis": son_satis,
-            "pasif": pasif, "hesap_notu": "; ".join(nedenler),
+            "pasif": pasif, "stok_durumu": stok_durumu, "hesap_notu": "; ".join(nedenler),
             "_tam": not stok_nedeni and ort is not None and smm is not None,
             "_ort": ort if ort is not None else SIFIR, "_smm": smm or SIFIR, "_kar": kar or SIFIR, "_net": net}
 

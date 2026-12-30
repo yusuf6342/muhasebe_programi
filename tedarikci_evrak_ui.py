@@ -148,15 +148,26 @@ class TedarikciEvraklariDialog(tk.Toplevel):
         except Exception as hata:
             messagebox.showerror("Alış Evrakları", str(hata), parent=self)
             return
+        from database.islem_siralama import tablo_saatleri, zaman_sirala
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        kaynaklar = {"siparis": "alis_siparisleri", "irsaliye": "alis_irsaliyeleri", "fatura": "alis_faturalari",
+                     "iade": "alis_iade_faturalari"}
         for anahtar, baslik, kolonlar in SEKMELER:
             tablo = self.tablolar[anahtar]
+            gorunum = gorunum_al(tablo)
             tablo.delete(*tablo.get_children())
             kayitlar = veriler.get(anahtar, [])
+            kaynak = kaynaklar.get(anahtar)
+            saatler = tablo_saatleri(kaynak, [k["id"] for k in kayitlar]) if kaynak else {}
+            kayitlar = zaman_sirala(kayitlar, lambda k: k.get("tarih"), lambda k: saatler.get(int(k["id"])),
+                                    lambda k: k["id"])
             for kayit in kayitlar:
                 tablo.insert(
                     "", "end", iid=str(kayit["id"]),
                     values=[_hucre(k, kayit.get(k)) for k, _, _ in kolonlar],
                 )
+            gorunum_ver(tablo, gorunum)
             self.defter.tab(self.tablolar[anahtar].master, text=f"{baslik} ({len(kayitlar)})")
 
     @staticmethod

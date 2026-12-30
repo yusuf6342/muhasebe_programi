@@ -405,6 +405,9 @@ class RaporService:
             for belge in belgeler:
                 if tahsilat_belgesi_mi(belge.get("belge_no"), belge.get("tur")):
                     belge["islem_saati"] = saatler.get((belge.get("belge_no") or "").strip())
+            from database.olay_zaman_service import defter_saatlerini_ekle
+
+            defter_saatlerini_ekle(session, belgeler)
 
             belgeler.sort(key=lambda b: (b["tarih"], _sira_tur(b["tur"]), b["sira"]))
             calisan = Decimal("0")
@@ -459,7 +462,7 @@ class RaporService:
                     "tarih": islem.tarih,
                     "tur": islem.islem_turu,
                     "belge_no": islem.belge_no,
-                    "islem_saati": None,
+                    "islem_saati": getattr(islem, "islem_saati", None),
                     "cari_kodu": cari.cari_kodu if cari else "",
                     "cari_unvan": cari.unvan if cari else "",
                     "karsi_kodu": karsi.cari_kodu if karsi else "",
@@ -495,17 +498,15 @@ class RaporService:
                     s["islem_saati"] = saatler.get((s.get("belge_no") or "").strip())
                 elif cari_olay_turu_mu(s.get("tur")):
                     s["islem_saati"] = olay_saatleri.get((s.get("belge_no") or "").strip())
-            from database.islem_saati import saat_bilinen_mi
+            from database.islem_saati import saat_sira
+            from database.olay_zaman_service import defter_saatlerini_ekle
 
-            satirlar.sort(
-                key=lambda s: (
-                    s["tarih"] or date.min,
-                    0 if saat_bilinen_mi(s.get("islem_saati")) else 1,
-                    s.get("islem_saati") if saat_bilinen_mi(s.get("islem_saati")) else "",
-                    int(s.get("id") or 0),
-                ),
-                reverse=True,
-            )
+            defter_saatlerini_ekle(session, satirlar)
+            # Yeniden eskiye; aynı günde saati bilinmeyenler sonda.
+            satirlar.sort(key=lambda s: (saat_sira(s.get("islem_saati"))[1], int(s.get("id") or 0)),
+                          reverse=True)
+            satirlar.sort(key=lambda s: saat_sira(s.get("islem_saati"))[0])
+            satirlar.sort(key=lambda s: s["tarih"] or date.min, reverse=True)
             return {
                 "satirlar": satirlar,
                 "toplam_tahsilat": toplam_tahsilat,
@@ -567,6 +568,9 @@ class RaporService:
                     toplam_satis += net
                     toplam_maliyet += maliyet
                     satirlar.append({
+                        "fatura_id": fatura.id,
+                        "satir_id": satir.id,
+                        "islem_saati": fatura.islem_saati,
                         "fatura_no": fatura.fatura_no,
                         "tarih": fatura.fatura_tarihi,
                         "urun_kodu": satir.urun_kodu,
@@ -715,8 +719,12 @@ class RaporService:
         lot: str | None = None,
         tedarikci: str | None = None,
         maliyet_yontemi: str = "FIFO",
+        kapsam: str | None = "aktif",
     ) -> dict[str, Any]:
         """Satış faturalarından stok kar/zarar; çoklu filtre."""
+        from database.stok_kapsam import kapsam_coz, kart_durumu, satir_kapsamda_mi
+
+        kapsam = kapsam_coz(kapsam)
         stok_f = turkce_normalize((stok or "").strip())
         lot_f = turkce_normalize((lot or "").strip())
         tedarikci_f = turkce_normalize((tedarikci or "").strip())
@@ -742,6 +750,7 @@ class RaporService:
                 for l in session.scalars(select(StokLotu)).all():
                     lot_tedarikci[(l.stok_id, turkce_normalize(l.lot_no or ""))] = turkce_normalize(l.tedarikci or "")
 
+            kart_by_kod = {k.stok_kodu: k for k in session.scalars(select(StokKarti)).all()}
             satirlar = []
             carpan_cache: dict = {}
             toplam_satis = toplam_maliyet = Decimal("0")
@@ -752,6 +761,9 @@ class RaporService:
                     continue
                 cari = fatura.cari
                 for satir in fatura.satirlar:
+                    kapsam_karti = kart_by_kod.get(satir.urun_kodu)
+                    if not satir_kapsamda_mi(kapsam_karti, kapsam):
+                        continue
                     if stok_f and (
                         stok_f not in turkce_normalize(satir.urun_kodu or "")
                         and stok_f not in turkce_normalize(satir.urun_adi or "")
@@ -818,6 +830,8 @@ class RaporService:
                         "cari_unvan": cari.unvan if cari else "",
                         "urun_kodu": satir.urun_kodu,
                         "urun_adi": satir.urun_adi,
+                        "stok_id": kapsam_karti.id if kapsam_karti is not None else None,
+                        "stok_durumu": kart_durumu(kapsam_karti),
                         "lot": satir.lot_cikisi or satir.lot_no or "",
                         "miktar": satir.miktar,
                         "birim_fiyat": satir.birim_fiyat,
@@ -1027,8 +1041,12 @@ class RaporService:
         hareket_turu: str | None = None,
         belge_no: str | None = None,
         lot: str | None = None,
+        kapsam: str | None = "aktif",
     ) -> dict[str, Any]:
         """Stok hareketleri — çoklu filtre."""
+        from database.stok_kapsam import kapsam_coz, kapsam_idleri, kapsam_kosullari, kart_durumu
+
+        kapsam = kapsam_coz(kapsam)
         stok_f = turkce_normalize((stok or "").strip())
         depo_f = (depo_adi or "").strip()
         tur_f = (hareket_turu or "").strip()
@@ -1037,9 +1055,10 @@ class RaporService:
 
         with get_session() as session:
             depolar = {d.id: d.ad for d in session.scalars(select(Depo)).all()}
-            stoklar = {s.id: s for s in session.scalars(select(StokKarti)).all()}
+            stoklar = {s.id: s for s in session.scalars(select(StokKarti).where(*kapsam_kosullari(kapsam))).all()}
             lotlar = {l.id: l for l in session.scalars(select(StokLotu)).all()}
-            q = select(StokHareketi).order_by(StokHareketi.tarih.desc(), StokHareketi.id.desc())
+            q = select(StokHareketi).where(StokHareketi.stok_id.in_(kapsam_idleri(kapsam))).order_by(
+                StokHareketi.tarih.desc(), StokHareketi.id.desc())
             if baslangic:
                 q = q.where(StokHareketi.tarih >= baslangic)
             if bitis:
@@ -1074,6 +1093,8 @@ class RaporService:
                     "belge_no": h.belge_no,
                     "stok_kodu": stok_k.stok_kodu,
                     "stok_adi": stok_k.stok_adi,
+                    "stok_id": stok_k.id,
+                    "stok_durumu": kart_durumu(stok_k),
                     "depo": depo,
                     "lot_no": lot_no,
                     "yon": yon,
@@ -1093,6 +1114,7 @@ class RaporService:
         Özkaynak (hesaplanan) = Toplam Aktif − Toplam Borçlar (iki taraf dengelenir).
         """
         from database.finans_service import FinansService
+        from database.kmh_ay_sonu_plan_service import kart_kmh_ozeti
 
         yontem = maliyet_yontemi if maliyet_yontemi in _MALIYET_ANAHTAR else "FIFO"
         sifir = Decimal("0")
@@ -1131,9 +1153,10 @@ class RaporService:
             banka = (kart.banka_adi or "Banka").strip()
             # POS dahil varlık görünümü: operasyonel açık alacak (ledger toplamı değil)
             bak = FinansService.banka_bakiyeler_varlik(kart)
-            ham = FinansService.banka_bakiyeler(kart)
+            kmh_ozet = kart_kmh_ozeti(kart)
 
-            mev = bak.get("MEVDUAT") or sifir
+            # Birleşik toplamdan KMH alt hesapları ayrılır; aynı tutar iki kez sayılmaz
+            mev = (bak.get("MEVDUAT") or sifir) - kmh_ozet["varlik"] + kmh_ozet["borc"]
             if mev != 0:
                 mevduat_kalemleri.append(_satir(f"{banka} — Mevduat", mev, kaynak="mevduat"))
                 mevduat_toplam += mev
@@ -1145,13 +1168,13 @@ class RaporService:
                 )
                 pos_toplam += pos
 
-            kmh = ham.get("KMH") or sifir
+            kmh = kmh_ozet["varlik"]
             if kmh > 0:
                 kmh_varlik.append(_satir(f"{banka} — KMH", kmh, kaynak="kmh"))
                 kmh_varlik_toplam += kmh
-            elif kmh < 0:
+            if kmh_ozet["borc"] > 0:
                 # Kullanılan KMH → pasif (pozitif borç tutarı)
-                tutar = abs(kmh)
+                tutar = kmh_ozet["borc"]
                 kmh_borc.append(_satir(f"{banka} — KMH kullanımı", tutar, kaynak="kmh"))
                 kmh_borc_toplam += tutar
 
@@ -1318,8 +1341,7 @@ class RaporService:
         """
         from datetime import datetime as _dt
 
-        from database.masraf_dagitim_service import MasrafDagitimService
-        from database.gider_rapor_service import GiderRaporService
+        from database.gelir_gider_kaynak import gelir_gider_ozeti
 
         if bitis < baslangic:
             raise ValueError("Bitiş, başlangıçtan önce olamaz.")
@@ -1376,6 +1398,8 @@ class RaporService:
                         SatisFaturasi.durum != "İPTAL",
                         SatisFaturasi.onaylandi.is_(True),
                         or_(SatisFaturasi.is_deleted.is_(False), SatisFaturasi.is_deleted.is_(None)),
+                        SatisFaturasi.fatura_tarihi >= b0,
+                        SatisFaturasi.fatura_tarihi <= e0,
                     )
                     .options(selectinload(SatisFaturasi.satirlar))
                 ).all():
@@ -1387,7 +1411,8 @@ class RaporService:
 
                 for iade in session.scalars(
                     select(SatisIadeFaturasi)
-                    .where(SatisIadeFaturasi.durum != "İPTAL")
+                    .where(SatisIadeFaturasi.durum != "İPTAL", SatisIadeFaturasi.iade_tarihi >= b0,
+                           SatisIadeFaturasi.iade_tarihi <= e0)
                     .options(selectinload(SatisIadeFaturasi.satirlar))
                 ).all():
                     if iade.iade_tarihi < b0 or iade.iade_tarihi > e0:
@@ -1398,7 +1423,8 @@ class RaporService:
 
                 for fatura in session.scalars(
                     select(AlisFaturasi)
-                    .where(AlisFaturasi.durum != "İPTAL")
+                    .where(AlisFaturasi.durum != "İPTAL", AlisFaturasi.fatura_tarihi >= b0,
+                           AlisFaturasi.fatura_tarihi <= e0)
                     .options(selectinload(AlisFaturasi.satirlar))
                 ).all():
                     if fatura.fatura_tarihi < b0 or fatura.fatura_tarihi > e0:
@@ -1409,7 +1435,8 @@ class RaporService:
 
                 for iade in session.scalars(
                     select(AlisIadeFaturasi)
-                    .where(AlisIadeFaturasi.durum.not_in(("İPTAL", "TASLAK")))
+                    .where(AlisIadeFaturasi.durum.not_in(("İPTAL", "TASLAK")), AlisIadeFaturasi.iade_tarihi >= b0,
+                           AlisIadeFaturasi.iade_tarihi <= e0)
                     .options(selectinload(AlisIadeFaturasi.satirlar))
                 ).all():
                     if iade.iade_tarihi < b0 or iade.iade_tarihi > e0:
@@ -1418,7 +1445,8 @@ class RaporService:
                     alis_iade_brut += Decimal(str(t["ara_toplam"]))
                     alis_iade_iskonto += Decimal(str(t["iskonto"]))
 
-            maliyete_aktarilan = MasrafDagitimService.maliyete_aktarilan_toplam(b0, e0)
+            gg = gelir_gider_ozeti(b0, e0)
+            maliyete_aktarilan = gg["maliyete_aktarilan"]
             satis_iade_net = satis_iade_brut - satis_iade_iskonto
             # Satır toplamı (ara − iskonto − iade). Belge geneli indirim/masraf/yuvarlama yok.
             net_satir_bazli = brut_satis - satis_iskonto - satis_iade_net
@@ -1462,21 +1490,13 @@ class RaporService:
 
             hesaplama_surum = str(_ka.ozet.get("hesaplama_surum") or HESAPLAMA_SURUM)
 
-            from database.gelir_fisi_service import GelirFisiService
-
-            banka_faiz_geliri = GelirFisiService.faiz_geliri_tl(b0, e0)
-            from database.banka_dekont_service import BankaDekontService
-
-            banka_faiz_geliri = banka_faiz_geliri + BankaDekontService.gelir_etkisi_tl(b0, e0)
+            banka_faiz_geliri = gg["banka_gelir"]
+            diger_gelir = gg["diger_gelir"]
             from database.gelir_tablosu_detay import toplam_brut_kar_hesapla
 
-            kaynak = GiderRaporService.kaynak_satirlari(b0, e0)
-            gider_ozet = GiderRaporService._grupla(kaynak)
-            O = Decimal(str(gider_ozet["O"]))
-            F = Decimal(str(gider_ozet["F"]))
-            # Maliyete aktarılan stokta; aynı tutar O içinde tekrar düşülür
-            O = O - maliyete_aktarilan if O >= maliyete_aktarilan else sifir
-            E = O + F
+            gider_ozet = gg
+            # Maliyete aktarılan pay bağlı gider sınıfından düşülmüştür.
+            O, F, E = gg["O"], gg["F"], gg["E"]
             # Hizmet geliri KA net satış / brüt kâra dahil (1.3+); ikinci kez ekleme.
             # Banka faiz geliri satış kârında yoktur; toplam brüt kâra bir kez girer.
             # Komisyon düzeltmesi E içinde eksidir, burada tekrar gelir sayılmaz.
@@ -1486,6 +1506,7 @@ class RaporService:
                 banka_faiz=banka_faiz_geliri,
                 faaliyet=O,
                 finansman=F,
+                diger_gelir=diger_gelir,
             )
             toplam_brut_kar = kar_toplam["toplam_brut_kar"]
             yonetim = kar_toplam["yonetim_sonucu"]
@@ -1522,6 +1543,8 @@ class RaporService:
                 "hizmet_katki": hizmet_katki,
                 "hizmet_eksik": hizmet_eksik,
                 "banka_faiz_geliri": banka_faiz_geliri,
+                "diger_gelir": diger_gelir,
+                "belirsiz": gg["belirsiz"],
                 "O": O,
                 "F": F,
                 "E": E,
@@ -1733,6 +1756,16 @@ class RaporService:
                     detay="belge",
                 )
             )
+        if a.get("diger_gelir") or (b and b.get("diger_gelir")):
+            satirlar.append(
+                _satir(
+                    "Diğer ticari gelirler (ürün kârında yok)",
+                    a.get("diger_gelir") or sifir,
+                    tutar_b=_b("diger_gelir"),
+                    kaynak="diger_gelir",
+                    detay="belge",
+                )
+            )
 
         toplam_bilesen = [
             {
@@ -1754,6 +1787,13 @@ class RaporService:
                 "eklenen": True,
             },
         ]
+        if a.get("diger_gelir") or (b and b.get("diger_gelir")):
+            toplam_bilesen.append({
+                "ad": "Diğer ticari gelirler",
+                "tutar": a.get("diger_gelir") or sifir,
+                "tutar_b": _b("diger_gelir"),
+                "eklenen": True,
+            })
         if a.get("hizmet_eksik"):
             toplam_bilesen.append(
                 {
@@ -1977,6 +2017,8 @@ class RaporService:
                 "hizmet_katki": a.get("hizmet_katki"),
                 "hizmet_eksik": a.get("hizmet_eksik"),
                 "banka_faiz_geliri": a.get("banka_faiz_geliri"),
+                "diger_gelir": a.get("diger_gelir"),
+                "belirsiz_adet": len(a.get("belirsiz") or []),
                 "toplam_giderler": a["E"],
                 "faaliyet_gider": a["O"],
                 "finansman_gider": a["F"],
@@ -2000,6 +2042,11 @@ class RaporService:
                 f"Hesaplama sürümü: {a.get('hesaplama_surum')}."
             ),
         }
+        if a.get("belirsiz"):
+            sonuc["notlar"] = (
+                f"İnceleme gerekiyor: {len(a['belirsiz'])} hareketin gelir/gider niteliği veya tutarı "
+                "doğrulanamadı; sonuca katılmadı. " + sonuc["notlar"]
+            )
         if b is not None:
             sonuc["karsilastirma"] = {
                 "baslangic": b["baslangic"],

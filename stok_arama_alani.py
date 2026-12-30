@@ -18,7 +18,7 @@ def stok_ara(metin: str, limit: int = AZAMI_STOK) -> list[Any]:
 
     if len((metin or "").strip()) < MIN_HARF or not tokenize_query(metin):
         return []
-    return list(SearchService.search_stocks(metin, limit=limit).get("urunler") or [])
+    return list(SearchService.search_stocks(metin, limit=limit, kapsam="aktif").get("urunler") or [])
 
 
 class StokAramaAlani(CariAramaAlani):

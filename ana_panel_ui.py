@@ -76,6 +76,9 @@ MENU_ALT_OGELERI: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     # Satışlar: anahtar, uygulamadaki mevcut ekranın metot adıdır. Listeler Satışlar ekranında açılır;
     # SATIS_PENCERELERI ayrı pencere (Toplevel) açar, ekran değiştirmez.
     "finans": (
+        ("Kasalar", "kasalar_sayfasi_ac", ("finans_goruntuleme", "goruntuleme")),
+        ("Tahsilat Makbuzları", "tahsilat_makbuzlari_ac", ("finans_goruntuleme", "goruntuleme")),
+        ("Ödeme Makbuzları", "odeme_makbuzlari_ac", ("finans_goruntuleme", "goruntuleme")),
         ("Bankalar", "bankalar_sayfasi_ac", ("finans_goruntuleme", "goruntuleme")),
         ("Banka Hareketleri", "banka_hareketleri_ac", ("finans_goruntuleme", "goruntuleme")),
     ),
@@ -924,15 +927,17 @@ def son_islemleri_topla(limit: int = 25) -> list[dict[str, str]]:
 
     if not satirlar:
         try:
+            from database.islem_siralama import kayitlari_sirala
             from database.satis_faturasi_service import SatisFaturasiService
 
             bugun = date.today()
-            for f in (
+            for f in kayitlari_sirala(
                 SatisFaturasiService.listele_ozet(
                     tarih_bas=bugun - timedelta(days=14),
                     tarih_bit=bugun,
                 )
-                or []
+                or [],
+                tarih="fatura_tarihi",
             )[:limit]:
                 ft = f.get("fatura_tarihi")
                 tarih = ft.strftime("%d.%m.%Y") if hasattr(ft, "strftime") else str(ft or "")
@@ -1501,6 +1506,14 @@ class AnaPanelKabuk:
         """Sol menü alt öğesi: Satın Alma hub kartlarıyla / Satışlar liste ekranlarıyla aynı komutu çalıştırır."""
         import satin_alma_ui
 
+        if alt_anahtar in ("kasalar_sayfasi_ac", "tahsilat_makbuzlari_ac", "odeme_makbuzlari_ac"):
+            from ortak_makbuz_ui import finans_alt_sayfa_ac
+
+            try:
+                finans_alt_sayfa_ac(self.app, alt_anahtar)
+            except Exception as hata:  # noqa: BLE001
+                messagebox.showerror("Finans", str(hata), parent=self.app)
+            return
         if alt_anahtar == "bankalar_sayfasi_ac":
             from finans_ui import bankalar_sayfasi_goster
 

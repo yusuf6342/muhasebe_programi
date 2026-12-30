@@ -27,7 +27,11 @@ def _indeks_var(insp, tablo: str, ad: str) -> bool:
         return False
 
 
+_SEMA_HAZIR_BAG = None
+
+
 def schema_hazirla(hedef_engine=None, connection=None) -> None:
+    global _SEMA_HAZIR_BAG
     if hedef_engine is None and connection is not None:
         hedef_engine = connection.engine
     if hedef_engine is None:
@@ -35,10 +39,15 @@ def schema_hazirla(hedef_engine=None, connection=None) -> None:
 
         hedef_engine = veritabani.engine
     hedef = hedef_engine
+    if hedef is not None and _SEMA_HAZIR_BAG is hedef:
+        return
     insp = inspect(connection if connection is not None else hedef)
+    degisti = False
 
     def calistir(sql: str) -> None:
         # Açık fatura oturumu varken ikinci bağlantı SQLite yazma kilidine takılır.
+        nonlocal degisti
+        degisti = True
         if connection is not None:
             connection.execute(text(sql))
             return
@@ -70,6 +79,8 @@ def schema_hazirla(hedef_engine=None, connection=None) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_kko_istek_anahtari "
             'ON "kredi_karti_odemeleri" ("istek_anahtari")'
         )
+    if not degisti and getattr(getattr(hedef, "dialect", None), "name", "") == "postgresql":
+        _SEMA_HAZIR_BAG = hedef
 
 
 def _fatura_yukle(session, fatura_id: int, tur: str):

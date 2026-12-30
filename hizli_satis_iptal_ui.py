@@ -242,11 +242,11 @@ class HizliSatisIptalIadeDialog(tk.Toplevel):
     def _yenile(self) -> None:
         try:
             self._liste = HizliSatisService.list_recent_hizli_satislar(
-                sadece_bugun=True, limit=80
+                sadece_bugun=True, limit=80, zaman_sirali=True
             )
             if not self._liste:
                 self._liste = HizliSatisService.list_recent_hizli_satislar(
-                    sadece_bugun=False, gun=7, limit=80
+                    sadece_bugun=False, gun=7, limit=80, zaman_sirali=True
                 )
         except Exception as hata:
             messagebox.showerror("Liste", str(hata), parent=self)

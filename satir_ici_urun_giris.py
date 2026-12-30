@@ -194,11 +194,13 @@ def urun_ara(
         limit=max(1, min(int(limit), AZAMI_SONUC)),
         sadece_stokta=sadece_stokta,
         depo_ad=depo_ad or None,
+        kapsam="aktif",
     )
     return {
         "urunler": [stok_ozeti(s) for s in sonuc.get("urunler") or []],
         "toplam": int(sonuc.get("toplam") or 0),
         "barkod_tam": bool(sonuc.get("barkod_tam")),
+        "tam_cakisma": bool(sonuc.get("tam_cakisma")),
         "mesaj": sonuc.get("mesaj") or "",
     }
 
@@ -210,7 +212,7 @@ def ilk_urunler(
     sadece_stokta: bool = False,
 ) -> dict[str, Any]:
     """Boş arama: ada göre ilk ürünler (liste tıklayınca/↓ ile açılır)."""
-    from sqlalchemy import or_, select
+    from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
     from database.database import get_session
@@ -218,10 +220,9 @@ def ilk_urunler(
 
     limit = max(1, min(int(limit), AZAMI_SONUC))
     with get_session() as session:
-        kosullar = [
-            or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-            StokKarti.aktif.is_(True),
-        ]
+        from database.stok_kapsam import AKTIF, kapsam_kosullari
+
+        kosullar = list(kapsam_kosullari(AKTIF))
         if sadece_stokta:
             stoklu = select(StokLotu.stok_id).where(StokLotu.kalan_miktar > 0)
             if depo_ad:
@@ -237,7 +238,7 @@ def ilk_urunler(
                 selectinload(StokKarti.lotlar),
                 selectinload(StokKarti.barkodlar),
             )
-            .order_by(StokKarti.stok_adi)
+            .order_by(StokKarti.stok_adi, StokKarti.id)
             .limit(limit)
         ).all()
         urunler = [stok_ozeti(s) for s in stoklar]
@@ -284,7 +285,7 @@ def iskonto_metni_coz(metin: str) -> tuple[Decimal, Decimal, Decimal]:
 def kaynak_bagli_mi(satir: dict[str, Any]) -> bool:
     return any(
         satir.get(k)
-        for k in ("siparis_satiri_id", "irsaliye_satiri_id", "kaynak_fatura_satiri_id", "talep_satiri_id")
+        for k in ("siparis_satiri_id", "irsaliye_satiri_id", "kaynak_fatura_satiri_id", "talep_satiri_id", "konsinye_teslim_satiri_id", "konsinye_tahsisleri")
     )
 
 
@@ -304,7 +305,7 @@ def birlesecek_satir(
             return str(v or "")
 
     for i, s in enumerate(satirlar):
-        if kaynak_bagli_mi(s) or s.get("is_manual_item") or s.get("manuel"):
+        if kaynak_bagli_mi(s) or s.get("is_manual_item") or s.get("manuel") or s.get("lot_tahsisleri"):
             continue
         if (s.get("urun_kodu") or "").strip() != (yeni.get("urun_kodu") or "").strip():
             continue
@@ -1367,9 +1368,12 @@ class SatirIciUrunGirisi:
         self._seq += 1
         seq = self._seq
         parametre = self._arama_parametreleri(self._rol)
+        from database.stok_kapsam import AKTIF, onbellek_kapsami
         from database.stok_service import StokService
 
         anahtar = (
+            onbellek_kapsami(),
+            AKTIF,
             metin.casefold(),
             parametre["depo_ad"],
             parametre["sadece_stokta"],
@@ -1556,7 +1560,7 @@ class SatirIciUrunGirisi:
             self._sec(urunler[0])
             return
         tam = [u for u in urunler if (u.get("kod") or "").casefold() == metin.casefold()]
-        if len(tam) == 1:
+        if len(tam) == 1 and not sonuc.get("tam_cakisma"):
             self._sec(tam[0])
             return
         self._seq += 1
@@ -1747,6 +1751,7 @@ class SatirIciUrunGirisi:
             depo_ad=(self.depo() or None),
             ayrintili=True,
             coklu=hedef is None,
+            kaynak_dagilimi=self._kaynak_dagilimi_var(),
         )
         self.dialog.wait_window(dlg)
         # Liste açıkken fatura onaylandıysa değişiklik uygulama
@@ -1919,9 +1924,16 @@ class SatirIciUrunGirisi:
             except tk.TclError:
                 pass
 
+    def _kaynak_dagilimi_var(self) -> bool:
+        return self.dialog.__class__.__name__ == "SatisFaturasiDialog"
+
     def _pop_kolonlar(self) -> list[tuple[str, str, int, str]]:
         kol = [("kod", "Ürün Kodu", 110, "w"), ("ad", "Ürün Adı", 300, "w"), ("birim", "Birim", 60, "center")]
-        if self.stok_goster():
+        if self.stok_goster() and self._kaynak_dagilimi_var():
+            from konsinye_kaynak_ui import DAGILIM_KOLONLARI
+
+            kol.extend((k, b, g, "e") for k, b, g in DAGILIM_KOLONLARI)
+        elif self.stok_goster():
             kol.append(("stok", "Kalan", 70, "e"))
         if self.fiyat_goster() and self.fiyat_turu == "satis":
             kol.append(("fiyat", "Satış Fiyatı", 90, "e"))
@@ -1974,6 +1986,11 @@ class SatirIciUrunGirisi:
         assert tree is not None
         tree.delete(*tree.get_children())
         kolon_ids = [k[0] for k in self._pop_kolonlar()]
+        dagilim = {}
+        if "kendi_stok" in kolon_ids and urunler:
+            from konsinye_kaynak_ui import dagilim_hucreleri
+
+            dagilim = dagilim_hucreleri([u.get("id") for u in urunler], self.depo())
         for i, u in enumerate(urunler):
             fiyat = u.get("alis_fiyati") if self.fiyat_turu == "alis" else u.get("satis_fiyati")
             satir = {
@@ -1986,7 +2003,8 @@ class SatirIciUrunGirisi:
             etiket = ["cift"] if i % 2 else []
             if self.stok_goster() and Decimal(str(u.get("stok") or 0)) <= 0:
                 etiket.append("stok_yok")
-            tree.insert("", "end", iid=str(i), values=[satir[k] for k in kolon_ids], tags=tuple(etiket))
+            satir.update(dagilim.get(u.get("id")) or {})
+            tree.insert("", "end", iid=str(i), values=[satir.get(k, "—") for k in kolon_ids], tags=tuple(etiket))
         if self._yeni_kayit_satiri():
             metin = self._var.get().strip()
             yeni = {k: "" for k in kolon_ids}
@@ -2026,7 +2044,7 @@ class SatirIciUrunGirisi:
             self.entry.update_idletasks()
             x = self.entry.winfo_rootx()
             y = self.entry.winfo_rooty() + self.entry.winfo_height() + 1
-            w = max(self.entry.winfo_width(), 640)
+            w = max(self.entry.winfo_width(), 900 if self._kaynak_dagilimi_var() else 640)
             h = 250
             ekran_w = self.entry.winfo_screenwidth()
             ekran_h = self.entry.winfo_screenheight()

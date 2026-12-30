@@ -423,9 +423,13 @@ class HizmetOdemeDialog(tk.Toplevel):
             messagebox.showerror(self.title(), str(hata), parent=self)
 
 
+from evrak_acilis import acilis_korumasi as _acilis_korumasi  # noqa: E402
+
+
 class HizmetFaturaDialog(tk.Toplevel):
     """Hizmet alış / satış faturası — Alış benzeri alt özet + satır açıklaması."""
 
+    @_acilis_korumasi("Hizmet faturası", "fatura_id", "fatura")
     def __init__(
         self,
         parent,
@@ -714,12 +718,11 @@ class HizmetFaturaDialog(tk.Toplevel):
             self.girdiler,
             on_select=self.vade_gun_degisti,
         )
-        saat = saat_varsayilan(
-            self.fatura.islem_saati
-            if self.fatura and self.fatura.islem_saati
-            else (self.fatura.olusturma_tarihi.strftime("%H:%M") if self.fatura else None)
-        )
-        self._entry(genel, 2, "İşlem Saati", "islem_saati", saat)
+        from ui_islem_saati import saat_alani_bagla
+
+        self._entry(genel, 2, "İşlem Saati", "islem_saati", "")
+        saat_alani_bagla(self.girdiler["islem_saati"], self.girdiler["fatura_tarihi"],
+                         yeni=not self.fatura, mevcut=getattr(self.fatura, "islem_saati", None))
 
         tarih_alani(
             genel,
@@ -1709,10 +1712,10 @@ class HizmetFaturaDialog(tk.Toplevel):
             pass
         self.girdiler["fatura_tarihi"].delete(0, "end")
         self.girdiler["fatura_tarihi"].insert(0, _tarih(f.fatura_tarihi))
-        self.girdiler["islem_saati"].delete(0, "end")
-        self.girdiler["islem_saati"].insert(
-            0, saat_varsayilan(f.islem_saati or f.olusturma_tarihi.strftime("%H:%M"))
-        )
+        from ui_islem_saati import saat_alani_bagla
+
+        saat_alani_bagla(self.girdiler["islem_saati"], self.girdiler["fatura_tarihi"],
+                         yeni=False, mevcut=f.islem_saati)
         self.girdiler["vade_tarihi"].delete(0, "end")
         self.girdiler["vade_tarihi"].insert(0, _tarih(f.vade_tarihi))
         self.girdiler["vade_gunu"].delete(0, "end")
@@ -1782,7 +1785,9 @@ class HizmetFaturaDialog(tk.Toplevel):
             vade_tarihi = datetime.strptime(
                 self.girdiler["vade_tarihi"].get(), "%d.%m.%Y"
             ).date()
-            islem_saati = saat_dogrula(self.girdiler["islem_saati"].get())
+            from ui_islem_saati import saat_alani_degeri
+
+            islem_saati = saat_alani_degeri(self.girdiler["islem_saati"])
             yeni_odeme = sum(
                 (decimal(o["tutar"], "Tutar") for o in self.odemeler), Decimal("0")
             )
@@ -1823,6 +1828,10 @@ class HizmetFaturaDialog(tk.Toplevel):
                 self, "hizmet", HizmetFaturasiService, veriler, self.satirlar,
             )
             self.fatura = HizmetFaturasiService.getir(self.result.id) or self.result
+            from ui_islem_saati import saat_alani_bagla
+
+            saat_alani_bagla(self.girdiler["islem_saati"], self.girdiler["fatura_tarihi"],
+                             yeni=False, mevcut=getattr(self.fatura, "islem_saati", None))
             self.odemeler.clear()
             self._faturayi_doldur()
             if not sessiz:

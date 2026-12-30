@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Paket,
     [Parameter(Mandatory=$true)][string]$SHA256,
     [switch]$YazmayiAc,
-    [string]$Turler = 'siparis,satis_fatura,alis_fatura,alis_siparis,tahsilat,odeme'
+    [string]$Turler = 'siparis,satis_fatura,alis_fatura,alis_siparis,tahsilat,odeme',
+    [switch]$Kurulum
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -84,7 +85,27 @@ try {
     }
     $dosyalar += 'MOBIL_PAKET.json'
 
+    $eskiManifest = Join-Path $Kok 'MOBIL_PAKET.json'
+    $ayni = $false
+    if (Test-Path -LiteralPath $eskiManifest) {
+        $eski = Get-Content -LiteralPath $eskiManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($eski.surum -and $manifest.surum -and ([version]$eski.surum -gt [version]$manifest.surum)) {
+            throw "Kurulu mobil servis ($($eski.surum)) bu paketten ($($manifest.surum)) daha yeni; eski sürüme düşürülmedi."
+        }
+        $ayni = (Get-FileHash -LiteralPath $eskiManifest).Hash -eq (Get-FileHash -LiteralPath (Join-Path $gecici 'MOBIL_PAKET.json')).Hash
+    }
+
     $calisiyordu = $t.State -eq 'Running'
+    if ($Kurulum -and $ayni -and $calisiyordu) {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $r = Invoke-RestMethod -Uri (([string]$a.genel_adres).TrimEnd('/') + '/api/v1/saglik') -TimeoutSec 10
+            if ($r.api -eq 'calisiyor' -and $r.surum -eq $manifest.surum) {
+                Write-Host "Mobil servis zaten güncel: $($manifest.surum)"
+                return
+            }
+        } catch { }
+    }
     if ($calisiyordu) {
         & (Join-Path $Kok 'mobil\servis.ps1') -Islem Durdur
         # Servis betiği varsayılan durum klasörünü kullanır; gerçek görev durumunu ayrıca doğrula.
@@ -127,16 +148,28 @@ try {
             $a = Get-Content -LiteralPath $AyarYolu -Raw -Encoding UTF8 | ConvertFrom-Json
             $calisiyordu = $true
         }
+        if ($Kurulum -and $a.etkin) {
+            if ($a.yazma) {
+                Push-Location $Kok
+                try {
+                    & $Python -m mobil sema --ayar $AyarYolu
+                    if ($LASTEXITCODE -ne 0) { throw 'Mobil şema hazırlığı başarısız.' }
+                } finally { Pop-Location }
+            }
+            # Durmuş servis de yeni kodla başlatılır; ayar ve yazma izinleri değişmez.
+            $calisiyordu = $true
+        }
         if ($calisiyordu) {
+            Remove-Item -LiteralPath (Join-Path $Durum 'izleyici_durdur'), (Join-Path $Durum 'durdur') -ErrorAction SilentlyContinue
             Start-ScheduledTask -TaskName $Gorev
             $saglik = ([string]$a.genel_adres).TrimEnd('/') + '/api/v1/saglik'
             $basarili = $false
-            for ($i = 0; $i -lt 30; $i++) {
+            for ($i = 0; $i -lt 45; $i++) {
                 Start-Sleep -Seconds 2
                 try {
                     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    $r = Invoke-RestMethod -Uri $saglik -TimeoutSec 5
-                    if ($r.api -eq 'calisiyor' -and $r.veritabani -eq 'erisilebilir') {
+                    $r = Invoke-RestMethod -Uri $saglik -TimeoutSec 10
+                    if ($r.api -eq 'calisiyor' -and ($r.veritabani -is [bool]) -and $r.veritabani) {
                         if (-not $manifest.surum -or $r.surum -eq $manifest.surum) {
                             $profil = Invoke-RestMethod -Uri (([string]$a.genel_adres).TrimEnd('/') + '/api/v1/profil') -TimeoutSec 5
                             if ([bool]$profil.yazma -eq [bool]$a.yazma) {

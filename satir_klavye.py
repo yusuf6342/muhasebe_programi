@@ -70,10 +70,7 @@ def satir_stok_karti_ac(dialog, idx: int) -> bool:
         if pid:
             stok = StokService.stok_getir(pid)
         if stok is None and kod:
-            stok = next(
-                (s for s in StokService.stoklari_ara(kod) if (s.stok_kodu or "").strip() == kod),
-                None,
-            )
+            stok = StokService.stok_kodla_getir(kod)
         if stok is None:
             messagebox.showinfo("Stok", "Stok kartı bulunamadı.", parent=dialog)
             return False

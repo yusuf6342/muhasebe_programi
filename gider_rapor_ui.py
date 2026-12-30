@@ -24,6 +24,12 @@ def _yuz(v) -> str:
     return f"%{float(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _zaman_sirali(satirlar) -> list:
+    from database.islem_siralama import kaynakli_sirala
+
+    return kaynakli_sirala(satirlar or [], lambda s: {"modul": s.get("kaynak"), "id": s.get("kaynak_id")})
+
+
 def _tarih_oku(entry) -> date:
     return datetime.strptime((entry.get() or "").strip(), "%d.%m.%Y").date()
 
@@ -593,7 +599,7 @@ def r06_goster(app):
             )
         )
         kaynak_map.clear()
-        for s in f.get("detay") or []:
+        for s in _zaman_sirali(f.get("detay")):
             sabit = f"{s.get('kaynak')}:{s.get('kaynak_id')}" if s.get("kaynak_id") else None
             iid = tablo.insert(
                 "",
@@ -618,6 +624,8 @@ def r06_goster(app):
                 kaynak_map[iid] = ("gider_fis", int(s["kaynak_id"]))
             elif s.get("kaynak") == "banka_dekont" and s.get("kaynak_id"):
                 kaynak_map[iid] = ("banka_dekont", int(s["kaynak_id"]))
+            elif s.get("kaynak") == "sarf_tuketim" and s.get("kaynak_id"):
+                kaynak_map[iid] = ("sarf_tuketim", int(s["kaynak_id"]))
 
     def _fisi_ac(tablo):
         sec = tablo.selection()
@@ -626,6 +634,11 @@ def r06_goster(app):
         fid = kaynak_map.get(sec[0])
         if not fid:
             messagebox.showinfo("Gider Fişi", "Bu satırdan fiş açılamıyor.", parent=app)
+            return
+        if isinstance(fid, tuple) and fid[0] == "sarf_tuketim":
+            from sarf_tuketim_ui import sarf_fisi_ac
+
+            sarf_fisi_ac(app, fid[1])
             return
         if isinstance(fid, tuple) and fid[0] == "banka_dekont":
             from banka_dekont_ui import banka_dekont_formu_ac
@@ -710,9 +723,13 @@ def r06_goster(app):
         except ValueError as exc:
             messagebox.showwarning("Tarih", str(exc), parent=app)
             return
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(tablo)
         for i in tablo.get_children():
             tablo.delete(i)
         doldur(tablo, ozet, veri)
+        gorunum_ver(tablo, gorunum)
 
     alt = ttk.Frame(app.icerik)
     alt.pack(fill="x", pady=6)
@@ -784,7 +801,7 @@ def r08_goster(app):
                 f"Mükerrer aday grup {len(k['mukerrer_aday'])}"
             )
         )
-        for s in v["satirlar"]:
+        for s in _zaman_sirali(v["satirlar"]):
             sabit = f"{s.get('kaynak')}:{s.get('kaynak_id')}" if s.get("kaynak") == "gider_fis" else None
             tablo.insert(
                 "",

@@ -128,7 +128,7 @@ def satir_sil(dialog, *, neden: str = "") -> None:
     if getattr(dialog, "_fatura_kilitli", False):
         messagebox.showwarning(
             "Satır sil",
-            "Onaylı faturada satır silmek için önce Onay Kaldır yapın.",
+            "Onaylı faturada satır silmek için önce «Düzelt» düğmesini kullanın.",
             parent=dialog,
         )
         return
@@ -210,6 +210,12 @@ def satir_cogalt(dialog) -> None:
     kaynak = dialog.satirlar[idx]
     yeni = deepcopy(kaynak)
     yeni["miktar"] = "1"
+    for alan in ("konsinye_tahsisleri", "konsinye_carpan", "konsinye_teslim_satiri_id"):
+        yeni.pop(alan, None)
+    if dialog.__class__.__name__ == "SatisFaturasiDialog":
+        from satis_lot_ui import kopyadan_temizle
+
+        kopyadan_temizle(yeni)
     kod = (yeni.get("urun_kodu") or "").strip()
     birim = (yeni.get("birim") or "Adet").strip()
     try:
@@ -410,8 +416,16 @@ def stok_kartini_ac(dialog) -> None:
         from database.stok_service import StokService
         from stok_ui import StokKartiDialog
 
-        bulunan = StokService.stoklari_ara(kod)
-        stok = next((s for s in bulunan if (s.stok_kodu or "").strip() == kod), None)
+        satir = dialog.satirlar[idx]
+        pid = satir.get("product_id") or satir.get("stok_id")
+        stok = None
+        try:
+            if pid not in (None, ""):
+                stok = StokService.stok_getir(int(pid))
+        except (TypeError, ValueError):
+            stok = None
+        if stok is None or (stok.stok_kodu or "").strip() != kod:
+            stok = StokService.stok_kodla_getir(kod)
         if stok is None:
             messagebox.showinfo("Stok", "Stok kartı bulunamadı.", parent=dialog)
             return
@@ -527,6 +541,13 @@ def satir_islemleri_doldur(dialog, menu: tk.Menu) -> None:
     )
     menu.add_command(label="İskontoyu Temizle", command=lambda: iskontoyu_temizle(dialog))
     menu.add_command(label="Satır Açıklaması Gir", command=lambda: satir_aciklama_gir(dialog))
+    if dialog.__class__.__name__ == "SatisFaturasiDialog":
+        from konsinye_kaynak_ui import satis_faturasi_kaynak_sec
+
+        menu.add_command(label="Kaynak Seç…", command=lambda: satis_faturasi_kaynak_sec(dialog))
+        from satis_lot_ui import lot_sec
+
+        menu.add_command(label="Lot Seç / Lot Dağılımı…", command=lambda: lot_sec(dialog))
     menu.add_separator()
     menu.add_command(label="Satır Sil (Del)", command=lambda: satir_sil(dialog))
     if hasattr(dialog, "_fatura_kolon_ayarlari_ac"):

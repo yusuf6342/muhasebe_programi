@@ -684,7 +684,7 @@ def bilgi_kutusu(bit: date | None = None, *, bas: date | None = None, depo_adi: 
     _okuma_hazirla()
     from database import stok_sayim_ozet_service as oz
 
-    o = oz.ozet(bas=bas, bit=bit, depo_adi=depo_adi, ayrinti=False)
+    o = oz.ozet(bas=bas, bit=bit, depo_adi=depo_adi, ayrinti=False, kapsam=oz.TAM_KAPSAM)
     ids = [f["fis_id"] for f in o["fisler"]]
     dur = durumlar(ids)
     bek_f = bek_n = gec_f = gec_n = dis_f = dis_n = sonuc_f = sonuc_n = _SIFIR

@@ -267,6 +267,10 @@ def _satir_verisi(line: dict[str, Any], sonuc: AlisFaturaImportSonuc) -> dict[st
     }
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def _tek_fatura_aktar(
     client,
     liste_satir: dict[str, Any],

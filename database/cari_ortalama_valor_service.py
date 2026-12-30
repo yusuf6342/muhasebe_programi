@@ -85,10 +85,13 @@ def _alis_fatura_nolarini_yukle(session, belge_nos: set[str] | list[str]) -> set
         return set()
     from database.models.alis_faturasi import AlisFaturasi
 
+    from database.cari_bakiye_service import _parca_boyu
+
     bulunan: set[str] = set()
     liste = list(nos)
-    for bas in range(0, len(liste), 500):
-        parca = liste[bas : bas + 500]
+    adim = _parca_boyu(session)
+    for bas in range(0, len(liste), adim):
+        parca = liste[bas : bas + adim]
         for bn in session.scalars(
             select(AlisFaturasi.fatura_no).where(AlisFaturasi.fatura_no.in_(parca))
         ).all():
@@ -646,6 +649,9 @@ def fifo_valor_paketi_hesapla(
 
     if kuyruk or islemler_sirali:
         bas = 0
+        belge_indeks: dict[str, list[int]] = {}
+        for i, satir in enumerate(kuyruk):
+            belge_indeks.setdefault(satir[4] or "", []).append(i)
         for islem in islemler_sirali:
             kalan_odeme = CariService._odeme_borc_dusurur_mu(islem, tedarikci)
             if kalan_odeme <= 0:
@@ -655,7 +661,7 @@ def fifo_valor_paketi_hesapla(
 
             acilis_kredi = CariService._tedarikci_acilis_borc_mu(islem) if tedarikci else False
 
-            def _uygula(indeksler: list[int], *, ayni_belge: bool) -> None:
+            def _uygula(indeksler, *, ayni_belge: bool) -> None:
                 nonlocal kalan_odeme, bas
                 for i in indeksler:
                     if kalan_odeme <= 0:
@@ -672,6 +678,8 @@ def fifo_valor_paketi_hesapla(
                         and islem.tarih
                         and belge_tarih > islem.tarih
                     ):
+                        if not ayni_belge:
+                            break  # kuyruk tarihe göre sıralı; sonrakiler de gelecek tarihli
                         continue
                     dilim = min(kalan_dilim, kalan_odeme)
                     dilim = _kurus(dilim)
@@ -696,16 +704,12 @@ def fifo_valor_paketi_hesapla(
             # teknik aktarım olarak gitsin (T00074: aksi halde sahte self-close +
             # açık faturalar şişer, net bakiye 0 iken valör bozulur).
             if odeme_no and not acilis_kredi:
-                ayni = [
-                    i
-                    for i in range(len(kuyruk))
-                    if kuyruk[i][2] > 0 and (kuyruk[i][4] or "") == odeme_no
-                ]
+                ayni = [i for i in belge_indeks.get(odeme_no, ()) if kuyruk[i][2] > 0]
                 _uygula(ayni, ayni_belge=True)
 
             # 2) Serbest tutar: en eski uygun açık borç (FIFO)
             if kalan_odeme > 0:
-                _uygula(list(range(bas, len(kuyruk))), ayni_belge=False)
+                _uygula(range(bas, len(kuyruk)), ayni_belge=False)
 
             while bas < len(kuyruk) and kuyruk[bas][2] <= 0:
                 bas += 1

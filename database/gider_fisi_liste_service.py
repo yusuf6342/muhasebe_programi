@@ -174,7 +174,7 @@ def gider_fisi_cari_coz(session, fis: GiderFisi) -> dict[str, Any]:
     }
 
 
-def gider_fisi_liste_satirlari(*, limit: int = 5000) -> list[dict[str, Any]]:
+def gider_fisi_liste_satirlari(*, limit: int = 5000, sinir_gunu: bool = False) -> list[dict[str, Any]]:
     """Liste ekranı için zengin satırlar (mali yazım yok)."""
     from database.models.hizmet import HizmetKarti
 
@@ -188,6 +188,11 @@ def gider_fisi_liste_satirlari(*, limit: int = 5000) -> list[dict[str, Any]]:
                 .limit(limit)
             ).all()
         )
+        if sinir_gunu and len(fisler) >= limit and fisler[-1].tarih is not None:
+            var_olan = {f.id for f in fisler}
+            fisler.extend(f for f in session.scalars(
+                select(GiderFisi).options(selectinload(GiderFisi.finans_hesap))
+                .where(GiderFisi.tarih == fisler[-1].tarih)) if f.id not in var_olan)
         hizmet_ids = {int(f.hizmet_id) for f in fisler if f.hizmet_id}
         hizmetler = {
             int(h.id): h

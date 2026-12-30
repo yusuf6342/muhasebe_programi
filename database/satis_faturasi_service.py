@@ -159,18 +159,23 @@ from database.fatura_no_service import kayit_korumasi as _fatura_no_kayit_koruma
 
 class SatisFaturasiService:
     @staticmethod
-    def _tahsilat_saati(tahsilat_tarihi, girilen, ayni_kayit_saati=None, mevcut=None):
+    def _tahsilat_saati(tahsilat_tarihi, girilen, ayni_kayit_saati=None, mevcut=None, session=None,
+                        guncelleme=False):
         """Tahsilat satırının kendi saati. Sonradan eklenen tahsilat fatura saatini almaz."""
-        from database.islem_saati import OTOMATIK, kayit_saati_belirle, saat_sec, simdi_istanbul
+        from database.islem_saati import OTOMATIK, kayit_ani, kayit_saati_belirle, otomatik_mi, saat_sec
 
+        if otomatik_mi(girilen):
+            girilen = None
         if girilen is None and mevcut:
+            return saat_sec(mevcut)
+        if girilen is None and guncelleme:
             return saat_sec(mevcut)
         if girilen is None and ayni_kayit_saati:
             return saat_sec(ayni_kayit_saati)
         yaz, deger = kayit_saati_belirle(
             tarih=tahsilat_tarihi,
             girilen=OTOMATIK if girilen is None else girilen,
-            simdi=simdi_istanbul(),
+            simdi=kayit_ani(session),
             guncelleme=mevcut is not None,
         )
         if not yaz:
@@ -256,10 +261,16 @@ class SatisFaturasiService:
             ).all()
         }
 
+        from database.konsinye_satis_service import firma_lotu_kosulu, satis_tahsisleri
+
+        tahsisler = satis_tahsisleri(session, fatura.id) if getattr(fatura, "id", None) else {}
+        from database import satis_lot_service as sls
+
+        lot_haritasi = sls.tahsisler(session, getattr(fatura, "id", None))
         talepler: dict[str, dict[str, Any]] = {}
         for kod, satir, miktar in ham_satirlar:
             kart = kartlar.get(kod)
-            carpan = (
+            carpan = sls.kayitli_carpan(lot_haritasi.get(int(satir.id or 0))) or (
                 StokService.birim_carpani_kesin(
                     kart, getattr(satir, "birim", None) or (kart.birim if kart else None) or "Adet"
                 )
@@ -267,6 +278,9 @@ class SatisFaturasiService:
                 else Decimal("1")
             )
             tm = miktar * carpan
+            for t in tahsisler.get(int(satir.id or 0), ()):
+                tm -= Decimal(str(t.miktar))
+            tm = max(Decimal("0"), tm)
             if kod not in talepler:
                 talepler[kod] = {
                     "talep": Decimal("0"),
@@ -283,6 +297,7 @@ class SatisFaturasiService:
                     StokLotu.stok_id.in_(stok_ids),
                     StokLotu.depo_id == depo.id,
                     StokLotu.kalan_miktar > 0,
+                    firma_lotu_kosulu(),
                 )
                 .group_by(StokLotu.stok_id)
             ).all():
@@ -394,8 +409,6 @@ class SatisFaturasiService:
 
     @staticmethod
     def _konsinye_schema_hazirla() -> None:
-        if SatisFaturasiService._konsinye_schema_hazir:
-            return
         try:
             from database.konsinye_service import KonsinyeService
 
@@ -526,7 +539,11 @@ class SatisFaturasiService:
                     )
 
             sonuc = []
+            from database import kayit_kaynagi
+
+            kaynaklar = kayit_kaynagi.toplu(session, kayit_kaynagi.SATIS, faturalar)
             for f in faturalar:
+                kaynak = kaynaklar[int(f.id)]
                 genel = Decimal(str(getattr(f, "tl_genel_toplam", 0) or 0))
                 if genel <= 0:
                     genel = toplam_map.get(f.id, Decimal("0"))
@@ -586,6 +603,9 @@ class SatisFaturasiService:
                     "oncelikli": acik_onaysiz_fatura_mi(f.durum, getattr(f, "onaylandi", False)),
                     "created_by_full_name": getattr(f, "created_by_full_name", None),
                     "created_by_user_id": getattr(f, "created_by_user_id", None),
+                    "satisi_giren": kaynak["kullanici"],
+                    "kayit_kaynagi": kaynak["kaynak"],
+                    "kayit_cihazi": kaynak["cihaz"],
                     "approved_by_full_name": getattr(f, "approved_by_full_name", None),
                     "approved_by_user_id": getattr(f, "approved_by_user_id", None),
                     "aciklama": getattr(f, "aciklama", None),
@@ -881,6 +901,16 @@ class SatisFaturasiService:
         from database.database import engine as _firma_engine
 
         sistem_indeks_dene(_firma_engine, "satis_faturalari")
+        from database import konsinye_satis_service as kss
+
+        kss.kayit_oncesi_sema(satir_verileri)
+        from database import satis_lot_service as sls
+
+        sls.on_hazirlik(veriler, satir_verileri)
+        lot_onceki = None
+        lot_kimlikli = bool(veriler.get("_lot_istemci"))
+        g_istek = veriler.get("_guncelleme_kimligi") if fatura_id else None
+        g_ozet = sls.istek_ozeti(veriler, satir_verileri, tahsilat_verileri) if g_istek else None
         istenen_no = sistem_no_temizle(veriler.get("fatura_no"))
         with get_session() as session:
             if istenen_no and fatura_id:
@@ -892,27 +922,44 @@ class SatisFaturasiService:
             yeni = False
             eski_fatura_no = None
             if fatura_id:
-                fatura = session.get(SatisFaturasi, fatura_id)
+                from database.ortak_islem import kaynak_kilitle as _kilitle
+
+                fatura = _kilitle(session, SatisFaturasi, fatura_id)
                 if not fatura:
                     raise ValueError("Fatura bulunamadı.")
+                if g_istek and sls.istek_kontrol(session, fatura.id, g_istek, g_ozet):
+                    session.rollback()
+                    return SatisFaturasiService.getir(int(fatura_id))
                 if fatura.durum == "İPTAL":
                     raise ValueError("İptal edilmiş fatura düzenlenemez.")
                 if getattr(fatura, "onaylandi", False):
-                    raise ValueError("Düzenlemek için önce Onay Kaldır yapın.")
+                    from database import fatura_duzeltme_service as fds
+
+                    session.rollback()
+                    return fds.satis_duzelt(int(fatura_id), veriler, satir_verileri,
+                                            tahsilat_verileri if tahsilat_verildi else None)
                 mevcut_v = int(getattr(fatura, "row_version", 1) or 1)
                 if beklenen_versiyon is not None and int(beklenen_versiyon) != mevcut_v:
-                    raise ValueError(
-                        "Bu fatura başka bir ekranda veya kullanıcıda değiştirilmiş. "
-                        "Listeyi yenileyip faturayı tekrar açın."
-                    )
+                    raise sls.cakisma(fatura)
+                sls.istek_yaz(session, fatura.id, g_istek, g_ozet)
+                lot_onceki = sls.anlik(session, fatura)
                 from database.fatura_cari_tasima_service import kayit_oncesi
 
+                kss.cari_degisikligi_denetle(session, "SATIS", fatura, veriler)
                 if kayit_oncesi(
                     session, "satis_faturasi", fatura, veriler, satir_verileri,
                     tahsilat_verileri if tahsilat_verildi else None,
                 ):
                     tasinan_id = int(fatura.id)
+                    tasinan_no = fatura.fatura_no
+                    ciftler = list(zip(fatura.satirlar, satir_verileri))
+                    kss.satis_tahsislerini_yaz(session, fatura, ciftler)
+                    lot_iz = sls.kaydet(session, fatura, ciftler, lot_onceki, kimlikli=lot_kimlikli)
+                    if lot_iz and int(fatura.row_version or 1) == mevcut_v:
+                        fatura.row_version = mevcut_v + 1
+                        stamp_update(fatura)
                     session.commit()
+                    sls.denetim_yaz(tasinan_id, tasinan_no, lot_iz)
                     return SatisFaturasiService.getir(tasinan_id)
                 onceki_irsaliye_satirlari = [
                     int(s.irsaliye_satiri_id) for s in fatura.satirlar if s.irsaliye_satiri_id
@@ -920,6 +967,10 @@ class SatisFaturasiService:
                 eski_fatura_no = fatura.fatura_no
                 SatisFaturasiService._baglantilari_geri_al(session, fatura.satirlar)
                 fatura.satirlar.clear()
+                eski_tahsilat_saatleri = [
+                    (t.tahsilat_tarihi, Decimal(str(t.tutar or 0)), t.hesap, t.islem_saati)
+                    for t in fatura.tahsilatlar
+                ]
                 fatura.tahsilatlar.clear()
                 fatura.row_version = mevcut_v + 1
                 if istenen_no:
@@ -936,9 +987,12 @@ class SatisFaturasiService:
                 session.add(fatura)
             fatura.fatura_tarihi, fatura.vade_tarihi = tarih, vade
             fatura.vade_gunu = (vade - tarih).days
-            from database.islem_saati import simdi_istanbul
+            from database.islem_saati import belgeye_saat_yaz
 
-            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or simdi_istanbul().strftime("%H:%M")
+            fatura_guncelleme = fatura.id is not None
+            if not fatura_guncelleme:
+                eski_tahsilat_saatleri = []
+            belgeye_saat_yaz(session, fatura, tarih=tarih, veriler=veriler)
             for alan in ("cari_id", "siparis_id", "irsaliye_id", "depo", "aciklama", "dokuman_yolu"):
                 setattr(fatura, alan, veriler.get(alan) or (("ANA DEPO" if alan == "depo" else None)))
             fatura.cari_id = int(veriler["cari_id"])
@@ -954,7 +1008,12 @@ class SatisFaturasiService:
             fatura.adres_metni = (veriler.get("adres_metni") or "").strip() or None
             pb = (veriler.get("para_birimi") or "TRY").upper()
             kur = decimal(veriler.get("kur", 1), "Kur", Decimal("0.000001"))
-            StokService.belge_birimlerini_dogrula(session, satir_verileri, "Satış faturası")
+            StokService.belge_birimlerini_dogrula(
+                session, satir_verileri, "Satış faturası",
+                mevcut=[{"urun_kodu": e["kod"], "birim": e["birim"]}
+                        for sid, e in (lot_onceki or {}).get("satirlar", {}).items()
+                        if sls.kayitli_carpan(lot_onceki["harita"].get(sid))])
+            satir_ciftleri = []
             for veri in satir_verileri:
                 miktar = decimal(veri["miktar"], "Miktar", Decimal("0.0001"))
                 doviz_satir = SatisFaturasiService._satir_doviz_alanlari(veri, kur, pb)
@@ -1055,8 +1114,23 @@ class SatisFaturasiService:
                         ),
                     )
                 )
+                satir_ciftleri.append((fatura.satirlar[-1], veri))
 
             tahsilat_toplam = Decimal("0")
+
+            def _satir_saati(t_tarih, t_tutar, t_hesap, girilen):
+                if fatura_guncelleme:
+                    for i, (et, etut, eh, es) in enumerate(eski_tahsilat_saatleri):
+                        if et == t_tarih and etut == t_tutar and eh == t_hesap:
+                            eski_tahsilat_saatleri.pop(i)
+                            return SatisFaturasiService._tahsilat_saati(
+                                t_tarih, girilen, mevcut=es, session=session, guncelleme=True)
+                    return SatisFaturasiService._tahsilat_saati(t_tarih, girilen, session=session)
+                return SatisFaturasiService._tahsilat_saati(
+                    t_tarih, girilen,
+                    getattr(fatura, "islem_saati", None) if t_tarih == tarih else None,
+                    session=session)
+
             for veri in tahsilat_verileri:
                 tutar = decimal(veri["tutar"], "Tahsilat tutarı", Decimal("0.01"))
                 odeme_sekli = (veri.get("odeme_sekli") or "").strip()
@@ -1076,11 +1150,7 @@ class SatisFaturasiService:
                         odeme_sekli=odeme_sekli,
                         hesap=hesap,
                         aciklama=(veri.get("aciklama") or None),
-                        islem_saati=SatisFaturasiService._tahsilat_saati(
-                            tahsilat_tarihi,
-                            veri.get("islem_saati"),
-                            getattr(fatura, "islem_saati", None) if tahsilat_tarihi == tarih else None,
-                        ),
+                        islem_saati=_satir_saati(tahsilat_tarihi, tutar, hesap, veri.get("islem_saati")),
                     )
                 )
 
@@ -1098,8 +1168,9 @@ class SatisFaturasiService:
                             odeme_sekli=sekil,
                             hesap=hesap,
                             aciklama="Fatura tahsilatı",
-                            islem_saati=SatisFaturasiService._tahsilat_saati(
-                                tarih, veriler.get("islem_saati"), getattr(fatura, "islem_saati", None)
+                            islem_saati=_satir_saati(
+                                tarih, tahsilat_toplam, hesap,
+                                None if fatura_guncelleme else veriler.get("islem_saati"),
                             ),
                         )
                     )
@@ -1148,6 +1219,13 @@ class SatisFaturasiService:
             else:
                 stamp_update(fatura)
             session.flush()
+            if yeni:
+                from database import kayit_kaynagi
+
+                kayit_kaynagi.damgala(session, kayit_kaynagi.SATIS, fatura)
+            kss.satis_tahsislerini_yaz(session, fatura, satir_ciftleri)
+            kss.fatura_baglarini_yaz(session, "SATIS", fatura)
+            lot_iz = sls.kaydet(session, fatura, satir_ciftleri, lot_onceki, kimlikli=lot_kimlikli)
             if (
                 eski_fatura_no
                 and eski_fatura_no != fatura.fatura_no
@@ -1208,6 +1286,7 @@ class SatisFaturasiService:
             kayit_id=str(fid),
             belge_no=fno,
         )
+        sls.denetim_yaz(fid, fno, lot_iz)
         return SatisFaturasiService.getir(fid) or fatura
 
     @staticmethod
@@ -1273,7 +1352,7 @@ class SatisFaturasiService:
         return SatisFaturasiService.getir(fid)
 
     @staticmethod
-    def onayla(fatura_id, *, eksi_izin: bool = False):
+    def onayla(fatura_id, *, eksi_izin: bool = False, beklenen_versiyon=None):
         """Kayıtlı faturayı onaylar: cari borç + finans + stok çıkışı + onaylandi=True + fon.
 
         Onaysız kaydet cari borç yazmaz; mali etki burada bir kez oluşur.
@@ -1293,6 +1372,9 @@ class SatisFaturasiService:
         except OturumGerekli as exc:
             raise ValueError(str(exc)) from exc
         eksi_satirlar: list[dict] = []
+        from database import satis_lot_service as sls
+
+        sls.sema_dene()
         with get_session() as session:
             # Eşzamanlı onay: satır kilidi + onaylandi kontrolü (çift stok/cari engeli)
             fatura = session.scalar(
@@ -1312,12 +1394,21 @@ class SatisFaturasiService:
                 raise ValueError("Bu fatura zaten onaylanmış.")
             if not fatura.satirlar:
                 raise ValueError("Onay için en az bir fatura satırı gerekli.")
+            if beklenen_versiyon is not None and int(beklenen_versiyon) != int(fatura.row_version or 1):
+                raise sls.cakisma(fatura)
 
             tarih = fatura.fatura_tarihi
             if tarih > date.today():
                 raise ValueError("Fatura tarihi gelecek bir tarih olamaz.")
 
             # Stok canlı kontrolü cari yazmadan önce (başarısızsa borç/hareket bırakılmaz)
+            if sls.manuel_var(session, fatura.id):
+                from database.konsinye_satis_service import satis_tahsisleri as _k_tahsis
+
+                try:
+                    sls.onay_hazirla(session, fatura, _k_tahsis(session, fatura.id))
+                except sls.LotHatasi as hata:
+                    raise sls.LotHatasi(f"Fatura onaylanamadı.\n{hata}", hata.satir) from hata
             if not eksi_izin:
                 SatisFaturasiService._onay_oncesi_stok_yeterlilik(session, fatura)
 
@@ -1350,7 +1441,16 @@ class SatisFaturasiService:
             finally:
                 session.info.pop("_fatura_cari_avans_atla", None)
 
-            for satir in fatura.satirlar:
+            from database import konsinye_satis_service as kss
+
+            tahsisler = kss.satis_tahsisleri(session, fatura.id)
+            kss.kaynaklari_kilitle(session, tahsisler)
+            kss.fatura_baglarini_onayla(session, "SATIS", fatura)
+            lot_haritasi = sls.onay_hazirla(session, fatura, tahsisler)
+            # Manuel seçilen lotlar, aynı faturadaki otomatik satırlardan önce ayrılır.
+            for satir in sorted(fatura.satirlar,
+                                key=lambda x: 0 if sls.kesin_dagilim(lot_haritasi.get(int(x.id))) else 1):
+                lot_listesi = lot_haritasi.get(int(satir.id))
                 # İrsaliyeden stok çıkışı yapılmışsa fatura satırında tekrar çıkış yapma
                 skip_stok = False
                 if getattr(satir, "hizmet_satiri", False) or getattr(satir, "hizmet_id", None):
@@ -1378,22 +1478,41 @@ class SatisFaturasiService:
                         satir.fifo_birim_maliyeti = (
                             SatisFaturasiService.irsaliye_birim_maliyeti(session, satir) or Decimal("0")
                         )
+                        if not getattr(satir, "konsinye_teslim_satiri_id", None):
+                            sls.irsaliye_bagla(session, fatura, satir, ir)
                 if skip_stok:
                     continue
                 try:
-                    carpan = SatisFaturasiService._satir_carpani_kesin(session, satir)
+                    kesin = sls.kesin_dagilim(lot_listesi)
+                    if kesin:
+                        carpan = sls.kayitli_carpan(lot_listesi)
+                        stok_miktar = sls.q(sls.q(satir.miktar) * carpan)
+                    else:
+                        carpan = SatisFaturasiService._satir_carpani_kesin(session, satir)
+                        stok_miktar = (Decimal(str(satir.miktar)) * carpan).quantize(Decimal("0.000001"))
                     satir.birim_carpani = carpan
-                    stok_miktar = (Decimal(str(satir.miktar)) * carpan).quantize(Decimal("0.000001"))
-                    stok_cikisi = StokService.fatura_cikisi(
-                        session,
-                        fatura.fatura_no,
-                        tarih,
-                        satir.urun_kodu.strip(),
-                        fatura.depo,
-                        stok_miktar,
-                        satir.lot_no or "",
-                        eksi_izin=eksi_izin,
-                    )
+                    if tahsisler.get(int(satir.id)):
+                        stok_cikisi = kss.satis_satirini_cikar(
+                            session, fatura, satir, tahsisler[int(satir.id)], stok_miktar, eksi_izin,
+                            **({"kesin_lotlar": kesin} if kesin else {}),
+                        )
+                        if kesin:
+                            sls.cikisi_bagla(session, fatura, satir, lot_listesi, stok_cikisi, carpan)
+                    else:
+                        if not kesin and not eksi_izin:
+                            kesin = sls.onceki_oto(session, fatura, satir, lot_listesi, stok_miktar, carpan)
+                        stok_cikisi = StokService.fatura_cikisi(
+                            session,
+                            fatura.fatura_no,
+                            tarih,
+                            satir.urun_kodu.strip(),
+                            fatura.depo,
+                            stok_miktar,
+                            satir.lot_no or "",
+                            eksi_izin=eksi_izin,
+                            **({"kesin_lotlar": kesin} if kesin else {}),
+                        )
+                        sls.cikisi_bagla(session, fatura, satir, lot_listesi, stok_cikisi, carpan)
                 except ValueError as hata:
                     mesaj = str(hata)
                     if "stok yetersiz" in mesaj.casefold() or "yetersiz" in mesaj.casefold():
@@ -1469,7 +1588,13 @@ class SatisFaturasiService:
             if not getattr(fatura, "onaylandi", False):
                 raise ValueError("Bu fatura zaten onaysız (taslak).")
 
+            from database import satis_lot_service as sls
+
+            sls.geri_al(session, fatura)
             StokService.fatura_cikislarini_geri_al(session, fatura.fatura_no)
+            from database.konsinye_satis_service import fatura_baglarini_taslaga_al
+
+            fatura_baglarini_taslaga_al(session, "SATIS", int(fatura.id))
             neden = f"Fatura onayı kaldırıldı {fatura.fatura_no}"
             FinansService.fatura_tahsilatini_geri_al(session, fatura.fatura_no)
             from database.acik_kalem_service import AcikKalemService
@@ -1507,7 +1632,7 @@ class SatisFaturasiService:
         return SatisFaturasiService.getir(fid)
 
     @staticmethod
-    def tahsilatlari_guncelle(fatura_id, tahsilat_verileri):
+    def tahsilatlari_guncelle(fatura_id, tahsilat_verileri, *, beklenen_idler=None):
         """Kayıtlı (İPTAL değil) faturada tahsilat satırlarını günceller; stok/onay dokunulmaz.
 
         Veride ``id`` varsa mevcut satır güncellenir; aksi halde tahsilatlar temizlenip
@@ -1543,6 +1668,15 @@ class SatisFaturasiService:
 
             mevcut_by_id = {int(t.id): t for t in list(fatura.tahsilatlar) if t.id}
             id_ile = any(veri.get("id") not in (None, "") for veri in tahsilat_verileri)
+            if beklenen_idler is not None and (
+                {int(i) for i in beklenen_idler} != set(mevcut_by_id)
+                or any(v.get("id") not in (None, "") and int(v["id"]) not in mevcut_by_id
+                       for v in tahsilat_verileri)
+            ):
+                raise ValueError(
+                    "Bu faturanın tahsilatları başka bir ekranda silinmiş veya değiştirilmiş. "
+                    "Kayıt yapılmadı; güncel tahsilatlar yüklendi."
+                )
 
             tahsilat_toplam = Decimal("0")
             if id_ile:
@@ -1579,6 +1713,8 @@ class SatisFaturasiService:
                         tahsilat_tarihi,
                         veri.get("islem_saati"),
                         mevcut=getattr(th, "islem_saati", None),
+                        session=session,
+                        guncelleme=True,
                     )
                     tahsilat_toplam += tutar
                 for tid, th in list(mevcut_by_id.items()):
@@ -1608,7 +1744,7 @@ class SatisFaturasiService:
                             hesap=hesap,
                             aciklama=(veri.get("aciklama") or None),
                             islem_saati=SatisFaturasiService._tahsilat_saati(
-                                tahsilat_tarihi, veri.get("islem_saati")
+                                tahsilat_tarihi, veri.get("islem_saati"), session=session
                             ),
                         )
                     )
@@ -1685,6 +1821,9 @@ class SatisFaturasiService:
                     select(SatisHareketi.id).where(SatisHareketi.belge_no == fatura.fatura_no)
                 ) is not None
                 if onayliydi:
+                    from database import satis_lot_service as sls
+
+                    sls.geri_al(session, fatura)
                     StokService.fatura_cikislarini_geri_al(session, fatura.fatura_no)
                 # V2: kaydet cari/finans yazdığı için onaysız kayıtta da mali geri al
                 if onayliydi or cari_var:
@@ -1758,6 +1897,11 @@ class SatisFaturasiService:
 
     @staticmethod
     def _baglantilari_geri_al(session, satirlar):
+        satirlar = list(satirlar)
+        if any(getattr(s, "konsinye_teslim_satiri_id", None) for s in satirlar):
+            from database.konsinye_satis_service import fatura_baglarini_coz
+
+            fatura_baglarini_coz(session, "SATIS", int(satirlar[0].fatura_id))
         for satir in satirlar:
             if satir.irsaliye_satiri_id:
                 kaynak = session.get(SatisIrsaliyesiSatiri, satir.irsaliye_satiri_id)
@@ -1777,6 +1921,11 @@ class SatisFaturasiService:
     @staticmethod
     def _baglantilari_yeniden_uygula(session, satirlar):
         """Geri yüklenen taslak: faturalanan miktarları kalanı aşmadan yeniden ayırır."""
+        satirlar = list(satirlar)
+        if any(getattr(s, "konsinye_teslim_satiri_id", None) for s in satirlar):
+            from database.konsinye_satis_service import fatura_baglarini_yaz
+
+            fatura_baglarini_yaz(session, "SATIS", session.get(SatisFaturasi, int(satirlar[0].fatura_id)))
         for satir in satirlar:
             miktar = Decimal(str(satir.miktar or 0))
             if satir.irsaliye_satiri_id:
@@ -1945,6 +2094,9 @@ class SatisFaturasiService:
                 kayitlar.append({
                     "tarih": satir.fatura.fatura_tarihi if satir.fatura else None,
                     "belge_no": satir.fatura.fatura_no if satir.fatura else "",
+                    "islem_saati": satir.fatura.islem_saati if satir.fatura else None,
+                    "fatura_id": satir.fatura.id if satir.fatura else None,
+                    "satir_id": satir.id,
                     "musteri": f"{cari.cari_kodu} - {cari.unvan}" if cari else "",
                     "miktar": miktar,
                     "birim": satir.birim or "",

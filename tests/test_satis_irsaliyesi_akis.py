@@ -790,10 +790,10 @@ class SatisIrsaliyesiListeTest(_EkranTemel):
             self.assertIn("▼", self.tablo.heading("no", "text"))
             self._satira_tikla(self.tablo.get_children()[0])
             self.assertEqual(self.acilan[-1], self.l3.id)
-            self.root._irsaliye_sirala("tarih")
+            self.root._irsaliye_sirala("tarih")  # tarihe dönüş: en yeni üstte
             self.root.update()
             self.assertEqual(
-                self.tablo.get_children(), (str(self.l1.id), str(self.l3.id), str(self.l2.id))
+                self.tablo.get_children(), (str(self.l2.id), str(self.l3.id), str(self.l1.id))
             )
             self._satira_tikla(self.tablo.get_children()[1])
             self.assertEqual(self.acilan[-1], self.l3.id)

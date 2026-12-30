@@ -115,6 +115,14 @@ EK_MENU_KAYITLARI: tuple[tuple[str, str, str, tuple[str, ...], str, tuple[str, .
         ("finans_goruntuleme", "odeme_durumu_goruntuleme", "banka_kredi_rapor"),
     ),
     (
+        "stok.sarf_tuketim",
+        "Sarf Tüketim Fişleri",
+        "Stoklar › Sarf Tüketim Fişleri",
+        ("sarf", "tüketim", "tuketim", "sarf malzeme", "sarf fişi"),
+        "fn:sarf_tuketim_ui.sarf_listesi_goster",
+        ("stok_goruntuleme", "goruntuleme"),
+    ),
+    (
         "stok.konsinye",
         "Konsinye Takibi",
         "Stoklar › Konsinye Takibi",

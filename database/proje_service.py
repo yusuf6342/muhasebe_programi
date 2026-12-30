@@ -39,11 +39,14 @@ def _kullanici() -> str:
 
 class ProjeService:
     _schema_hazir = False
+    _schema_bag = None
 
     @classmethod
     def ensure_schema(cls, eng=None) -> None:
         bag = eng if eng is not None else _db.engine
         if bag is None:
+            return
+        if eng is None and cls._schema_hazir and cls._schema_bag is bag:
             return
         import database.models.proje  # noqa: F401
 
@@ -57,6 +60,8 @@ class ProjeService:
             ],
         )
         cls._schema_hazir = True
+        if eng is None:
+            cls._schema_bag = bag
 
     @classmethod
     def ornek_turler(cls) -> tuple[str, ...]:

@@ -100,6 +100,10 @@ def ac_stok_hareket_evragi(parent, hareket_id) -> bool:
                 raise ValueError("Alış iade faturası bulunamadı.")
             dialog = AlisIadeFaturasiDialog(parent, iade=iade)
             parent.wait_window(dialog)
+        elif tur == "sarf_tuketim":
+            from sarf_tuketim_ui import sarf_fisi_ac
+
+            return sarf_fisi_ac(parent, int(kimlik), belge_no=belge_no)
         elif tur == "stok_sayim":
             from stok_sayim_detay_ui import sayim_fis_detay_penceresi
 

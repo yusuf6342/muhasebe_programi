@@ -340,8 +340,15 @@ def finans_menusu_goster(app):
 
         pos_islemleri_sayfasi_goster(a, geri_fn=lambda: finans_menusu_goster(a))
 
+    def _alt(anahtar):
+        from ortak_makbuz_ui import finans_alt_sayfa_ac
+
+        return lambda: finans_alt_sayfa_ac(app, anahtar)
+
     ogeler = (
-        ("KASALAR", lambda: kasalar_sayfasi_goster(app)),
+        ("KASALAR", _alt("kasalar_sayfasi_ac")),
+        ("TAHSİLAT MAKBUZLARI", _alt("tahsilat_makbuzlari_ac")),
+        ("ÖDEME MAKBUZLARI", _alt("odeme_makbuzlari_ac")),
         ("BANKALAR", lambda: bankalar_sayfasi_goster(app)),
         ("BANKA HAREKETLERİ", lambda: __import__(
             "banka_hareketleri_ui", fromlist=["banka_hareketleri_sayfasi_goster"]
@@ -502,7 +509,9 @@ def kasadan_bankaya_yatirilan_sayfasi_goster(app):
     kaydir.pack(side="right", fill="y")
     tablo.bind("<Double-1>", lambda _e: _kby_guncelle_fis(app, tablo))
 
-    kayitlar = FinansService.kasadan_bankaya_yatan_listele()
+    from database.islem_siralama import fis_listesi
+
+    kayitlar = fis_listesi(FinansService.kasadan_bankaya_yatan_listele)
     muhasebe = _muhasebe_durumlari("kasa_banka_virman", kayitlar)
     for kayit in kayitlar:
         tablo.insert(
@@ -997,6 +1006,13 @@ def _saat_alani_tarihe_gore(tarih_w, saat_w, sahip) -> None:
         sahip._saat_otomatik = None
 
 
+def _form_saati(sahip) -> str:
+    from database.islem_saati import form_saati
+
+    yeni = not (getattr(sahip, "_mevcut", None) or getattr(sahip, "belge_no", None))
+    return form_saati(sahip.saat.get(), getattr(sahip, "_saat_otomatik", None), yeni=yeni)
+
+
 def _hareket_saat_hucre(har) -> str:
     from database.islem_saati import BILINMIYOR, saat_sec
     from database.tahsilat_saati import tahsilat_belgesi_mi
@@ -1014,6 +1030,9 @@ def _hareket_saat_hucre(har) -> str:
     return saat or BILINMIYOR
 
 
+from islem_liste_sira_ui import gorunum_al, gorunumu_koruyan  # noqa: E402
+
+
 def _mevduat_ham_satir(har: dict) -> dict:
     """mevduat_hareketleri satırı → ekran değerleri + Excel ham değerleri."""
     giris = Decimal(str(har.get("giris") or 0))
@@ -1021,6 +1040,7 @@ def _mevduat_ham_satir(har: dict) -> dict:
     bakiye = Decimal(str(har.get("bakiye") or 0))
     return {
         "id": har.get("id"),
+        "zaman_bilgisi": har.get("zaman_bilgisi") or {"islem_saati": har.get("islem_saati")},
         "values": (
             _tarih(har["tarih"]),
             _hareket_saat_hucre(har),
@@ -1048,6 +1068,7 @@ def _mevduat_ham_satir(har: dict) -> dict:
     }
 
 
+@gorunumu_koruyan
 def _mevduat_hareket_tabloyu_ciz(dlg) -> None:
     """Ham satırlardan kolon filtresine uyanları çiz (veri yeniden okunmaz)."""
     ctrl = getattr(dlg, "_hareket_ctrl", None)
@@ -1097,8 +1118,10 @@ def _mevduat_hareket_araclari_kur(dlg, hesap_getter, hesap_etiketi: str, hesap_t
         lambda: dlg._hareket_ham,
         lambda: _mevduat_hareket_tabloyu_ciz(dlg),
         kolon_tipleri=_MEV_KOLON_TIP,
-        varsayilan_siralama=("tarih", False),
+        varsayilan_siralama=("tarih", True),
+        zaman_kolonlari=("tarih", "saat"),
     )
+    _saat_ipucu_bagla(dlg)
 
 
 def _mevduat_sutunlar_ac(dlg) -> None:
@@ -1185,8 +1208,75 @@ def _mevduat_ekstre_ac(dlg) -> None:
     hesap_ekstresi_dialog(dlg, hesap_id=int(hesap.id), hesap_turu=dlg._hareket_hesap_turu)
 
 
+def _hareket_saatlerini_yukle(hareketler, *, kart: bool = False) -> None:
+    from database.database import get_session
+    from database.tahsilat_saati import hareketlere_saat_ekle, kart_hareketlerine_saat_ekle
+
+    try:
+        with get_session() as session:
+            (kart_hareketlerine_saat_ekle if kart else hareketlere_saat_ekle)(session, hareketler)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Hareket saatleri okunamadı")
+
+
+def _hareket_saat_metni(har: dict) -> str:
+    from database.islem_saati import saat_metni
+
+    return saat_metni(har.get("islem_saati"))
+
+
+def _saat_ipucu_bagla(dlg) -> None:
+    """İşlem Saati hücresinde saat kaynağını ve kayıt saatini gösterir."""
+    tablo = dlg.tablo
+    durum = {"pencere": None, "iid": None}
+
+    def kapat(_e=None):
+        if durum["pencere"] is not None:
+            try:
+                durum["pencere"].destroy()
+            except tk.TclError:
+                pass
+        durum["pencere"], durum["iid"] = None, None
+
+    def hareket(e):
+        iid = tablo.identify_row(e.y)
+        sutun = tablo.identify_column(e.x)
+        gorunen = list(tablo["displaycolumns"] or ())
+        if not gorunen or gorunen == ["#all"]:
+            gorunen = list(tablo["columns"])
+        try:
+            kod = gorunen[int(sutun[1:]) - 1]
+        except (ValueError, IndexError):
+            kod = None
+        if not iid or kod != "saat":
+            kapat()
+            return
+        if durum["iid"] == iid:
+            return
+        kapat()
+        satir = next((s for s in getattr(dlg, "_hareket_ham", [])
+                      if (s.get("iid") or f"h{s.get('id')}") == iid), None)
+        if not satir or satir.get("zaman_bilgisi") is None:
+            return
+        from database.olay_zaman_service import zaman_aciklamasi
+
+        p = tk.Toplevel(tablo)
+        p.wm_overrideredirect(True)
+        p.wm_geometry(f"+{e.x_root + 12}+{e.y_root + 16}")
+        tk.Label(p, text=zaman_aciklamasi(satir["zaman_bilgisi"]), bg="#FFFFE0", relief="solid", bd=1,
+                 justify="left").pack()
+        durum["pencere"], durum["iid"] = p, iid
+
+    tablo.bind("<Motion>", hareket, add="+")
+    tablo.bind("<Leave>", kapat, add="+")
+    tablo.bind("<Destroy>", kapat, add="+")
+
+
 _KK_HAR_BASLIK = {
     "islem_tarihi": "İşlem tarihi",
+    "saat": "İşlem Saati",
     "tarih": "Yansıma",
     "belge": "Belge",
     "cari_kodu": "Cari Hesap Kodu",
@@ -1204,6 +1294,7 @@ _KK_HAR_BASLIK = {
 }
 _KK_HAR_KOLON_TIP = {
     "islem_tarihi": "tarih",
+    "saat": "saat",
     "tarih": "tarih",
     "kesim": "tarih",
     "son_odeme": "tarih",
@@ -1213,6 +1304,7 @@ _KK_HAR_KOLON_TIP = {
 }
 _KK_HAR_EXCEL_SUTUN = (
     ("İşlem tarihi", "tarih"),
+    ("İşlem Saati", "metin"),
     ("Yansıma", "tarih"),
     ("Belge", "metin"),
     ("Cari Hesap Kodu", "metin"),
@@ -1228,9 +1320,10 @@ _KK_HAR_EXCEL_SUTUN = (
     ("Durum", "metin"),
     ("Açıklama", "metin"),
 )
-_KK_TUTAR_RAW_IDX = 11  # raw tuple: islem, yansima, belge… tutar
+_KK_TUTAR_RAW_IDX = 12  # raw tuple: islem, saat, yansima, belge… tutar
 
 
+@gorunumu_koruyan
 def _kk_hareket_tabloyu_ciz(dlg) -> None:
     ctrl = getattr(dlg, "_hareket_ctrl", None)
     ham = getattr(dlg, "_hareket_ham", [])
@@ -1309,8 +1402,10 @@ def _kk_hareket_araclari_kur(dlg, filtre_cercevesi) -> None:
         lambda: dlg._hareket_ham,
         lambda: _kk_hareket_tabloyu_ciz(dlg),
         kolon_tipleri=_KK_HAR_KOLON_TIP,
-        varsayilan_siralama=("islem_tarihi", False),
+        varsayilan_siralama=("islem_tarihi", True),
+        zaman_kolonlari=("islem_tarihi", "saat"),
     )
+    _saat_ipucu_bagla(dlg)
     hareket_arac_cubugu_ekle(
         filtre_cercevesi,
         excel_cb=lambda: _kk_excel_gonder(dlg),
@@ -1383,6 +1478,7 @@ def _kk_ekstre_ac(dlg) -> None:
 
 _KRE_HAR_BASLIK = {
     "tarih": "İşlem tarihi",
+    "saat": "İşlem Saati",
     "tur": "Hareket",
     "belge": "Belge",
     "hesap": "Hesap",
@@ -1392,7 +1488,7 @@ _KRE_HAR_BASLIK = {
     "esleme": "Eşleme",
     "aciklama": "Açıklama",
 }
-_KRE_HAR_KOLON_TIP = {"tarih": "tarih", "giris": "sayi", "cikis": "sayi"}
+_KRE_HAR_KOLON_TIP = {"tarih": "tarih", "saat": "saat", "giris": "sayi", "cikis": "sayi"}
 _POS_HAR_BASLIK = {
     "tarih": "İşlem tarihi",
     "saat": "İşlem Saati",
@@ -1407,6 +1503,7 @@ _POS_HAR_BASLIK = {
 _POS_HAR_KOLON_TIP = {"tarih": "tarih", "giris": "sayi", "cikis": "sayi", "bakiye": "sayi"}
 
 
+@gorunumu_koruyan
 def _kredi_hareket_tabloyu_ciz(dlg) -> None:
     ctrl = getattr(dlg, "_hareket_ctrl", None)
     ham = getattr(dlg, "_hareket_ham", [])
@@ -1442,7 +1539,8 @@ def _kredi_hareket_araclari_kur(dlg, filtre_cercevesi) -> None:
         lambda: dlg._hareket_ham,
         lambda: _kredi_hareket_tabloyu_ciz(dlg),
         kolon_tipleri=_KRE_HAR_KOLON_TIP,
-        varsayilan_siralama=("tarih", False),
+        varsayilan_siralama=("tarih", True),
+        zaman_kolonlari=("tarih", "saat"),
     )
     hareket_arac_cubugu_ekle(
         filtre_cercevesi,
@@ -1450,6 +1548,7 @@ def _kredi_hareket_araclari_kur(dlg, filtre_cercevesi) -> None:
             "Kredi Hareketleri",
             (
                 ("İşlem tarihi", "tarih"),
+                ("İşlem Saati", "metin"),
                 ("Hareket", "metin"),
                 ("Belge", "metin"),
                 ("Hesap", "metin"),
@@ -1463,8 +1562,24 @@ def _kredi_hareket_araclari_kur(dlg, filtre_cercevesi) -> None:
         ),
         temizle_cb=lambda: dlg._hareket_ctrl["temizle_hepsi"](),
     )
+    _saat_ipucu_bagla(dlg)
+    from fatura_satir_kolon_prefs import (
+        EKRAN_KREDI_HAREKET, FaturaSatirKolonAyarDialog, ayarlari_yukle, tabloya_uygula,
+    )
+
+    def _uygula(ayarlar):
+        dlg._kre_kolon_ayar = ayarlar
+        tabloya_uygula(dlg.tablo, EKRAN_KREDI_HAREKET, ayarlar)
+        _kredi_hareket_tabloyu_ciz(dlg)
+
+    dlg._kre_kolon_ayar = ayarlari_yukle(EKRAN_KREDI_HAREKET)
+    tabloya_uygula(dlg.tablo, EKRAN_KREDI_HAREKET, dlg._kre_kolon_ayar)
+    ttk.Button(filtre_cercevesi, text="Sütunlar", command=lambda: FaturaSatirKolonAyarDialog(
+        dlg, EKRAN_KREDI_HAREKET, dlg._kre_kolon_ayar, on_uygula=_uygula,
+        baslik="Kredi Hareket Sütunları")).pack(side="left", padx=(0, 6))
 
 
+@gorunumu_koruyan
 def _pos_hareket_tabloyu_ciz(dlg) -> None:
     ctrl = getattr(dlg, "_hareket_ctrl", None)
     ham = getattr(dlg, "_hareket_ham", [])
@@ -1500,8 +1615,10 @@ def _pos_hareket_araclari_kur(dlg, ust) -> None:
         lambda: dlg._hareket_ham,
         lambda: _pos_hareket_tabloyu_ciz(dlg),
         kolon_tipleri=_POS_HAR_KOLON_TIP,
-        varsayilan_siralama=("tarih", False),
+        varsayilan_siralama=("tarih", True),
+        zaman_kolonlari=("tarih", "saat"),
     )
+    _saat_ipucu_bagla(dlg)
     hareket_arac_cubugu_ekle(
         ust,
         excel_cb=lambda: dlg._hareket_ctrl["excel_gonder"](
@@ -2134,7 +2251,9 @@ def bankadan_cekilen_sayfasi_goster(app):
     kaydir.pack(side="right", fill="y")
     tablo.bind("<Double-1>", lambda _e: _bnc_guncelle_fis(app, tablo))
 
-    kayitlar = FinansService.bankadan_nakit_cekilen_listele()
+    from database.islem_siralama import fis_listesi
+
+    kayitlar = fis_listesi(FinansService.bankadan_nakit_cekilen_listele)
     muhasebe = _muhasebe_durumlari("kasa_banka_virman", kayitlar)
     for kayit in kayitlar:
         tablo.insert(
@@ -2521,7 +2640,13 @@ def _havale_sayfasi_goster(app, baslik, aciklama, tur, liste_fn, cari_kolon):
     kaydir.pack(side="right", fill="y")
     tablo.bind("<Double-1>", lambda _e: _guncelle())
 
-    kayitlar = liste_fn()
+    from database.islem_siralama import kayitlari_sirala, sinir_gunuyle
+
+    hareket_turu = "ALINAN HAVALE" if tur == "ahv" else "GÖNDERİLEN HAVALE"
+    kayitlar = sinir_gunuyle(
+        lambda gun: liste_fn() if gun is None else FinansService._havale_listele(hareket_turu, gun=gun),
+        300, lambda k: k["tarih"], lambda k: k.get("id"))
+    kayitlar = kayitlari_sirala(kayitlar)[:300]
     muhasebe = _muhasebe_durumlari("banka_havale", kayitlar)
     for kayit in kayitlar:
         tablo.insert(
@@ -2581,15 +2706,14 @@ class HavaleFisDialog(tk.Toplevel):
         self.tarih.pack(side="left")
         self.tarih.insert(0, date.today().strftime("%d.%m.%Y"))
         takvim_butonu(tarih_c, self.tarih)
-        if alinan:
-            ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
-            self.saat = ttk.Entry(tarih_c, width=10)
-            self.saat.pack(side="left")
-            from database.islem_saati import simdi_istanbul
+        ttk.Label(tarih_c, text="İşlem Saati").pack(side="left", padx=(12, 4))
+        self.saat = ttk.Entry(tarih_c, width=10)
+        self.saat.pack(side="left")
+        from database.islem_saati import simdi_istanbul
 
-            self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
-            self._saat_otomatik = self.saat.get()
-            self.tarih.bind("<FocusOut>", lambda _e: self._saat_tarihe_gore(), add="+")
+        self.saat.insert(0, simdi_istanbul().strftime("%H:%M:%S"))
+        self._saat_otomatik = self.saat.get()
+        self.tarih.bind("<FocusOut>", lambda _e: self._saat_tarihe_gore(), add="+")
 
         row = 1
         cari_etiket = "Gönderen cari *" if alinan else "Alıcı cari *"
@@ -2853,8 +2977,8 @@ class HavaleFisDialog(tk.Toplevel):
                 dekont_no=self.dekont.get().strip() or None,
                 belge_no=self.belge_no,
             )
+            kwargs["islem_saati"] = _form_saati(self)
             if self.tur == "ahv":
-                kwargs["islem_saati"] = (self.saat.get() or "").strip()
                 belge = FinansService.alinan_havale(**kwargs)
             else:
                 belge = FinansService.gonderilen_havale(**kwargs)
@@ -2942,7 +3066,9 @@ def bankalar_arasi_virman_sayfasi_goster(app):
     kaydir.pack(side="right", fill="y")
     tablo.bind("<Double-1>", lambda _e: _guncelle())
 
-    kayitlar = FinansService.bankalar_arasi_virman_listele()
+    from database.islem_siralama import fis_listesi
+
+    kayitlar = fis_listesi(FinansService.bankalar_arasi_virman_listele)
     muhasebe = _muhasebe_durumlari("kasa_banka_virman", kayitlar)
     for kayit in kayitlar:
         masraf = kayit.get("masraf") or 0
@@ -3605,7 +3731,9 @@ def kredi_karti_odeme_sayfasi_goster(app):
     kaydir.pack(side="right", fill="y")
     tablo.bind("<Double-1>", lambda _e: _guncelle())
 
-    kayitlar = FinansService.kredi_karti_odemeleri()
+    from database.islem_siralama import fis_listesi
+
+    kayitlar = fis_listesi(lambda n: FinansService.kredi_karti_odemeleri(limit=n), tablo="kredi_karti_odemeleri")
     muhasebe = _muhasebe_durumlari("kart_odeme", kayitlar)
     for kayit in kayitlar:
         cekim = kayit["cekim_turu"]
@@ -4676,7 +4804,7 @@ class BankaIslemPosTahsilatDialog(tk.Toplevel):
                 "valor_tarihi": valor_t,
                 "beklenen_imza": self._imza,
                 "pva_duzelt": False,
-                "islem_saati": self.saat.get(),
+                "islem_saati": _form_saati(self),
             }
             if self._tutar_elle:
                 kw["komisyon_tutari"] = self.komisyon_e.get()
@@ -4926,7 +5054,9 @@ def kk_cekimi_sayfasi_goster(app):
     def _listeyi_yenile():
         for item in tablo.get_children():
             tablo.delete(item)
-        for kayit in KkCekimiService.listele(arama.get().strip()):
+        from database.islem_siralama import kayitlari_sirala
+
+        for kayit in kayitlari_sirala(KkCekimiService.listele(arama.get().strip())):
             tablo.insert(
                 "",
                 "end",
@@ -5266,7 +5396,9 @@ class AltHesapIslemDialog(tk.Toplevel):
             fg=_bakiye_renk(bak),
         )
         evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
-        for sira, har in enumerate(FinansService.hareketler(hesap_id=hesap.id, limit=400)):
+        from database.islem_siralama import hareket_listesi
+
+        for sira, har in enumerate(hareket_listesi(hesap.id, 400)):
             isaret = FinansService.defter_isareti(
                 har.hareket_turu, hesap.id, evo_yonlu=evo_yonlu
             )
@@ -5887,6 +6019,7 @@ class MevduatIslemleriDialog(tk.Toplevel):
 
     def listeyi_yenile(self):
         kart, hesap = self._mevduat_hesap()
+        self._sakli_gorunum = gorunum_al(self.tablo) if hesap else None
         for item in self.tablo.get_children():
             self.tablo.delete(item)
         if not hesap:
@@ -5896,17 +6029,15 @@ class MevduatIslemleriDialog(tk.Toplevel):
         pb = FinansService.hesap_pb(hesap)
         bak = FinansService.isletme_bakiyesi(hesap)
         tl = FinansService.tl_kayit_bakiyesi(hesap)
+        from database.kmh_ay_sonu_plan_service import kmh_nitelikli, limit_ozeti
+
         limit = FinansService.kmh_limiti(kart if kart is not None else hesap)
-        kullanilan = abs(Decimal(str(bak))) if Decimal(str(bak)) < 0 else Decimal("0")
-        kalan = max(Decimal("0"), limit - kullanilan)
-        kullanilabilir = Decimal(str(bak)) + limit
-        asim = Decimal("0")
-        if kullanilabilir < 0:
-            asim = abs(kullanilabilir)
-            kullanilabilir = Decimal("0")
+        oz = limit_ozeti(bak, limit)
+        kullanilan, kalan, kullanilabilir, asim = oz["kullanilan"], oz["kalan_limit"], oz["kullanilabilir"], oz["asim"]
+        kul_etiket = "Kullanılan KMH" if kmh_nitelikli(hesap, kart) or not kullanilan else "Eksi bakiye (KMH değil)"
         limit_metin = (
             f"  ·  Limit: {_para_ekran(limit)}"
-            f"  ·  Kullanılan KMH: {_para_ekran(kullanilan)}"
+            f"  ·  {kul_etiket}: {_para_ekran(kullanilan)}"
             f"  ·  Kalan: {_para_ekran(kalan)}"
             f"  ·  Kullanılabilir: {_para_ekran(kullanilabilir)}"
         )
@@ -6425,6 +6556,7 @@ class PosIslemleriDialog(tk.Toplevel):
             banka_karti_id=self.kart_id, sadece_otomatik=True
         )
         kart, pos, _kmh = self._kart_hesaplar()
+        self._sakli_gorunum = gorunum_al(self.tablo)
         for item in self.tablo.get_children():
             self.tablo.delete(item)
         for item in self.valor_tablo.get_children():
@@ -6482,7 +6614,11 @@ class PosIslemleriDialog(tk.Toplevel):
                 ),
             )
         ham = []
-        for har in FinansService.pos_hareketleri(pos.id):
+        from database.islem_siralama import zaman_sirala
+
+        pos_hareketleri = zaman_sirala(FinansService.pos_hareketleri(pos.id, limit=0), lambda h: h["tarih"],
+                                       _hareket_saat_hucre, lambda h: h.get("id"))[:400]
+        for har in pos_hareketleri:
             giris = Decimal(str(har.get("giris") or 0))
             cikis = Decimal(str(har.get("cikis") or 0))
             bakiye = Decimal(str(har.get("bakiye") or 0))
@@ -6492,6 +6628,7 @@ class PosIslemleriDialog(tk.Toplevel):
                     "id": har.get("id"),
                     "giris": giris,
                     "cikis": cikis,
+                    "zaman_bilgisi": har.get("zaman_bilgisi") or {"islem_saati": har.get("islem_saati")},
                     "values": (
                         _tarih(har["tarih"]),
                         _hareket_saat_hucre(har),
@@ -6667,7 +6804,7 @@ class PosTahsilatDialog(tk.Toplevel):
                 cari_id=cari_id,
                 aciklama=self.aciklama.get().strip() or None,
                 pos_hesap_id=self.pos_hesap_id,
-                islem_saati=self.saat.get(),
+                islem_saati=_form_saati(self),
             )
         except ValueError as hata:
             messagebox.showerror("POS Tahsilat", str(hata), parent=self)
@@ -6891,7 +7028,9 @@ class YatirimHesaplariDialog(tk.Toplevel):
         hid = self._secili_id()
         if not hid:
             return
-        for sira, har in enumerate(FinansService.hareketler(hesap_id=hid, limit=300)):
+        from database.islem_siralama import hareket_listesi
+
+        for sira, har in enumerate(hareket_listesi(hid, 300)):
             isaret = FinansService.hareket_isareti(har.hareket_turu)
             self.hareket_tablo.insert(
                 "",
@@ -7079,7 +7218,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         self.tablo = ttk.Treeview(
             cerceve,
             columns=(
-                "islem_tarihi", "tarih", "belge", "cari_kodu", "cari_adi", "hesap", "kart",
+                "islem_tarihi", "saat", "tarih", "belge", "cari_kodu", "cari_adi", "hesap", "kart",
                 "tur", "taksit", "kesim", "son_odeme", "tutar", "yon", "durum", "aciklama",
             ),
             show="headings",
@@ -7088,6 +7227,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             self.tablo,
             (
                 ("islem_tarihi", "İşlem tarihi", 95),
+                ("saat", "İşlem Saati", 110),
                 ("tarih", "Yansıma", 90),
                 ("belge", "Belge", 110),
                 ("cari_kodu", "Cari Hesap Kodu", 100),
@@ -7418,6 +7558,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         """Seçilen karta göre bakiye özeti, taksitler ve hareketleri birlikte yenile."""
         self._yenile_no += 1
         no = self._yenile_no
+        self._sakli_gorunum = gorunum_al(self.tablo)
         for item in self.tablo.get_children():
             self.tablo.delete(item)
         self._hareket_belge.clear()
@@ -7539,6 +7680,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
         self._hareket_planli.clear()
         self._hareket_tur = getattr(self, "_hareket_tur", {})
         self._hareket_tur.clear()
+        _hareket_saatlerini_yukle(hareketler, kart=True)
         for har in hareketler:
             if no != self._yenile_no:
                 return
@@ -7570,12 +7712,15 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
             cari_kod = (har.get("cari_kodu") or "").strip()
             cari_adi = (har.get("cari_adi") or "").strip() or "—"
             islem_t = har.get("islem_tarihi")
+            saat_m = _hareket_saat_metni(har) if islem_t else "—"
             self._hareket_ham.append(
                 {
                     "iid": iid,
                     "tags": ("planli",) if planli else (),
+                    "zaman_bilgisi": (har.get("zaman_bilgisi") or {}) if islem_t else None,
                     "values": (
                         _tarih(islem_t) or "—",
+                        saat_m,
                         _tarih(har["tarih"]),
                         har.get("belge_no") or "—",
                         cari_kod or "—",
@@ -7594,6 +7739,7 @@ class KrediKartiIslemleriDialog(tk.Toplevel):
                     # Excel: sayısal tutar + gerçek tarih hücreleri
                     "raw": (
                         islem_t,
+                        saat_m,
                         har.get("tarih"),
                         har.get("belge_no") or "",
                         cari_kod,
@@ -10461,13 +10607,14 @@ class KredilerIslemleriDialog(tk.Toplevel):
         cerceve.pack(fill="both", expand=True)
         self.tablo = ttk.Treeview(
             cerceve,
-            columns=("tarih", "tur", "belge", "hesap", "kredi", "giris", "cikis", "esleme", "aciklama"),
+            columns=("tarih", "saat", "tur", "belge", "hesap", "kredi", "giris", "cikis", "esleme", "aciklama"),
             show="headings",
         )
         _hareket_kolonlari_ayarla(
             self.tablo,
             (
                 ("tarih", "İşlem tarihi", 95),
+                ("saat", "İşlem Saati", 110),
                 ("tur", "Hareket", 130),
                 ("belge", "Belge", 110),
                 ("hesap", "Hesap", 130),
@@ -10758,6 +10905,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
                 baslangic=bas,
                 bitis=bit,
                 sadece_eslesmesiz=True,
+                sinir_gunu=True,
             )
         else:
             hareketler = FinansService.banka_kredi_hesap_hareketleri(
@@ -10765,6 +10913,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
                 kredi_id=int(kid),
                 baslangic=bas,
                 bitis=bit,
+                sinir_gunu=True,
             )
         if nesil != self._detay_nesil:
             return
@@ -10773,6 +10922,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
         self._hareket_tur = getattr(self, "_hareket_tur", {})
         self._hareket_tur.clear()
         ham = []
+        _hareket_saatlerini_yukle(hareketler)
         for har in hareketler:
             if har.get("esleme_bekliyor"):
                 eslesmesiz_n += 1
@@ -10788,8 +10938,10 @@ class KredilerIslemleriDialog(tk.Toplevel):
                     "iid": iid,
                     "id": har["id"],
                     "isaret": isaret,
+                    "zaman_bilgisi": har.get("zaman_bilgisi") or {},
                     "values": (
                         _tarih(har["tarih"]),
+                        _hareket_saat_metni(har),
                         har.get("hareket_turu") or "—",
                         har.get("belge_no") or "—",
                         har.get("hesap_adi") or "—",
@@ -10801,6 +10953,7 @@ class KredilerIslemleriDialog(tk.Toplevel):
                     ),
                     "raw": (
                         har.get("tarih"),
+                        _hareket_saat_metni(har),
                         har.get("hareket_turu") or "",
                         har.get("belge_no") or "",
                         har.get("hesap_adi") or "",
@@ -12932,17 +13085,19 @@ class BankaAnaKartDialog(tk.Toplevel):
         if not kart:
             return
         self.kart = kart
+        from database.islem_siralama import sinirli_hareketler, zaman_sirala
+
         kayitlar = []
+        saatler = {}
         for h in kart.alt_hesaplar or []:
-            for har in FinansService.hareketler(hesap_id=h.id, limit=200):
-                kayitlar.append((h, har))
-        kayitlar.sort(
-            key=lambda x: (
-                getattr(x[1], "tarih", None) or date.min,
-                getattr(x[1], "id", 0) or 0,
-            ),
-            reverse=True,
-        )
+            try:
+                liste, zaman = sinirli_hareketler(hesap_id=h.id, limit=200)
+            except Exception:  # noqa: BLE001
+                liste, zaman = FinansService.hareketler(hesap_id=h.id, limit=200), {}
+            saatler.update({i: z.get("islem_saati") for i, z in zaman.items()})
+            kayitlar.extend((h, har) for har in liste)
+        kayitlar = zaman_sirala(kayitlar, lambda x: x[1].tarih, lambda x: saatler.get(int(x[1].id)),
+                                lambda x: x[1].id)
         for i, (h, har) in enumerate(kayitlar[:400]):
             isaret = FinansService.hareket_isareti(har.hareket_turu)
             tutar = Decimal(str(har.tutar or 0))
@@ -13037,14 +13192,11 @@ class BankaAnaKartDialog(tk.Toplevel):
                     or 0
                 )
             )
-            kullanilan = abs(mk_bak) if mk_bak < 0 else Decimal("0")
-            kalan_limit = max(Decimal("0"), limit - kullanilan)
-            kullanilabilir = mk_bak + limit
-            if kullanilabilir < 0:
-                asimi = abs(kullanilabilir)
-                kullanilabilir = Decimal("0")
-            else:
-                asimi = Decimal("0")
+            from database.kmh_ay_sonu_plan_service import limit_ozeti
+
+            lo = limit_ozeti(mk_bak, limit, kullanilan=ozet.get("kmh_borc"))
+            kullanilan, kalan_limit = lo["kullanilan"], lo["kalan_limit"]
+            kullanilabilir, asimi = lo["kullanilabilir"], lo["asim"]
             metin = (
                 f"Limit: {_para_ekran(limit)} · Kullanılan KMH: {_para_ekran(kullanilan)} · "
                 f"Kalan: {_para_ekran(kalan_limit)} · Kullanılabilir: {_para_bakiye_ekran(kullanilabilir)}"
@@ -13363,16 +13515,22 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             return any(operator_filtre_eslesir(a, belge_f) for a in adaylar)
 
         def _hareket_ekrani_doldur():
+            from islem_liste_sira_ui import gorunum_ver, satir_sirala
+
+            gorunum = hareket_kapsam.pop("gorunum", None) or gorunum_al(hareket_tablo)
             for item in hareket_tablo.get_children():
                 hareket_tablo.delete(item)
             gosterilen = 0
-            for satir in hareket_ham:
+            for satir in satir_sirala(hareket_ham, hareket_kolonlar, hareket_filtre_ui._siralama,
+                                      tipler=hareket_filtre_ui.kolon_tipleri, kimlik="iid"):
                 if not _satir_uygun(satir):
                     continue
                 hareket_tablo.insert(
                     "", "end", iid=satir["iid"], values=satir["values"], tags=satir["tags"]
                 )
                 gosterilen += 1
+            gorunum_ver(hareket_tablo, gorunum)
+            hareket_filtre_ui.basliklari_guncelle()
             if gosterilen == 0:
                 secili = hareket_tablo.selection()
                 if secili:
@@ -13415,6 +13573,8 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             get_filtre=lambda: hareket_filtre,
             set_filtre=_hareket_filtre_yaz,
             yenile_cb=_hareket_ekrani_doldur,
+            siralama_cb=lambda _k: _hareket_ekrani_doldur(),
+            zaman_kolonlari=("tarih", "saat"),
             baslik_goster=True,
         )
         hareket_filtre_ui.cerceve.pack(fill="x")
@@ -13603,8 +13763,13 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         ozet_bakiye.configure(text=f"· Toplam bakiye: {_para_ekran(toplam)}")
 
     def hareketleri_goster(hesap_id=None):
+        from islem_liste_sira_ui import gorunum_ver
+
+        ayni = hesap_id is not None and hareket_kapsam.get("id") == hesap_id
+        gorunum = gorunum_al(hareket_tablo) if ayni else (None, 0.0)
         hareket_ham.clear()
         hareket_kapsam.clear()
+        hareket_kapsam["gorunum"] = gorunum
         for item in hareket_tablo.get_children():
             hareket_tablo.delete(item)
         if not hesap_id:
@@ -13624,10 +13789,18 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
         hareket_cerceve.configure(text=baslik_h + ")")
         hareket_kapsam["ad"] = hesap.hesap_adi
         hareket_kapsam["id"] = int(hesap.id)
+        from database.islem_siralama import kayitlari_sirala, sinirli_hareketler
+
+        sinir = None if hesap_turu == "KASA" else 300
+        zamanlar = {}
         try:
-            hareket_listesi = FinansService.hareketler(
-                hesap_id=hesap_id, limit=None if hesap_turu == "KASA" else 300
-            )
+            try:
+                hareket_listesi, zamanlar = sinirli_hareketler(hesap_id=hesap_id, limit=sinir)
+            except Exception:
+                import logging
+
+                logging.getLogger("cin_muhasebe.finans").exception("Finans hareket saatleri okunamadı")
+                hareket_listesi = kayitlari_sirala(FinansService.hareketler(hesap_id=hesap_id, limit=sinir))
         except Exception as hata:
             hareket_kapsam["hata"] = f"Hareketler yüklenemedi: {hata}"
             if hesap_turu == "KASA":
@@ -13660,22 +13833,7 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 hareket_kapsam["hata"] = f"Hareketler yüklenemedi: {hata}"
                 _hareket_ekrani_doldur()
                 return
-        saatler = {}
-        if hareket_listesi:
-            from database.database import get_session
-            from database.finans_zaman_service import hareket_zamanlari
-
-            try:
-                with get_session() as session:
-                    saatler = {
-                        hid: z["islem_saati"]
-                        for hid, z in hareket_zamanlari(session, hareket_listesi).items()
-                    }
-            except Exception:
-                import logging
-
-                logging.getLogger("cin_muhasebe.finans").exception("Finans hareket saatleri okunamadı")
-                saatler = {}
+        saatler = {hid: z["islem_saati"] for hid, z in zamanlar.items()}
         hareketleri_goster._saatler = saatler
         evo_yonlu = FinansService.evo_yonlu_kart_hesap_mi_id(hesap.id)
         for sira, har in enumerate(hareket_listesi):
@@ -13712,6 +13870,8 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
             if hesap_turu == "KASA":
                 hareket_ham.append({
                     "iid": str(har.id),
+                    "tarih": har.tarih,
+                    "saat": saatler.get(int(har.id)),
                     "values": values,
                     "tags": etiket,
                     "makbuz": makbuz_nolari.get(har.belge_no) or "",
@@ -13721,6 +13881,8 @@ def _hesap_sayfasi(app, hesap_turu: str, baslik: str):
                 hareket_tablo.insert("", "end", iid=str(har.id), values=values, tags=etiket)
         if hesap_turu == "KASA":
             _hareket_ekrani_doldur()
+        else:
+            gorunum_ver(hareket_tablo, hareket_kapsam.pop("gorunum"))
 
     def secili_id():
         secim = tablo.selection()
@@ -14365,8 +14527,10 @@ def mevduat_kmh_hesaplari_sayfasi_goster(app):
             limit_raw = None
             kul_raw = None
             if mevduat_kmh_turu_mu(alt):
+                from database.kmh_ay_sonu_plan_service import limit_ozeti
+
                 limit = FinansService.kmh_limiti(h)
-                kullanilabilir = max(Decimal("0"), Decimal(str(bak)) + limit)
+                kullanilabilir = limit_ozeti(bak, limit)["kullanilabilir"]
                 limit_metin = _para_ekran(limit)
                 kul_metin = _para_bakiye_ekran(kullanilabilir)
                 limit_raw = Decimal(str(limit))

@@ -116,15 +116,17 @@ class SatinAlmaHubService:
             )
 
             # Açık sipariş satır kalan miktar (teslim bekleyen)
+            from database.alis_siparis_aktarim_service import teslim_kullanimlari
+
             kalan_satir = 0
-            for satir in session.scalars(
+            acik_satirlar = session.scalars(
                 select(AlisSiparisiSatiri)
                 .join(AlisSiparisi)
                 .where(AlisSiparisi.durum.notin_(("İPTAL", "FATURALI", "İRSALİYELİ")))
-            ).all():
-                kalan = (satir.miktar or Decimal("0")) - (
-                    satir.irsaliyelenen_miktar or Decimal("0")
-                )
+            ).all()
+            kullanim = teslim_kullanimlari(session, acik_satirlar)
+            for satir in acik_satirlar:
+                kalan = (satir.miktar or Decimal("0")) - kullanim[int(satir.id)]
                 if kalan > 0:
                     kalan_satir += 1
 

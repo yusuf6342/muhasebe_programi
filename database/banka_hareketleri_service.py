@@ -920,9 +920,9 @@ def _kaynak_bagla(session, satirlar: list[dict]) -> None:
             r["gelir_alt_grup"] = grup[2]
             r["grup_var"] = True
 
-    from database.tahsilat_saati import satirlara_saat_ekle
+    from database.tahsilat_saati import hareketlere_saat_ekle
 
-    satirlara_saat_ekle(session, satirlar)
+    hareketlere_saat_ekle(session, satirlar)
 
 
 # Sütun kimliği → satır alanı (UI filtreleri bu eşlemeyi kullanır)
@@ -1027,6 +1027,10 @@ def sirala_satirlar(
     azalan: bool = False,
 ) -> list[dict]:
     """Sayı/tarih native karşılaştırma; eşitlikte id ile kararlı sıra."""
+    from database.islem_siralama import kayitlari_sirala
+
+    if kolon in ("tarih", "saat", "islem_saati"):
+        return kayitlari_sirala(satirlar, azalan=bool(azalan))
 
     def anahtar(r):
         alan = KOLON_ALAN.get(kolon, kolon)

@@ -9,6 +9,7 @@ olarak ayrı satırda kalır. Tutarsızlık sessizce düzeltilmez; uyarı ve tan
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -91,8 +92,59 @@ def _bag_tablosu_var(session) -> bool:
         return False
 
 
+_ON_YUKLEME = "_kapatma_evrak_on_yukleme"
+
+
+def _evraklari_on_yukle(session, cari_id: int, belge_nolar) -> None:
+    """Çok sayıda kapatma kaynağını tablo başına tek sorguyla okur (yalnız bu çağrı süresince)."""
+    from sqlalchemy.orm import selectinload
+
+    from database.models.alis_iade_faturasi import AlisIadeFaturasi
+    from database.models.finans import CariVirmanMakbuzu, KasaMakbuzu
+    from database.models.satis_iade_faturasi import SatisIadeFaturasi
+
+    nolar = list({n for n in belge_nolar if n})
+    if len(nolar) < 2 or len(nolar) > 900:
+        return
+    on = {"cari_id": int(cari_id), "nolar": set(nolar), "makbuz": {}, "virman": {}, "iade": {},
+          "aiade": {}, "islem": {}, "sonuc": {}}
+    for m in session.scalars(
+        select(KasaMakbuzu).where(KasaMakbuzu.belge_no.in_(nolar)).options(selectinload(KasaMakbuzu.finans_hesap))
+    ):
+        on["makbuz"].setdefault(m.belge_no, m)
+    kalan = [n for n in nolar if n not in on["makbuz"]]
+    if kalan:
+        for v in session.scalars(select(CariVirmanMakbuzu).where(
+            CariVirmanMakbuzu.tahsilat_belge_no.in_(kalan) | CariVirmanMakbuzu.odeme_belge_no.in_(kalan)
+        )):
+            on["virman"].setdefault(v.tahsilat_belge_no, v)
+            on["virman"].setdefault(v.odeme_belge_no, v)
+        kalan = [n for n in kalan if n not in on["virman"]]
+    if kalan:
+        for i in session.scalars(select(SatisIadeFaturasi).where(SatisIadeFaturasi.iade_no.in_(kalan))):
+            on["iade"].setdefault(i.iade_no, i)
+        kalan = [n for n in kalan if n not in on["iade"]]
+    if kalan:
+        for i in session.scalars(select(AlisIadeFaturasi).where(AlisIadeFaturasi.iade_no.in_(kalan))):
+            on["aiade"].setdefault(i.iade_no, i)
+    for i in session.scalars(
+        select(CariIslem).where(CariIslem.belge_no.in_(nolar), CariIslem.cari_id == int(cari_id))
+    ):
+        on["islem"].setdefault(i.belge_no, []).append(i)
+    session.info[_ON_YUKLEME] = on
+
+
 def _evrak_bilgisi(session, cari_id: int | None, belge_no: str) -> dict[str, Any]:
     """Kaynak evrakın türü, toplamı, hesabı ve açma bilgisi (bulunamazsa boş alanlar)."""
+    on = getattr(session, "info", {}).get(_ON_YUKLEME)
+    if on is None or cari_id is None or int(cari_id) != on["cari_id"] or belge_no not in on["nolar"]:
+        return _evrak_bilgisi_oku(session, cari_id, belge_no, None)
+    if belge_no not in on["sonuc"]:
+        on["sonuc"][belge_no] = _evrak_bilgisi_oku(session, cari_id, belge_no, on)
+    return dict(on["sonuc"][belge_no])
+
+
+def _evrak_bilgisi_oku(session, cari_id, belge_no, on) -> dict[str, Any]:
     from database.models.finans import CariVirmanMakbuzu, KasaMakbuzu
 
     bilgi: dict[str, Any] = {
@@ -110,7 +162,8 @@ def _evrak_bilgisi(session, cari_id: int | None, belge_no: str) -> dict[str, Any
     }
     if not belge_no:
         return bilgi
-    makbuz = session.scalar(select(KasaMakbuzu).where(KasaMakbuzu.belge_no == belge_no))
+    makbuz = on["makbuz"].get(belge_no) if on else session.scalar(
+        select(KasaMakbuzu).where(KasaMakbuzu.belge_no == belge_no))
     if makbuz is not None:
         bilgi.update(
             evrak_turu="Tahsilat Makbuzu" if makbuz.makbuz_turu == "TAHSILAT" else "Ödeme Makbuzu",
@@ -126,7 +179,7 @@ def _evrak_bilgisi(session, cari_id: int | None, belge_no: str) -> dict[str, Any
         except Exception:
             bilgi["hesap"] = ""
     else:
-        virman = session.scalar(
+        virman = on["virman"].get(belge_no) if on else session.scalar(
             select(CariVirmanMakbuzu).where(
                 (CariVirmanMakbuzu.tahsilat_belge_no == belge_no)
                 | (CariVirmanMakbuzu.odeme_belge_no == belge_no)
@@ -144,19 +197,21 @@ def _evrak_bilgisi(session, cari_id: int | None, belge_no: str) -> dict[str, Any
         from database.models.alis_iade_faturasi import AlisIadeFaturasi
         from database.models.satis_iade_faturasi import SatisIadeFaturasi
 
-        iade = session.scalar(select(SatisIadeFaturasi).where(SatisIadeFaturasi.iade_no == belge_no))
+        iade = on["iade"].get(belge_no) if on else session.scalar(
+            select(SatisIadeFaturasi).where(SatisIadeFaturasi.iade_no == belge_no))
         if iade is not None:
             bilgi.update(evrak_turu="Satış İade Faturası", tarih=iade.iade_tarihi, ac_tur="Satış İadesi",
                          durum=iade.durum or "")
         else:
-            aiade = session.scalar(select(AlisIadeFaturasi).where(AlisIadeFaturasi.iade_no == belge_no))
+            aiade = on["aiade"].get(belge_no) if on else session.scalar(
+                select(AlisIadeFaturasi).where(AlisIadeFaturasi.iade_no == belge_no))
             if aiade is not None:
                 bilgi.update(evrak_turu="Alış İade Faturası", tarih=aiade.iade_tarihi, ac_tur="Alış İadesi",
                              durum=aiade.durum or "")
     sorgu = select(CariIslem).where(CariIslem.belge_no == belge_no)
     if cari_id is not None:
         sorgu = sorgu.where(CariIslem.cari_id == int(cari_id))
-    islemler = list(session.scalars(sorgu).all())
+    islemler = list(on["islem"].get(belge_no, ())) if on else list(session.scalars(sorgu).all())
     if islemler:
         if bilgi["toplam"] is None:
             bilgi["toplam"] = _kurus(
@@ -292,6 +347,13 @@ def _tani_yaz(belge_no: str, mesaj: str) -> None:
 
 def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = None) -> dict[str, Any]:
     """Borç (veya alacak) doğuran evrakın ödeme / kapatma ayrıntısı ve kaynak olarak kapattıkları."""
+    try:
+        return _evrak_kapatma_detayi(session, belge_no, cari_id, ozet=False)
+    finally:
+        getattr(session, "info", {}).pop(_ON_YUKLEME, None)
+
+
+def _evrak_kapatma_detayi(session, belge_no: str, cari_id: int | None, *, ozet: bool) -> dict[str, Any]:
     belge_no = (belge_no or "").strip()
     sonuc: dict[str, Any] = {
         "belge_no": belge_no,
@@ -381,6 +443,16 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
         )
         kapatanlar = []
         belge_payi: dict[str, Decimal] = {}
+        iptal_kayitlar = []
+        if not ozet and AcikKalemService._tablo_var(session):
+            iptal_kayitlar = list(session.scalars(
+                select(CariKapatma)
+                .where(CariKapatma.hedef_hareket_id == int(hareket.id), CariKapatma.iptal.is_(True))
+                .order_by(CariKapatma.iptal_zamani, CariKapatma.id)
+            ).all())
+        _evraklari_on_yukle(
+            session, cari_id, [k.kaynak_belge_no for k in (*aktif, *iptal_kayitlar)] + ([] if ozet else [belge_no])
+        )
         for k in aktif:
             bilgi = _evrak_bilgisi(session, cari_id, k.kaynak_belge_no)
             belge_payi[k.kaynak_belge_no] = belge_payi.get(k.kaynak_belge_no, Decimal("0")) + _d(k.tutar)
@@ -473,12 +545,8 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
             sonuc["mesaj"] = gecis_devir_aciklamasi(session, belge_no)
         if not kapatanlar and not sonuc["mesaj"]:
             sonuc["mesaj"] = MESAJ_KAYIT_YOK
-        if AcikKalemService._tablo_var(session):
-            for k in session.scalars(
-                select(CariKapatma)
-                .where(CariKapatma.hedef_hareket_id == int(hareket.id), CariKapatma.iptal.is_(True))
-                .order_by(CariKapatma.iptal_zamani, CariKapatma.id)
-            ).all():
+        if iptal_kayitlar:
+            for k in iptal_kayitlar:
                 bilgi = _evrak_bilgisi(session, cari_id, k.kaynak_belge_no)
                 sonuc["iptaller"].append(
                     _iptal_satiri(
@@ -499,7 +567,8 @@ def evrak_kapatma_detayi_oturum(session, belge_no: str, cari_id: int | None = No
             sonuc["esas_tutar"] = Decimal("0")
         sonuc["kalan"] = sonuc["esas_tutar"]
 
-    if cari_id is not None:
+    # Özette kaynak dağılımı yalnız mesajı etkileyebiliyorsa okunur
+    if cari_id is not None and (not ozet or (sonuc["mesaj"] == MESAJ_KAYIT_YOK and hareket is None)):
         kaynak = kaynak_dagitim_detayi_oturum(session, belge_no, cari_id)
         if kaynak["satirlar"] or kaynak["avans_kalan"] > 0 or kaynak["iptaller"]:
             sonuc["kaynak"] = kaynak
@@ -884,8 +953,36 @@ def kaynak_dagitim_detayi(belge_no: str, cari_id: int) -> dict[str, Any]:
         return kaynak_dagitim_detayi_oturum(session, belge_no, int(cari_id))
 
 
+_OZET_KAPSAMI = threading.local()
+
+
+class tek_okuma_kapsami:
+    """Aynı ekran doldurma işleminde fatura ödeme özeti bir kez okunur."""
+
+    def __enter__(self):
+        self._dis = getattr(_OZET_KAPSAMI, "kayit", None)
+        if self._dis is None:
+            _OZET_KAPSAMI.kayit = {}
+        return self
+
+    def __exit__(self, *_a):
+        if self._dis is None:
+            _OZET_KAPSAMI.kayit = None
+        return False
+
+
 def fatura_odeme_ozeti(fatura_id: int, tur: str = "SATIS") -> dict[str, Any]:
     """Fatura ekranı alt satırı: toplam, kapanan, kalan ve ödeme durumu."""
+    kayit = getattr(_OZET_KAPSAMI, "kayit", None)
+    if kayit is None:
+        return _fatura_odeme_ozeti(fatura_id, tur)
+    anahtar = (int(fatura_id), (tur or "SATIS").upper())
+    if anahtar not in kayit:
+        kayit[anahtar] = _fatura_odeme_ozeti(fatura_id, tur)
+    return dict(kayit[anahtar])
+
+
+def _fatura_odeme_ozeti(fatura_id: int, tur: str = "SATIS") -> dict[str, Any]:
     from database.models.alis_faturasi import AlisFaturasi
     from database.models.hizmet_faturasi import HizmetFaturasi
     from database.models.satis_faturasi import SatisFaturasi
@@ -902,9 +999,8 @@ def fatura_odeme_ozeti(fatura_id: int, tur: str = "SATIS") -> dict[str, Any]:
             fatura = session.get(AlisFaturasi, int(fatura_id))
         if fatura is None:
             raise ValueError("Fatura bulunamadı.")
-        detay = evrak_kapatma_detayi_oturum(
-            session, fatura.fatura_no, int(fatura.cari_id)
-        )
+        detay = _evrak_kapatma_detayi(session, fatura.fatura_no, int(fatura.cari_id), ozet=True)
+        session.info.pop(_ON_YUKLEME, None)
         return {
             "belge_no": fatura.fatura_no,
             "cari_id": int(fatura.cari_id),

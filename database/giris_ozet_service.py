@@ -186,7 +186,13 @@ def giris_degisim_imzasi() -> tuple:
     from database.bekleyen_satis_siparis_service import siparis_degisim_imzasi
 
     return (satis_degisim_imzasi(), kk_ekstre_odeme_imzasi(), siparis_degisim_imzasi(), tahsilat_saat_imzasi(),
-            odeme_degisim_imzasi(), kredi_degisim_imzasi())
+            odeme_degisim_imzasi(), kredi_degisim_imzasi(), kmh_degisim_imzasi())
+
+
+def kmh_degisim_imzasi() -> tuple:
+    from database.kmh_ay_sonu_plan_service import degisim_imzasi
+
+    return degisim_imzasi()
 
 
 def kredi_degisim_imzasi() -> tuple:
@@ -247,17 +253,32 @@ def tahsilat_saat_imzasi() -> tuple:
     """Tahsilat saati değişince açık giriş ayrıntısı yenilensin. Şema yazmaz."""
     from database.models.finans import KasaMakbuzu
 
+    from database.models.cari import CariIslem
+    from database.olay_zaman_service import _T as O, tablo_var
+
     try:
         with get_session() as s:
-            return tuple(
+            imza = tuple(
                 s.execute(
                     select(
                         func.count(KasaMakbuzu.id),
                         func.coalesce(func.max(KasaMakbuzu.id), 0),
                         func.coalesce(func.sum(func.length(KasaMakbuzu.islem_saati)), 0),
+                        func.max(KasaMakbuzu.updated_at),
+                        func.coalesce(func.sum(KasaMakbuzu.tutar), 0),
                     )
                 ).one()
             )
+            cari = s.execute(select(
+                func.count(CariIslem.id), func.coalesce(func.max(CariIslem.id), 0),
+                func.coalesce(func.sum(CariIslem.borc), 0), func.coalesce(func.sum(CariIslem.alacak), 0),
+            )).one()
+            conn = s.connection()
+            olay = ()
+            if tablo_var(conn):
+                olay = tuple(conn.execute(select(
+                    func.count(), func.max(O.c.kayit_zamani), func.max(O.c.guncelleme_zamani))).one())
+            return tuple(str(x) for x in (*imza, *cari, *olay))
     except Exception:
         return (0, 0, 0)
 
@@ -547,6 +568,96 @@ def _cari_olay_saatlerini_yaz(session, kalemler) -> None:
         no = (x.get("belge_no") or "").strip()
         if no and not x.get("islem_saati"):
             x["islem_saati"] = _islem_saati_normalize(saatler.get(no))
+
+
+def _hareket_saatlerini_yaz(session, kalemler) -> None:
+    """Finans hareketi kimliği taşıyan kalemlere kayıtlı işlem saatini ve zaman izini ekler."""
+    from database.finans_zaman_service import hareket_zamanlari
+    from database.models.finans import FinansHareketi
+
+    hedefler = [x for x in kalemler if x.get("_fh_id")]
+    if not hedefler:
+        return
+    ids = sorted({int(x["_fh_id"]) for x in hedefler})
+    hareketler = []
+    for i in range(0, len(ids), 800):
+        hareketler.extend(session.execute(
+            select(FinansHareketi.id, FinansHareketi.belge_no, FinansHareketi.hareket_turu,
+                   FinansHareketi.tarih).where(FinansHareketi.id.in_(ids[i:i + 800]))
+        ).all())
+    zamanlar = hareket_zamanlari(session, hareketler)
+    for x in hedefler:
+        fh_id = int(x.pop("_fh_id"))
+        x["sira_kimligi"] = ("finans_hareketleri", fh_id)
+        z = zamanlar.get(fh_id) or {}
+        if not x.get("islem_saati"):
+            x["islem_saati"] = _islem_saati_normalize(z.get("islem_saati"))
+        x["zaman_bilgisi"] = {**z, "islem_saati": x.get("islem_saati")}
+
+
+def _sira_kimliklerini_tamamla(session, kalemler) -> None:
+    """Kimliksiz cari kaynaklı kalemlere yalnız görünüm sırası için kayıt kimliği ekler."""
+    from database.models.cari import CariIslem
+
+    eksik = [x for x in kalemler if x.get("belge_no") and not (
+        x.get("sira_kimligi") or x.get("odeme_kimligi") or x.get("belge_id"))]
+    if not eksik:
+        return
+    nolar = sorted({x["belge_no"] for x in eksik})
+    kimlikler: dict[tuple, list[int]] = {}
+    for i in range(0, len(nolar), 800):
+        for kid, no, t in session.execute(
+            select(CariIslem.id, CariIslem.belge_no, CariIslem.tarih)
+            .where(CariIslem.belge_no.in_(nolar[i:i + 800])).order_by(CariIslem.id.desc())
+        ).all():
+            kimlikler.setdefault((no, t), []).append(int(kid))
+    for x in eksik:
+        aday = kimlikler.get((x["belge_no"], x.get("tarih")))
+        if aday:
+            x["sira_kimligi"] = ("cari_islemleri", aday.pop(0) if len(aday) > 1 else aday[0])
+
+
+def _zaman_izini_tamamla(session, kalemler) -> None:
+    """Zaman izi olmayan kalemlere kaynak olayın kayıt bilgisini ekler."""
+    from database.models.finans import KasaMakbuzu, KrediKartiOdeme
+    from database.olay_zaman_service import _BAGIMSIZ_BACAK, belge_olay_saatleri, olay_zamanlari
+
+    eksik = [x for x in kalemler if x.get("belge_no") and not x.get("zaman_bilgisi")]
+    if not eksik:
+        return
+    nolar = sorted({x["belge_no"].strip() for x in eksik})
+    izler: dict[tuple, dict] = {}
+    for tablo, model in (("kredi_karti_odemeleri", KrediKartiOdeme), ("kasa_makbuzlari", KasaMakbuzu)):
+        kayitlar = []
+        for i in range(0, len(nolar), 800):
+            kayitlar.extend(session.scalars(select(model).where(model.belge_no.in_(nolar[i:i + 800]))).all())
+        zaman = olay_zamanlari(session, tablo, kayitlar)
+        for k in kayitlar:
+            izler[((k.belge_no or "").strip(), k.tarih)] = zaman[int(k.id)]
+    olaylar = belge_olay_saatleri(session, nolar)
+    for x in eksik:
+        no = x["belge_no"].strip()
+        z = izler.get((no, x.get("tarih")))
+        if z is None:
+            o = olaylar.get(no)
+            if o is not None and o["tablo"] not in _BAGIMSIZ_BACAK:
+                kayit = o.get("kayit_zamani")
+                if kayit is not None and kayit.date() == x.get("tarih"):
+                    z = {a: o.get(a) for a in ("islem_saati", "kayit_zamani", "guncelleme_zamani", "kaynak")}
+        if z is None:
+            continue
+        if not x.get("islem_saati") and z.get("islem_saati"):
+            x["islem_saati"] = _islem_saati_normalize(z["islem_saati"])
+        x["zaman_bilgisi"] = {**z, "islem_saati": x.get("islem_saati")}
+
+
+def _belge_zaman_izi(session, tablo: str, belgeler, kalemler, belge_turu: str) -> None:
+    from database.olay_zaman_service import olay_zamanlari
+
+    zaman = olay_zamanlari(session, tablo, belgeler)
+    for x in kalemler:
+        if x.get("belge_turu") == belge_turu and x.get("belge_id") in zaman:
+            x["zaman_bilgisi"] = {**zaman[x["belge_id"]], "islem_saati": x.get("islem_saati")}
 
 
 HESAP_BILGISI_YOK = "Hesap bilgisi yok"
@@ -1146,6 +1257,7 @@ def satis_bolumu(b: _Baglam) -> dict:
             kapanan_tutar=kapanan,
             acik_kalan_tutar=acik_kalan,
         ))
+    _belge_zaman_izi(b.s, "satis_faturalari", faturalar, kalemler, "satis")
 
     # Hizmet satış / hizmet iade faturaları giriş satış özetine katılmaz
     # (belge_turu=hizmet_gelir; GELIR ve GELIR_IADE birlikte dışlanır — iade ürün
@@ -1171,6 +1283,9 @@ def satis_bolumu(b: _Baglam) -> dict:
     iadeler = b.s.scalars(
         select(SatisIadeFaturasi).options(selectinload(SatisIadeFaturasi.satirlar))
         .where(SatisIadeFaturasi.iade_tarihi >= bas, SatisIadeFaturasi.iade_tarihi <= bit)).all()
+    from database.olay_zaman_service import olay_zamanlari
+
+    iade_zaman = olay_zamanlari(b.s, "satis_iade_faturalari", iadeler)
     for i in iadeler:
         if (i.durum or "") == "İPTAL" or getattr(i, "is_deleted", False):
             haric["iptal iade"] += 1
@@ -1207,8 +1322,9 @@ def satis_bolumu(b: _Baglam) -> dict:
             belge_turu="iade",
             kdv_haric=None if kdv_haric is None else -kdv_haric,
             gercek_borc=False,
-            # Önce belge islem_saati; yoksa oluşturma anı (geçmiş kayıtlarda tahmini saat yok).
-            islem_saati=getattr(i, "islem_saati", None) or getattr(i, "olusturma_tarihi", None),
+            # Yalnız belgenin işlem saati; oluşturma anı kayıt saatidir.
+            islem_saati=getattr(i, "islem_saati", None),
+            zaman_bilgisi=iade_zaman.get(int(i.id)),
         ))
 
     def say(aralik):
@@ -2119,7 +2235,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                                        cari=b.cari_adi(cari_id), yontem=yontem or BELIRSIZ,
                                        aciklama=getattr(hs, "hesap_adi", "") or "",
                                        eksik_alan=("hesap türü" if not yontem else ""),
-                                       gercek_borc=False))
+                                       gercek_borc=False, _fh_id=int(h.id)))
                 if isaret > 0:
                     hesapli(satirlar[-1], (h, ""))
             fark = _q2(_d(toplam) - sum((_d(h.tutar) for h in legs), SIFIR))
@@ -2184,7 +2300,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                 ym = (_hesap_yontemi(hs) if hs else None) or BELIRSIZ
                 satirlar.append(_kalem("Fatura tahsilatı", h.tutar, belge_no=bn, tarih=h.tarih,
                                        cari=b.cari_adi(cid), yontem=ym,
-                                       islem_saati=None,
+                                       islem_saati=None, _fh_id=int(h.id),
                                        aciklama=getattr(hs, "hesap_adi", "") or "",
                                        eksik_alan=("hesap türü" if ym == BELIRSIZ else ""),
                                        gercek_borc=False))
@@ -2196,7 +2312,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                 ym = (_hesap_yontemi(hs) if hs else None) or BELIRSIZ
                 satirlar.append(_kalem("Tahsilat iadesi", -_d(h.tutar), belge_no=bn, tarih=h.tarih,
                                        cari=b.cari_adi(cid), yontem=ym,
-                                       aciklama="Satış iadesi ödemesi",
+                                       aciklama="Satış iadesi ödemesi", _fh_id=int(h.id),
                                        eksik_alan=("hesap türü" if ym == BELIRSIZ else ""),
                                        gercek_borc=False))
             elif h.hareket_turu == "POS TAHSİLAT" and bn not in makbuz_sube:
@@ -2209,7 +2325,7 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
                     cari=cari_ad,
                     aciklama="" if cari_ad else "Cari bağlantısı yok",
                     islem_saati=pos_saat.get(bn),
-                    gercek_borc=False,
+                    gercek_borc=False, _fh_id=int(h.id),
                 ))
                 hesapli(satirlar[-1], (h, ""))
 
@@ -2233,7 +2349,8 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
         mus_ted_belge |= bagli
         mus_ted.append(_kalem(MUS_TED, m.tutar, belge_no=bn or (m.tahsilat_belge_no or ""),
                               tarih=m.tarih, cari=b.cari_adi(m.musteri_id), yontem="Cari virman makbuzu",
-                              aciklama=f"Tedarikçi: {b.cari_adi(m.tedarikci_id)}", gercek_borc=False))
+                              aciklama=f"Tedarikçi: {b.cari_adi(m.tedarikci_id)}", gercek_borc=False,
+                              sira_kimligi=("cari_virman_makbuzlari", int(m.id))))
     if b.sube_id is None:
         from sqlalchemy import inspect as sa_inspect
 
@@ -2266,6 +2383,9 @@ def tahsilat_bolumu(b: _Baglam, net_satis: dict[str, Decimal] | None) -> dict:
             x["islem_saati"] = _islem_saati_normalize(saatler.get(bn))
         elif bn and saatler.get(bn):
             x["islem_saati"] = _islem_saati_normalize(saatler.get(bn))
+    _hareket_saatlerini_yaz(b.s, satirlar)
+    _zaman_izini_tamamla(b.s, satirlar)
+    _sira_kimliklerini_tamamla(b.s, [*satirlar, *virmanlar, *cek_alinan])
 
     _tahsilat_hesabi_yaz(satirlar)
     gercek = [x for x in satirlar if x["yontem"] in GERCEK_YONTEMLER]
@@ -2471,6 +2591,7 @@ def alis_bolumu(b: _Baglam) -> dict:
             belge_id=int(f.id), belge_turu="alis", cari_id=int(f.cari_id) if f.cari_id else None,
             kdv_haric=kdv_haric, gercek_borc=False, islem_saati=f.islem_saati,
         ))
+    _belge_zaman_izi(b.s, "alis_faturalari", faturalar, kalemler, "alis")
 
     for hf in b.s.scalars(
         select(HizmetFaturasi).where(
@@ -2496,6 +2617,9 @@ def alis_bolumu(b: _Baglam) -> dict:
         select(AlisIadeFaturasi).options(selectinload(AlisIadeFaturasi.satirlar))
         .where(AlisIadeFaturasi.iade_tarihi >= bas, AlisIadeFaturasi.iade_tarihi <= bit)
     ).all()
+    from database.olay_zaman_service import olay_zamanlari
+
+    iade_zaman = olay_zamanlari(b.s, "alis_iade_faturalari", iadeler)
     for i in iadeler:
         durum = i.durum or ""
         if durum == "İPTAL":
@@ -2523,7 +2647,8 @@ def alis_bolumu(b: _Baglam) -> dict:
             "Alış iadesi", -_d(tutar), belge_no=i.iade_no, tarih=i.iade_tarihi,
             cari=b.cari_adi(i.cari_id), tur="iade", belge_id=int(i.id), belge_turu="alis_iade",
             kdv_haric=None if kdv_haric is None else -kdv_haric, gercek_borc=False,
-            islem_saati=getattr(i, "olusturma_tarihi", None),
+            islem_saati=(iade_zaman.get(int(i.id)) or {}).get("islem_saati"),
+            zaman_bilgisi=iade_zaman.get(int(i.id)),
         ))
 
     def say(aralik):
@@ -2594,6 +2719,7 @@ def _mus_ted_kalemleri(b: _Baglam, bas: date, bit: date, sube_uygun) -> list[dic
             tarih=m.tarih, cari=b.cari_adi(m.tedarikci_id), yontem="Cari virman makbuzu",
             aciklama=f"Müşteri: {b.cari_adi(m.musteri_id)}", gercek_borc=False,
             bagli_belgeler=tuple(sorted(bagli)),
+            sira_kimligi=("cari_virman_makbuzlari", int(m.id)),
         ))
     if b.sube_id is None:
         from sqlalchemy import inspect as sa_inspect
@@ -2922,7 +3048,8 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
             for h in legs:
                 hs = hesaplar.get(int(h.hesap_id)) if h.hesap_id is not None else None
                 yontem = _odeme_yontemi_ad(b, getattr(hs, "hesap_adi", None), h.hareket_turu) or _odeme_yontemi_hesap(hs)
-                ekle("Ödeme", _d(h.tutar), bn, h.tarih, cid, yontem, aciklama=getattr(hs, "hesap_adi", "") or "")
+                ekle("Ödeme", _d(h.tutar), bn, h.tarih, cid, yontem, aciklama=getattr(hs, "hesap_adi", "") or "",
+                     _fh_id=int(h.id))
         else:
             if legs and abs(leg_sum - _q2(toplam)) > TOLERANS:
                 uyarilar.append(
@@ -2950,7 +3077,8 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
         for h in legs:
             hs = hesaplar.get(int(h.hesap_id)) if h.hesap_id is not None else None
             yontem = _odeme_yontemi_ad(b, getattr(hs, "hesap_adi", None), h.hareket_turu) or _odeme_yontemi_hesap(hs)
-            ekle("Fatura ödemesi", h.tutar, bn, h.tarih, None, yontem, aciklama=getattr(hs, "hesap_adi", "") or "")
+            ekle("Fatura ödemesi", h.tutar, bn, h.tarih, None, yontem, aciklama=getattr(hs, "hesap_adi", "") or "",
+                 _fh_id=int(h.id))
         gorulen.add(bn)
 
     from sqlalchemy import inspect as sa_inspect
@@ -3034,6 +3162,33 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
                 degerler = {a[0] for a in aday}
                 if len(degerler) == 1:
                     x["islem_saati"] = next(iter(degerler))
+                elif len({d for d in degerler if d}) > 1:
+                    from database.islem_saati import ZAMAN_CELISKI
+
+                    x["islem_saati"] = ZAMAN_CELISKI
+        makbuz_saati = {
+            (no, t): _islem_saati_normalize(s_)
+            for no, t, s_ in b.s.execute(
+                select(KasaMakbuzu.belge_no, KasaMakbuzu.tarih, KasaMakbuzu.islem_saati).where(
+                    KasaMakbuzu.belge_no.in_(saatsiz), KasaMakbuzu.makbuz_turu == "ODEME",
+                    KasaMakbuzu.islem_saati.is_not(None))
+            ).all()
+        }
+        for x in satirlar:
+            if not x.get("islem_saati") and not x.get("odeme_kimligi"):
+                x["islem_saati"] = makbuz_saati.get((x.get("belge_no"), x.get("tarih")))
+    _hareket_saatlerini_yaz(b.s, satirlar)
+    if kk_odemeler:
+        from database.olay_zaman_service import olay_zamanlari
+
+        kart_zaman = olay_zamanlari(b.s, "kredi_karti_odemeleri", kk_odemeler)
+        for x in satirlar:
+            if x.get("belge_turu") == "kk_odeme":
+                z = kart_zaman.get(int(x["belge_id"])) or {}
+                if not x.get("islem_saati"):
+                    x["islem_saati"] = _islem_saati_normalize(z.get("islem_saati"))
+                x["zaman_bilgisi"] = {**z, "islem_saati": x.get("islem_saati")}
+    _zaman_izini_tamamla(b.s, satirlar)
 
     virmanlar = []
     for bn, cid, tarih, tur, borc, _alacak, _h in islemler:
@@ -3042,6 +3197,7 @@ def odeme_bolumu(b: _Baglam, net_alis: dict[str, Decimal] | None) -> dict:
                 VIRMAN, borc, belge_no=bn, tarih=tarih, cari=b.cari_adi(cid), yontem=VIRMAN, gercek_borc=False,
             ))
     _cari_olay_saatlerini_yaz(b.s, virmanlar)
+    _sira_kimliklerini_tamamla(b.s, [*satirlar, *virmanlar])
 
     mus_ted = _mus_ted_kalemleri(b, bas, bit, sube_uygun)
 
@@ -3794,7 +3950,7 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
     borc: dict[str, Decimal | None] = {}
 
     # Kasa / banka kaynaklı borçlar (D itibarıyla; tarihsel hesaplanabilir)
-    from database.kmh_ay_sonu_plan_service import planlari_hesapla
+    from database.kmh_ay_sonu_plan_service import planlari_hesapla, tl_mi
 
     hesaplar = b.hesaplar()
     kmh_plan = planlari_hesapla(
@@ -3802,7 +3958,7 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
     )
     kmh_ids = {int(r["hesap_id"]) for r in kmh_plan["satirlar"]}
     for r in kmh_plan["satirlar"]:
-        if (r.get("para_birimi") or "TRY").upper() != "TRY":
+        if not tl_mi(r):
             uyarilar.append(
                 f"{r['hesap_adi']}: {r['para_birimi']} KMH borcu TL ödeme yüküne katılmadı."
             )
@@ -3811,10 +3967,10 @@ def borc_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, cari_notlari: 
             TAKVIM_ADI[KMH], r["acik_borc"], belge_no=r["hesap_adi"], vade=r["plan_tarihi"],
             cari=r["banka_adi"] or "",
             aciklama=(
-                f"KMH — ay sonu planlanan ödeme · {r['durum']} · "
+                f"{r['etiket']} · {r['durum']} · "
                 f"banka vadesi yok (plan tarihi hukuki vade değildir)"
             ),
-            satir=KMH, hesap_id=r["hesap_id"], gercek_borc=True,
+            satir=KMH, hesap_id=r["hesap_id"], gercek_borc=True, kmh_anahtar=r["anahtar"],
         ))
     for hid, bakiye in b.finans_bakiyeleri().items():
         h = hesaplar[hid]
@@ -4258,7 +4414,7 @@ def varlik_bolumu(b: _Baglam, bakiyeler: dict[int, Decimal] | None, stok_izni: b
         try:
             from database.stok_rapor_service import degerleme
 
-            dg = degerleme(tarih=b.d)
+            dg = degerleme(tarih=b.d, kapsam="tumu")
             stok = dg["toplam_maliyet"]
             if dg["eksik_satir"] or dg["negatif_satir"]:
                 stok_notlari.append(f"Stok: {dg['eksik_satir']} eksik maliyetli, {dg['negatif_satir']} negatif "

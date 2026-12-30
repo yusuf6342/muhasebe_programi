@@ -252,6 +252,9 @@ class FaturaListePencere(tk.Toplevel):
             "Satış Personeli" if satis else "Kullanıcı",
             "Oluşturma",
         )
+        if satis:
+            self.kolonlar += ("satisi_giren", "kayit_kaynagi", "kayit_cihazi")
+            basliklar += ("Satışı Giren", "Kayıt Kaynağı", "Cihaz")
         if not satis:
             self.kolonlar = ("no", "ted_no") + self.kolonlar[1:]
             basliklar = ("Kayıt No", "Tedarikçi Fatura No") + basliklar[1:]
@@ -357,9 +360,13 @@ class FaturaListePencere(tk.Toplevel):
             else:
                 from database.alis_faturasi_service import AlisFaturasiService
 
+                from database.islem_siralama import tablo_saatleri
+
                 ham = list(AlisFaturasiService.listele_ozet(tarih_bas=bas, tarih_bit=bit))
+                saatler = tablo_saatleri("alis_faturalari", [r.get("id") for r in ham])
                 for r in ham:
                     r["document_type"] = DOC_ALIS
+                    r["islem_saati"] = saatler.get(int(r["id"])) if r.get("id") is not None else None
             from muhasebe_durum_ui import toplu_durum
 
             evrak = "satis_faturasi" if doc == DOC_SATIS else "alis_faturasi"
@@ -488,6 +495,10 @@ class FaturaListePencere(tk.Toplevel):
         )
         if "ted_no" in self.kolonlar:
             degerler = (degerler[0], r.get("tedarikci_fatura_no") or "") + degerler[1:]
+        if "satisi_giren" in self.kolonlar:
+            from database.kayit_kaynagi import ESKI
+
+            degerler += tuple(r.get(k) or ESKI for k in ("satisi_giren", "kayit_kaynagi", "kayit_cihazi"))
         self._satir_deger_cache[rid] = degerler
         return degerler
 
@@ -570,6 +581,7 @@ class FaturaListePencere(tk.Toplevel):
     def _basliklari_guncelle(self):
         from liste_filtre_ui import baslik_filtre_metni
 
+        aktif = getattr(self, "_siralama_kolon", "tarih")
         for kolon, baslik in self._basliklar.items():
             try:
                 self.tablo.heading(
@@ -577,6 +589,8 @@ class FaturaListePencere(tk.Toplevel):
                     text=baslik_filtre_metni(
                         baslik,
                         filtre_aktif=kolon in self._kolon_filtre,
+                        siralama=(aktif, bool(self._siralama[1])),
+                        kolon=kolon,
                     ),
                 )
             except tk.TclError:
@@ -627,7 +641,8 @@ class FaturaListePencere(tk.Toplevel):
             if personel_q:
                 pblob = turkce_normalize((
                     f"{r.get('sales_person_full_name') or ''} "
-                    f"{r.get('created_by_full_name') or ''}"
+                    f"{r.get('created_by_full_name') or ''} {r.get('satisi_giren') or ''} "
+                    f"{r.get('kayit_kaynagi') or ''} {r.get('kayit_cihazi') or ''}"
                 ))
                 if personel_q not in pblob:
                     continue
@@ -664,16 +679,12 @@ class FaturaListePencere(tk.Toplevel):
                     return Decimal("0")
             return str(v or "").lower()
 
-        # Varsayılan: tarih ↓ sonra no ↓
-        if kolon == "fatura_tarihi":
-            sonuc.sort(
-                key=lambda r: (
-                    r.get("fatura_tarihi") or date.min,
-                    r.get("fatura_no") or "",
-                ),
-                reverse=reverse,
-            )
-        else:
+        from database.islem_siralama import kayitlari_sirala
+
+        # Varsayılan: tarih ve işlem saati ↓
+        sonuc = kayitlari_sirala(sonuc, tarih="fatura_tarihi",
+                                 azalan=bool(reverse) if kolon == "fatura_tarihi" else True)
+        if kolon != "fatura_tarihi":
             sonuc.sort(key=_anahtar, reverse=reverse)
         self._filtreli = sonuc
         self._sayfa = min(self._sayfa, max(0, (len(sonuc) - 1) // SAYFA_BOYUTU))
@@ -700,6 +711,7 @@ class FaturaListePencere(tk.Toplevel):
             "olusturma": "olusturma_tarihi",
         }
         gercek = map_kolon.get(kolon, kolon)
+        self._siralama_kolon = kolon
         if self._siralama[0] == gercek:
             self._siralama = (gercek, not self._siralama[1])
         else:
@@ -708,6 +720,9 @@ class FaturaListePencere(tk.Toplevel):
 
     def _tabloyu_doldur(self, *, sayfa_degisti: bool = False):
         secim = getattr(self, "_secim", None)
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = (None, 0.0) if sayfa_degisti else gorunum_al(self.tablo)
         onceki_isaret = set(getattr(secim, "isaretli", set()) or ())
         for i in self.tablo.get_children():
             self.tablo.delete(i)
@@ -727,6 +742,7 @@ class FaturaListePencere(tk.Toplevel):
                 # Sayfa değişiminde diğer sayfadaki işaretler silinmesin
                 secim.isaretli |= onceki_isaret
                 secim.sayac_guncelle()
+        gorunum_ver(self.tablo, gorunum)
         self._basliklari_guncelle()
         toplam = len(self._filtreli)
         sayfa_say = max(1, (toplam + SAYFA_BOYUTU - 1) // SAYFA_BOYUTU)

@@ -102,7 +102,10 @@ _ALIS_IADE_KOLONLARI = (
 
 # id, baslik, genislik, min_w, max_w, gorunur, zorunlu
 FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, bool], ...]] = {
-    EKRAN_SATIS: _SATIS_KOLONLARI,
+    EKRAN_SATIS: _SATIS_KOLONLARI[:7]
+    + (("stok_kaynagi", "Stok Kaynağı", 150, 90, 320, True, False),
+       ("lot_secimi", "Lot No", 110, 70, 280, True, False))
+    + _SATIS_KOLONLARI[7:],
     EKRAN_SATIS_IADE: _SATIS_KOLONLARI
     + (("kaynak", "Kaynak Satış", 140, 100, 260, True, False),),
     EKRAN_ALIS: (
@@ -184,6 +187,7 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
         ("tutar", "Satır Toplamı (KDV Dahil)", 180, 90, 300, True, False),
         ("irsaliye", "İrsaliyelenen", 95, 60, 160, False, False),
         ("fatura", "Faturalanan", 90, 60, 160, False, False),
+        ("kalan_fatura", "Kalan Fatura", 95, 60, 160, False, False),
     ),
     EKRAN_SATIS_SIPARIS: (
         ("sira", "#", 36, 36, 80, True, False),
@@ -282,6 +286,7 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
     # Banka hareket listeleri (görünürlük / sıra / genişlik)
     EKRAN_KK_HAREKET: (
         ("islem_tarihi", "İşlem tarihi", 95, 70, 160, True, False),
+        ("saat", "İşlem Saati", 110, 80, 160, True, False),
         ("tarih", "Yansıma", 90, 70, 150, True, False),
         ("belge", "Belge", 110, 80, 200, True, True),
         ("cari_kodu", "Cari Hesap Kodu", 100, 70, 180, True, False),
@@ -310,6 +315,7 @@ FATURA_SATIR_KOLON_TANIM: dict[str, tuple[tuple[str, str, int, int, int, bool, b
     ),
     EKRAN_KREDI_HAREKET: (
         ("tarih", "İşlem tarihi", 95, 70, 160, True, True),
+        ("saat", "İşlem Saati", 110, 80, 160, True, False),
         ("tur", "Hareket", 130, 90, 240, True, False),
         ("belge", "Belge", 110, 80, 200, True, True),
         ("hesap", "Hesap", 130, 90, 240, True, False),

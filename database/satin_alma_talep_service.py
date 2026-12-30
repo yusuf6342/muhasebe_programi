@@ -247,10 +247,13 @@ class SatinAlmaTalepService:
                     return pay
             return SIFIR
 
+        from database.alis_siparis_aktarim_service import teslim_kullanimlari
+
+        kullanim = teslim_kullanimlari(session, {int(ss.id): ss for _b, ss, _s in baglar}.values())
         for bag, ss, sip in baglar:
             kayit = sonuc[int(bag.talep_satiri_id)]
             kayit["siparis"] += _d(bag.miktar)
-            alinan = max(_d(ss.irsaliyelenen_miktar), _d(ss.faturalanan_miktar))
+            alinan = kullanim[int(ss.id)]
             payim = _dagit(alinan, int(ss.id), int(bag.id))
             iadem = min(payim, _dagit(iade_satir.get(int(ss.id), SIFIR), int(ss.id), int(bag.id)))
             kayit["teslim"] += payim
@@ -335,12 +338,16 @@ class SatinAlmaTalepService:
                 mevcut = _d(session.scalar(q.where(StokLotu.depo_id == depo_id))) if depo_id is not None else SIFIR
         bekleyen = SIFIR
         termin = None
-        for ss, sip_termin in session.execute(
+        from database.alis_siparis_aktarim_service import teslim_kullanimlari
+
+        acik_satirlar = session.execute(
             select(AlisSiparisiSatiri, AlisSiparisi.termin_tarihi)
             .join(AlisSiparisi)
             .where(AlisSiparisiSatiri.urun_kodu == kod, AlisSiparisi.durum.notin_(("İPTAL", "FATURALI")))
-        ).all():
-            acik = max(SIFIR, _d(ss.miktar) - max(_d(ss.irsaliyelenen_miktar), _d(ss.faturalanan_miktar)))
+        ).all()
+        kullanim = teslim_kullanimlari(session, [ss for ss, _t in acik_satirlar])
+        for ss, sip_termin in acik_satirlar:
+            acik = max(SIFIR, _d(ss.miktar) - kullanim[int(ss.id)])
             if acik > 0:
                 bekleyen += acik
                 if sip_termin and (termin is None or sip_termin < termin):

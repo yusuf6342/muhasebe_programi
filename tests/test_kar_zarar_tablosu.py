@@ -144,6 +144,68 @@ class KaynakMutabakatTest(unittest.TestCase):
         self.assertEqual(h["brut_kar"]["tutar"], h["net_satis"]["tutar"] - h["satis_maliyeti"]["tutar"])
         self.assertFalse(bugun["uyarilar"])
 
+    def test_baglanti_kopunca_hesaplaniyor_takilmaz_ve_yeniden_hesaplanir(self):
+        import time
+        import tkinter as tk
+
+        from sqlalchemy.exc import OperationalError
+
+        import kar_zarar_tablo_ui as ui
+
+        kok = tk.Tk()
+        kok.withdraw()
+        gercek = ui.kar_zarar_tablosu
+        kopuk = {"v": True}
+
+        def hesap(*a, **k):
+            if kopuk["v"]:
+                raise OperationalError("SELECT 1", {}, Exception("server closed the connection unexpectedly"))
+            return gercek(*a, **k)
+
+        def baglanti():
+            if kopuk["v"]:
+                raise ConnectionError("connection refused")
+            return True
+
+        def bekle(kosul, sn=20):
+            son = time.monotonic() + sn
+            while time.monotonic() < son:
+                kok.update()
+                if kosul():
+                    return True
+                time.sleep(0.02)
+            return False
+
+        def izgara_metni(p):
+            return " ".join(p._hucre(d, a)[2] for d in p._tanimlar for a, _e, _t in ui.SATIRLAR)
+
+        try:
+            with patch.object(ui, "kar_zarar_tablosu", side_effect=hesap), \
+                    patch.object(ui, "_baglanti_var_mi", side_effect=baglanti), \
+                    patch.object(ui, "maliyet_izinli", return_value=True), \
+                    patch.object(ui, "kar_izinli", return_value=True), \
+                    patch.object(ui, "_YENIDEN_DENEME_SN", 0), patch.object(ui, "_YOKLAMA_MS", 100):
+                p = ui.KarZararTablosu(kok, kok)
+                p.pack()
+                self.assertTrue(bekle(lambda: p._baglanti_koptu))
+                self.assertNotIn("Hesaplanıyor", p.bilgi.cget("text"))
+                self.assertNotIn("Hesaplanıyor", izgara_metni(p))
+                self.assertIn("Veritabanı bağlantısı kesildi", p.uyari.cget("text"))
+                kopuk["v"] = False
+                self.assertTrue(bekle(lambda: p._tablo is not None and not p._calisiyor))
+                self.assertIn("Son güncelleme", p.bilgi.cget("text"))
+                kopuk["v"] = True
+                p.yenile(zorla=True)
+                self.assertTrue(bekle(lambda: p._baglanti_koptu))
+                self.assertIsNone(p._tablo)
+                self.assertNotIn("Hesaplanıyor", p.bilgi.cget("text"))
+                kopuk["v"] = False
+                p.yenile(zorla=True)
+                self.assertTrue(bekle(lambda: p._tablo is not None and not p._calisiyor))
+                self.assertIn("Son güncelleme", p.bilgi.cget("text"))
+        finally:
+            kok.destroy()
+
     def test_varsayilan_giris_yeni_panel(self):
         import ana_panel_ui
 

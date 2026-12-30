@@ -1,4 +1,10 @@
-"""Talimat V2: kaydet=cari/finans, onayla=stok, onay_kaldir=stok geri."""
+"""Kayıt/onay ayrımı: kaydet mali etki yazmaz, onayla cari + finans + stok yazar.
+
+01.11.2026 tarihli V2 kuralı (08f9c14) cari borcu kayıtta yazıyordu. 17.11.2026 (7f9f947) ile
+gelen kural geçerlidir: onaysız kayıt cari borç yazmaz, mali etki onayda bir kez oluşur,
+onay kaldırılınca geri alınır (bkz. tests/test_satis_fatura_onaysiz_cari_borc.py).
+Tutar, tekillik ve tekrar onay kontrolleri korunur.
+"""
 
 from __future__ import annotations
 
@@ -63,7 +69,7 @@ class TalimatV2KayitOnayTest(FaturaStokEntegrasyonTest):
                 s.flush()
             return h.hesap_adi, "NAKİT / KASA"
 
-    def test_1_tahsilatsiz_kaydet_cari_var_stok_yok(self):
+    def test_1_tahsilatsiz_kaydet_mali_etki_yok_onayda_cari(self):
         f = SatisFaturasiService.kaydet(
             {
                 "fatura_tarihi": date(2026, 3, 1),
@@ -77,7 +83,10 @@ class TalimatV2KayitOnayTest(FaturaStokEntegrasyonTest):
         )
         self.assertFalse(f.onaylandi)
         stok, cari, fin = self._say(f.fatura_no)
-        self.assertEqual(stok, 0)
+        self.assertEqual((stok, cari, fin), (0, 0, 0))
+        SatisFaturasiService.onayla(f.id)
+        stok, cari, fin = self._say(f.fatura_no)
+        self.assertGreater(stok, 0)
         self.assertEqual(cari, 1)
         self.assertEqual(fin, 0)
         with get_session() as s:
@@ -105,8 +114,12 @@ class TalimatV2KayitOnayTest(FaturaStokEntegrasyonTest):
                 }
             ],
         )
+        self.assertEqual(self._say(f.fatura_no), (0, 0, 0))
+        taslak = SatisFaturasiService.getir(f.id)
+        self.assertEqual([D(t.tutar) for t in taslak.tahsilatlar], [D("400")])
+        SatisFaturasiService.onayla(f.id)
         stok, cari, fin = self._say(f.fatura_no)
-        self.assertEqual(stok, 0)
+        self.assertGreater(stok, 0)
         self.assertEqual(cari, 1)
         self.assertGreaterEqual(fin, 1)
         with get_session() as s:
@@ -142,9 +155,9 @@ class TalimatV2KayitOnayTest(FaturaStokEntegrasyonTest):
         )
         self.assertEqual(f2.id, fid)
         st1, ca1, fi1 = self._say(fno)
-        self.assertEqual(ca1, 1)
-        self.assertEqual(ca1, ca0)
-        self.assertEqual(st1, 0)
+        self.assertEqual((st1, ca1, fi1), (0, 0, 0))
+        self.assertEqual((st1, ca1, fi1), (st0, ca0, fi0))
+        self.assertEqual([D(t.tutar) for t in SatisFaturasiService.getir(fid).tahsilatlar], [D("400")])
 
         f3 = SatisFaturasiService.onayla(fid)
         self.assertTrue(f3.onaylandi)
@@ -174,13 +187,19 @@ class TalimatV2KayitOnayTest(FaturaStokEntegrasyonTest):
             sh = s.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == fno))
             self.assertEqual(sh.kalan_acik_tutar, sh.satis_tutari - D("500"))
 
-        # onay kaldır: stok 0, cari kalır
+        # onay kaldır: mali etki geri alınır, tahsilat satırları belgede kalır
         f5 = SatisFaturasiService.onay_kaldir(fid)
         self.assertFalse(f5.onaylandi)
-        st5, ca5, fi5 = self._say(fno)
-        self.assertEqual(st5, 0)
-        self.assertEqual(ca5, 1)
-        self.assertGreaterEqual(fi5, 1)
+        self.assertEqual(self._say(fno), (0, 0, 0))
+        self.assertEqual(sorted(D(t.tutar) for t in SatisFaturasiService.getir(fid).tahsilatlar),
+                         [D("100"), D("400")])
+        SatisFaturasiService.onayla(fid)
+        st6, ca6, fi6 = self._say(fno)
+        self.assertEqual((st6, ca6), (st2, 1))
+        self.assertGreaterEqual(fi6, 1)
+        with get_session() as s:
+            sh = s.scalar(select(SatisHareketi).where(SatisHareketi.belge_no == fno))
+            self.assertEqual(sh.kalan_acik_tutar, sh.satis_tutari - D("500"))
 
 
 if __name__ == "__main__":

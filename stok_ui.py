@@ -2056,7 +2056,7 @@ class LotKarZararDialog(tk.Toplevel):
         try:
             from database.rapor_service import RaporService
 
-            rapor = RaporService.stok_kar_zarar(stok=stok.stok_kodu, maliyet_yontemi="FIFO")
+            rapor = RaporService.stok_kar_zarar(stok=stok.stok_kodu, maliyet_yontemi="FIFO", kapsam="tumu")
         except Exception as hata:
             self.ozet.configure(text=f"Rapor alınamadı: {hata}")
             return
@@ -2747,6 +2747,17 @@ class StokKartiDialog(tk.Toplevel):
         self.stok = (
             StokService.stok_getir(stok.id, kart_acilis=True) if stok else None
         )
+        from database import stok_kart_kullanim_service as kul
+        from stok_kart_islem_ui import kart_kaydet
+
+        self._firma_kapsami = kul.firma_kapsami()
+        self._kart_surumu = kul.kart_surumu(self.stok) if self.stok else None
+        self._birim_kullanim = None
+        self._birim_onayi = None
+        self._birim_onceki = None
+        self._kart_silindi = False
+        self._acilis_silinmis = bool(stok) and self.stok is None
+        kart_kaydet(self)
         self.baslangic = baslangic or {}
         self.result = None
         self._on_saved = on_saved
@@ -2907,6 +2918,10 @@ class StokKartiDialog(tk.Toplevel):
             stok_tk_buton(kayit_ic, "Kolon Ayarları", self._hareket_kolon_ayarlari_ac, rol="ikincil").pack(
                 side="left", padx=(8, 0)
             )
+        self._kayit_ic = kayit_ic
+        self.kalici_sil_btn = None
+        if self.stok:
+            self._kalici_sil_btn_kur()
 
         # Orta: sekmeler + hareketler (kalan yükseklik; daralınca önce hareket küçülür)
         # Not: sash, pencere henüz 1×1 iken ayarlanırsa 0'da kalır ve üst form kaybolur.
@@ -3030,7 +3045,8 @@ class StokKartiDialog(tk.Toplevel):
         if mevcut_birim:
             birim_w.set(mevcut_birim)
         birim_w.grid(row=2, column=1, sticky="ew", padx=(0, 2), pady=SATIR_PADY)
-        birim_w.bind("<FocusIn>", lambda _e: self._ana_birim_listesini_yenile())
+        birim_w.bind("<FocusIn>", lambda _e: self._ana_birim_odak())
+        birim_w.configure(postcommand=lambda: self._ana_birim_odak(acikla=True))
         birim_w.bind("<<ComboboxSelected>>", self._yeni_kart_ana_birimi_esitle, add="+")
         birim_w.bind("<FocusOut>", self._yeni_kart_ana_birimi_esitle, add="+")
         self.alanlar["birim"] = birim_w
@@ -3847,6 +3863,8 @@ class StokKartiDialog(tk.Toplevel):
             pass
         self.after(0, self._stok_adi_odak_ver)
         self.after(0, self._odak_sonrasi_agir_isler)
+        if self._acilis_silinmis:
+            self._kart_silindi_goster()
         if self.stok:
             self.after(800, lambda: self._stok_kodu_barkod_senkron(live=False, ask_if_needed=False))
         elif self.baslangic.get("stok_kodu"):
@@ -4901,9 +4919,11 @@ class StokKartiDialog(tk.Toplevel):
             ad = _birim_adi(b)
             if ad and ad not in adlar:
                 adlar.append(ad)
-        if genel and not self.stok:
+        kullanim = getattr(self, "_birim_kullanim", None)
+        if genel and (not self.stok or (kullanim and kullanim.get("birim_degisebilir"))):
             anahtarlar = {birim_anahtari(a) for a in adlar}
-            for ad in self._genel_birimler(db_izinli=db_izinli):
+            kayitli = [self.stok.birim] if self.stok and self.stok.birim else []
+            for ad in [*kayitli, *self._genel_birimler(db_izinli=db_izinli)]:
                 if birim_anahtari(ad) not in anahtarlar:
                     anahtarlar.add(birim_anahtari(ad))
                     adlar.append(ad)
@@ -4926,8 +4946,10 @@ class StokKartiDialog(tk.Toplevel):
 
     def _yeni_kart_ana_birimi_esitle(self, _event=None):
         """Yeni kartta ana birim değişince katsayı 1 olan ana birim kaydını yenisiyle değiştirir."""
-        if self.stok or "birim" not in self.alanlar:
+        if "birim" not in self.alanlar:
             return
+        if self.stok:
+            return self._mevcut_kart_ana_birimi_esitle()
         yeni = " ".join(self.alanlar["birim"].get().split())
         eski = self._yeni_kart_ana_birim or "Adet"
         if not yeni or birim_anahtari(yeni) == birim_anahtari(eski):
@@ -4965,7 +4987,8 @@ class StokKartiDialog(tk.Toplevel):
     def _yeni_birim_ekle(self):
         """Yeni Birim (+): genel listeye ekler ve karta seçer; alternatif birimde katsayı kullanıcıdan alınır."""
         ana = " ".join(self.alanlar["birim"].get().split()) or "Adet"
-        dlg = YeniBirimDialog(self, ana_birim=ana, ana_secilebilir=not self.stok)
+        ana_serbest = not self.stok or bool((self._birim_kullanimi_al() or {}).get("birim_degisebilir"))
+        dlg = YeniBirimDialog(self, ana_birim=ana, ana_secilebilir=ana_serbest)
         self.wait_window(dlg)
         sonuc = dlg.result
         if not sonuc:
@@ -4982,6 +5005,213 @@ class StokKartiDialog(tk.Toplevel):
                     self.birim_tablo.selection_set(iid)
                     self.birim_tablo.see(iid)
         self.alanlar["birim"].configure(values=self._ana_birim_secenekleri())
+
+    def _kalici_sil_btn_kur(self):
+        if self.kalici_sil_btn is None:
+            self.kalici_sil_btn = stok_tk_buton(self._kayit_ic, "Kalıcı Sil", self.kalici_sil, rol="tehlike")
+            self.kalici_sil_btn.pack(side="left", padx=(8, 0))
+
+    def kalici_sil(self):
+        if not self.stok or self._kart_silindi or self._kaydediliyor:
+            return
+        from stok_kart_islem_ui import kalici_sil_akisi
+
+        sonuc = kalici_sil_akisi(self, int(self.stok.id), kapsam=self._firma_kapsami)
+        if sonuc == "silindi":
+            self._kart_silindi = True
+            self.result = None
+            if self._on_saved is not None:
+                try:
+                    self._on_saved(None)
+                except Exception:
+                    pass
+            else:
+                from stok_kart_islem_ui import listeyi_yenile
+
+                listeyi_yenile(self.master)
+            self._kapaniyor = True
+            self.destroy()
+        elif sonuc == "pasif":
+            self._kart_disaridan_degisti()
+
+    def _kart_silindi_goster(self):
+        self._kart_silindi = True
+        self.title("Stok Kartı — Silinmiş")
+        try:
+            self._baslik["baslik"].configure(text="Stok Kartı Silinmiş")
+            self._baslik["alt"].configure(text="Bu kart kalıcı olarak silinmiş. Kayıt yapılamaz.")
+            self.kaydet_btn.configure(state="disabled")
+            if self.kalici_sil_btn is not None:
+                self.kalici_sil_btn.configure(state="disabled")
+        except (tk.TclError, KeyError, AttributeError):
+            pass
+
+    def _kart_disaridan_degisti(self):
+        """Aynı kart başka pencerede kaydedildiyse temiz formu yeniler."""
+        if self._kart_silindi or not self.stok:
+            return
+        if self._degisti_mi():
+            self.title("Stok Kartını Düzenle — başka pencerede değişti")
+            return
+        self.after_idle(lambda: self.winfo_exists() and self._karti_degistir(self.stok))
+
+    def _birim_kullanimi_al(self, *, yenile=False):
+        from database import stok_kart_kullanim_service as kul
+
+        if self._birim_kullanim is not None and not yenile:
+            return self._birim_kullanim
+        try:
+            kul.kapsam_dogrula(self._firma_kapsami)
+            self._birim_kullanim = kul.kart_durumu(int(self.stok.id))
+        except kul.StokKartiSilinmis:
+            self._kart_silindi_goster()
+            return None
+        except Exception as hata:  # noqa: BLE001
+            self._birim_kullanim = None
+            messagebox.showerror("Ana Birim", str(hata), parent=self)
+            return None
+        return self._birim_kullanim
+
+    def _ana_birim_odak(self, acikla=False):
+        if self.stok and not self._kart_silindi:
+            durum = self._birim_kullanimi_al()
+            if durum and not durum["birim_degisebilir"]:
+                self.alanlar["birim"].configure(values=[self.stok.birim])
+                if acikla and not getattr(self, "_birim_engel_gosterildi", False):
+                    self._birim_engel_gosterildi = True
+                    self.after_idle(lambda: self._birim_engeli_goster(durum["birim_engelleri"]))
+                return
+        self._ana_birim_listesini_yenile()
+
+    def _birim_engeli_goster(self, engeller):
+        from stok_kart_islem_ui import engelleri_goster
+
+        if getattr(self, "_kapaniyor", False) or not self.winfo_exists():
+            return
+        engelleri_goster(self, "Ana Birim Değiştirilemez",
+                         f"{self.stok.stok_kodu} — {self.stok.stok_adi} kartının ana birimi değiştirilemez. "
+                         "Kart aşağıdaki kayıtlarda kullanılıyor:", engeller)
+
+    def _form_fiyatlari(self) -> dict:
+        from database.fiyat_gorunum_service import fiyat_kayit_degeri
+
+        kaynak = {f.fiyat_adi: f.tutar for f in (getattr(self.stok, "fiyatlar", None) or [])}
+        kaynak.update(getattr(self, "_fiyat_kaynak", {}) or {})
+        sonuc = {}
+        for ad, w in self.fiyat_alanlari.items():
+            metin = w.get().strip()
+            if metin in ("…", "..."):
+                if kaynak.get(ad):
+                    sonuc[ad] = Decimal(str(kaynak[ad]))
+                continue
+            if not metin:
+                continue
+            try:
+                v = fiyat_kayit_degeri(metin, kaynak.get(ad))
+            except Exception:
+                v = None
+            if v:
+                sonuc[ad] = v
+        for ad, v in kaynak.items():
+            if ad not in self.fiyat_alanlari and ESKI_FIYAT_ESLEME.get(ad) not in self.fiyat_alanlari and v:
+                sonuc[ad] = Decimal(str(v))
+        return sonuc
+
+    def _birim_taslagini_geri_al(self):
+        o = self._birim_onceki
+        if not o:
+            return
+        self.birimler = o["birimler"]
+        self.barkodlar = o["barkodlar"]
+        for alan, v in o["varsayilan"].items():
+            setattr(self, alan, v)
+        for ad, metin in o["fiyat"].items():
+            if ad in self.fiyat_alanlari:
+                self._fiyat_yaz(ad, metin)
+        self._fiyat_kaynak = o["kaynak"]
+        self._birim_onceki = None
+        self._birim_onayi = None
+
+    def _mevcut_kart_ana_birimi_esitle(self) -> bool:
+        from database import stok_kart_kullanim_service as kul
+        from stok_kart_islem_ui import birim_degisimi_sor
+
+        if getattr(self, "_birim_esitleniyor", False) or self._kart_silindi:
+            return True
+        w = self.alanlar["birim"]
+        kayitli = (self.stok.birim or "Adet").strip()
+        simdiki = self._birim_onayi["yeni"] if self._birim_onayi else kayitli
+        yeni = " ".join(w.get().split())
+        if not yeni or birim_anahtari(yeni) == birim_anahtari(simdiki):
+            if not yeni:
+                w.set(simdiki)
+            return True
+        self._birim_esitleniyor = True
+        try:
+            if birim_anahtari(yeni) == birim_anahtari(kayitli):
+                self._birim_taslagini_geri_al()
+                w.set(kayitli)
+                self._barkod_birim_tablolari_yenile()
+                return True
+            durum = self._birim_kullanimi_al(yenile=True)
+            if durum is None:
+                w.set(simdiki)
+                return False
+            if not durum["birim_degisebilir"]:
+                w.set(simdiki)
+                self._birim_engel_gosterildi = True
+                self._birim_engeli_goster(durum["birim_engelleri"])
+                return False
+            self._birim_taslagini_geri_al()
+            alanlar = ("varsayilan_goruntuleme_birim", "varsayilan_alis_birim", "varsayilan_satis_birim")
+            try:
+                plan = kul.birim_plani(kayitli, yeni, self.birimler, self.barkodlar, self._form_fiyatlari(),
+                                       durum.get("ekler") or ())
+                sonuc = (kul.plani_uygula(plan, self.barkodlar) if plan["basit"]
+                         else birim_degisimi_sor(self, plan, self.barkodlar))
+            except ValueError as hata:
+                messagebox.showwarning("Ana Birim", str(hata), parent=self)
+                sonuc = None
+            if sonuc is None:
+                w.set(kayitli)
+                self._barkod_birim_tablolari_yenile()
+                return False
+            import copy
+
+            self._birim_onceki = {
+                "birimler": copy.deepcopy(self.birimler), "barkodlar": copy.deepcopy(self.barkodlar),
+                "varsayilan": {a: getattr(self, a, kayitli) for a in alanlar},
+                "fiyat": {a: g.get() for a, g in self.fiyat_alanlari.items()},
+                "kaynak": dict(getattr(self, "_fiyat_kaynak", {}) or {}),
+            }
+            onay = sonuc["onay"]
+            yeni = onay["yeni"]
+            self.birimler = sonuc["birimler"]
+            self.barkodlar = sonuc["barkodlar"]
+            gecerli = {birim_anahtari(_birim_adi(b)) for b in self.birimler}
+            for a in alanlar:
+                v = getattr(self, a, "")
+                if birim_anahtari(v) == birim_anahtari(kayitli) or birim_anahtari(v) not in gecerli:
+                    setattr(self, a, yeni)
+            if onay["fiyat_modu"] == "donustur":
+                self._fiyat_kaynak = dict(getattr(self, "_fiyat_kaynak", {}) or {})
+                for ad, tutar in sonuc["fiyatlar"].items():
+                    if ad in self.fiyat_alanlari:
+                        self._fiyat_kaynak[ad] = tutar
+                        self._fiyat_yaz(ad, self._fiyat_metni_tr(tutar))
+                self._alis_fiyat_token = int(getattr(self, "_alis_fiyat_token", 0) or 0) + 1
+                self._fabrika_fiyati_guncelle()
+            self._birim_onayi = onay
+            w.set(yeni)
+            self._barkod_birim_tablolari_yenile()
+            if onay["fiyat_modu"] == "duzelt":
+                for i in range(self.sekmeler.index("end")):
+                    if "Fiyat" in self.sekmeler.tab(i, "text"):
+                        self.sekmeler.select(i)
+                        break
+            return True
+        finally:
+            self._birim_esitleniyor = False
 
     def _ana_birim_listesini_yenile(self):
         if "birim" not in getattr(self, "alanlar", {}):
@@ -5504,6 +5734,8 @@ class StokKartiDialog(tk.Toplevel):
 
     def _kaydedilmemis_onay(self) -> bool:
         """Değişiklik yoksa True; varsa Kaydet / Kaydetmeden devam / İptal sorar."""
+        if self._kart_silindi:
+            return True
         if hasattr(self, "aciklama_alani"):
             self.aciklama = self.aciklama_alani.get("1.0", "end").strip()
         if not self._degisti_mi():
@@ -6615,16 +6847,26 @@ class StokKartiDialog(tk.Toplevel):
             messagebox.showerror("Stok uyarısı", str(exc), parent=self)
 
     def birimler_ac(self):
+        if self._kart_silindi:
+            return
+        if self.stok and self._mevcut_kart_ana_birimi_esitle() is False:
+            return
         ana_fiyatlar = {
             ad: giris.get().strip()
             for ad, giris in (getattr(self, "fiyat_alanlari", None) or {}).items()
             if giris.get().strip()
         }
-        stok_id = self.stok.id if self.stok else None
+        # Ana birim değişikliği bekliyorsa birimler kartla birlikte kaydedilir.
+        stok_id = self.stok.id if (self.stok and not self._birim_onayi) else None
 
         def _aninda_yenile(paket):
             if isinstance(paket, dict):
-                self.birimler = paket.get("birimler") or []
+                self.birimler = list(paket.get("birimler") or [])
+                ana = self.alanlar["birim"].get().strip()
+                if ana and not any(birim_anahtari(_birim_adi(b)) == birim_anahtari(ana) for b in self.birimler):
+                    self.birimler.insert(0, _ana_birim_kaydi(ana))
+                if stok_id:
+                    self._surumu_tazele()
                 self.varsayilan_goruntuleme_birim = (
                     paket.get("varsayilan_goruntuleme_birim") or self.alanlar["birim"].get()
                 )
@@ -6653,6 +6895,16 @@ class StokKartiDialog(tk.Toplevel):
         self.wait_window(dialog)
         if dialog.result is not None:
             _aninda_yenile(dialog.result)
+
+    def _surumu_tazele(self):
+        from database import stok_kart_kullanim_service as kul
+
+        guncel = StokService.stok_getir(self.stok.id, kart_acilis=True)
+        if guncel is None:
+            self._kart_silindi_goster()
+            return
+        self.stok = guncel
+        self._kart_surumu = kul.kart_surumu(guncel)
 
     def _fon_sekmesini_lazy_kur(self):
         if getattr(self, "_fon_sekme_kuruldu", False):
@@ -7071,6 +7323,9 @@ class StokKartiDialog(tk.Toplevel):
         """
         if self._kaydediliyor:
             return False
+        if self._kart_silindi:
+            messagebox.showwarning("Stok Kartı", "Bu stok kartı silinmiş. Kayıt yapılamaz.", parent=self)
+            return False
         self._kaydediliyor = True
         try:
             self.kaydet_btn.configure(state="disabled")
@@ -7081,7 +7336,7 @@ class StokKartiDialog(tk.Toplevel):
         finally:
             self._kaydediliyor = False
             try:
-                self.kaydet_btn.configure(state="normal")
+                self.kaydet_btn.configure(state="disabled" if self._kart_silindi else "normal")
             except (tk.TclError, AttributeError):
                 pass
 
@@ -7186,8 +7441,20 @@ class StokKartiDialog(tk.Toplevel):
             except ValueError as exc:
                 messagebox.showwarning("Stok grubu", str(exc), parent=self)
                 return False
-        self._yeni_kart_ana_birimi_esitle()
+        if self._yeni_kart_ana_birimi_esitle() is False:
+            return False
         veriler["birim"] = self.alanlar["birim"].get().strip() or "Adet"
+        for alan in ("varsayilan_goruntuleme_birim", "varsayilan_alis_birim", "varsayilan_satis_birim"):
+            veriler[alan] = getattr(self, alan, None) or veriler["birim"]
+        veriler["_firma_kapsami"] = self._firma_kapsami
+        if self.stok:
+            veriler["_kart_surumu"] = self._kart_surumu
+            if self._birim_onayi:
+                veriler["_birim_onayi"] = self._birim_onayi
+            elif birim_anahtari(veriler["birim"]) == birim_anahtari(self.stok.birim):
+                veriler["birim"] = self.stok.birim or veriler["birim"]
+                if not any(birim_anahtari(_birim_adi(b)) == birim_anahtari(veriler["birim"]) for b in self.birimler or []):
+                    self.birimler = [_ana_birim_kaydi(veriler["birim"]), *(self.birimler or [])]
         aktif_birimler = self._ana_birim_secenekleri(genel=False)
         if not aktif_birimler:
             messagebox.showwarning(
@@ -7196,7 +7463,8 @@ class StokKartiDialog(tk.Toplevel):
                 parent=self,
             )
             return False
-        if veriler["birim"] not in aktif_birimler:
+        degismeyen_birim = bool(self.stok) and veriler["birim"] == (self.stok.birim or "")
+        if veriler["birim"] not in aktif_birimler and not degismeyen_birim:
             messagebox.showwarning(
                 "Ana Birim",
                 f"Ana birim «{veriler['birim']}» tanımlı aktif birimler arasında değil.\n"
@@ -7266,7 +7534,7 @@ class StokKartiDialog(tk.Toplevel):
                         StokFiyati.fiyat_adi == "ALIŞ FİYATI",
                     )
                 )
-            if alis_kayit is not None:
+            if alis_kayit is not None and not (self._birim_onayi and self._birim_onayi.get("fiyat_modu") == "donustur"):
                 onceki_map["ALIŞ FİYATI"] = alis_kayit.tutar
                 self._fiyat_yaz("ALIŞ FİYATI", self._fiyat_metni_tr(alis_kayit.tutar))
         fiyatlar = []
@@ -7315,10 +7583,30 @@ class StokKartiDialog(tk.Toplevel):
                 fiyat_hesaplamalari=fiyat_hesaplamalari,
             )
         except ValueError as hata:
+            from database import stok_kart_kullanim_service as kul
+
+            if isinstance(hata, kul.StokKartiSilinmis):
+                self._kart_silindi_goster()
+            if isinstance(hata, kul.StokEngelHatasi):
+                self._birim_kullanim = None
+                self._birim_engeli_goster(hata.engeller)
+                return False
             messagebox.showerror("Stok kaydedilemedi", str(hata), parent=self)
             return False
+        from database import stok_kart_kullanim_service as kul
+        from stok_kart_islem_ui import kartlara_bildir
+
         yeni_mi = self.stok is None
         self.stok = self.result
+        self._kart_surumu = kul.kart_surumu(StokService.stok_getir(self.stok.id, kart_acilis=True) or self.stok)
+        self._birim_onayi = None
+        self._birim_onceki = None
+        self._birim_kullanim = None
+        self._kalici_sil_btn_kur()
+        try:
+            self._baslik["alt"].configure(text=f"{self.stok.stok_kodu}  ·  {self.stok.stok_adi}")
+        except (tk.TclError, KeyError, TypeError):
+            pass
         self.title("Stok Kartını Düzenle")
         self._kart_acilis_guncelle()
         self._ozeti_yenile()
@@ -7334,11 +7622,16 @@ class StokKartiDialog(tk.Toplevel):
         if _rapor.get("uyari_ean"):
             mesaj += f"\n\nBarkod: {_rapor['uyari_ean']}"
         messagebox.showinfo("Kaydedildi", mesaj, parent=self)
+        kartlara_bildir(int(self.stok.id), silindi=False, kaynak=self)
         if self._on_saved is not None:
             try:
                 self._on_saved(self.result)
             except Exception:
                 pass
+        else:
+            from stok_kart_islem_ui import listeyi_yenile
+
+            listeyi_yenile(self.master)
         return True
 
 def birim_donusturucu_urun_sec(app) -> None:

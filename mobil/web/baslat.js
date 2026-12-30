@@ -265,6 +265,8 @@ async function baslat() {
       if (eslesme) {
         history.replaceState(null, "", location.pathname);
         eslesmeMesaji = e.message;
+      } else if (e instanceof ApiHata && e.tur !== "istek") {
+        eslesmeMesaji = e.message;
       }
       if (!S.profil && !eslesme) {
         $("app").replaceChildren(el("div", {class: "hata"}, e.message), btn("Tekrar dene", () => location.reload()));

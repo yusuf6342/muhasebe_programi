@@ -8,7 +8,11 @@ from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 
 from database.fiyatli_stok_ekstresi_service import FiyatliStokEkstreService
+from database.stok_kapsam import (
+    DURUM_BASLIGI, DURUM_KOLONU, GUNCEL_DURUM_NOTU, PASIF, kapsam_etiketi, kapsamda_mi,
+)
 from database.stok_service import CIKIS_HAREKETLERI, GIRIS_HAREKETLERI, StokService
+from stok_kapsam_ui import StokKapsamSecici
 from ui_takvim import takvim_butonu
 
 _KOLONLAR = (
@@ -34,6 +38,7 @@ _KOLONLAR = (
     "pb",
     "kur",
     "uyari",
+    DURUM_KOLONU,
 )
 
 _BASLIKLAR = (
@@ -59,6 +64,7 @@ _BASLIKLAR = (
     "PB",
     "Kur",
     "Uyarı",
+    DURUM_BASLIGI,
 )
 
 _GENISLIKLER = (
@@ -84,6 +90,7 @@ _GENISLIKLER = (
     45,
     55,
     140,
+    90,
 )
 
 _SAYISAL = {
@@ -203,6 +210,10 @@ def _belge_ac(parent, belge_no: str, hareket_turu: str) -> bool:
                 raise ValueError("Alış iade faturası bulunamadı.")
             dialog = AlisIadeFaturasiDialog(parent, iade=iade)
             parent.wait_window(dialog)
+        elif tur == "sarf_tuketim":
+            from sarf_tuketim_ui import sarf_fisi_ac
+
+            return sarf_fisi_ac(parent, int(kimlik), belge_no=belge_no)
         elif tur == "stok_sayim":
             from stok_sayim_detay_ui import sayim_fis_detay_penceresi
 
@@ -252,6 +263,7 @@ class _FiyatliEkstrePanel(ttk.Frame):
         super().__init__(master)
         self.host = host  # wait_window / messagebox parent
         self._stok_id = int(stok_id) if stok_id else None
+        self._sabit_kart = bool(self._stok_id)
         self._sonuc = None
         self._satir_meta: dict[str, dict] = {}
         self._ham_satirlar: list = []
@@ -288,6 +300,12 @@ class _FiyatliEkstrePanel(ttk.Frame):
         else:
             self.stok_adi.configure(state="readonly")
             self.stok_kodu.bind("<Return>", lambda _e: self._stok_kodundan_yukle())
+        self.kapsam_secici = StokKapsamSecici(stok_satir, on_change=self._kapsam_degisti)
+        self.kapsam_secici.pack(side="left", padx=(8, 0))
+        if self._sabit_kart:
+            stok = StokService.stok_getir(self._stok_id)
+            if stok is not None and kapsamda_mi(stok, PASIF):
+                self.kapsam_secici.ayarla(PASIF)
 
         filtre = ttk.Frame(self)
         filtre.pack(fill="x", pady=2)
@@ -347,6 +365,7 @@ class _FiyatliEkstrePanel(ttk.Frame):
         ttk.Button(dugmeler, text="Cari Kartı Aç", command=self.cari_ac).pack(side="left", padx=4)
         ttk.Button(dugmeler, text="Excel", command=self.excel_aktar).pack(side="left", padx=(12, 4))
         ttk.Button(dugmeler, text="PDF", command=self.pdf_aktar).pack(side="left")
+        ttk.Button(dugmeler, text="Kolon Ayarları", command=self.kolon_ayarlari).pack(side="left", padx=4)
 
         ozet = ttk.Frame(self)
         ozet.pack(fill="x", pady=(2, 6))
@@ -435,7 +454,7 @@ class _FiyatliEkstrePanel(ttk.Frame):
         def doldur(*_a):
             lb.delete(0, "end")
             map_s.clear()
-            for stok in StokService.stoklari_ara(ara.get().strip()):
+            for stok in StokService.stoklari_ara(ara.get().strip(), kapsam=self.kapsam_secici.kapsam()):
                 et = f"{stok.stok_kodu} — {stok.stok_adi}"
                 lb.insert("end", et)
                 map_s[et] = stok
@@ -465,12 +484,18 @@ class _FiyatliEkstrePanel(ttk.Frame):
         kod = (self.stok_kodu.get() or "").strip()
         if not kod:
             return
-        bulunan = StokService.stok_kodu_onerileri(kod, limit=5)
-        eslesen = next((s for s in bulunan if (s.stok_kodu or "").casefold() == kod.casefold()), None)
-        if eslesen is None and len(bulunan) == 1:
-            eslesen = bulunan[0]
+        kapsam = self.kapsam_secici.kapsam()
+        eslesen = StokService.stok_kodla_getir(kod, kapsam=kapsam)
+        if eslesen is None:
+            bulunan = StokService.stok_kodu_onerileri(kod, limit=5, kapsam=kapsam)
+            eslesen = next((s for s in bulunan if (s.stok_kodu or "").casefold() == kod.casefold()), None)
+            if eslesen is None and len(bulunan) == 1:
+                eslesen = bulunan[0]
         if not eslesen:
-            messagebox.showwarning("Stok", f"«{kod}» kodlu stok bulunamadı.", parent=self.host)
+            self._stok_id = None
+            self._bosalt()
+            messagebox.showwarning(
+                "Stok", f"«{kod}» kodlu stok bulunamadı ({kapsam_etiketi(kapsam)}).", parent=self.host)
             return
         self._stok_id = int(eslesen.id)
         self.stok_kodu.delete(0, "end")
@@ -480,6 +505,55 @@ class _FiyatliEkstrePanel(ttk.Frame):
         self.stok_adi.insert(0, eslesen.stok_adi or "")
         self.stok_adi.configure(state="readonly")
         self.yenile()
+
+    def _bosalt(self, mesaj: str = ""):
+        self._sonuc = None
+        self._ham_satirlar.clear()
+        self._liste_filtre.clear()
+        self._satir_meta.clear()
+        self.tablo.delete(*self.tablo.get_children())
+        for lbl in self._ozet_etiketleri.values():
+            lbl.configure(text="—")
+        self.durum.configure(text=mesaj)
+
+    def _kapsam_degisti(self, kapsam: str):
+        self._bosalt(f"{kapsam_etiketi(kapsam)} · Stok seçip Yenile ile ekstreyi getirin.")
+        if not self._stok_id:
+            return
+        stok = StokService.stok_getir(self._stok_id)
+        if kapsamda_mi(stok, kapsam):
+            self.yenile()
+        elif self._sabit_kart:
+            self.durum.configure(text=f"Bu stok kartı seçili kapsamda değil ({kapsam_etiketi(kapsam)}).")
+        else:
+            self._stok_id = None
+            self.stok_kodu.delete(0, "end")
+            self.stok_adi.configure(state="normal")
+            self.stok_adi.delete(0, "end")
+            self.stok_adi.configure(state="readonly")
+
+    def kolon_ayarlari(self):
+        from stok_rapor_ui import _kolon_ayarlari
+
+        return _kolon_ayarlari(self.host, self.tablo, dict(zip(_KOLONLAR, _BASLIKLAR)))
+
+    def _gorunen_kolonlar(self) -> list[str]:
+        gorunen = self.tablo["displaycolumns"]
+        return list(_KOLONLAR) if gorunen in ("#all", ("#all",)) else list(gorunen)
+
+    def _aktarim_verisi(self) -> dict:
+        from liste_filtre_ui import satir_kolon_filtre_uygun
+
+        satirlar = [
+            i["kayit"] for i in self._ham_satirlar
+            if i.get("devri") or satir_kolon_filtre_uygun(i["values"], _KOLONLAR, self._liste_filtre)
+        ]
+        return {
+            **self._sonuc,
+            "satirlar": satirlar,
+            "stok_kapsami": self.kapsam_secici.kapsam(),
+            "stok_durumu_kolonu": DURUM_KOLONU in self._gorunen_kolonlar(),
+        }
 
     def filtre_temizle(self):
         vb, ve = FiyatliStokEkstreService.varsayilan_tarih_araligi()
@@ -492,8 +566,8 @@ class _FiyatliEkstrePanel(ttk.Frame):
         self.belge_no.delete(0, "end")
         self.para_birimi.set("Tümü")
         self.kdv_dahil.set(False)
-        if self._stok_id:
-            self.yenile()
+        self.kapsam_secici.sifirla()
+        self._kapsam_degisti(self.kapsam_secici.kapsam())
 
     def yenile(self):
         if not self._stok_id:
@@ -502,6 +576,10 @@ class _FiyatliEkstrePanel(ttk.Frame):
                 self._stok_kodundan_yukle()
                 return
             messagebox.showwarning("Stok", "Önce stok seçin.", parent=self.host)
+            return
+        kapsam = self.kapsam_secici.kapsam()
+        if not kapsamda_mi(StokService.stok_getir(self._stok_id), kapsam):
+            self._bosalt(f"Bu stok kartı seçili kapsamda değil ({kapsam_etiketi(kapsam)}).")
             return
         try:
             bas = _tarih_oku(self.baslangic, zorunlu=True)
@@ -530,9 +608,11 @@ class _FiyatliEkstrePanel(ttk.Frame):
                 kdv_dahil=bool(self.kdv_dahil.get()),
             )
         except ValueError as hata:
+            self._bosalt()
             messagebox.showerror("Ekstre", str(hata), parent=self.host)
             return
         except Exception as exc:
+            self._bosalt()
             messagebox.showerror("Ekstre", f"Ekstre hesaplanamadı: {exc}", parent=self.host)
             return
 
@@ -545,7 +625,8 @@ class _FiyatliEkstrePanel(ttk.Frame):
             text=(
                 f"{sonuc.get('stok_kodu')} — {sonuc.get('stok_adi')}  ·  "
                 f"{len(sonuc.get('satirlar') or [])} satır  ·  "
-                f"Maliyet: {sonuc.get('maliyet_yontemi')}{ekstra}"
+                f"Maliyet: {sonuc.get('maliyet_yontemi')}{ekstra}  ·  {kapsam_etiketi(kapsam)}  ·  "
+                f"{GUNCEL_DURUM_NOTU}"
             )
         )
 
@@ -603,6 +684,8 @@ class _FiyatliEkstrePanel(ttk.Frame):
             s.get("para_birimi") or "",
             _para(s.get("kur")) if s.get("kur") is not None else "",
             s.get("uyari") or s.get("fiyat_kaynak") or "",
+            "—" if yon == "devri" or s.get("satir_turu") == "devri"
+            else ((self._sonuc or {}).get("stok_durumu") or "—"),
         )
 
     def _filtre_gorunumu(self):
@@ -671,9 +754,10 @@ class _FiyatliEkstrePanel(ttk.Frame):
             kolon_idx = int(kolon_id.replace("#", "")) - 1
         except ValueError:
             return
-        if kolon_idx < 0 or kolon_idx >= len(_KOLONLAR):
+        gorunen = self._gorunen_kolonlar()
+        if kolon_idx < 0 or kolon_idx >= len(gorunen):
             return
-        kolon = _KOLONLAR[kolon_idx]
+        kolon = gorunen[kolon_idx]
         meta = self._satir_meta.get(satir)
         if not meta:
             return
@@ -731,7 +815,7 @@ class _FiyatliEkstrePanel(ttk.Frame):
         if not yol:
             return
         try:
-            FiyatliStokEkstreService.excel_aktar(self._sonuc, yol)
+            FiyatliStokEkstreService.excel_aktar(self._aktarim_verisi(), yol)
             messagebox.showinfo("Excel", f"Dosya kaydedildi:\n{yol}", parent=self.host)
         except Exception as exc:
             messagebox.showerror("Excel", f"Aktarım başarısız: {exc}", parent=self.host)
@@ -750,7 +834,7 @@ class _FiyatliEkstrePanel(ttk.Frame):
         if not yol:
             return
         try:
-            FiyatliStokEkstreService.pdf_aktar(self._sonuc, yol)
+            FiyatliStokEkstreService.pdf_aktar(self._aktarim_verisi(), yol)
             messagebox.showinfo("PDF", f"Dosya kaydedildi:\n{yol}", parent=self.host)
         except Exception as exc:
             messagebox.showerror("PDF", f"Aktarım başarısız: {exc}", parent=self.host)

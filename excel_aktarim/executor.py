@@ -130,7 +130,10 @@ class ImportExecutor:
                 atlanan += 1
                 continue
             try:
-                change = importer.uygula_satir(s)
+                from database.islem_saati import aktarim_kapsami
+
+                with aktarim_kapsami():
+                    change = importer.uygula_satir(s)
                 ImportExecutor._change_kaydet(batch_id, s, change)
                 if change.get("islem") == "update":
                     guncellenen += 1

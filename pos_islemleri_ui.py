@@ -768,6 +768,7 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
                 ara=ara.get(),
                 pos_hesap_id=state.get("pos_hesap_id"),
                 cari_id=_secili_cari_id(),
+                zaman_sirali=True,
             )
             if filtreler:
                 kayitlar = pos_satirlari_suz(kayitlar, filtreler)
@@ -779,6 +780,9 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
             messagebox.showerror("Filtre", f"Liste yenilenemedi:\n{hata}", parent=app)
             return
 
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(tablo)
         onceki = set() if uygula else set(state["isaretler"])
         state["satirlar"].clear()
         for item in tablo.get_children():
@@ -819,6 +823,7 @@ def pos_islemleri_sayfasi_goster(app, *, geri_fn=None):
                 akt += D(str(s.get("aktarilan_net") or 0))
             kal += D(str(s.get("kalan_net") or 0))
         state["isaretler"] = yeni_isaretler
+        gorunum_ver(tablo, gorunum)
         _baslik_isaret_guncelle()
         bos_not = "" if adet else "  ·  Bu filtrelerde hareket yok"
         if iptal_adet:

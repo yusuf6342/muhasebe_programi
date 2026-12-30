@@ -97,7 +97,7 @@ class StokBirlestirDialog(tk.Toplevel):
 
     def _aktarilacak_geldi(self, degerler):
         kod = (degerler[0] or "").strip()
-        stok = next((s for s in StokService.stoklari_ara(kod) if s.stok_kodu == kod), None)
+        stok = StokService.stok_kodla_getir(kod, kapsam="aktif")
         if not stok:
             messagebox.showerror("Stok", "Kaynak stok bulunamadı.", parent=self)
             return
@@ -107,7 +107,7 @@ class StokBirlestirDialog(tk.Toplevel):
 
     def _aktarilan_geldi(self, degerler):
         kod = (degerler[0] or "").strip()
-        stok = next((s for s in StokService.stoklari_ara(kod) if s.stok_kodu == kod), None)
+        stok = StokService.stok_kodla_getir(kod, kapsam="aktif")
         if not stok:
             messagebox.showerror("Stok", "Hedef stok bulunamadı.", parent=self)
             return

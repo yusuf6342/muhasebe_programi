@@ -6,6 +6,7 @@ Kaynaklar:
   son ödeme boşsa satır rapor dışı)
 - Planlanan nakit avans taksitleri (henüz karta yansımamış; son ödeme ayında birer kez)
 - Verilen (ödenecek) çek / senet (CekSenetService)
+- KMH ay sonu planı (kmh_ay_sonu_plan_service — yalnız rapor ayında, açık borç kadar)
 
 Aynı borç ikinci kez üretilmez; KK satırları ekstre anahtarı (kart + kesim tarihi) ile tekildir.
 Karta işlenmiş nakit avans taksitleri ekstre yoluyla gelir; PLANLANDI olanlar ayrı anahtarla eklenir.
@@ -31,6 +32,8 @@ KAYNAK_KK = "KREDI_KARTI_EKSTRE"  # ekstre ana satırı (eski: KREDI_KARTI_TAKSI
 KAYNAK_KK_TAKSIT_ESKI = "KREDI_KARTI_TAKSIT"  # geriye uyumluluk
 KAYNAK_NAKIT_AVANS = "NAKIT_AVANS"
 KAYNAK_CEK = "CEK_SENET"
+KAYNAK_KMH = "KMH_AY_SONU"
+TUM_KAYNAKLAR = frozenset({KAYNAK_KREDI, KAYNAK_KK, KAYNAK_NAKIT_AVANS, KAYNAK_CEK, KAYNAK_KMH})
 
 DURUM_PLANLANDI = "PLANLANDI"
 DURUM_YAKLASIYOR = "YAKLASIYOR"
@@ -39,6 +42,7 @@ DURUM_GECIKMIS = "GECIKMIS"
 DURUM_KISMI = "KISMEN_ODENDI"
 DURUM_ODENDI = "ODENDI"
 DURUM_IPTAL = "IPTAL"
+DURUM_PLAN_GECTI = "PLAN_TARIHI_GECTI"
 
 
 def _d(deger, minimum=None) -> Decimal:
@@ -494,6 +498,58 @@ class OdemeDurumuService:
         return satirlar
 
     @staticmethod
+    def _kmh_durumu(plan_tarihi: date, kalan: Decimal, bugun: date) -> str:
+        """Plan tarihi banka vadesi değildir; geçmiş plan gecikmiş sayılmaz."""
+        durum = _durum_hesapla(plan_tarihi, kalan, SIFIR, bugun=bugun)
+        return DURUM_PLAN_GECTI if durum == DURUM_GECIKMIS else durum
+
+    @staticmethod
+    def _kmh_plani(bugun: date) -> dict:
+        from database.kmh_ay_sonu_plan_service import planlari_hesapla
+
+        return planlari_hesapla(bugun)
+
+    @staticmethod
+    def _kmh_satirlari(*, bugun: date) -> list[dict]:
+        from database.kmh_ay_sonu_plan_service import tl_mi
+
+        satirlar = []
+        for r in OdemeDurumuService._kmh_plani(bugun)["satirlar"]:
+            if not tl_mi(r):
+                continue
+            tarih, borc = r["plan_tarihi"], _d(r["acik_borc"])
+            satirlar.append({
+                "obligation_key": r["anahtar"],
+                "source_type": KAYNAK_KMH,
+                "source_id": r["hesap_id"],
+                "hesap_id": r["hesap_id"],
+                "hesap_adi": r["hesap_adi"] or "",
+                "kredi_id": None,
+                "due_date": tarih,
+                "gercek_vade": r["banka_son_odeme"],
+                "rapor_tarihi": r["rapor_tarihi"],
+                "payment_month": (tarih.year, tarih.month),
+                "aciklama": f"{r['etiket']} · {r['hesap_adi'] or ''}",
+                "kaynak_etiket": f"KMH planı · {r['para_birimi']}",
+                "banka_adi": r["banka_adi"],
+                "belge_no": "",
+                "kategori": "KMH ay sonu planı",
+                "para_birimi": r["para_birimi"],
+                "orijinal_tutar": borc,
+                "tl_tutar": borc,
+                "odenen": SIFIR,
+                "kalan": borc,
+                "bakiye": r["bakiye"],
+                "anapara": SIFIR,
+                "faiz": SIFIR,
+                "masraf": SIFIR,
+                "certainty": "KESIN",
+                "oncelik": "YUKSEK",
+                "durum": OdemeDurumuService._kmh_durumu(tarih, borc, bugun),
+            })
+        return satirlar
+
+    @staticmethod
     def tum_yukumlulukler(
         *,
         kaynaklar: set[str] | None = None,
@@ -506,7 +562,7 @@ class OdemeDurumuService:
             raise ValueError("Aktif firma seçilmedi.")
 
         bugun = bugun or OdemeDurumuService.referans_tarih()
-        kaynaklar = kaynaklar or {KAYNAK_KREDI, KAYNAK_KK, KAYNAK_NAKIT_AVANS, KAYNAK_CEK}
+        kaynaklar = kaynaklar or set(TUM_KAYNAKLAR)
         birlesik: dict[str, dict] = {}
 
         if KAYNAK_KREDI in kaynaklar:
@@ -550,6 +606,10 @@ class OdemeDurumuService:
                     s.get("durum"),
                     bugun=bugun,
                 )
+                birlesik.setdefault(s["obligation_key"], s)
+
+        if KAYNAK_KMH in kaynaklar:
+            for s in OdemeDurumuService._kmh_satirlari(bugun=bugun):
                 birlesik.setdefault(s["obligation_key"], s)
 
         sonuc = list(birlesik.values())
@@ -654,7 +714,9 @@ class OdemeDurumuService:
                 continue
             if max_tutar is not None and kalan > max_tutar:
                 continue
-            if banka_f and banka_f not in turkce_normalize(s.get("banka_adi") or ""):
+            if banka_f and banka_f not in turkce_normalize(
+                f"{s.get('banka_adi') or ''} {s.get('hesap_adi') or ''}".strip()
+            ):
                 continue
             sonuc.append(s)
         return sonuc
@@ -712,7 +774,7 @@ class OdemeDurumuService:
             (_d(s.get("kalan")) for s in acik if s.get("durum") == DURUM_GECIKMIS),
             SIFIR,
         )
-        diger_kodlar = {KAYNAK_KREDI, KAYNAK_KK}
+        diger_kodlar = {KAYNAK_KREDI, KAYNAK_KK, KAYNAK_KMH}
         diger = sum(
             (
                 _d(s.get("kalan"))
@@ -744,6 +806,7 @@ class OdemeDurumuService:
             ),
             "kredi_karti_toplam": _kaynak_toplam(KAYNAK_KK),
             "kredi_taksit_toplam": _kaynak_toplam(KAYNAK_KREDI),
+            "kmh_toplam": _kaynak_toplam(KAYNAK_KMH),
             "tekrar_eden_toplam": SIFIR,  # henüz kaynak yok
             "diger_toplam": diger,
             "adet": len(acik),
@@ -783,6 +846,17 @@ class OdemeDurumuService:
         donem_tum = [
             s for s in tum if s.get("due_date") and bas <= s["due_date"] <= son
         ]
+        # Ay ve üst toplamlar görünen satırlarla aynı kapsamdan hesaplanır
+        donem_tum = OdemeDurumuService._filtrele_satirlar(
+            donem_tum, durumlar=durumlar, sadece_geciken=sadece_geciken,
+            min_tutar=min_tutar, max_tutar=max_tutar, banka=banka,
+        )
+        kmh_doviz = []
+        if not kaynaklar or KAYNAK_KMH in kaynaklar:
+            try:
+                kmh_doviz = OdemeDurumuService._kmh_plani(bugun).get("doviz_satirlari") or []
+            except Exception:  # noqa: BLE001 — asıl okuma hatası tum_yukumlulukler'de yükselir
+                kmh_doviz = []
 
         aylar = []
         for m in pencere:
@@ -884,7 +958,9 @@ class OdemeDurumuService:
                     SIFIR,
                 ),
                 "gelecek_uc_ay": sum((_d(s.get("kalan")) for s in gelecek_uc), SIFIR),
+                "kmh": sum((_d(s.get("kalan")) for s in acik_donem if s.get("source_type") == KAYNAK_KMH), SIFIR),
             },
+            "kmh_doviz": kmh_doviz,
             "firma": getattr(oturum, "firma_unvan", None)
             or getattr(oturum, "firma_kodu", None)
             or "",

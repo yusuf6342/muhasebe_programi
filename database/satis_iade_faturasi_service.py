@@ -312,9 +312,28 @@ class SatisIadeFaturasiService:
 
         kalan = miktar
         kullanilan = []
+        from database import satis_lot_service as sls
+
+        plan = sls.iade_plani(session, kaynak_satiri, stok, miktar, lot_no)
+        diger_depo = []
+        for t, pay in plan or ():
+            lot = session.get(StokLotu, int(t["lot_id"]))
+            if (lot is None or lot.depo_id != depo.id or lot.stok_id != stok.id
+                    or (getattr(lot, "sahip_turu", None) or "BIZE").upper() == "TEDARIKCI"):
+                diger_depo.append((t, pay))
+                continue
+            lot.kalan_miktar += pay
+            session.add(StokHareketi(
+                tarih=tarih, hareket_turu="İADE GİRİŞ", belge_no=belge_no,
+                stok_id=stok.id, depo_id=depo.id, lot_id=lot.id,
+                miktar=pay, birim_maliyet=lot.birim_maliyet,
+            ))
+            sls.iade_yaz(session, belge_no, t, lot.id, pay)
+            kullanilan.append(f"{lot.lot_no}:{pay.normalize():f}")
+            kalan -= pay
 
         # 1) Orijinal satış lotlarına geri koy (lot_cikisi: "LOT-A:2, LOT-B:1")
-        if kaynak_satiri and kaynak_satiri.lot_cikisi:
+        if plan is None and kaynak_satiri and kaynak_satiri.lot_cikisi:
             for parca in kaynak_satiri.lot_cikisi.split(","):
                 if kalan <= 0:
                     break
@@ -336,7 +355,7 @@ class SatisIadeFaturasiService:
                         StokLotu.lot_no == lot_adi.strip(),
                     )
                 )
-                if not lot:
+                if not lot or (getattr(lot, "sahip_turu", None) or "BIZE").upper() == "TEDARIKCI":
                     continue
                 lot.kalan_miktar += eklenecek
                 session.add(StokHareketi(
@@ -369,11 +388,19 @@ class SatisIadeFaturasiService:
                 stok_id=stok.id, depo_id=depo.id, lot_id=lot.id, miktar=kalan, birim_maliyet=maliyet,
             ))
             kullanilan.append(f"{lot_adi}:{kalan}")
+            for t, pay in diger_depo:
+                sls.iade_yaz(session, belge_no, t, lot.id, pay)
 
-        return {"lot_girisi": ", ".join(kullanilan), "fifo_birim_maliyeti": maliyet}
+        giris_metni = ", ".join(kullanilan)
+        if plan is not None and len(giris_metni) > 100:
+            giris_metni = f"{sls.COKLU} ({len(kullanilan)} lot)"
+        return {"lot_girisi": giris_metni, "fifo_birim_maliyeti": maliyet}
 
     @staticmethod
     def _iade_girislerini_geri_al(session, belge_no):
+        from database import satis_lot_service as sls
+
+        sls.iade_geri_al(session, belge_no)
         hareketler = session.scalars(
             select(StokHareketi).where(
                 StokHareketi.belge_no == belge_no, StokHareketi.hareket_turu == "İADE GİRİŞ"
@@ -385,7 +412,8 @@ class SatisIadeFaturasiService:
                 if lot:
                     lot.kalan_miktar = max(Decimal("0"), lot.kalan_miktar - hareket.miktar)
                     # Bu iade için açılmış yeni lot boşaldıysa sil
-                    if (lot.tedarikci or "") == "SATIŞ İADESİ" and lot.kalan_miktar <= 0:
+                    if ((lot.tedarikci or "") == "SATIŞ İADESİ" and lot.kalan_miktar <= 0
+                            and sls.lot_silinebilir(session, lot.id)):
                         session.delete(lot)
             session.delete(hareket)
 
@@ -420,6 +448,15 @@ class SatisIadeFaturasiService:
                     tasinan_id = int(iade.id)
                     session.commit()
                     return SatisIadeFaturasiService.getir(tasinan_id)
+                from database import fatura_duzeltme_service as fds
+
+                if fds.iade_uygun(iade, tasima_verileri):
+                    fds._belge_kilitle(session, SatisIadeFaturasi, iade.id)
+                    detay = fds.satis_iade_duzelt(session, iade, tasima_verileri, satir_verileri)
+                    ino = iade.iade_no
+                    session.commit()
+                    fds._dis_denetim(fds.SATIS_IADE, int(iade_id), ino, detay)
+                    return fds._sonuc(SatisIadeFaturasiService.getir(int(iade_id)), detay)
                 iade_odemeleri = odeme_servisi.duzenleme_oncesi(session, iade, veriler, satir_verileri)
                 if iade_odemeleri:
                     # Kaydedilmiş para iadeleri ekrandaki eski değerle ezilmez
@@ -461,15 +498,10 @@ class SatisIadeFaturasiService:
             iade.kaynak_fatura_id = veriler.get("kaynak_fatura_id")
             iade.depo = veriler.get("depo") or "ANA DEPO"
             iade.aciklama = veriler.get("aciklama")
-            # İşlem saati: açıkça verilirse güncellenir; yoksa mevcut korunur / yeni kayıtta şimdi
-            if "islem_saati" in veriler:
-                gelen_saat = (veriler.get("islem_saati") or "").strip()
-                if gelen_saat:
-                    iade.islem_saati = gelen_saat
-            elif not getattr(iade, "islem_saati", None):
-                from datetime import datetime as _dt
+            # İşlem saati: açıkça verilirse güncellenir; güncellemede mevcut korunur
+            from database.islem_saati import belgeye_saat_yaz
 
-                iade.islem_saati = _dt.now().strftime("%H:%M:%S")
+            belgeye_saat_yaz(session, iade, tarih=tarih, veriler=veriler, bicim="%H:%M:%S")
             iade.iade_odeme_tutari = decimal(veriler.get("iade_odeme_tutari", 0), "İade ödeme", Decimal("0"))
             iade.iade_odeme_sekli = veriler.get("iade_odeme_sekli")
             iade.iade_odeme_hesabi = veriler.get("iade_odeme_hesabi")
@@ -537,6 +569,11 @@ class SatisIadeFaturasiService:
                     else None
                 )
                 if kaynak_carpan is not None:
+                    from database import satis_lot_service as sls
+
+                    kaynak_carpan = sls.kayitli_carpan(
+                        sls.tahsisler(session, kaynak_satiri.fatura_id).get(int(kaynak_satiri.id))
+                    ) or kaynak_carpan
                     carpan = kaynak_carpan
                 elif kart is not None:
                     carpan = StokService.birim_carpani_kesin(kart, iade_birim)

@@ -175,17 +175,9 @@ class StokGrupTopluService:
 
             hizli = (arama or "").strip()
             if hizli:
-                barkod_alt = select(StokBarkod.stok_id).where(
-                    tr_icerir(StokBarkod.barkod, hizli)
-                )
-                q = q.where(
-                    or_(
-                        tr_icerir(StokKarti.stok_kodu, hizli),
-                        tr_icerir(StokKarti.barkod, hizli),
-                        tr_icerir(StokKarti.stok_adi, hizli),
-                        StokKarti.id.in_(barkod_alt),
-                    )
-                )
+                from database.search_service import _blok_sql_kosullari_stok, tokenize_query
+
+                q = q.where(*(_blok_sql_kosullari_stok(b) for b in (tokenize_query(hizli) or [hizli])))
 
             kelimeler = [k.strip() for k in (ad_kelimeleri or []) if (k or "").strip()]
             if kelimeler:
@@ -201,7 +193,7 @@ class StokGrupTopluService:
             elif sd == "eksi":
                 q = q.where(func.coalesce(miktar_sub.c.miktar, 0) < 0)
 
-            q = q.order_by(StokKarti.stok_adi)
+            q = q.order_by(StokKarti.stok_adi, StokKarti.id)
             # Toplam için count
             count_q = select(func.count()).select_from(q.order_by(None).subquery())
             toplam = int(session.scalar(count_q) or 0)

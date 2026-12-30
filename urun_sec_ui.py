@@ -108,8 +108,15 @@ class UrunSecDialog(tk.Toplevel):
         depo_ad=None,
         ayrintili=False,
         coklu=False,
+        kapsam="aktif",
+        kaynak_dagilimi=False,
+        ek_kosullar=(),
     ):
         super().__init__(parent)
+        self.ek_kosullar = tuple(ek_kosullar or ())
+        from database.stok_kapsam import kapsam_coz
+
+        self.kapsam = kapsam_coz(kapsam)
         self.coklu = bool(coklu)
         self._secim_sirasi: list[str] = []
         self.title("Ürün Seçimi" + (" — Stokta Olanlar" if sadece_stokta else ""))
@@ -138,6 +145,8 @@ class UrunSecDialog(tk.Toplevel):
         self.sadece_stokta = bool(sadece_stokta)
         self.depo_ad = (depo_ad or "").strip() or None
         self.ayrintili = bool(ayrintili)
+        self.kaynak_dagilimi = bool(kaynak_dagilimi and self.depo_ad)
+        self._dagilim = {}
 
         kod = (kod or "").strip()
         ad = (ad or "").strip()
@@ -249,6 +258,12 @@ class UrunSecDialog(tk.Toplevel):
             ).pack(anchor="w", pady=(0, 2))
 
         kolonlar = ("kod", "ad", "barkod", "birim", "stok", "fiyat")
+        ek_kolonlar = ()
+        if self.kaynak_dagilimi:
+            from konsinye_kaynak_ui import DAGILIM_KOLONLARI
+
+            ek_kolonlar = DAGILIM_KOLONLARI
+            kolonlar = kolonlar + tuple(k for k, *_ in ek_kolonlar)
         cerceve = ttk.Frame(self)
         cerceve.pack(fill="both", expand=True, padx=12, pady=4)
         self.tablo = ttk.Treeview(
@@ -277,6 +292,14 @@ class UrunSecDialog(tk.Toplevel):
                 stretch=(kolon == "ad"),
                 anchor=ank,
             )
+        if ek_kolonlar:
+            for kolon, baslik, genislik in ek_kolonlar:
+                self.tablo.heading(kolon, text=baslik, anchor="e")
+                self.tablo.column(kolon, width=genislik + 10, minwidth=80, stretch=False, anchor="e")
+            self.tablo.column("ad", width=260)
+            self.geometry("1120x520" if ayrintili else "1120x420")
+            self.tablo.configure(displaycolumns=("kod", "ad", "barkod", "birim",
+                                                 *(k for k, *_ in ek_kolonlar), "fiyat"))
         dikey = ttk.Scrollbar(cerceve, orient="vertical", command=self.tablo.yview)
         yatay = ttk.Scrollbar(cerceve, orient="horizontal", command=self.tablo.xview)
         self.tablo.configure(yscrollcommand=dikey.set, xscrollcommand=yatay.set)
@@ -433,35 +456,18 @@ class UrunSecDialog(tk.Toplevel):
             kelimeler = self._ayrinti_kelimeler()
             yontem = self._ayrinti_yontem_kod()
 
+            kapsam = self.kapsam
+
             def _yukle():
-                urunler = StokService.stoklari_ayrintili_ara(
+                return StokService.stoklari_ayrintili_ara(
                     kelimeler,
                     yontem=yontem,
                     hizli_arama=hizli,
                     min_harf=2,
+                    kapsam=kapsam,
+                    sadece_stokta=bool(sadece_stokta),
+                    depo_ad=depo_ad if sadece_stokta else None,
                 )
-                if sadece_stokta:
-                    depo = depo_ad
-                    filtrelenmis = []
-                    for stok in urunler:
-                        mevcut = sum(
-                            (lot.kalan_miktar for lot in (stok.lotlar or [])),
-                            Decimal("0"),
-                        )
-                        if depo:
-                            mevcut = sum(
-                                (
-                                    lot.kalan_miktar
-                                    for lot in (stok.lotlar or [])
-                                    if (getattr(getattr(lot, "depo", None), "ad", None) or "")
-                                    == depo
-                                ),
-                                Decimal("0"),
-                            )
-                        if mevcut > 0:
-                            filtrelenmis.append(stok)
-                    urunler = filtrelenmis
-                return urunler
 
         else:
             kod = self.kod_filtre.get().strip()
@@ -469,6 +475,8 @@ class UrunSecDialog(tk.Toplevel):
             from database.search_service import tokenize_query
 
             birlesik = " ".join(p for p in (kod, ad) if p).strip()
+            kapsam = self.kapsam
+            ek = self.ek_kosullar
 
             def _yukle():
                 if not tokenize_query(birlesik):
@@ -481,6 +489,8 @@ class UrunSecDialog(tk.Toplevel):
                     depo_ad=depo_ad if sadece_stokta else None,
                     kelime_sirasiz=True,
                     min_ad_harf=2,
+                    kapsam=kapsam,
+                    ek_kosullar=ek,
                 )
 
         def _doldur(urunler):
@@ -505,6 +515,21 @@ class UrunSecDialog(tk.Toplevel):
 
         from ui_bg import arka_planda
 
+        if self.kaynak_dagilimi:
+            temel_yukle, temel_doldur = _yukle, _doldur
+
+            def _yukle():
+                from konsinye_kaynak_ui import dagilim_hucreleri
+
+                urunler = temel_yukle() or []
+                return urunler, dagilim_hucreleri([u.id for u in urunler], depo_ad)
+
+            def _doldur(sonuc):
+                if getattr(self, "_liste_token", 0) != token:
+                    return
+                self._dagilim = sonuc[1]
+                temel_doldur(sonuc[0])
+
         arka_planda(self, _yukle, on_ok=_doldur, on_err=_hata)
 
     def _listeyi_tabloya_yaz(self):
@@ -517,6 +542,10 @@ class UrunSecDialog(tk.Toplevel):
             fiyat = _satis_fiyati_nesneden(stok)
             mevcut = sum((lot.kalan_miktar for lot in (stok.lotlar or [])), Decimal("0"))
             tag = "cift" if sira % 2 else "tek"
+            ek = ()
+            if self.kaynak_dagilimi:
+                d = self._dagilim.get(int(stok.id)) or {}
+                ek = tuple(d.get(k, "—") for k in ("kendi_stok", "alinan_konsinye", "toplam_fiziksel"))
             self.tablo.insert(
                 "",
                 "end",
@@ -529,6 +558,7 @@ class UrunSecDialog(tk.Toplevel):
                     stok.birim or "Adet",
                     _mik_goster(mevcut),
                     _para_tr(fiyat),
+                    *ek,
                 ),
             )
 

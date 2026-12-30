@@ -287,7 +287,9 @@ class FonYonetimiSayfasi(ttk.Frame):
             bakiye = FonService.bakiyeler(bas, bit, sube)
             for b in bakiye:
                 b["fon"] = f"{b['fon_kod']} - {b['fon_ad']}" + ("" if b["aktif"] else " (pasif)")
-            hareket = FonService.hareket_listesi(baslangic=bas, bitis=bit, sube_id=sube)
+            from database.islem_siralama import fon_hareketleri
+
+            hareket = fon_hareketleri(baslangic=bas, bitis=bit, sube_id=sube)
             for h in hareket:
                 h["urun"] = f"{h['urun_kodu']} {h['urun_adi']}".strip()
             self._veri = {
@@ -905,7 +907,9 @@ class StokFonlariCercevesi(ttk.Frame):
         c2 = ttk.Frame(nb, padding=4)
         nb.add(c2, text="  Fon Hareketleri  ")
         try:
-            hareket = FonService.stok_fon_gecmisi(self.stok_id)
+            from database.islem_siralama import fon_hareketleri
+
+            hareket = fon_hareketleri(stok_id=self.stok_id)
         except Exception as hata:  # noqa: BLE001
             hareket = []
             ttk.Label(c2, text=str(hata), foreground="#B00020").pack(anchor="w")

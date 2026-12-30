@@ -123,6 +123,8 @@ class StokKartiImporter(BaseImporter):
         if sonuc.hedef_id:
             with get_session() as session:
                 stok = session.get(StokKarti, sonuc.hedef_id)
+                if stok is None:
+                    raise ValueError("Güncellenecek stok kartı silinmiş; yeniden oluşturulmadı.")
                 if stok:
                     onceki = {
                         "id": stok.id,
@@ -164,7 +166,7 @@ class StokKartiImporter(BaseImporter):
             pass
 
         stok = StokService.stok_kaydi(
-            veriler, fiyatlar, barkodlar=barkodlar or None
+            {**veriler, "_aktarim": True}, fiyatlar, barkodlar=barkodlar or None
         )
         return {
             "hedef_tablo": "stok_kartlari",

@@ -194,9 +194,11 @@ class CariVirmanMakbuzService:
     def _belge_no_sonraki(session, tarih: date) -> str:
         onek = f"{BELGE_ONEK}-{tarih.year}-"
         en_buyuk = 0
-        for no in session.scalars(
+        from database.ortak_makbuz_service import rezerve_nolar
+
+        for no in list(session.scalars(
             select(CariVirmanMakbuzu.belge_no).where(CariVirmanMakbuzu.belge_no.like(f"{onek}%"))
-        ).all():
+        ).all()) + rezerve_nolar(session, f"{onek}%"):
             try:
                 en_buyuk = max(en_buyuk, int(no[len(onek):]))
             except ValueError:
@@ -312,7 +314,7 @@ class CariVirmanMakbuzService:
             from database.islem_saati import ZAMAN_CELISKI, yeni_olay_saati
 
             if virman_id is None:
-                saat = yeni_olay_saati(tarih)
+                saat = yeni_olay_saati(tarih, session)
             elif korunan_saat and korunan_saat != ZAMAN_CELISKI:
                 saat = korunan_saat
             else:

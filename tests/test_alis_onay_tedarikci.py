@@ -145,9 +145,16 @@ class AlisOnayServisTest(_Temel):
         self.assertEqual(cari3[0].satis_tutari, -abs(f.tl_genel_toplam))
         with self.assertRaisesRegex(ValueError, "zaten onaylı"):
             AlisFaturasiService.onayla(f.id)
-        with self.assertRaisesRegex(ValueError, "Onaylı alış faturası değiştirilemez"):
-            AlisFaturasiService.kaydet(self._veriler(row_version=f.row_version), [self._satir("3")], f.id)
-        self.assertEqual(self._sayimlar(f.fatura_no)[0], stok1)
+        # 30.12.2026 talimatı: onaylı fatura yerinde düzeltilir; onay korunur, hareket çoğalmaz.
+        eski_surum = f.row_version
+        f = AlisFaturasiService.kaydet(self._veriler(row_version=eski_surum), [self._satir("5")], f.id)
+        self.assertTrue(f.onaylandi)
+        stok_d, cari_d = self._sayimlar(f.fatura_no)
+        self.assertEqual((stok_d, len(cari_d)), (stok1, 1))
+        self.assertEqual(cari_d[0].satis_tutari, Decimal("-30.00"))
+        with self.assertRaises(ValueError):  # eski sürümle farklı düzeltme reddedilir
+            AlisFaturasiService.kaydet(self._veriler(row_version=eski_surum), [self._satir("4")], f.id)
+        self.assertEqual(self._sayimlar(f.fatura_no)[1][0].satis_tutari, Decimal("-30.00"))
         f = AlisFaturasiService.onay_kaldir(f.id)
         self.assertFalse(f.onaylandi)
         f = AlisFaturasiService.kaydet(self._veriler(row_version=f.row_version), [self._satir("3")], f.id)
@@ -571,7 +578,8 @@ class AlisEkranTest(_Temel):
             self.assertTrue(d.kaydet())
             stok2, cari2 = self._sayimlar(no)
             self.assertEqual((stok2, len(cari2)), (stok1, 1))
-            self.assertEqual(cari2[0].satis_tutari, Decimal("27.00"))
+            # 3 × 7,50; alış ekranında KDV %0 ve tedarikçi kalemi negatif (aynı dosyadaki kurallar).
+            self.assertEqual(cari2[0].satis_tutari, Decimal("-22.50"))
         finally:
             d.destroy()
 

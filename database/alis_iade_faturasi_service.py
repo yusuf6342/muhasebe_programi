@@ -471,6 +471,17 @@ class AlisIadeFaturasiService:
                 if iade.durum == IPTAL:
                     raise ValueError("İptal edilmiş iade düzenlenemez.")
                 beklenen = veriler.get("row_version")
+                if iade.durum in ONAYLI_DURUMLAR:
+                    from database import fatura_duzeltme_service as fds
+
+                    if fds.iade_uygun(iade, veriler):
+                        yazma_zorunlu("alis_duzenleme")
+                        fds._belge_kilitle(session, AlisIadeFaturasi, iade.id)
+                        detay = fds.alis_iade_duzelt(session, iade, veriler, satir_verileri)
+                        ino = iade.iade_no
+                        session.commit()
+                        fds._dis_denetim(fds.ALIS_IADE, int(iade_id), ino, detay)
+                        return int(iade_id)
                 if beklenen is not None and int(beklenen) != int(iade.row_version or 1):
                     raise IadeDegisti("Bu iade başka bir kullanıcı tarafından değiştirilmiş. Belgeyi yeniden açın.")
                 if iade.durum != TASLAK:

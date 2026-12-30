@@ -2330,10 +2330,20 @@ def duzelt(gider_kart_odeme_id: int, *, istek_anahtari: str, neden: str, gider_t
 
 
 # ----------------------------------------------------------------------------- liste
-def liste(limit: int = 300) -> list[dict]:
+def liste(limit: int = 300, *, zaman_sirali: bool = False) -> list[dict]:
     schema_hazirla()
     with get_session() as s:
-        kayitlar = s.scalars(select(GiderKartOdeme).order_by(GiderKartOdeme.id.desc()).limit(limit)).all()
+        saatler: dict[int, str] = {}
+        if zaman_sirali:
+            from database.islem_siralama import olay_saatleri, zaman_sirala
+
+            tum = s.scalars(select(GiderKartOdeme)).all()
+            olay = olay_saatleri("kredi_karti_odemeleri", [g.kk_odeme_id for g in tum])
+            saatler = {int(g.id): olay.get(int(g.kk_odeme_id)) for g in tum if g.kk_odeme_id}
+            kayitlar = zaman_sirala(tum, lambda g: g.islem_tarihi, lambda g: saatler.get(int(g.id)),
+                                    lambda g: g.id)[:limit]
+        else:
+            kayitlar = s.scalars(select(GiderKartOdeme).order_by(GiderKartOdeme.id.desc()).limit(limit)).all()
         metin = kaynak_metinleri(s, [g.id for g in kayitlar])
         sonuc = []
         for g in kayitlar:

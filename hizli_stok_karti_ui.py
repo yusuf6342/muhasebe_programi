@@ -64,7 +64,7 @@ def mukerrer_kontrol(*, stok_kodu: str, barkod: str, stok_adi: str) -> dict[str,
         "benzer_adlar": [],
     }
     if kod:
-        mevcut = StokService.stoklari_ara(kod)
+        mevcut = StokService.stoklari_ara(kod, kapsam="tumu")
         for s in mevcut:
             if (s.stok_kodu or "").strip().casefold() == kod.casefold():
                 sonuc["kod_cakisma"] = s

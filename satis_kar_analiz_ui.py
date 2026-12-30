@@ -71,6 +71,8 @@ def satis_kar_analizi_goster(
     baslangic=None,
     bitis=None,
     maliyet_yontemi=None,
+    sube_id=None,
+    otomatik=False,
 ) -> None:
     if not (maliyet_izinli() and kar_izinli()):
         messagebox.showwarning(
@@ -133,8 +135,8 @@ def satis_kar_analizi_goster(
         bit_var.set(e.strftime("%d.%m.%Y"))
 
     for metin, fn in (
-        ("Bu ay", lambda: _set_donem(_ay_basi(), date.today())),
-        ("Geçen ay", lambda: _set_donem(*_onceki_ay())),
+        ("Bu ay", lambda: _kisayol("bu_ay")),
+        ("Geçen ay", lambda: _kisayol("gecen_ay")),
         (
             "Bu çeyrek",
             lambda: _set_donem(
@@ -142,7 +144,7 @@ def satis_kar_analizi_goster(
                 date.today(),
             ),
         ),
-        ("Bu yıl", lambda: _set_donem(date.today().replace(month=1, day=1), date.today())),
+        ("Bu yıl", lambda: _kisayol("bu_yil")),
     ):
         tk_buton(arac, metin, fn, rol="ara").pack(side="left", padx=2)
 
@@ -225,6 +227,14 @@ def satis_kar_analizi_goster(
     ttk.Label(s2, text="Düşük marj %:").pack(side="left", padx=(8, 4))
     ttk.Entry(s2, textvariable=dusuk_var, width=6).pack(side="left")
     ttk.Checkbutton(s2, text="İadeleri dahil", variable=iade_var).pack(side="left", padx=10)
+    durum["sube_id"] = sube_id
+    sube_lbl = None
+    if sube_id is not None:
+        from database.giris_ozet_service import subeler
+
+        sube_adi = next((ad for sid, ad in subeler() if sid == sube_id), str(sube_id))
+        sube_lbl = ttk.Label(s2, text=f"Şube: {sube_adi}")
+        sube_lbl.pack(side="left", padx=8)
 
     s3 = _satir(filtre)
     tk_buton(s3, "Raporu Getir", lambda: _getir(), rol="kaydet").pack(side="left", padx=2)
@@ -505,6 +515,9 @@ def satis_kar_analizi_goster(
         yontem_var.set("FIFO")
         iade_var.set(True)
         dusuk_var.set("10")
+        durum["sube_id"] = None
+        if sube_lbl is not None:
+            sube_lbl.pack_forget()
 
     def _filtre_olustur(*, kars: bool = False) -> KarAnalizFiltre:
         b = _tarih_parse(bas_var.get())
@@ -532,6 +545,7 @@ def satis_kar_analizi_goster(
             karlilik=karlilik_var.get(),
             dusuk_marj_esigi=esik,
             iadeleri_dahil=bool(iade_var.get()),
+            sube_id=durum.get("sube_id"),
         )
 
     def _grafik_ciz(sonuc):
@@ -638,11 +652,18 @@ def satis_kar_analizi_goster(
                     m["belge_sayisi"],
                 ),
             )
+        from database.islem_siralama import defter_sirala
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(tablolar["Belgeler"])
         clear("Belgeler")
-        for b in sonuc.belgeler:
+        durum["belgeler"] = defter_sirala(sonuc.belgeler, kimlik="belge_id", kaynak="belge_turu")
+        for b in durum["belgeler"]:
+            iid = f"{b['belge_turu']}:{b['belge_id']}:{b['belge_no']}"
             tablolar["Belgeler"].insert(
                 "",
                 "end",
+                iid=None if tablolar["Belgeler"].exists(iid) else iid,
                 values=(
                     b["belge_turu"],
                     b["belge_no"],
@@ -654,6 +675,7 @@ def satis_kar_analizi_goster(
                     _yuzde(b["kar_marji"]),
                 ),
             )
+        gorunum_ver(tablolar["Belgeler"], gorunum)
         clear("Zararına")
         satir_haritasi["Zararına"] = {}
         for i, s in enumerate(sonuc.zararina):
@@ -762,7 +784,9 @@ def satis_kar_analizi_goster(
         if not yol:
             return
         try:
-            SatisKarAnalizService.excel_aktar(sonuc, yol)
+            from dataclasses import replace
+
+            SatisKarAnalizService.excel_aktar(replace(sonuc, belgeler=durum.get("belgeler", sonuc.belgeler)), yol)
             messagebox.showinfo("Excel", f"Kaydedildi:\n{yol}", parent=app)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Excel", str(exc), parent=app)
@@ -781,3 +805,30 @@ def satis_kar_analizi_goster(
         "getir": _getir,
         "set_donem": _set_donem,
     }
+
+    from rapor_izleyici_ui import rapor_izle
+    from ui_bg import arka_planda
+
+    def _otomatik_yenile():
+        onceki = durum.get("sonuc")
+        if onceki is None or durum.get("arka"):
+            return
+        durum["arka"] = True
+
+        def _ok(sonuc):
+            durum["arka"] = False
+            if durum.get("sonuc") is onceki:
+                _doldur(sonuc)
+
+        def _err(_h):
+            durum["arka"] = False
+
+        arka_planda(ust, lambda: SatisKarAnalizService.analiz(onceki.filtre), on_ok=_ok, on_err=_err)
+
+    rapor_izle(ust, _otomatik_yenile, yalniz_satis=True)
+    if otomatik:
+        filtre0 = _filtre_olustur()
+        ozet_var.set("Hesaplanıyor…")
+        arka_planda(ust, lambda: SatisKarAnalizService.analiz(filtre0),
+                    on_ok=lambda s: _doldur(s) if durum.get("sonuc") is None else None,
+                    on_err=lambda h: ozet_var.set(f"Hesaplanamadı: {h}"))

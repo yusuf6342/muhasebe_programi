@@ -877,7 +877,9 @@ def gunluk_tahsilat_liste(q):
     with get_session() as s:
         gun = son
         while gun >= bas:
-            for x in _gunluk_tahsilat_kalemleri(s, gun):
+            from database.islem_siralama import kalemleri_sirala
+
+            for x in kalemleri_sirala(_gunluk_tahsilat_kalemleri(s, gun)):
                 bn = x.get("belge_no") or ""
                 if not _eslesir(q.get("q") or "", bn, x.get("cari"), x.get("kaynak"), x.get("yontem")):
                     continue

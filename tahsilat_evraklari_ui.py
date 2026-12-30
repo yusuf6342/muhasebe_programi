@@ -232,16 +232,16 @@ def tahsilat_evraklarini_oku(session) -> list[dict]:
         saat = saatler.get(satir["belge"])
         satir["saat"] = saat or ""
         satir["saat_goster"] = saat or BILINMIYOR
-    satirlar.sort(
-        key=lambda s: (
-            s["tarih"] or date.min,
-            0 if s.get("saat") else 1,
-            s.get("saat") or "",
-            s["belge"],
-        ),
-        reverse=True,
-    )
-    return satirlar
+    from database.islem_siralama import zaman_sirala
+
+    return zaman_sirala(satirlar, lambda s: s["tarih"], lambda s: s.get("saat"),
+                        lambda s: _kimlik(s)[1], kaynak=lambda s: _kimlik(s)[0])
+
+
+def _kimlik(s: dict) -> tuple[str, int]:
+    if s.get("makbuz_id"):
+        return ("kasa_makbuzlari", int(s["makbuz_id"]))
+    return ("cari_islemleri", max(s.get("islem_idler") or [0]))
 
 
 def _uygun(satir: dict, belge: str, cari: str, kaynak: str, durum: str, bas, bit) -> bool:
@@ -350,17 +350,21 @@ def tahsilat_evraklari_sayfasi_goster(app):
         except ValueError:
             messagebox.showerror("Tarih", "Tarih GG.AA.YYYY olmalıdır. Boş bırakılırsa tüm tarihler aranır.", parent=app)
             return
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(tablo)
         gorunen.clear()
         by_iid.clear()
         for item in tablo.get_children():
             tablo.delete(item)
-        for i, satir in enumerate(tum):
+        for satir in tum:
             if not _uygun(
                 satir, belge_var.get().strip(), cari_var.get().strip(),
                 kaynak_var.get().strip(), durum_var.get(), bas, bit,
             ):
                 continue
-            iid = f"t{i}"
+            kaynak_t, kid = _kimlik(satir)
+            iid = f"{kaynak_t}:{kid}"
             gorunen.append(satir)
             by_iid[iid] = satir
             tablo.insert(
@@ -380,6 +384,7 @@ def tahsilat_evraklari_sayfasi_goster(app):
                     satir["islem"],
                 ),
             )
+        gorunum_ver(tablo, gorunum)
         ozet.configure(
             text=f"{len(gorunen)} evrak listeleniyor · kaynak {len(tum)} tahsilat · tüm eşleşen satırlar ekranda"
         )

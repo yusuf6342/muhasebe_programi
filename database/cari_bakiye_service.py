@@ -40,6 +40,14 @@ def _tablo_var_mi(session, tablo_adi: str) -> bool:
     _TABLO_VAR_ONBELLEK[ad] = var
     return var
 
+def _parca_boyu(session) -> int:
+    """IN listesi parça boyu: PostgreSQL'de az gidiş-dönüş, SQLite'ta güvenli sınır."""
+    try:
+        return 5000 if session.get_bind().dialect.name == "postgresql" else 500
+    except Exception:
+        return 500
+
+
 # Defterde SatisHareketi olarak ayrıca gösterilmeyen önekler (CariIslem zaten var)
 _DEFTER_ATLA_ONEK = (
     "ODM-", "VRM-", "KKC-", "THS-", "AHV-", "GHV-", "POS-", "BNC-", "KBY-", "KKO-",
@@ -61,8 +69,9 @@ def _satis_fatura_belge_seti(session, belge_nos: set[str] | list[str]) -> set[st
 
     bulunan: set[str] = set()
     liste = list(nos)
-    for bas in range(0, len(liste), 500):
-        parca = liste[bas : bas + 500]
+    adim = _parca_boyu(session)
+    for bas in range(0, len(liste), adim):
+        parca = liste[bas : bas + adim]
         for bn in session.scalars(
             select(SatisFaturasi.fatura_no).where(SatisFaturasi.fatura_no.in_(parca))
         ).all():
@@ -151,25 +160,29 @@ def _defterde_kapanan_toplamlari(
     if not ids or not islem_belgeleri:
         return sonuc
     has_kapatma = _tablo_var_mi(session, CariKapatma.__tablename__)
+    adim = _parca_boyu(session)
 
     # (hedef_id, kaynak_belge) → kapatma toplamı (bağ ile örtüşme kontrolü)
     kapatma_kaynak: dict[tuple[int, str], Decimal] = {}
     if has_kapatma:
-        for bas in range(0, len(ids), 500):
-            parca = ids[bas : bas + 500]
+        # Çok sayıda belgede uzun IN listesi yerine aynı süzme bellekte yapılır
+        bellekte = len(islem_belgeleri) > 200
+        for bas in range(0, len(ids), adim):
+            parca = ids[bas : bas + adim]
+            kosul = [CariKapatma.hedef_hareket_id.in_(parca), CariKapatma.iptal.is_(False)]
+            if not bellekte:
+                kosul.append(CariKapatma.kaynak_belge_no.in_(list(islem_belgeleri)))
             for hid, kaynak, toplam in session.execute(
                 select(
                     CariKapatma.hedef_hareket_id,
                     CariKapatma.kaynak_belge_no,
                     func.coalesce(func.sum(CariKapatma.tutar), 0),
                 )
-                .where(
-                    CariKapatma.hedef_hareket_id.in_(parca),
-                    CariKapatma.iptal.is_(False),
-                    CariKapatma.kaynak_belge_no.in_(list(islem_belgeleri)),
-                )
+                .where(*kosul)
                 .group_by(CariKapatma.hedef_hareket_id, CariKapatma.kaynak_belge_no)
             ):
+                if bellekte and (kaynak is None or kaynak not in islem_belgeleri):
+                    continue
                 hid_i = int(hid)
                 kaynak_s = (kaynak or "").strip()
                 tut = _d(toplam)
@@ -182,47 +195,37 @@ def _defterde_kapanan_toplamlari(
 
         if not _tablo_var_mi(session, SatisFaturaMakbuzBagi.__tablename__):
             return sonuc
-        sh_map = {
-            int(hid): (bn or "").strip()
-            for hid, bn in session.execute(
-                select(SatisHareketi.id, SatisHareketi.belge_no).where(
-                    SatisHareketi.id.in_(ids)
-                )
-            ).all()
-            if hid is not None
-        }
-        fatura_nos = {bn for bn in sh_map.values() if bn}
-        if not fatura_nos:
+        # Yalnız makbuz bağı olan faturalar tek birleşik sorguda okunur
+        bag_satirlari = []
+        for bas in range(0, len(ids), adim):
+            bag_satirlari.extend(
+                session.execute(
+                    select(
+                        SatisHareketi.id.label("sh_id"),
+                        SatisHareketi.belge_no.label("sh_no"),
+                        SatisFaturasi.fatura_no.label("f_no"),
+                        SatisFaturaMakbuzBagi.id.label("bag_id"),
+                        SatisFaturaMakbuzBagi.fatura_id,
+                        SatisFaturaMakbuzBagi.fatura_no,
+                        SatisFaturaMakbuzBagi.fatura_kapanan,
+                        KasaMakbuzu.durum,
+                        KasaMakbuzu.belge_no,
+                    )
+                    .select_from(SatisFaturaMakbuzBagi)
+                    .join(SatisFaturasi, SatisFaturasi.id == SatisFaturaMakbuzBagi.fatura_id)
+                    .join(SatisHareketi, SatisHareketi.belge_no == SatisFaturasi.fatura_no)
+                    .join(KasaMakbuzu, KasaMakbuzu.id == SatisFaturaMakbuzBagi.makbuz_id)
+                    .where(SatisHareketi.id.in_(ids[bas : bas + adim]))
+                ).all()
+            )
+        if not bag_satirlari:
             return sonuc
-        fatura_id_to_no = {
-            int(f.id): (f.fatura_no or "").strip()
-            for f in session.scalars(
-                select(SatisFaturasi).where(SatisFaturasi.fatura_no.in_(list(fatura_nos)))
-            ).all()
-        }
-        no_to_sh = {bn: hid for hid, bn in sh_map.items() if bn}
-        if not fatura_id_to_no:
-            return sonuc
-        baglar = list(
-            session.scalars(
-                select(SatisFaturaMakbuzBagi).where(
-                    SatisFaturaMakbuzBagi.fatura_id.in_(list(fatura_id_to_no.keys()))
-                )
-            ).all()
-        )
-        if not baglar:
-            return sonuc
-        makbuzlar = {
-            int(m.id): m
-            for m in session.scalars(
-                select(KasaMakbuzu).where(
-                    KasaMakbuzu.id.in_([int(b.makbuz_id) for b in baglar])
-                )
-            ).all()
-        }
+        fatura_id_to_no = {int(r.fatura_id): (r.f_no or "").strip() for r in bag_satirlari}
+        no_to_sh = {(r.sh_no or "").strip(): int(r.sh_id) for r in bag_satirlari if (r.sh_no or "").strip()}
+        baglar = list({int(r.bag_id): r for r in bag_satirlari}.values())
         for bag in baglar:
-            makbuz = makbuzlar.get(int(bag.makbuz_id))
-            if makbuz is None or (makbuz.durum or "").upper() == "İPTAL":
+            makbuz = bag
+            if (makbuz.durum or "").upper() == "İPTAL":
                 continue
             belge = (makbuz.belge_no or "").strip()
             if not belge or belge not in islem_belgeleri:
@@ -308,10 +311,17 @@ def _onaysiz_veya_kesim_sonrasi_onayli_belgeler(
     except Exception:
         return set()
     haric: set[str] = set()
-    for bas in range(0, len(nos), 500):
-        parca = list(nos)[bas : bas + 500]
-        for fat in session.scalars(
-            select(SatisFaturasi).where(SatisFaturasi.fatura_no.in_(parca))
+    if as_of is None:
+        # Kesim tarihi yoksa yalnız onaysız Evo belgeleri hariç tutulabilir
+        nos = {b for b in nos if _evo_onaysiz_satis_faturasi_belgesi_mi(b)}
+    liste = list(nos)
+    adim = _parca_boyu(session)
+    for bas in range(0, len(liste), adim):
+        parca = liste[bas : bas + adim]
+        for fat in session.execute(
+            select(SatisFaturasi.fatura_no, SatisFaturasi.onaylandi, SatisFaturasi.approved_at).where(
+                SatisFaturasi.fatura_no.in_(parca)
+            )
         ):
             bn = (fat.fatura_no or "").strip()
             if not bn:

@@ -177,15 +177,21 @@ class SatilmisAlisKorumaTest(_Taban):
     def test_s06_kismen_satilmis_alis_fiyat_mali_duzeltilebilir(self):
         """STK-002: bağlı satış varken birim fiyat mali düzeltmesi serbest; miktar 6 kalır, maliyet güncellenir."""
         from database.alis_faturasi_service import AlisFaturasiService
-        from database.stok_service import BagliAlisHatasi
+        from database.fatura_duzeltme_service import DuzeltmeHatasi
 
         f = self.o.alis(10, 100, D(2026, 3, 1), lot="L1")
         sf = self.o.satis(4, 200, D(2026, 3, 2))
-        # Miktar değişimi hâlâ engellenir
-        with self.assertRaises(BagliAlisHatasi) as ctx:
-            self.o.alis(9, 100, D(2026, 3, 1), lot="L1", fatura_id=f.id, rv=f.row_version)
+        # 30.12.2026 talimatı: miktar satılan 4 birimin altına indirilemez; üstünde fark uygulanır.
+        with self.assertRaises(DuzeltmeHatasi) as ctx:
+            self.o.alis(3, 100, D(2026, 3, 1), lot="L1", fatura_id=f.id, rv=f.row_version)
         self.assertIn(sf.fatura_no, str(ctx.exception))
-        self.assertIn("Miktar", str(ctx.exception))
+        self.assertEqual(ctx.exception.alan, "miktar")
+        self.assertEqual(self.o.lot_toplam(), Decimal("6"))
+        f = self.o.alis(9, 100, D(2026, 3, 1), lot="L1", fatura_id=f.id, rv=f.row_version)
+        self.assertEqual(self.o.lot_toplam(), Decimal("5"))
+        self.assertLotHareketEsit()
+        f = self.o.alis(10, 100, D(2026, 3, 1), lot="L1", fatura_id=f.id, rv=f.row_version)
+        self.assertEqual(self.o.lot_toplam(), Decimal("6"))
         # Fiyat mali düzeltmesi — bağlantı korunur
         hareket_once = self.o.hareket_sayisi()
         yeni = self.o.alis(10, 110, D(2026, 3, 1), lot="L1", fatura_id=f.id, rv=f.row_version)

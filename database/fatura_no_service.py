@@ -554,6 +554,14 @@ def _tekrar_sonucu(fn, tur, veriler, satirlar, args, kwargs, kayit, ozet):
         )
     if kayit["icerik_ozeti"] == ozet:
         return mevcut
+    if tur == "satis":
+        from database import satis_lot_service as sls
+
+        if (veriler.get("_lot_istemci") or sls.manuel_istek_mi(satirlar)
+                or any(l[0]["tur"] == sls.MANUEL for l in sls.ozet_oku(fid).values())):
+            raise sls.FaturaCakismasi(
+                f"Bu kayıt isteği {mevcut.fatura_no} numarasıyla farklı içerikle daha önce kaydedilmiş. "
+                "Kayıtlı fatura değiştirilmedi ve ikinci fatura oluşturulmadı.", fid)
     # Yanıt kaybolduktan sonra form değiştiyse aynı belgeyi güncelle.
     guncel_v = int(getattr(mevcut, "row_version", 1) or 1)
     if guncel_v != int(kayit["row_version"]):

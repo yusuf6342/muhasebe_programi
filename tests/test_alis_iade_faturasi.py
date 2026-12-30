@@ -449,16 +449,21 @@ class S10EszamanliVeHataTest(_Taban):
         # İptal edilen iade kaynak hakkını geri verir
         self.assertEqual(S.kaynak_adaylari(self.o.ted_id, "U001", "ANA DEPO")[0]["hak_temel"], D("10"))
 
-    def test_onayli_belge_dogrudan_duzenlenemez(self):
+    def test_onayli_belge_yerinde_duzeltilir(self):
+        # 30.12.2026 talimatı: onaylı iade iptal edilmeden fark yoluyla düzeltilir.
         _fid, ks = self.alis(10, 100, "L1")
         iade = S.kaydet_ve_onayla(self.veri(), [satir(3, kaynak=ks)])
-        with self.assertRaises(ValueError) as ctx:
-            S.kaydet(self.veri(), [satir(2, kaynak=ks)], iade.id)
-        self.assertIn("iptal edip", str(ctx.exception))
-        # Yalnız açıklama değişebilir
-        S.kaydet(self.veri(aciklama="not"), [satir(3, kaynak=ks)], iade.id)
-        self.assertEqual(S.getir(iade.id).aciklama, "not")
+        durum = S.getir(iade.id).durum
+        with self.assertRaises(ValueError):  # kaynak alışı aşan iade reddedilir
+            S.kaydet(self.veri(), [satir(11, kaynak=ks)], iade.id)
         self.assertEqual(self.lot("L1"), D("7"))
+        S.kaydet(self.veri(), [satir(2, kaynak=ks)], iade.id)
+        self.assertEqual(self.lot("L1"), D("8"))
+        self.assertEqual(S.getir(iade.id).durum, durum)
+        # Yalnız açıklama değişince stok aynı kalır
+        S.kaydet(self.veri(aciklama="not"), [satir(2, kaynak=ks)], iade.id)
+        self.assertEqual(S.getir(iade.id).aciklama, "not")
+        self.assertEqual(self.lot("L1"), D("8"))
 
 
 # ====================================================================== 11

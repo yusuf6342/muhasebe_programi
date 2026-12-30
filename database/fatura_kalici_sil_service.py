@@ -496,8 +496,15 @@ def _sil_satis(fid: int, neden: str, kimlik: str, *, session=None, denetim: bool
             is not None
         )
         SatisFaturasiService._baglantilari_geri_al(session, f.satirlar)
+        from database import satis_lot_service as sls
+
+        sls.geri_al(session, f)
+        sls.sil(session, int(fid))
         if onayli:
             StokService.fatura_cikislarini_geri_al(session, no)
+        from database.konsinye_satis_service import satis_tahsislerini_sil
+
+        satis_tahsislerini_sil(session, int(fid))
         if onayli or cari_var:
             # Bağlı makbuz paylarını ayır (makbuz silinmez)
             try:
@@ -661,6 +668,7 @@ def _sil_alis(fid: int, neden: str, kimlik: str, *, session=None, denetim: bool 
             )
         if (f.durum or "") != "İPTAL":
             AlisFaturasiService._baglantilari_geri_al(session, f.satirlar)
+            AlisFaturasiService._durumlari_guncelle(session, f)
             StokService.fatura_girislerini_geri_al(session, no)
             FinansService.fatura_odemesini_geri_al(session, no)
             AcikKalemService.belge_kalemlerini_sil(

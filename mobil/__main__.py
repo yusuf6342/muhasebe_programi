@@ -147,6 +147,10 @@ def olustur(ayar):
             raise RuntimeError("Bağlantı ayarı beklenen firma veritabanıyla eşleşmiyor.")
 
     if bag.ag_mi:
+        from mobil.baglanti import BAGLANTI_ZAMAN_ASIMI
+
+        # İlk şema kontrolü de süresiz beklemesin.
+        os.environ.setdefault("PGCONNECT_TIMEOUT", str(BAGLANTI_ZAMAN_ASIMI))
         sistem = sistem_engine_olustur(bag, sqlite_path=db.SYSTEM_DB_PATH)
     else:
         p = Path(ayar.get("sistem_db") or db.SYSTEM_DB_PATH)
@@ -263,7 +267,14 @@ def main():
             break
         except Exception as exc:
             logging.getLogger("mobil").warning("Başlangıç denemesi %s başarısız: %s", deneme + 1, type(exc).__name__)
-            if a.komut != "baslat" or deneme == 5:
+            if a.komut != "baslat":
+                raise
+            if deneme == 5:
+                from mobil.baglanti import GECICI_CIKIS, veritabani_hatasi_mi
+
+                if veritabani_hatasi_mi(exc):
+                    logging.getLogger("mobil").error("Veritabanı hazır değil; mobil servis yeniden denenecek.")
+                    raise SystemExit(GECICI_CIKIS)
                 raise
             time.sleep(min(30, 2 ** deneme))
 
@@ -319,14 +330,24 @@ def main():
         print("Cihaz engeli kaldırıldı.")
         return
 
+    from mobil.baglanti import GECICI_CIKIS, dinleme_adresi
     from mobil.sunucu import Sunucu
 
-    host = ayar.get("host") or "127.0.0.1"
+    host = dinleme_adresi(ayar)
+    if host is None:
+        logging.getLogger("mobil").error(
+            "Dinleme adresi %s hazır değil (%s). Bağlantı gelince yeniden denenecek.",
+            ayar.get("host"), ayar.get("vpn") or "yerel ağ")
+        raise SystemExit(GECICI_CIKIS)
     port = int(ayar.get("port") or 8443)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.load_cert_chain(ayar["sertifika"], ayar["ozel_anahtar"])
-    canli_sertifika_dogrula(ayar, tls)
+    try:
+        tls.load_cert_chain(ayar["sertifika"], ayar["ozel_anahtar"])
+        canli_sertifika_dogrula(ayar, tls)
+    except Exception as exc:
+        logging.getLogger("mobil").error("TLS sertifikası yüklenemedi: %s", exc)
+        raise
     son_sertifika = [Path(ayar["sertifika"]).stat().st_mtime_ns]
 
     def sertifika_yenile():
@@ -351,7 +372,11 @@ def main():
     ayar["_sertifika_son"] = cert.not_valid_after_utc.isoformat()
 
     (durum / "durdur").unlink(missing_ok=True)
-    sunucu = Sunucu((host, port), app, tls)
+    try:
+        sunucu = Sunucu((host, port), app, tls)
+    except OSError as exc:
+        logging.getLogger("mobil").error("%s:%s dinlenemedi: %s", host, port, exc)
+        raise SystemExit(GECICI_CIKIS)
     sunucu_ref[0] = sunucu
     sunucu.tls_kontrol = sertifika_yenile
     (durum / "servis.pid").write_text(str(os.getpid()), encoding="ascii")
@@ -378,4 +403,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        logging.getLogger("mobil").error("Mobil servis beklenmedik şekilde kapandı: %s", type(exc).__name__)
+        raise

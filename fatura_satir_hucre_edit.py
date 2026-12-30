@@ -91,6 +91,8 @@ def _kolon_gorunur_mu(dialog, kolon: str) -> bool:
 
 
 def _bagli_kaynak_belge(satir: dict) -> str | None:
+    if satir.get("konsinye_teslim_satiri_id"):
+        return "konsinyeden"
     if satir.get("irsaliye_satiri_id"):
         return "irsaliyeden"
     if satir.get("siparis_satiri_id"):
@@ -533,6 +535,13 @@ def uzlasma_etkisini_kaldir(dialog, *, yalniz_referansli: bool = False) -> bool:
     """
     if getattr(dialog, "_fatura_yukleniyor", False):
         return False
+    if getattr(dialog, "_duzeltme_id", None):
+        from fatura_duzeltme_ui import aktif
+
+        if aktif(dialog):
+            # Düzeltmede değişmeyen satırların fiyatı ve kayıtlı genel fark korunur.
+            dialog._duzeltme_net_elle = False
+            return False
     satirlar = getattr(dialog, "satirlar", None) or []
     referansli = any(s.get("referans_birim_fiyat") not in (None, "") for s in satirlar)
     if yalniz_referansli and not referansli:
@@ -933,7 +942,7 @@ def birim_hucre_duzenle(dialog, *, idx: int, event=None, on_done=None) -> None:
             except Exception:
                 pass
         kaynak = satir
-        if satir.get("referans_birim_fiyat") not in (None, ""):
+        if satir.get("referans_birim_fiyat") not in (None, "") and not getattr(dialog, "_duzeltme_id", None):
             # Dağıtılmış satır: dönüşüm referans (Genel Toplam) fiyatından yapılır
             kaynak = dict(satir)
             kaynak["birim_satis_fiyati"] = str(_d(satir["referans_birim_fiyat"]))
@@ -1872,6 +1881,12 @@ def fatura_satir_hucre_etkilesim(dialog) -> None:
         _tooltip_gizle()
         kolon = _kolon_adi(tablo, event)
         row = tablo.identify_row(event.y)
+        if row and str(row).isdigit() and kolon == "lot_secimi":
+            from satis_lot_ui import lot_sec
+
+            tablo.selection_set(row)
+            dialog.after_idle(lambda: lot_sec(dialog, int(row)))
+            return "break"
         if row and row != "__yeni__" and kolon in urun_kolonlari(dialog):
             try:
                 idx = int(row)

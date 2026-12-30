@@ -58,6 +58,7 @@ class TreeviewExcelCizgi:
             except tk.TclError:
                 pass
         self._cizgiler = []
+        self._imza = None
         if self._bos_canvas is not None:
             try:
                 self._bos_canvas.destroy()
@@ -98,7 +99,7 @@ class TreeviewExcelCizgi:
             host = self.host
             if getattr(host, "_satir_editor_aciliyor", False):
                 return
-            if getattr(host, "_fatura_yukleniyor", False):
+            if getattr(host, "_fatura_yukleniyor", False) or getattr(host, "_fatura_acilis_suruyor", False):
                 self._yukleme_bekliyor = True
                 return
             ed = getattr(host, "_satir_hucre_editor", None)
@@ -108,10 +109,10 @@ class TreeviewExcelCizgi:
                         return
                 except tk.TclError:
                     pass
-            if _event is not None:
+            if _event is not None and getattr(_event, "widget", None) is tree:
                 try:
-                    boyut = (int(_event.width), int(_event.height))
-                except (TypeError, ValueError, AttributeError):
+                    boyut = (int(tree.winfo_width()), int(tree.winfo_height()))
+                except (TypeError, ValueError, AttributeError, tk.TclError):
                     boyut = None
                 if boyut is not None and boyut != self._son_boyut:
                     self._son_boyut = boyut
@@ -209,8 +210,7 @@ class TreeviewExcelCizgi:
         if not self.baslik_var:
             return 0
         tree = self.tree
-        children = list(tree.get_children())
-        for item in children:
+        for item in self._gorunen_satirlar(list(tree.get_children())):
             for col in dcols:
                 try:
                     box = tree.bbox(item, col)
@@ -237,6 +237,19 @@ class TreeviewExcelCizgi:
             return son_baslik + 1
         return max(18, int(round(self._stil_rowheight() * 0.9)))
 
+    def _gorunen_satirlar(self, children: list[str]) -> list[str]:
+        """Yalnız ekrandaki satırlar; uzun listelerde her satır taranmaz."""
+        n = len(children)
+        if n <= 60:
+            return children
+        try:
+            ilk, son = (float(v) for v in self.tree.yview())
+        except (tk.TclError, ValueError, TypeError):
+            return children
+        bas = max(0, int(ilk * n) - 3)
+        bit = min(n, int(son * n) + 4)
+        return children[bas:bit]
+
     def _gorunen_kolonlar(self, dcols: list[str]) -> list[str]:
         """Ağaç sütunu (#0) görünüyorsa çizgi hesabına kat. Başlıksız raporlarda ekleme."""
         try:
@@ -252,6 +265,8 @@ class TreeviewExcelCizgi:
     ) -> list[tuple[int, int]]:
         tree = self.tree
         for item in children:
+            if not tree.bbox(item):
+                continue
             kenarlar: list[tuple[int, int]] = []
             eksik = False
             for col in dcols:
@@ -266,6 +281,7 @@ class TreeviewExcelCizgi:
                     break
             if not eksik and kenarlar:
                 return kenarlar
+            break  # sütun geometrisi bütün satırlarda aynı
 
         toplam_w = sum(max(20, int(tree.column(c, "width") or 20)) for c in dcols) or 1
         try:
@@ -292,6 +308,7 @@ class TreeviewExcelCizgi:
 
     def _overlay_gizle(self) -> None:
         """Boyut değişirken eski konumdaki çizgi izlerini hemen kaldır."""
+        self._imza = None
         for fr in self._cizgiler:
             try:
                 fr.place_forget()
@@ -304,10 +321,15 @@ class TreeviewExcelCizgi:
                 pass
 
     def yenile(self) -> None:
+        if self._after is not None:
+            try:
+                self.host.after_cancel(self._after)
+            except (tk.TclError, ValueError):
+                pass
         self._after = None
         tree = self.tree
         host = self.host
-        if getattr(host, "_fatura_yukleniyor", False):
+        if getattr(host, "_fatura_yukleniyor", False) or getattr(host, "_fatura_acilis_suruyor", False):
             self._yukleme_bekliyor = True
             return
         self._ciziyor = True
@@ -337,6 +359,37 @@ class TreeviewExcelCizgi:
         except tk.TclError:
             return
         if tablo_h < 8 or tablo_w < 8:
+            return
+
+        kal = max(1, int(self.kalinlik or 1))
+        rh_stil = self._stil_rowheight()
+        children = self._gorunen_satirlar(list(tree.get_children()))
+        baslik_h = self._baslik_yuksekligi(tablo_h, dcols)
+        kolon_xw = self._kolon_kenarlari(dcols, children)
+
+        # Satır bantları: bbox üst + gerçek alt (sonraki satır üstü veya y+h)
+        satir_bantlari: list[tuple[int, int, int]] = []  # ust, alt, bbox_h
+        for item in children:
+            box = tree.bbox(item)
+            if not box:
+                continue
+            ust, bbox_h = int(box[1]), int(box[3])
+            if bbox_h <= 1:
+                continue
+            # max(h, rh_stil) ile altı şişirme: çizgiyi sonraki satıra taşıyabilir — kullanma
+            satir_bantlari.append((ust, ust + bbox_h, bbox_h))
+
+        for i in range(len(satir_bantlari) - 1):
+            ust, alt, bh = satir_bantlari[i]
+            sonraki_ust = satir_bantlari[i + 1][0]
+            if sonraki_ust > ust:
+                satir_bantlari[i] = (ust, sonraki_ust, bh)
+
+        imza = (tablo_w, tablo_h, kal, rh_stil, baslik_h, tuple(kolon_xw), tuple(satir_bantlari),
+                self.renk, self.yatay_acik, self.dikey_acik, self.style_name)
+        if imza == self._imza:
+            # Geometri aynı: çizgileri yeniden kurma, yalnız üst katmanları tazele
+            self._yenileme_sonu()
             return
 
         havuz = self._cizgiler
@@ -398,99 +451,64 @@ class TreeviewExcelCizgi:
             nonlocal kullanilan
             if kullanilan < len(havuz):
                 fr = havuz[kullanilan]
+                if getattr(fr, "_cizgi_renk", None) != self.renk:
+                    try:
+                        fr.configure(bg=self.renk)
+                    except tk.TclError:
+                        pass
+                    fr._cizgi_renk = self.renk
             else:
                 # Doğrudan Treeview üzerinde: bbox ile aynı koordinat sistemi
                 fr = tk.Frame(tree, bg=self.renk, highlightthickness=0, bd=0)
+                fr._cizgi_renk = self.renk
                 fr.bind("<Button-1>", _tiklama_aktar)
                 fr.bind("<Double-1>", lambda e: _tiklama_aktar(e, cift=True))
                 fr.bind("<Button-3>", _sag_tik)
-            try:
-                fr.configure(bg=self.renk)
-            except tk.TclError:
-                pass
             kullanilan += 1
             self._cizgiler.append(fr)
             return fr
 
-        kal = max(1, int(self.kalinlik or 1))
+        # Bitişik hücre kenarları tek çizgide birleşir: satır ve sütun başına bir Frame
+        def _birlestir(araliklar):
+            sonuc: list[list[int]] = []
+            for bas_, bit_ in araliklar:
+                if sonuc and bas_ <= sonuc[-1][1] + 1 and bit_ >= sonuc[-1][0]:
+                    sonuc[-1][0] = min(sonuc[-1][0], bas_)
+                    sonuc[-1][1] = max(sonuc[-1][1], bit_)
+                else:
+                    sonuc.append([bas_, bit_])
+            return sonuc
 
-        def yatay_sinir(x: int, y_tree: int, w: int) -> None:
+        gorunen_k = [(sira, x, w) for sira, (x, w) in enumerate(kolon_xw) if x + w >= 0]
+        yataylar = _birlestir([(x, x + w) for _s, x, w in gorunen_k if w > 1])
+        dikeyler = []
+        for sira, x, w in gorunen_k:
+            for x_tree in ((x + w - 1, x) if sira == 0 else (x + w - 1,)):
+                if -2 <= x_tree < tablo_w + 2:
+                    dikeyler.append(x_tree)
+
+        def yatay_sinir(y_tree: int) -> None:
             """y_tree: Treeview içi Y (bbox ile aynı)."""
-            if not self.yatay_acik or w <= 1:
+            if not self.yatay_acik or y_tree < 0 or y_tree >= tablo_h:
                 return
-            if y_tree < 0 or y_tree >= tablo_h:
-                return
-            # bordermode=ignore: tree iç kenar boşluğu tekrar eklenmez
-            cizgi().place(
-                x=x, y=y_tree, width=max(1, w), height=kal, bordermode="ignore"
-            )
+            for x0, x1 in yataylar:
+                # bordermode=ignore: tree iç kenar boşluğu tekrar eklenmez
+                cizgi().place(x=x0, y=y_tree, width=max(1, x1 - x0), height=kal, bordermode="ignore")
 
-        def dikey_sinir(x_tree: int, y_tree: int, h: int) -> None:
-            if not self.dikey_acik or h <= 1:
-                return
-            if x_tree < -2 or x_tree >= tablo_w + 2:
-                return
-            cizgi().place(
-                x=x_tree, y=y_tree, width=kal, height=max(1, h), bordermode="ignore"
-            )
-
-        rh_stil = self._stil_rowheight()
-        children = list(tree.get_children())
-        baslik_h = self._baslik_yuksekligi(tablo_h, dcols)
-        kolon_xw = self._kolon_kenarlari(dcols, children)
-
-        # Satır bantları: bbox üst + gerçek alt (sonraki satır üstü veya y+h)
-        satir_bantlari: list[tuple[int, int, int]] = []  # ust, alt, bbox_h
-        for item in children:
-            ustler: list[int] = []
-            bbox_hs: list[int] = []
-            for col in dcols:
-                try:
-                    box = tree.bbox(item, col)
-                except tk.TclError:
-                    box = None
-                if not box:
-                    continue
-                _x, y, _w, h = (int(v) for v in box)
-                if h <= 1:
-                    continue
-                ustler.append(y)
-                bbox_hs.append(h)
-            if not ustler:
-                continue
-            ust = min(ustler)
-            bbox_h = max(bbox_hs) if bbox_hs else rh_stil
-            # max(h, rh_stil) ile altı şişirme: çizgiyi sonraki satıra taşıyabilir — kullanma
-            satir_bantlari.append((ust, ust + bbox_h, bbox_h))
-
-        for i in range(len(satir_bantlari)):
-            ust, alt, bh = satir_bantlari[i]
-            if i + 1 < len(satir_bantlari):
-                sonraki_ust = satir_bantlari[i + 1][0]
-                if sonraki_ust > ust:
-                    satir_bantlari[i] = (ust, sonraki_ust, bh)
-
-        # Başlık
+        bantlar: list[tuple[int, int]] = []
         if baslik_h > 2 and kolon_xw:
-            for sira, (x, w) in enumerate(kolon_xw):
-                if x + w < 0:
-                    continue
-                yatay_sinir(x, 0, w)
-                yatay_sinir(x, baslik_h, w)
-                dikey_sinir(x + w - 1, 0, baslik_h)
-                if sira == 0:
-                    dikey_sinir(x, 0, baslik_h)
-
-        # Veri satırları
+            yatay_sinir(0)
+            yatay_sinir(baslik_h)
+            bantlar.append((0, baslik_h))
         for ust, alt, _bh in satir_bantlari:
             h_band = max(1, alt - ust)
-            for sira, (x, w) in enumerate(kolon_xw):
-                if x + w < 0:
-                    continue
-                dikey_sinir(x + w - 1, ust, h_band)
-                if sira == 0:
-                    dikey_sinir(x, ust, h_band)
-                yatay_sinir(x, alt, w)
+            if h_band > 1:
+                bantlar.append((ust, ust + h_band))
+            yatay_sinir(alt)
+        if self.dikey_acik:
+            for y0, y1 in _birlestir(bantlar):
+                for x_tree in dikeyler:
+                    cizgi().place(x=x_tree, y=y0, width=kal, height=max(1, y1 - y0), bordermode="ignore")
 
         # Boş alan — tek Canvas ile görünür yüksekliği doldur (yüzlerce Frame yok)
         if satir_bantlari:
@@ -526,13 +544,11 @@ class TreeviewExcelCizgi:
                 # Yatay satır sınırları
                 yy = rh
                 while yy <= kalan_h + 1:
-                    for x, w in kolon_xw:
-                        if x + w < 0 or x >= tablo_w:
-                            continue
-                        x0 = max(0, x)
-                        x1 = min(tablo_w, x + w)
-                        if self.yatay_acik and x1 > x0:
-                            cv.create_line(x0, yy, x1, yy, fill=self.renk, width=kal)
+                    if self.yatay_acik:
+                        for x0, x1 in yataylar:
+                            x0, x1 = max(0, x0), min(tablo_w, x1)
+                            if x1 > x0:
+                                cv.create_line(x0, yy, x1, yy, fill=self.renk, width=kal)
                     yy += rh
                 # Dikey sütun sınırları
                 if self.dikey_acik:
@@ -573,7 +589,10 @@ class TreeviewExcelCizgi:
                     self._bos_canvas.lift()
             except tk.TclError:
                 pass
+        self._imza = imza
+        self._yenileme_sonu()
 
+    def _yenileme_sonu(self) -> None:
         if self.yenile_sonrasi is not None:
             try:
                 self.yenile_sonrasi()

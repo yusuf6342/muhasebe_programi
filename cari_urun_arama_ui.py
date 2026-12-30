@@ -27,7 +27,7 @@ from database.cari_urun_hareket_service import (
 from ui_tablo_siralama import (
     dogal_belge_anahtar,
     liste_sirala,
-    siralama_yonu_degistir,
+    islem_siralamasi_degistir,
     treeview_basliklari_guncelle,
 )
 from ui_takvim import takvim_butonu
@@ -450,10 +450,11 @@ class CariUrunAramaDialog(tk.Toplevel):
             azalan=self._sira_azalan,
             hizalar=HIZALAR,
             komut_fn=self._sirala,
+            zaman_kolonlari=("tarih", "saat"),
         )
 
     def _sirala(self, kolon: str) -> None:
-        self._sira_kolon, self._sira_azalan = siralama_yonu_degistir(
+        self._sira_kolon, self._sira_azalan = islem_siralamasi_degistir(
             self._sira_kolon, self._sira_azalan, kolon
         )
         self._basliklari_yaz()
@@ -491,13 +492,21 @@ class CariUrunAramaDialog(tk.Toplevel):
         return satir.get(esleme.get(kolon, kolon)) or ""
 
     def _tabloyu_yaz(self) -> None:
+        from database.islem_siralama import kayitlari_sirala, zaman_yonu
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(self.tablo)
         self.tablo.delete(*self.tablo.get_children())
-        sirali = liste_sirala(
-            self._satirlar,
-            anahtar_fn=self._sira_anahtar,
-            azalan=self._sira_azalan,
-            ikincil_fn=lambda s: (int(s.get("belge_id") or 0), int(s.get("satir_id") or 0)),
-        )
+        yon = zaman_yonu((self._sira_kolon, self._sira_azalan))
+        sirali = kayitlari_sirala(self._satirlar, saat="saat", kimlik="belge_id", kaynak="belge_turu",
+                                  alt_kimlik="satir_id", azalan=True if yon is None else yon)
+        if yon is None:
+            sirali = liste_sirala(
+                sirali,
+                anahtar_fn=self._sira_anahtar,
+                azalan=self._sira_azalan,
+                ikincil_fn=lambda s: (int(s.get("belge_id") or 0), int(s.get("satir_id") or 0)),
+            )
         self._gorunen = sirali
         for i, satir in enumerate(sirali):
             etiket = "bekleyen" if not satir.get("toplama_dahil") else ("cift" if i % 2 else "tek")
@@ -529,6 +538,7 @@ class CariUrunAramaDialog(tk.Toplevel):
                     satir.get("kaynak_belge") or "",
                 ),
             )
+        gorunum_ver(self.tablo, gorunum)
 
     def _miktar_metni(self, harita: dict) -> str:
         if not harita:

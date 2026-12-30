@@ -484,6 +484,7 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
             set_filtre=lambda f: (_liste_filtre.clear(), _liste_filtre.update(f)),
             yenile_cb=lambda: listeyi_yenile(),
             siralama_cb=_siralama_tik,
+            zaman_kolonlari=("tarih",),
             baslik_goster=True,
             secenekler={
                 "tur": ["Hizmet Alış", "Gider Fişi", "POS Komisyon", "POS Kesinti"],
@@ -563,6 +564,9 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         from muhasebe_durum_ui import toplu_durum
         from database.finans_service import FinansService
 
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(tablo)
         onceki_isaret = set(liste_secim.isaretli)
         for item in tablo.get_children():
             tablo.delete(item)
@@ -576,7 +580,7 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
         pb_toplam: dict = defaultdict(lambda: Decimal("0.00"))
 
         if birlesik_gider:
-            satirlar = FinansService.gider_evraklari_listele(limit=8000)
+            satirlar = FinansService.gider_evraklari_listele(limit=8000, zaman_sirali=True)
             hf_ids = [s["kayit_id"] for s in satirlar if s["kayit_turu"] == "HIZMET_FATURA"]
             gf_ids = [s["kayit_id"] for s in satirlar if s["kayit_turu"] == "GIDER_FISI"]
             muh_hf = toplu_durum("hizmet_faturasi", hf_ids)
@@ -620,8 +624,16 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                     continue
                 uygun.append(ham)
 
+            from database.islem_siralama import zaman_sirala, zaman_yonu
+
             sk = _siralama[0]
-            if sk:
+            yon = zaman_yonu(sk)
+            if yon is False:
+                uygun = zaman_sirala(uygun, lambda h: h["satir"].get("tarih"),
+                                     lambda h: h["satir"].get("islem_saati"),
+                                     lambda h: h["satir"]["kayit_id"],
+                                     kaynak=lambda h: h["satir"]["kayit_turu"], azalan=False)
+            if yon is None:
                 kolon, reverse = sk
 
                 def _key(h):
@@ -649,6 +661,7 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                 pb_toplam[pb] += Decimal(str(h["satir"].get("toplam") or 0))
                 gorunen += 1
             liste_secim.yenile_sonrasi_koru(onceki_isaret)
+            gorunum_ver(tablo, gorunum)
 
             if filtre_satir is not None:
                 pb_set = sorted(
@@ -691,7 +704,10 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                 ozet = "Sonuç yok — filtrelere uyan evrak bulunamadı. · " + ozet
             ozet_lbl.configure(text=ozet)
         else:
-            kayitlar = HizmetFaturasiService.listele(fatura_turu)
+            from database.islem_siralama import belgeleri_sirala
+
+            kayitlar = belgeleri_sirala(HizmetFaturasiService.listele(fatura_turu), "hizmet_faturalari",
+                                        lambda k: k["fatura"])
             muhasebe = toplu_durum("hizmet_faturasi", [k["fatura"].id for k in kayitlar])
             for kayit in kayitlar:
                 f = kayit["fatura"]
@@ -731,6 +747,7 @@ def hizmet_faturalari_sayfasi(app, fatura_turu: str, geri_fn=None):
                 )
                 gorunen += 1
             liste_secim.yenile_sonrasi_koru(onceki_isaret)
+            gorunum_ver(tablo, gorunum)
 
             basliklari_filtre_isaretle(tablo, basliklar, _liste_filtre)
             ozet_lbl.configure(
@@ -1190,12 +1207,17 @@ class HizmetHareketlerDialog(tk.Toplevel):
         self._yenile()
 
     def _yenile(self):
+        from database.islem_siralama import hizmet_hareketleri
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(self.tablo)
         for item in self.tablo.get_children():
             self.tablo.delete(item)
-        for h in HizmetService.hareketler(self.hizmet_id):
+        for h in hizmet_hareketleri(self.hizmet_id):
             self.tablo.insert(
                 "",
                 "end",
+                iid=str(h.id),
                 values=(
                     _tarih(h.tarih),
                     h.hareket_turu,
@@ -1206,6 +1228,7 @@ class HizmetHareketlerDialog(tk.Toplevel):
                     h.aciklama or "",
                 ),
             )
+        gorunum_ver(self.tablo, gorunum)
 
 
 class HizmetKartiDialog(tk.Toplevel):
@@ -1498,14 +1521,19 @@ class HizmetKartiDialog(tk.Toplevel):
             self._kodu_yenile()
 
     def hareketleri_yenile(self):
+        from database.islem_siralama import hizmet_hareketleri
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(self.hareket_tablo)
         for item in self.hareket_tablo.get_children():
             self.hareket_tablo.delete(item)
         if not self.hizmet_id:
             return
-        for h in HizmetService.hareketler(self.hizmet_id):
+        for h in hizmet_hareketleri(self.hizmet_id):
             self.hareket_tablo.insert(
                 "",
                 "end",
+                iid=str(h.id),
                 values=(
                     _tarih(h.tarih),
                     h.hareket_turu,
@@ -1516,6 +1544,7 @@ class HizmetKartiDialog(tk.Toplevel):
                     h.aciklama or "",
                 ),
             )
+        gorunum_ver(self.hareket_tablo, gorunum)
 
     def kaydet(self, sessiz=False):
         veri = {}

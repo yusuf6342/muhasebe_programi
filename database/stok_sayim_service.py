@@ -550,7 +550,7 @@ class StokSayimService:
 
         if not tokenize_query(ham):
             return []
-        sonuc = SearchService.search_stocks(ham, limit=min(max(1, int(limit)), 100), sadece_aktif=False)
+        sonuc = SearchService.search_stocks(ham, limit=min(max(1, int(limit)), 100), kapsam="tumu")
         kartlar = list(sonuc.get("urunler") or [])
         if not kartlar:
             return []
@@ -941,7 +941,7 @@ class StokSayimService:
         return tutar, max(kalan, _SIFIR), belirsiz
 
     @staticmethod
-    def _hareket_ozeti(session, belge_nolari) -> dict[str, dict[str, Any]]:
+    def _hareket_ozeti(session, belge_nolari, stok_kosulu=None) -> dict[str, dict[str, Any]]:
         """Fiş bazında oluşan SAYIM GİRİŞ/ÇIKIŞ maliyet hareketlerinin kesinleşmiş tutarları (tek sorgu)."""
         nolar = sorted({n for n in belge_nolari if n})
         sonuc: dict[str, dict[str, Any]] = {
@@ -965,6 +965,7 @@ class StokSayimService:
                 .where(
                     StokHareketi.belge_no.in_(parca),
                     StokHareketi.hareket_turu.in_((HAREKET_GIRIS, HAREKET_CIKIS)),
+                    *([stok_kosulu] if stok_kosulu is not None else []),
                 )
                 .group_by(StokHareketi.belge_no, StokHareketi.stok_id, StokHareketi.hareket_turu)
             ).all()

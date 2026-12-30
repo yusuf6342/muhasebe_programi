@@ -14,7 +14,9 @@ param(
     [string]$CiktiAdi = "",
     # Guncelleme oncesi dogrulanan ortak yedek: zaman metni ve SHA256("firma_db|sistem_db")
     [string]$YedekZamani = "",
-    [string]$YedekOzeti = ""
+    [string]$YedekOzeti = "",
+    # mobil_paket.zip ve guncelle.ps1 iceren klasor; yalniz ana makine rolunde kullanilir
+    [string]$MobilDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,14 +48,20 @@ if (-not $Iscc) { throw "ISCC.exe bulunamadi. Inno Setup 6 kurun: https://jrsoft
 
 # Inno Setup Turkce karakterleri UTF-8 BOM ile okur
 $bom = New-Object Text.UTF8Encoding($true)
-foreach ($f in @("CinMuhasebe_Kurulum.iss", "KURULUM_VE_ILK_GIRIS.txt")) {
+foreach ($f in @("CinMuhasebe_Kurulum.iss", "KURULUM_VE_ILK_GIRIS.txt", "kurulum_yardimci.ps1")) {
     $yol = Join-Path $burasi $f
     [IO.File]::WriteAllText($yol, [IO.File]::ReadAllText($yol, [Text.Encoding]::UTF8), $bom)
 }
 
 New-Item -ItemType Directory -Path $Cikti -Force | Out-Null
 $ad = if ($CiktiAdi) { $CiktiAdi } else { "CinMuhasebe_Setup_${surum}_$tarih" }
-& $Iscc "/DAppVersion=$surum" "/DDistDir=$dist" "/DBuildDate=$tarih" "/DCiktiAdi=$ad" "/DYedekZamani=$YedekZamani" "/DYedekOzeti=$YedekOzeti" "/O$Cikti" (Join-Path $burasi "CinMuhasebe_Kurulum.iss")
+$exeOzeti = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$mobilOzeti = ""
+if ($MobilDir) {
+    $MobilDir = (Resolve-Path -LiteralPath $MobilDir).Path
+    $mobilOzeti = (Get-FileHash -LiteralPath (Join-Path $MobilDir "mobil_paket.zip") -Algorithm SHA256).Hash
+}
+& $Iscc "/DExeOzeti=$exeOzeti" "/DMobilDir=$MobilDir" "/DMobilOzeti=$mobilOzeti" "/DAppVersion=$surum" "/DDistDir=$dist" "/DBuildDate=$tarih" "/DCiktiAdi=$ad" "/DYedekZamani=$YedekZamani" "/DYedekOzeti=$YedekOzeti" "/O$Cikti" (Join-Path $burasi "CinMuhasebe_Kurulum.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC hata kodu: $LASTEXITCODE" }
 
 $kurulum = Join-Path $Cikti "$ad.exe"

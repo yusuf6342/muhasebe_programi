@@ -39,6 +39,8 @@ class KonsinyeTeslim(Base):
     onay_tarihi: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     olusturan: Mapped[str | None] = mapped_column(String(100), nullable=True)
     onaylayan: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    para_birimi: Mapped[str] = mapped_column(String(3), nullable=False, default="TRY")
+    kur: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=1)
 
     satirlar: Mapped[list["KonsinyeTeslimSatiri"]] = relationship(
         "KonsinyeTeslimSatiri", back_populates="teslim", cascade="all, delete-orphan"
@@ -73,6 +75,12 @@ class KonsinyeTeslimSatiri(Base):
     # Taslak faturaya ayrılan (henüz onaylanmamış) miktar
     taslak_ayrilan_miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
     iade_miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
+    # Anlaşma fiyatının vergi/iskonto esası; NULL KDV eski kayıtta kart oranından okunur.
+    kdv_orani: Mapped[Decimal | None] = mapped_column(Numeric(7, 2), nullable=True)
+    iskonto_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
+    iskonto_orani_2: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
+    iskonto_orani_3: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
+    fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     teslim: Mapped["KonsinyeTeslim"] = relationship("KonsinyeTeslim", back_populates="satirlar")
 
@@ -101,3 +109,61 @@ class KonsinyeHareket(Base):
     olusturan: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # Mükerrer bağlama engeli (iptal edilmemiş kayıtlar)
     islem_anahtari: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+
+
+class KonsinyeSatisTahsisi(Base):
+    """Satış satırının alınan konsinye kaynağından karşılanan payı (temel birim)."""
+
+    __tablename__ = "konsinye_satis_tahsisleri"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    satis_fatura_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    satis_satir_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    teslim_satiri_id: Mapped[int] = mapped_column(
+        ForeignKey("konsinye_teslim_satirlari.id"), nullable=False, index=True
+    )
+    kaynak_lot_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    stok_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    depo_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sahip_cari_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    durum: Mapped[str] = mapped_column(String(20), nullable=False, default="TASLAK", index=True)
+    # TASLAK | UYGULANDI
+    islem_anahtari: Mapped[str | None] = mapped_column(String(120), nullable=True, unique=True)
+    firma_lot_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kesin_al_hareket_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    birim_maliyet: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
+    olusturma_tarihi: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class KonsinyeFaturaBagi(Base):
+    """Konsinye kaynağı ile gerçek fatura satırı arasındaki miktar bağı (temel birim)."""
+
+    __tablename__ = "konsinye_fatura_baglari"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    teslim_satiri_id: Mapped[int] = mapped_column(
+        ForeignKey("konsinye_teslim_satirlari.id"), nullable=False, index=True
+    )
+    fatura_turu: Mapped[str] = mapped_column(String(10), nullable=False, index=True)  # ALIS | SATIS
+    fatura_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    fatura_satir_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    tahsis_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    firma_lot_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    birim_maliyet: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
+    durum: Mapped[str] = mapped_column(String(20), nullable=False, default="TASLAK", index=True)
+    # TASLAK | ONAYLI
+    islem_anahtari: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
+    hareket_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    olusturma_tarihi: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class KonsinyeBekleyenTahsisi(Base):
+    """Hızlı satışta beklemeye alınan sepet satırının kaynak seçimi."""
+
+    __tablename__ = "konsinye_bekleyen_tahsisleri"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    bekleyen_satir_id: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    veri: Mapped[str] = mapped_column(Text, nullable=False)

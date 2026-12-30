@@ -148,7 +148,16 @@ public class MainActivity extends Activity {
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) {
-                    Toast.makeText(MainActivity.this, "Ana makineye bağlanılamıyor.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this,
+                        "Bağlantı kesintisi: ana makineye ulaşılamıyor. İnternet ve Tailscale bağlantısını kontrol edin.",
+                        Toast.LENGTH_LONG).show();
+                }
+            }
+            @Override public void onReceivedHttpError(WebView v, WebResourceRequest r,
+                                                      android.webkit.WebResourceResponse y) {
+                if (r.isForMainFrame() && y.getStatusCode() >= 500) {
+                    Toast.makeText(MainActivity.this, "Sunucu hatası (HTTP " + y.getStatusCode() + ").",
+                        Toast.LENGTH_LONG).show();
                 }
             }
         });

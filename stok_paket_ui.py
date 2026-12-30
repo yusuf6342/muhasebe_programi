@@ -93,7 +93,7 @@ class PaketTanimDialog(tk.Toplevel):
 
     def _paket_secildi(self, degerler):
         kod = (degerler[0] or "").strip()
-        stok = next((s for s in StokService.stoklari_ara(kod) if s.stok_kodu == kod), None)
+        stok = StokService.stok_kodla_getir(kod, kapsam="aktif")
         if not stok:
             messagebox.showerror("Stok", "Paket stok bulunamadı.", parent=self)
             return

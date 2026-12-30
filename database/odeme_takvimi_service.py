@@ -432,12 +432,12 @@ def _nakit_avans_kalemleri(s, bugun: date, eksikler: list[dict]) -> list[dict]:
 
 def _kmh_kalemleri(s, bugun: date, eksikler: list, notlar: list) -> list[dict]:
     """Rapor ayının ay sonu KMH planı. Gelecek aylara kopyalanmaz; gecikmiş vade üretmez."""
-    from database.kmh_ay_sonu_plan_service import planlari_hesapla
+    from database.kmh_ay_sonu_plan_service import planlari_hesapla, tl_mi
 
     plan = planlari_hesapla(bugun, session=s)
     kalemler = []
     for r in plan["satirlar"]:
-        if r["para_birimi"] != "TRY":
+        if not tl_mi(r):
             eksikler.append({
                 "tur": TUR_KMH, "ad": r["hesap_adi"], "tutar": r["acik_borc"],
                 "neden": f"{r['para_birimi']} KMH borcu TL takvim toplamına katılmadı",

@@ -69,7 +69,7 @@ class SatisFaturaBaslikGorunurTest(unittest.TestCase):
             "Ödeme Durumu",
             "Tahsilat / Kapanma Şekli",
             "Satış Personeli",
-            "İşlemi Yapan",
+            "Satışı Giren",
         ):
             self.assertTrue(
                 any(beklenen in tv.heading(k, "text") for k in SATIS_FATURA_LISTE_KOLONLARI),

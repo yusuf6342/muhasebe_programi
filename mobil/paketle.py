@@ -18,6 +18,9 @@ def uygun(f: Path) -> bool:
         return False
     if ad in {"baglanti_ayari.json", "test_giris.json", "credentials.json"}:
         return False
+    # Aktarım günlükleri ve bakiye dökümleri pakete girmez.
+    if f.suffix.lower() == ".txt" and ad.startswith("_"):
+        return False
     return f.suffix.lower() not in {
         ".db", ".sqlite", ".sqlite3", ".key", ".jks", ".pem", ".pfx", ".p12",
         ".dump", ".log", ".pyc", ".parola",
@@ -48,7 +51,10 @@ def main():
                 dosyalar.add(f)
     if (KOK / "requirements.txt").is_file():
         dosyalar.add(KOK / "requirements.txt")
-    dosyalar = {f for f in dosyalar if uygun(f)}
+    # Git dışında bırakılan yerel deneme betikleri ve dökümler pakete girmez.
+    disarida = set(subprocess.run(["git", "-c", "core.quotepath=off", "ls-files", "--others", "-i", "--exclude-standard"],
+                                  cwd=KOK, capture_output=True, text=True, encoding="utf-8").stdout.splitlines())
+    dosyalar = {f for f in dosyalar if uygun(f) and f.relative_to(KOK).as_posix() not in disarida}
     ozet = {}
     with zipfile.ZipFile(hedef, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(dosyalar):
@@ -63,8 +69,12 @@ def main():
             sys.path.insert(0, str(KOK))
         from mobil import MIN_ISTEMCI, SURUM
 
+        from branding import APP_VERSION
+
+        kirli = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no", "--", "*.py", "mobil"],
+                               cwd=KOK, capture_output=True, text=True).stdout.strip()
         z.writestr("MOBIL_PAKET.json", json.dumps({
-            "git": rev, "yerel_degisiklikler": True, "surum": SURUM,
+            "git": rev, "yerel_degisiklikler": bool(kirli), "surum": SURUM, "uygulama_surumu": APP_VERSION,
             "min_istemci": MIN_ISTEMCI, "dosyalar": ozet,
         }, indent=2))
     print(hedef)

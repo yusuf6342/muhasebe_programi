@@ -71,8 +71,8 @@ class AlisIrsaliyeStokService:
         net = AlisFaturasiService._net_birim_maliyet(
             Decimal(str(satir.birim_fiyat or 0)),
             Decimal(str(satir.iskonto_orani or 0)),
-            0,
-            0,
+            Decimal(str(getattr(satir, "iskonto_orani_2", 0) or 0)),
+            Decimal(str(getattr(satir, "iskonto_orani_3", 0) or 0)),
             satir.kdv_orani or 0,
             bool(getattr(satir, "fiyat_kdv_dahil", False)),
         )
@@ -107,7 +107,10 @@ class AlisIrsaliyeStokService:
             if hareket.lot_id:
                 lot = session.get(StokLotu, int(hareket.lot_id))
                 if lot is not None:
-                    if Decimal(str(lot.kalan_miktar)) == Decimal(str(hareket.miktar)):
+                    from database.satis_lot_service import lot_silinebilir
+
+                    if (Decimal(str(lot.kalan_miktar)) == Decimal(str(hareket.miktar))
+                            and lot_silinebilir(session, lot.id)):
                         session.delete(lot)
                     else:
                         lot.kalan_miktar = Decimal(str(lot.kalan_miktar)) - Decimal(str(hareket.miktar))

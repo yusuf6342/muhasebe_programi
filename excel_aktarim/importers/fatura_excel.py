@@ -338,7 +338,10 @@ class FaturaExcelImporter(BaseImporter):
         if self.yon == "SATIS":
             from database.satis_faturasi_service import SatisFaturasiService
 
-            fatura = SatisFaturasiService.kaydet(veriler, satirlar)
+            from database.kayit_kaynagi import baglam as _kaynak_baglami
+
+            with _kaynak_baglami("aktarim"):
+                fatura = SatisFaturasiService.kaydet(veriler, satirlar)
             tablo = "satis_faturalari"
         else:
             from database.alis_faturasi_service import AlisFaturasiService

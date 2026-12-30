@@ -66,7 +66,99 @@ def simdi(conn) -> datetime:
 
 
 def _durum(session) -> dict:
-    return session.info.setdefault("_finans_zaman", {"onceki": {}, "yeni": {}, "simdi": None})
+    return session.info.setdefault("_finans_zaman", {"onceki": {}, "yeni": {}, "simdi": None, "olay": {}})
+
+
+def oturum_ani(session) -> datetime:
+    """Açık işlemin tek merkezi kayıt anı."""
+    d = _durum(session)
+    if d["simdi"] is None:
+        d["simdi"] = simdi(session.connection())
+    return d["simdi"]
+
+
+def olay_saati_bildir(session, belge_no: str, saat, *, kaynak: str | None = None, tarih=None) -> None:
+    """Kaynak belgenin saatini aynı işlemdeki bağlı finans bacaklarına bildirir."""
+    no = (belge_no or "").strip()
+    if not no:
+        return
+    deger = saat_sec(saat)
+    _durum(session)["olay"][no] = (deger, kaynak or ("kaynak_belge" if deger else "bilinmiyor"), _gun(tarih))
+
+
+def _gun(deger):
+    return deger.date() if isinstance(deger, datetime) else deger
+
+
+def olay_kaydini_bildir(session, tablo: str, belge_no: str, girilen, deger, tarih) -> str:
+    """Kaynak belgenin saatini ve kaynağını bağlı bacaklara bildirir."""
+    from database.olay_zaman_service import kaynak_bildir
+
+    kaynak = kaynak_belirle(girilen, deger, tarih, oturum_ani(session))
+    kaynak_bildir(session, tablo, belge_no, kaynak)
+    bacak = kaynak if kaynak == "islem" or not deger else "kaynak_belge"
+    olay_saati_bildir(session, belge_no, deger, kaynak=bacak, tarih=tarih)
+    d = _durum(session)
+    no = (belge_no or "").strip()
+    if no in d["olay"] and d["yeni"]:
+        from database.olay_zaman_service import _bacaklari_esitle
+
+        _bacaklari_esitle(session.connection(), d, no, *d["olay"][no])
+    return kaynak
+
+
+def bagli_bacak_saatini_yaz(session, belge_no: str, saat, tarih=None) -> None:
+    """Düzeltilen kaynak saatini aynı belgenin aynı günkü finans bacaklarına yazar."""
+    from database.olay_zaman_service import _T as O, tablo_var as olay_var
+
+    no = (belge_no or "").strip()
+    if not no:
+        return
+    conn = session.connection()
+    deger = saat_sec(saat)
+    kaynak = "kaynak_belge" if deger else "bilinmiyor"
+    an = oturum_ani(session)
+    q = select(_F.c.id).where(_F.c.belge_no == no)
+    if tarih is not None:
+        q = q.where(_F.c.tarih == tarih)
+    ids = [int(i) for i in conn.execute(q).scalars()]
+    if ids:
+        tablo_var(conn, olustur=True)
+        mevcut = {
+            int(r["finans_hareket_id"]): r
+            for r in conn.execute(select(_T).where(_T.c.finans_hareket_id.in_(ids))).mappings()
+        }
+        for hid in ids:
+            r = mevcut.get(hid)
+            if r is None:
+                tur = conn.execute(select(_F.c.hareket_turu).where(_F.c.id == hid)).scalar() or ""
+                conn.execute(_T.insert().values(
+                    finans_hareket_id=hid, belge_no=no, hareket_turu=tur, islem_saati=deger,
+                    kayit_zamani=None, guncelleme_zamani=an, kaynak=kaynak))
+            elif saat_sec(r["islem_saati"]) != deger:
+                conn.execute(_T.update().where(_T.c.finans_hareket_id == hid).values(
+                    islem_saati=deger, guncelleme_zamani=an, kaynak=kaynak))
+    if olay_var(conn):
+        from database.islem_saati import saat_hassasiyeti
+
+        conn.execute(O.update().where(
+            O.c.tablo == "kredi_karti_odemeleri", O.c.belge_no.like(f"{no}-K%")
+        ).values(islem_saati=deger, kaynak=kaynak, guncelleme_zamani=an,
+                 hassasiyet=saat_hassasiyeti(deger)))
+
+
+def kaynak_belirle(girilen, deger, tarih, an) -> str:
+    from database.islem_saati import aktarim_mi, otomatik_mi
+
+    if aktarim_mi():
+        return "aktarim"
+    if girilen is not None and not otomatik_mi(girilen):
+        return "kullanici" if deger else "bilinmiyor"
+    if deger:
+        return "islem"
+    if isinstance(tarih, date) and tarih > an.date():
+        return "ileri_tarih"
+    return "geri_tarih"
 
 
 def _hatirla(session, conn, rows):
@@ -141,18 +233,27 @@ def _eklendi(mapper, conn, target):
             "kaynak": p["kaynak"],
         }
     else:
-        aktarim = no.upper().startswith("EVB-") or bool(session.info.get("finans_aktarim"))
+        from database.islem_saati import aktarim_mi
+
+        aktarim = no.upper().startswith("EVB-") or aktarim_mi(session)
         tarih = target.tarih
         if isinstance(tarih, datetime):
             tarih = tarih.date()
         saat = None
         if not aktarim and isinstance(tarih, date) and tarih == z.date():
             saat = z.strftime("%H:%M:%S")
+        kaynak = "aktarim" if aktarim else ("islem" if saat else "geri_tarih")
+        if not aktarim and isinstance(tarih, date) and tarih > z.date():
+            kaynak = "ileri_tarih"
+        d["yeni"][int(target.id)] = (no.strip(), tarih)
+        bildirilen = d["olay"].get(no.strip())
+        if bildirilen is not None and (bildirilen[2] is None or bildirilen[2] == tarih):
+            saat, kaynak = bildirilen[0], bildirilen[1]
         veri = {
             "islem_saati": saat,
             "kayit_zamani": z,
             "guncelleme_zamani": None,
-            "kaynak": "aktarim" if aktarim else ("islem" if saat else "geri_tarih"),
+            "kaynak": kaynak,
         }
     conn.execute(delete(_T).where(_T.c.finans_hareket_id == int(target.id)))
     conn.execute(_T.insert().values(
@@ -235,15 +336,21 @@ def hareket_zamanlari(session, hareketler) -> dict[int, dict]:
     nolar = sorted({h.belge_no for h in hareketler if h.belge_no})
     saatler = {}
     makbuzlar = {}
+    makbuz_kayit = {}
+    from database.islem_saati import ISTANBUL
     from database.models.finans import KasaMakbuzu
 
     for i in range(0, len(nolar), 500):
         parca = nolar[i:i + 500]
         saatler.update(belge_saatleri(session, parca))
-        for no, saat in session.execute(
-            select(KasaMakbuzu.belge_no, KasaMakbuzu.islem_saati).where(KasaMakbuzu.belge_no.in_(parca))
+        for no, saat, tarih, olusma in session.execute(
+            select(KasaMakbuzu.belge_no, KasaMakbuzu.islem_saati, KasaMakbuzu.tarih,
+                   KasaMakbuzu.olusturma_tarihi).where(KasaMakbuzu.belge_no.in_(parca))
         ):
             makbuzlar[(no or "").strip()] = saat_sec(saat)
+            if isinstance(olusma, datetime):
+                yerel = olusma.astimezone(ISTANBUL).replace(tzinfo=None) if olusma.tzinfo else olusma
+                makbuz_kayit[((no or "").strip(), _gun(tarih))] = yerel
     for h in hareketler:
         z = kayitli.get(int(h.id))
         if z is not None and (z["belge_no"] != (h.belge_no or "") or z["hareket_turu"] != (h.hareket_turu or "")):
@@ -273,7 +380,90 @@ def hareket_zamanlari(session, hareketler) -> dict[int, dict]:
                 "guncelleme_zamani": None,
                 "kaynak": "eski",
             }
+    _kaynak_olaylari_ekle(session, hareketler, sonuc, makbuzlar)
+    for h in hareketler:
+        z = sonuc[int(h.id)]
+        if not z["kayit_zamani"]:
+            z["kayit_zamani"] = makbuz_kayit.get(((h.belge_no or "").strip(), _gun(getattr(h, "tarih", None))))
     return sonuc
+
+
+def _kaynak_olaylari_ekle(session, hareketler, sonuc, makbuzlar) -> None:
+    """Kaynak olayın saatini bağlı bacağa taşır. Çelişkiler işaretlenir."""
+    from database.models.cari import CariIslem
+    from database.olay_zaman_service import _BAGIMSIZ_BACAK, _KART_BAG, belge_olay_saatleri, kart_ana_belgesi
+
+    kart = {}
+    for h in hareketler:
+        if (h.hareket_turu or "") in ("KK ÖDEME", "KK TAKSİT"):
+            kart[int(h.id)] = kart_ana_belgesi(h.belge_no or "")
+    nolar = {(h.belge_no or "").strip() for h in hareketler if h.belge_no} | set(kart.values())
+    ana = {}
+    for no in kart.values():
+        m = _KART_BAG.match(no)
+        if m:
+            ana[no] = m.group(1)
+    olaylar = belge_olay_saatleri(session, nolar | set(ana.values()))
+    kart_makbuz = {}
+    kart_tarih = {}
+    if ana:
+        from database.models.finans import KasaMakbuzu
+        from database.tahsilat_saati import belge_saatleri
+
+        kart_makbuz = belge_saatleri(session, list(set(ana.values())))
+        kart_tarih = dict(session.execute(
+            select(KasaMakbuzu.belge_no, KasaMakbuzu.tarih).where(KasaMakbuzu.belge_no.in_(set(ana.values())))
+        ).all())
+    eksik = sorted({(h.belge_no or "").strip() for h in hareketler
+                    if h.belge_no and not sonuc[int(h.id)]["islem_saati"]})
+    cari_saat: dict[tuple, set] = {}
+    for i in range(0, len(eksik), 800):
+        for no, tarih, saat in session.execute(
+            select(CariIslem.belge_no, CariIslem.tarih, CariIslem.islem_saati).where(
+                CariIslem.belge_no.in_(eksik[i:i + 800]), CariIslem.islem_saati.is_not(None))
+        ):
+            s = saat_sec(saat)
+            if s:
+                cari_saat.setdefault(((no or "").strip(), tarih), set()).add(s)
+    for h in hareketler:
+        z = sonuc[int(h.id)]
+        no = (h.belge_no or "").strip()
+        tarih = _gun(getattr(h, "tarih", None))
+        if int(h.id) in kart:
+            kok = kart[int(h.id)]
+            o = olaylar.get(kok)
+            if kok in ana:
+                o = olaylar.get(ana[kok]) or o
+                kaynak_saat = kart_makbuz.get(ana[kok])
+                if kaynak_saat and (tarih is None or kart_tarih.get(ana[kok]) == tarih):
+                    z["islem_saati"] = kaynak_saat
+                    z["kaynak"] = "kaynak_belge"
+                    if o and not z["kayit_zamani"]:
+                        z["kayit_zamani"] = o["kayit_zamani"]
+                    continue
+            if o is not None:
+                kayit = o.get("kayit_zamani")
+                if kayit is not None and (tarih is None or kayit.date() == tarih):
+                    z["islem_saati"] = saat_sec(o["islem_saati"])
+                    z["kaynak"] = o["kaynak"]
+                z["kayit_zamani"] = z["kayit_zamani"] or kayit
+            continue
+        o = olaylar.get(no)
+        if o is not None and o["tablo"] not in _BAGIMSIZ_BACAK:
+            if not z["kayit_zamani"]:
+                z["kayit_zamani"] = o["kayit_zamani"]
+            if no in makbuzlar:
+                z["kaynak"] = o["kaynak"]
+            elif not z["islem_saati"] and o["islem_saati"] and z["kaynak"] == "eski":
+                z["islem_saati"] = saat_sec(o["islem_saati"])
+                z["kaynak"] = o["kaynak"]
+        adaylar = cari_saat.get((no, tarih))
+        if adaylar and not z["islem_saati"] and no not in makbuzlar and z["kaynak"] in ("eski", "islem"):
+            if len(adaylar) == 1:
+                z["islem_saati"] = next(iter(adaylar))
+                z["kaynak"] = "kaynak_belge"
+            else:
+                z["celiski"] = True
 
 
 def teknik_kayit_zamani(session, h) -> datetime | None:
@@ -292,3 +482,6 @@ def teknik_kayit_zamani(session, h) -> datetime | None:
         MuhasebeBelgeDurumu.belge_no == h.belge_no
     ).order_by(MuhasebeBelgeDurumu.id).limit(1))
     return getattr(m, "olusturma_tarihi", None) if m is not None else None
+
+
+from database import olay_zaman_service as _olay_zaman_service  # noqa: E402,F401

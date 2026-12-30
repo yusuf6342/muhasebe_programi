@@ -43,6 +43,7 @@ GIRIS_HAREKETLERI = (
     "İRSALİYE GİRİŞ",
 )
 ALIS_IADE_CIKIS = "ALIŞ İADE ÇIKIŞ"
+SARF_TUKETIM_CIKIS = "SARF TÜKETİM ÇIKIŞ"
 CIKIS_HAREKETLERI = (
     "FATURA ÇIKIŞ",
     ALIS_IADE_CIKIS,
@@ -51,6 +52,7 @@ CIKIS_HAREKETLERI = (
     "PAKET ÇIKIŞ",
     "SAYIM ÇIKIŞ",
     "İRSALİYE ÇIKIŞ",
+    SARF_TUKETIM_CIKIS,
 )
 
 STOK_SECENEK_TURLERI = (
@@ -1107,7 +1109,8 @@ class StokService:
         )
 
     @staticmethod
-    def _birimleri_sessiona_yaz(session, stok, birimler: list, *, ana_birim: str | None = None) -> list[dict]:
+    def _birimleri_sessiona_yaz(session, stok, birimler: list, *, ana_birim: str | None = None,
+                                ana_degisimi: bool = False) -> list[dict]:
         """Birim satırlarını stok'a yazar (transaction içinde). Eski/yeni özeti döner."""
         ana = (ana_birim or stok.birim or "Adet").strip() or "Adet"
         eski = [
@@ -1261,6 +1264,12 @@ class StokService:
             if anahtar in tutulan:
                 continue
             ozet = StokService.birim_kullanim_ozeti(session, stok, mevcut.birim_adi, hazir)
+            if ana_degisimi:
+                # Hareketsiz kartta doğrulanmış ana birim değişimi: ana birime geçen satır
+                # kaldırılır, karta ait tedarikçi fiyatı aynı işlemde uyarlanır.
+                kalan = [t for t in ozet["belgeler"] if t != "tedarikci_fiyatlari"]
+                ozet = {"kullanildi": bool(kalan), "belgeler": kalan,
+                        "referans": [] if anahtar == birim_anahtari(ana) else ozet["referans"]}
             if ozet["kullanildi"] or ozet["referans"]:
                 raise ValueError(
                     f"«{mevcut.birim_adi}» kullanıldığı veya başka tanımın referansı olduğu için silinemez. "
@@ -1339,11 +1348,19 @@ class StokService:
             raise ValueError("Birim kaydı için önce stok kartını kaydedin.")
         if not oturum.firma_secili:
             raise ValueError("Aktif firma seçilmedi. Birim kaydı yapılamaz.")
+        from database import stok_kart_kilit as kilit
+        from database import stok_kart_kullanim_service as kul
+
         with get_session() as session:
-            stok = session.get(StokKarti, int(stok_id))
+            stok = kilit.kart_kilitle(session, int(stok_id))
             if stok is None or getattr(stok, "is_deleted", False):
                 raise ValueError("Stok kartı bulunamadı veya silinmiş.")
             # Firma bağlamı: company_db zaten firma-scoped
+            yeni_ana = (ana_birim or "").strip()
+            if yeni_ana and stok.birim and birim_anahtari(yeni_ana) != birim_anahtari(stok.birim):
+                raise kul.BirimOnayGerekli(
+                    f"Kartın güncel ana birimi «{stok.birim}». Ana birim yalnız Stok Kartı ekranından "
+                    "değiştirilir; Birim Dönüştürücü'yü yeniden açın.")
             if ana_birim:
                 stok.birim = (ana_birim or "").strip() or stok.birim
             ozet = StokService._birimleri_sessiona_yaz(
@@ -1536,6 +1553,23 @@ class StokService:
             return StokService._stok_yukle(
                 session, stok_id=stok_id, kart_acilis=kart_acilis
             )
+
+    @staticmethod
+    def stok_kodla_getir(stok_kodu, *, kapsam: str | None = None):
+        """Stok koduyla tek kartı okur. kapsam verilmezse geçmiş evrak için durum süzülmez."""
+        kod = (stok_kodu or "").strip()
+        if not kod:
+            return None
+        with get_session() as session:
+            stok = StokService._stok_yukle(session, stok_kodu=kod)
+            if stok is None:
+                return None
+            if kapsam is not None:
+                from database.stok_kapsam import kapsamda_mi
+
+                if not kapsamda_mi(stok, kapsam):
+                    return None
+            return stok
 
     @staticmethod
     def barkod_ile_bul(barkod: str):
@@ -1734,10 +1768,9 @@ class StokService:
 
     @staticmethod
     def _aktif_stok_kosulu():
-        return (
-            StokKarti.aktif.is_(True),
-            or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-        )
+        from database.stok_kapsam import AKTIF, kapsam_kosullari
+
+        return kapsam_kosullari(AKTIF)
 
     @staticmethod
     def _hizli_satis_fiyat(stok, fiyat_adi: str | None = None) -> Decimal:
@@ -2235,25 +2268,10 @@ class StokService:
                 kosullar.append(func.lower(StokKarti.marka) == marka_f.casefold())
 
             if qmetin:
-                barkod_alt = select(StokBarkod.stok_id).where(
-                    tr_icerir(StokBarkod.barkod, qmetin)
-                )
-                kosullar.append(
-                    or_(
-                        tr_herhangi_icerir(
-                            (
-                                StokKarti.stok_kodu,
-                                StokKarti.stok_adi,
-                                StokKarti.barkod,
-                                StokKarti.marka,
-                                StokKarti.rapor_grubu,
-                                StokKarti.raf_yeri,
-                            ),
-                            qmetin,
-                        ),
-                        StokKarti.id.in_(barkod_alt),
-                    )
-                )
+                from database.search_service import _blok_sql_kosullari_stok, tokenize_query
+
+                for blok in tokenize_query(qmetin) or [qmetin]:
+                    kosullar.append(_blok_sql_kosullari_stok(blok))
 
             if sadece_stokta:
                 stokta_alt = (
@@ -2280,7 +2298,7 @@ class StokService:
                         selectinload(StokKarti.resimler),
                         selectinload(StokKarti.birimler),
                     )
-                    .order_by(StokKarti.stok_adi)
+                    .order_by(StokKarti.stok_adi, StokKarti.id)
                     .offset(offset)
                     .limit(limit)
                 ).all()
@@ -2314,41 +2332,56 @@ class StokService:
             }
 
     @staticmethod
-    def stoklari_ara(arama="", limit: int | None = None):
+    def stoklari_ara(arama="", limit: int | None = None, *, kapsam: str = "aktif"):
         """Stok ara. limit verilirse en fazla o kadar kayıt döner (fatura araması).
 
         Dolu sorguda çoklu blok / sıra bağımsız SearchService kullanılır.
         Boş aramada limit yoksa en fazla 500 kart (UI donmasını önler).
         """
+        from database.stok_kapsam import kapsam_coz, kapsam_kosullari
+
+        kapsam = kapsam_coz(kapsam)
         ham = (arama or "").strip()
         if ham:
             from database.search_service import SearchService, tokenize_query
 
             if tokenize_query(ham):
                 lim = 100 if limit is None else max(1, min(int(limit), 200))
-                sonuc = SearchService.search_stocks(ham, limit=lim)
+                sonuc = SearchService.search_stocks(ham, limit=lim, kapsam=kapsam)
                 return list(sonuc.get("urunler") or [])
             return []
 
         with get_session() as session:
             q = (
                 select(StokKarti)
-                .where(
-                    StokKarti.aktif.is_(True),
-                    or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-                )
+                .where(*kapsam_kosullari(kapsam))
                 .options(
                     selectinload(StokKarti.fiyatlar),
                     selectinload(StokKarti.barkodlar),
                     # lotlar bilinçli yüklenmez — boş listede 500 kart × lot N+1/join
                     # listeyi şişirir; lot gerektiğinde lotlar()/toplu API kullanılır.
                 )
-                .order_by(StokKarti.stok_adi)
+                .order_by(StokKarti.stok_adi, StokKarti.id)
             )
             # Boş liste: varsayılan üst sınır (tüm stokları Treeview'a basmayı engelle)
             lim = 500 if limit is None else max(1, min(int(limit), 2000))
             q = q.limit(lim)
             return list(session.scalars(q).all())
+
+    @staticmethod
+    def stok_secim_listesi(*, kapsam: str = "aktif") -> list[tuple[int, str, str]]:
+        """Seçim kutuları için kapsamdaki bütün kartların (id, kod, ad) listesi."""
+        from database.stok_kapsam import kapsam_kosullari
+
+        with get_session() as session:
+            return [
+                (int(i), k or "", a or "")
+                for i, k, a in session.execute(
+                    select(StokKarti.id, StokKarti.stok_kodu, StokKarti.stok_adi)
+                    .where(*kapsam_kosullari(kapsam))
+                    .order_by(StokKarti.stok_adi, StokKarti.id)
+                ).all()
+            ]
 
     @staticmethod
     def stoklari_ayrintili_ara(
@@ -2357,6 +2390,9 @@ class StokService:
         yontem: str = "and",
         hizli_arama: str = "",
         min_harf: int = 2,
+        kapsam: str = "aktif",
+        sadece_stokta: bool = False,
+        depo_ad: str | None = None,
     ):
         """Ürün adında çoklu kelime araması (AND/OR), hızlı arama ile birleşik.
 
@@ -2368,8 +2404,11 @@ class StokService:
         yontem: 'and' = tüm kelimeler (sıra bağımsız), 'or' = herhangi biri.
         hizli_arama: üstteki kod/ad/barkod kutusu (mevcut stoklari_ara mantığı).
         """
-        from database.turkce_normalize import arama_like_varyantlari, turkce_normalize
+        from database.search_service import SearchService, stok_arama_kosullari, tokenize_query
+        from database.stok_kapsam import kapsam_coz, kapsam_kosullari
+        from database.turkce_normalize import turkce_normalize
 
+        kapsam = kapsam_coz(kapsam)
         min_harf = max(1, int(min_harf or 2))
         yontem = (yontem or "and").strip().lower()
         if yontem not in ("and", "or"):
@@ -2383,7 +2422,6 @@ class StokService:
             if len(t) < min_harf:
                 continue
             temiz.append(t)
-        # Aynı ifadeyi bir kez kullan (sıra korunmaz; set değil liste — ama birleşik metin yok)
         gorulen = set()
         benzersiz = []
         for t in temiz:
@@ -2398,46 +2436,53 @@ class StokService:
 
         # AND + dolu bloklar: ortak SearchService (çoklu alan, sıra bağımsız)
         if yontem == "and" and (temiz or hizli):
-            from database.search_service import SearchService, tokenize_query
-
-            parcalar = []
-            if hizli:
-                parcalar.append(hizli)
-            parcalar.extend(temiz)
-            birlesik = " ".join(parcalar).strip()
+            birlesik = " ".join([hizli, *temiz]).strip()
             if tokenize_query(birlesik):
                 return list(
-                    SearchService.search_stocks(birlesik, limit=250).get("urunler") or []
+                    SearchService.search_stocks(
+                        birlesik,
+                        limit=250,
+                        kapsam=kapsam,
+                        sadece_stokta=sadece_stokta,
+                        depo_ad=depo_ad,
+                        tam_eslesme_kisayolu=not temiz,
+                    ).get("urunler")
+                    or []
                 )
             return []
 
         with get_session() as session:
             q = (
                 select(StokKarti)
-                .where(
-                    StokKarti.aktif.is_(True),
-                    or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-                )
+                .where(*kapsam_kosullari(kapsam))
                 .options(
                     selectinload(StokKarti.fiyatlar),
                     selectinload(StokKarti.lotlar),
                     selectinload(StokKarti.barkodlar),
                 )
-                .order_by(StokKarti.stok_adi)
+                .order_by(StokKarti.stok_adi, StokKarti.id)
             )
+            if sadece_stokta:
+                stoklu = select(StokLotu.stok_id).where(StokLotu.kalan_miktar > 0)
+                if depo_ad:
+                    depo = session.scalar(select(Depo).where(Depo.ad == depo_ad.strip()))
+                    if depo is not None:
+                        stoklu = stoklu.where(StokLotu.depo_id == depo.id)
+                q = q.where(StokKarti.id.in_(stoklu.distinct()))
 
             if hizli:
-                barkod_alt = select(StokBarkod.stok_id).where(
-                    tr_icerir(StokBarkod.barkod, hizli)
-                )
-                hizli_kosul = [
-                    tr_icerir(StokKarti.stok_kodu, hizli),
-                    tr_icerir(StokKarti.barkod, hizli),
-                    StokKarti.id.in_(barkod_alt),
-                ]
-                if len(hizli) >= 2:
-                    hizli_kosul.append(tr_icerir(StokKarti.stok_adi, hizli))
-                q = q.where(or_(*hizli_kosul))
+                kosullar = stok_arama_kosullari(hizli)
+                if kosullar:
+                    q = q.where(*kosullar)
+                else:
+                    barkod_alt = select(StokBarkod.stok_id).where(tr_icerir(StokBarkod.barkod, hizli))
+                    q = q.where(
+                        or_(
+                            tr_icerir(StokKarti.stok_kodu, hizli),
+                            tr_icerir(StokKarti.barkod, hizli),
+                            StokKarti.id.in_(barkod_alt),
+                        )
+                    )
 
             # OR yolu: her kelime ürün adında (eski davranış)
             kelime_kosullari = [tr_icerir(StokKarti.stok_adi, kelime) for kelime in temiz]
@@ -2573,7 +2618,9 @@ class StokService:
             benzersiz.append(t)
         temiz = benzersiz[:5]
 
-        aktiflik = str(filtre.get("aktiflik") or "aktif").lower()
+        from database.stok_kapsam import durum_metni, kapsam_coz, kapsam_kosullari
+
+        aktiflik = kapsam_coz(filtre.get("aktiflik"))
         stok_durumu = str(filtre.get("stok_durumu") or "tumu").lower()
 
         miktar_sub = (
@@ -2607,31 +2654,7 @@ class StokService:
             .subquery()
         )
 
-        from database.search_service import SearchService, tokenize_query
-
-        # Arama kendi kısa oturumunu kapatır; liste sorgusu ikinci bağlantıyı
-        # açık arama oturumu varken istemez.
-        hit_ids = None
-        birlesik_parca = []
-        if hizli:
-            birlesik_parca.append(hizli)
-        if temiz and yontem == "and":
-            birlesik_parca.extend(temiz)
-        birlesik = " ".join(birlesik_parca).strip()
-        if birlesik and tokenize_query(birlesik):
-            hit_ids = [
-                int(s.id)
-                for s in (
-                    SearchService.search_stocks(
-                        birlesik,
-                        limit=400,
-                        sadece_aktif=(aktiflik == "aktif"),
-                    ).get("urunler")
-                    or []
-                )
-            ]
-        elif birlesik:
-            hit_ids = []
+        from database.search_service import stok_arama_kosullari
 
         with get_session() as session:
             q = (
@@ -2644,32 +2667,20 @@ class StokService:
                 .outerjoin(miktar_sub, miktar_sub.c.stok_id == StokKarti.id)
                 .outerjoin(alis_sub, alis_sub.c.stok_id == StokKarti.id)
                 .outerjoin(satis_sub, satis_sub.c.stok_id == StokKarti.id)
-                .where(or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)))
+                .where(*kapsam_kosullari(aktiflik))
                 .options(
                     selectinload(StokKarti.fiyatlar),
                     selectinload(StokKarti.barkodlar),
                 )
             )
 
-            if aktiflik == "aktif":
-                q = q.where(StokKarti.aktif.is_(True))
-            elif aktiflik == "pasif":
-                q = q.where(StokKarti.aktif.is_(False))
-
-            if hit_ids is not None:
-                if not hit_ids:
-                    q = q.where(StokKarti.id == -1)
-                else:
-                    q = q.where(StokKarti.id.in_(hit_ids))
-            elif temiz:
-                # OR yolu (veya AND olmadan kalan kelimeler)
-                kelime_kosullari = [
-                    tr_icerir(StokKarti.stok_adi, kelime) for kelime in temiz
-                ]
-                if kelime_kosullari:
-                    q = q.where(
-                        or_(*kelime_kosullari) if yontem == "or" else and_(*kelime_kosullari)
-                    )
+            # Arama koşulları doğrudan liste sorgusunda; sonuç sayısı arama limitiyle kesilmez.
+            if hizli:
+                hizli_kosullar = stok_arama_kosullari(hizli)
+                q = q.where(*hizli_kosullar) if hizli_kosullar else q.where(StokKarti.id == -1)
+            if temiz:
+                kelime_kosullari = [tr_icerir(StokKarti.stok_adi, kelime) for kelime in temiz]
+                q = q.where(or_(*kelime_kosullari) if yontem == "or" else and_(*kelime_kosullari))
 
             gruplar = [g for g in (filtre.get("gruplar") or []) if g]
             if gruplar:
@@ -2749,7 +2760,7 @@ class StokService:
 
             # Ayrıntılı kelime kesinleştirme için önce adayları çek (normalize)
             # Sayım: sayfalama öncesi toplam
-            adaylar = list(session.execute(q).all())
+            adaylar = list(session.execute(q.order_by(StokKarti.id)).all())
 
             if temiz:
                 n_kelimeler = [turkce_normalize(k) for k in temiz]
@@ -2801,6 +2812,16 @@ class StokService:
                 adaylar.sort(key=siralama_map[siralama], reverse=bool(siralama_desc))
             else:
                 adaylar.sort(key=lambda r: (r[0].stok_adi or "").casefold())
+                if hizli:
+                    # Tam kod/barkod eşleşmeleri başa; diğer eşleşmeler gizlenmez.
+                    tam = turkce_normalize(hizli)
+
+                    def _tam_mi(r):
+                        k = r[0]
+                        degerler = [k.stok_kodu, k.barkod, *(b.barkod for b in (k.barkodlar or []))]
+                        return any(d and turkce_normalize(d) == tam for d in degerler)
+
+                    adaylar.sort(key=lambda r: 0 if _tam_mi(r) else 1)
 
             toplam = len(adaylar)
             sayfa = adaylar[offset : offset + limit]
@@ -2858,7 +2879,7 @@ class StokService:
                     "ana_grup": grup_adlari.get(int(stok.ana_grup_id), "") if stok.ana_grup_id else "",
                     "tali_grup": grup_adlari.get(int(stok.tali_grup_id), "") if stok.tali_grup_id else "",
                     "alt_grup": grup_adlari.get(int(stok.alt_grup_id), "") if stok.alt_grup_id else "",
-                    "aktif": "Aktif" if stok.aktif else "Pasif",
+                    "aktif": durum_metni(stok.aktif),
                 }
                 sort = {
                     "kod": stok.stok_kodu or "",
@@ -2893,6 +2914,8 @@ class StokService:
         *,
         kelime_sirasiz=False,
         min_ad_harf=1,
+        kapsam="aktif",
+        ek_kosullar=(),
     ):
         """Ürün kodu ve/veya adı ile AND filtre (fatura satırı seçimi).
 
@@ -2922,22 +2945,23 @@ class StokService:
                 limit=limit,
                 sadece_stokta=bool(sadece_stokta),
                 depo_ad=depo_ad,
+                kapsam=kapsam or "aktif",
+                ek_kosullar=ek_kosullar,
             )
             return list(sonuc.get("urunler") or [])
+
+        from database.stok_kapsam import kapsam_kosullari
 
         with get_session() as session:
             q = (
                 select(StokKarti)
-                .where(
-                    StokKarti.aktif.is_(True),
-                    or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-                )
+                .where(*kapsam_kosullari(kapsam), *ek_kosullar)
                 .options(
                     selectinload(StokKarti.fiyatlar),
                     selectinload(StokKarti.lotlar),
                     selectinload(StokKarti.barkodlar),
                 )
-                .order_by(StokKarti.stok_adi)
+                .order_by(StokKarti.stok_adi, StokKarti.id)
             )
             if kod:
                 q = q.where(tr_icerir(StokKarti.stok_kodu, kod))
@@ -2955,7 +2979,12 @@ class StokService:
             return list(session.scalars(q.limit(limit)).all())
 
     @staticmethod
-    def stok_kodu_onerileri(metin, limit=40):
+    def stok_kodu_onerileri(metin, limit=40, *, kapsam: str = "aktif"):
+        from sqlalchemy import case
+
+        from database.sqlite_funcs import tr_esit
+        from database.stok_kapsam import kapsam_kosullari
+
         metin = (metin or "").strip()
         if not metin:
             return []
@@ -2963,17 +2992,20 @@ class StokService:
             return list(
                 session.scalars(
                     select(StokKarti)
-                    .where(
-                        StokKarti.aktif.is_(True),
-                        tr_icerir(StokKarti.stok_kodu, metin),
+                    .where(*kapsam_kosullari(kapsam), tr_icerir(StokKarti.stok_kodu, metin))
+                    .order_by(
+                        case((tr_esit(StokKarti.stok_kodu, metin), 0), else_=1),
+                        StokKarti.stok_kodu,
+                        StokKarti.id,
                     )
-                    .order_by(StokKarti.stok_kodu)
                     .limit(limit)
                 ).all()
             )
 
     @staticmethod
-    def stok_adi_onerileri(metin, min_harf=3, limit=40):
+    def stok_adi_onerileri(metin, min_harf=3, limit=40, *, kapsam: str = "aktif"):
+        from database.stok_kapsam import kapsam_kosullari
+
         metin = (metin or "").strip()
         if len(metin) < min_harf:
             return []
@@ -2981,11 +3013,8 @@ class StokService:
             return list(
                 session.scalars(
                     select(StokKarti)
-                    .where(
-                        StokKarti.aktif.is_(True),
-                        tr_icerir(StokKarti.stok_adi, metin),
-                    )
-                    .order_by(StokKarti.stok_adi)
+                    .where(*kapsam_kosullari(kapsam), tr_icerir(StokKarti.stok_adi, metin))
+                    .order_by(StokKarti.stok_adi, StokKarti.id)
                     .limit(limit)
                 ).all()
             )
@@ -3049,7 +3078,9 @@ class StokService:
 
         depo_key = (depo_ad or "").strip() or "ANA DEPO"
         nq = turkce_normalize(q)
-        cache_key = (nq, depo_key, bool(maliyet_dahil), limit)
+        from database.stok_kapsam import AKTIF, onbellek_kapsami
+
+        cache_key = (onbellek_kapsami(), AKTIF, StokService.liste_surumu(), nq, depo_key, bool(maliyet_dahil), limit)
         now = time.monotonic()
         cached = StokService._teklif_arama_onbellek.get(cache_key)
         if cached and (now - cached[0]) < StokService._TEKLIF_ARAMA_TTL_SN:
@@ -3101,6 +3132,7 @@ class StokService:
                         selectinload(StokKarti.barkodlar),
                         selectinload(StokKarti.birimler),
                     )
+                    .order_by(StokKarti.stok_adi, StokKarti.id)
                     .limit(aday_limit)
                 ).all()
             )
@@ -3210,7 +3242,7 @@ class StokService:
                     )
                 )
 
-            skorlu.sort(key=lambda x: (x[0], x[1]))
+            skorlu.sort(key=lambda x: (x[0], x[1], x[2]["stok_id"]))
             toplam = len(skorlu)
             urunler = [x[2] for x in skorlu[:limit]]
             sonuc = {
@@ -3220,7 +3252,8 @@ class StokService:
                 "min_harf_uyari": False,
                 "arama": q,
             }
-            StokService._teklif_arama_onbellek[cache_key] = (now, sonuc)
+            if cache_key[2] == StokService.liste_surumu():
+                StokService._teklif_arama_onbellek[cache_key] = (now, sonuc)
             # Basit önbellek temizliği
             if len(StokService._teklif_arama_onbellek) > 64:
                 StokService._teklif_arama_onbellek.clear()
@@ -3424,6 +3457,14 @@ class StokService:
                 fis_id = session.scalar(select(StokSayimFisi.id).where(StokSayimFisi.fis_no == belge_no))
                 if fis_id:
                     return ("stok_sayim", fis_id)
+            elif hareket_turu == SARF_TUKETIM_CIKIS:
+                from database.models.sarf_tuketim import SarfTuketimFisi
+                from database.sarf_tuketim_service import tablo_var
+
+                if tablo_var(session):
+                    fis_id = session.scalar(select(SarfTuketimFisi.id).where(SarfTuketimFisi.fis_no == belge_no))
+                    if fis_id:
+                        return ("sarf_tuketim", fis_id)
         return None
 
     @staticmethod
@@ -3465,13 +3506,27 @@ class StokService:
                 f"Kaynak stok {kaynak_sid} D2 kapsam dışı 49 pasif listesinde; "
                 "kart oluşturulmaz/güncellenmez."
             )
+        from database import stok_kart_kilit as kilit
+        from database import stok_kart_kullanim_service as kul
+
+        kul.kapsam_dogrula(veriler.pop("_firma_kapsami", None))
+        beklenen_surum = veriler.pop("_kart_surumu", None)
+        birim_onayi = veriler.pop("_birim_onayi", None)
+        aktarim = bool(veriler.pop("_aktarim", False))
+        birim_bilgi = None
         with get_session() as session:
             stok_id = veriler.get("stok_id")
             yeni_kod = (veriler.get("stok_kodu") or "").strip()
             if not yeni_kod:
                 raise ValueError("Stok kodu zorunludur.")
 
-            stok = StokService._stok_yukle(session, stok_id=stok_id) if stok_id else None
+            stok = None
+            if stok_id:
+                if kilit.kart_kilitle(session, int(stok_id)) is None:
+                    raise kul.StokKartiSilinmis(
+                        "Bu stok kartı silinmiş. Kayıt yapılmadı; silinen kart yeniden oluşturulmaz.")
+                stok = StokService._stok_yukle(session, stok_id=stok_id)
+                kul.surum_dogrula(stok, beklenen_surum)
             if not stok:
                 stok = session.scalar(
                     select(StokKarti).where(StokKarti.stok_kodu == yeni_kod)
@@ -3482,7 +3537,10 @@ class StokService:
                         "yeni kart mevcut kaydın üzerine yazılmaz. Farklı bir stok kodu girin."
                     )
                 if stok:
-                    stok = StokService._stok_yukle(session, stok_id=stok.id)
+                    sid_mevcut = int(stok.id)
+                    if kilit.kart_kilitle(session, sid_mevcut) is None:
+                        raise kul.StokKartiSilinmis("Bu stok kartı silinmiş. Kayıt yapılmadı.")
+                    stok = StokService._stok_yukle(session, stok_id=sid_mevcut)
 
             # Aynı stok kodu başka kartta var mı? (kendi kaydı hariç)
             kod_sorgu = select(StokKarti).where(StokKarti.stok_kodu == yeni_kod)
@@ -3512,14 +3570,19 @@ class StokService:
                 session.add(stok)
                 session.flush()
 
+            yeni_birim = (veriler.get("birim") or "Adet").strip() or "Adet"
+            eski_birim = (stok.birim or "").strip()
+            if eski_birim and birim_anahtari(eski_birim) != birim_anahtari(yeni_birim):
+                birimler, barkodlar, birim_bilgi = kul.birim_degisimi_hazirla(
+                    session, stok, yeni_birim, birimler, barkodlar, fiyatlar, birim_onayi, aktarim=aktarim)
+            if stok.stok_kodu != yeni_kod:
+                kul.kod_baglarini_tasi(session, stok.stok_kodu, yeni_kod)
             stok.stok_kodu = yeni_kod
             yeni_ad = veriler["stok_adi"].strip()
             ad_degisti = (stok.stok_adi or "") != yeni_ad
             stok.stok_adi = yeni_ad
             if ad_degisti:
                 StokService.liste_surumunu_artir()
-            yeni_birim = (veriler.get("birim") or "Adet").strip() or "Adet"
-            eski_birim = (stok.birim or "").strip()
             if eski_birim and eski_birim != yeni_birim:
                 from database.user_audit import audit_document
 
@@ -3728,7 +3791,7 @@ class StokService:
 
             if birimler is not None:
                 StokService._birimleri_sessiona_yaz(
-                    session, stok, birimler, ana_birim=stok.birim
+                    session, stok, birimler, ana_birim=stok.birim, ana_degisimi=birim_bilgi is not None
                 )
                 # Kart seviyesindeki varsayılanlar birim bayraklarından da türetilebilir
                 for b in stok.birimler:
@@ -3738,6 +3801,8 @@ class StokService:
                         stok.varsayilan_alis_birim = b.birim_adi
                     if b.varsayilan_satis and not stok.varsayilan_satis_birim:
                         stok.varsayilan_satis_birim = b.birim_adi
+            if birim_bilgi is not None:
+                kul.birim_degisimi_tamamla(session, stok, birim_bilgi)
 
             # 13 haneli stok kodu → birincil barkod (metin; baştaki sıfır korunur)
             barkod_yaz = barkodlar is not None
@@ -4402,6 +4467,15 @@ class StokService:
                 if lot:
                     lot.kalan_miktar += hareket.miktar
             session.delete(hareket)
+        if hareketler:
+            from database.konsinye_satis_service import _tablo_var, satis_tahsislerini_geri_al
+
+            if _tablo_var(session):
+                from database.models.satis_faturasi import SatisFaturasi
+
+                fid = session.scalar(select(SatisFaturasi.id).where(SatisFaturasi.fatura_no == belge_no))
+                if fid:
+                    satis_tahsislerini_geri_al(session, int(fid))
 
     @staticmethod
     def irsaliye_cikisi(session, belge_no, tarih, stok_kodu, depo_adi, miktar, lot=""):
@@ -4414,8 +4488,11 @@ class StokService:
             raise ValueError(f"{depo_adi} deposu bulunamadı.")
         miktar = decimal(miktar, "Çıkış miktarı", Decimal("0.0001"))
         tercih_lot = (lot or "").strip()
+        from database.konsinye_satis_service import firma_lotu_kosulu
+
         q = select(StokLotu).where(
-            StokLotu.stok_id == stok.id, StokLotu.depo_id == depo.id, StokLotu.kalan_miktar > 0
+            StokLotu.stok_id == stok.id, StokLotu.depo_id == depo.id, StokLotu.kalan_miktar > 0,
+            firma_lotu_kosulu(),
         )
         if tercih_lot:
             tercih_lotlar = list(
@@ -4543,8 +4620,14 @@ class StokService:
         tercih_lot="",
         *,
         eksi_izin: bool = False,
+        hareket_turu: str = "FATURA ÇIKIŞ",
+        sube_id: int | None = None,
+        kesin_lotlar=None,
     ):
         """Satış faturası stok çıkışı (FIFO).
+
+        ``kesin_lotlar``: [(lot_id, temel miktar)]. Verilirse yalnız bu lotlardan düşülür;
+        yetersizlikte başka lota veya eksi stoğa geçilmez.
 
         ``eksi_izin=True`` (Devir): pozitif lotlar tükenince kalan miktar ``{belge}-EKSI``
         lotuna negatif yazılır; bilinmeyen maliyet satıl fiyatı/sıfır ile «doğrulanmış FIFO»
@@ -4558,15 +4641,42 @@ class StokService:
             raise ValueError(f"{depo_adi} deposu bulunamadı.")
         miktar = decimal(miktar, "Çıkış miktarı", Decimal("0.0001"))
         tercih = (tercih_lot or "").strip()
+        from database.konsinye_satis_service import firma_lotu_kosulu
+
         q = select(StokLotu).where(
-            StokLotu.stok_id == stok.id, StokLotu.depo_id == depo.id, StokLotu.kalan_miktar > 0
+            StokLotu.stok_id == stok.id, StokLotu.depo_id == depo.id, StokLotu.kalan_miktar > 0,
+            firma_lotu_kosulu(),
         )
         # Devir: hayali EVB-OTO lotları FIFO'ya girmez (satış fiyatı maliyet sayılmaz)
         if eksi_izin:
             q = q.where(~StokLotu.lot_no.like("EVB-OTO-%"))
         # Tercih lot varsa önce o, kalan ihtiyaç diğer lotlardan FIFO (sert filtre yok —
         # aksi halde toplam stok yeterliyken satırdaki eski/otomatik lot onayı sahte engeller).
-        if tercih:
+        kesin = {}
+        if kesin_lotlar is not None:
+            from database.konsinye_service import KonsinyeService
+
+            kesin = {int(lid): Decimal(str(m)) for lid, m in kesin_lotlar}
+            if len(kesin) != len(kesin_lotlar) or any(m <= 0 for m in kesin.values()) \
+                    or sum(kesin.values(), Decimal("0")) != miktar:
+                raise ValueError(f"{stok.stok_kodu}: lot dağılımı çıkış miktarıyla uyuşmuyor.")
+            eksi_izin = False
+            session.flush()
+            bulunan = {int(l.id): l for l in session.scalars(
+                select(StokLotu).where(StokLotu.id.in_(list(kesin))).order_by(StokLotu.id)
+                .with_for_update().execution_options(populate_existing=True))}
+            lotlar = []
+            for lid, m in kesin.items():
+                lot = bulunan.get(lid)
+                if (lot is None or lot.stok_id != stok.id or lot.depo_id != depo.id
+                        or not KonsinyeService.lot_firma_mulkiyeti_mi(lot)):
+                    raise ValueError(f"{stok.stok_kodu}: seçilen lot bu ürün ve depoya ait değil.")
+                if Decimal(str(lot.kalan_miktar)) < m:
+                    raise ValueError(
+                        f"{stok.stok_adi} ({stok.stok_kodu}): {lot.lot_no} lotunda yetersiz stok. "
+                        f"Mevcut: {lot.kalan_miktar}, gereken: {m}.")
+                lotlar.append(lot)
+        elif tercih:
             tercih_lotlar = list(
                 session.scalars(
                     q.where(StokLotu.lot_no == tercih)
@@ -4601,21 +4711,23 @@ class StokService:
         kalan, maliyet, kullanilan = miktar, Decimal("0"), []
         bilinen_miktar = Decimal("0")
         bekleyen_maliyet = False
+        parcalar, lot_nolari = [], {}
         for lot in lotlar:
             if kalan <= 0:
                 break
-            cikan = min(kalan, lot.kalan_miktar)
+            cikan = kesin[int(lot.id)] if kesin else min(kalan, lot.kalan_miktar)
             lot.kalan_miktar -= cikan
             kalan -= cikan
             bilinen_miktar += cikan
             maliyet += cikan * lot.birim_maliyet
             if bool(getattr(lot, "maliyet_bekleniyor", False)):
                 bekleyen_maliyet = True
-            kullanilan.append(f"{lot.lot_no}:{cikan}")
-            session.add(
+            kullanilan.append(f"{lot.lot_no}:{cikan.normalize():f}" if kesin else f"{lot.lot_no}:{cikan}")
+            parcalar.append(
                 StokHareketi(
+                    sube_id=sube_id,
                     tarih=tarih,
-                    hareket_turu="FATURA ÇIKIŞ",
+                    hareket_turu=hareket_turu,
                     belge_no=belge_no,
                     stok_id=stok.id,
                     depo_id=depo.id,
@@ -4624,6 +4736,8 @@ class StokService:
                     birim_maliyet=lot.birim_maliyet,
                 )
             )
+            session.add(parcalar[-1])
+            lot_nolari[int(lot.id)] = lot.lot_no
         eksi_miktar = kalan if kalan > 0 else Decimal("0")
         if eksi_miktar > 0:
             # Negatif LOT: kaynak çıkışı bir kez işlenir; maliyet bilinmiyor (satış fiyatı/0 = FIFO değil)
@@ -4666,8 +4780,13 @@ class StokService:
         # (satır toplam maliyeti ≈ bilinen). Rapor motoru -EKSI ile «bulunamadı» ayırır;
         # bu ortalama «doğrulanmış sıfır» sayılmaz.
         fifo = (maliyet / miktar) if miktar else Decimal("0")
+        cikis_metni = ", ".join(kullanilan)
+        if kesin and len(cikis_metni) > 100:
+            cikis_metni = f"Çoklu Lot ({len(kullanilan)} lot)"
         return {
-            "lot_cikisi": ", ".join(kullanilan),
+            "lot_cikisi": cikis_metni,
+            "parcalar": parcalar,
+            "lot_nolari": lot_nolari,
             "fifo_birim_maliyeti": fifo,
             "bilinen_miktar": bilinen_miktar,
             "bilinen_maliyet_toplam": maliyet,
@@ -4911,7 +5030,9 @@ class StokService:
             if hareket.lot_id:
                 lot = session.get(StokLotu, hareket.lot_id)
                 if lot:
-                    if lot.kalan_miktar == hareket.miktar:
+                    from database.satis_lot_service import lot_silinebilir
+
+                    if lot.kalan_miktar == hareket.miktar and lot_silinebilir(session, lot.id):
                         session.delete(lot)
                     else:
                         lot.kalan_miktar = lot.kalan_miktar - hareket.miktar
@@ -6120,25 +6241,9 @@ class StokService:
                     return ([], uyari) if return_uyari else []
                 q = q.where(StokKarti.stok_kodu.in_(sorted(fatura_kodlari)))
             elif ara:
-                like = f"%{ara}%"
-                try:
-                    from database.models.stok import StokBarkod
+                from database.search_service import _blok_sql_kosullari_stok, tokenize_query
 
-                    q = q.outerjoin(StokBarkod, StokBarkod.stok_id == StokKarti.id)
-                    q = q.where(
-                        or_(
-                            StokKarti.stok_kodu.ilike(like),
-                            StokKarti.stok_adi.ilike(like),
-                            StokBarkod.barkod.ilike(like),
-                        )
-                    )
-                except Exception:
-                    q = q.where(
-                        or_(
-                            StokKarti.stok_kodu.ilike(like),
-                            StokKarti.stok_adi.ilike(like),
-                        )
-                    )
+                q = q.where(*(_blok_sql_kosullari_stok(b) for b in (tokenize_query(ara) or [ara])))
             if ad_ic:
                 q = q.where(StokKarti.stok_adi.ilike(f"%{ad_ic}%"))
             if marka_f:
@@ -6148,19 +6253,8 @@ class StokService:
             # Tüm stoklar: makul üst sınır (tarih/kod filtresi yoksa)
             if fatura_kodlari is None and not ara and not ad_ic:
                 q = q.limit(5000)
-            q = q.options(selectinload(StokKarti.fiyatlar)).order_by(StokKarti.stok_adi)
+            q = q.options(selectinload(StokKarti.fiyatlar)).order_by(StokKarti.stok_adi, StokKarti.id)
             stoklar = list(session.scalars(q).unique().all())
-
-        # Kod araması: SearchService ile birleştir (Türkçe / çoklu blok)
-        if ara and fatura_kodlari is None:
-            try:
-                ekstra = StokService.stoklari_ara(ara, limit=200)
-                id_map = {s.id: s for s in stoklar}
-                for s in ekstra:
-                    id_map.setdefault(s.id, s)
-                stoklar = list(id_map.values())
-            except Exception:
-                pass
 
         sonuc = []
         for stok in stoklar:
@@ -6979,3 +7073,33 @@ class StokService:
 
 # Stok hareketi kesinleşen her işlemde ihtiyaç kaydını aynı işlem içinde güncelleyen olaylar.
 import database.stok_uyari_service  # noqa: E402,F401
+
+
+# ----------------------------------------------------------------------------- arama önbelleği sürümü
+def _stok_onbellek_dinleyicisi_kur() -> None:
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    isaret = "_stok_liste_degisti"
+    izlenen = (StokKarti, StokBarkod, StokBirim, StokFiyati)
+
+    @event.listens_for(Session, "after_flush")
+    def _flush(session, _ctx) -> None:
+        if session.info.get(isaret):
+            return
+        for kume in (session.new, session.dirty, session.deleted):
+            if any(isinstance(o, izlenen) for o in kume):
+                session.info[isaret] = True
+                return
+
+    @event.listens_for(Session, "after_commit")
+    def _commit(session) -> None:
+        if session.info.pop(isaret, False):
+            StokService.liste_surumunu_artir()
+
+    @event.listens_for(Session, "after_rollback")
+    def _rollback(session) -> None:
+        session.info.pop(isaret, None)
+
+
+_stok_onbellek_dinleyicisi_kur()

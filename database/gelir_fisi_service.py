@@ -125,7 +125,8 @@ class GelirFisiService:
             limit = FinansService.kmh_limiti(hesap)
             pb = FinansService.hesap_pb(hesap)
         sonraki = _q(mevcut + net)
-        kullanilan = lambda b: abs(b) if b < 0 else Decimal("0")
+        from database.kmh_ay_sonu_plan_service import acik_kmh_borcu as kullanilan
+
         return {
             "mevcut": mevcut,
             "sonraki": sonraki,
@@ -344,7 +345,7 @@ class GelirFisiService:
                     select(GelirFisi)
                     .where(
                         GelirFisi.durum != "IPTAL",
-                        GelirFisi.islem_turu.in_(GELIR_TURLERI),
+                        GelirFisi.islem_turu.not_in(KOMISYON_TURLERI),
                         GelirFisi.tarih >= baslangic,
                         GelirFisi.tarih <= bitis,
                     )
@@ -364,6 +365,11 @@ class GelirFisiService:
                 banka = (kart.banka_adi if kart else "") or ""
                 hesap_ad = (hesap.hesap_adi if hesap else "") or ""
                 hizmet = kartlar.get(int(fis.hizmet_id)) if fis.hizmet_id else None
+                # Yeni gelir türü, bağlı gelir hesabıyla doğrulanır.
+                if fis.islem_turu not in GELIR_TURLERI and (
+                    hizmet is None or (hizmet.hizmet_turu or "").upper() != "GELIR"
+                ):
+                    continue
                 hesap_etiket = " — ".join(p for p in (banka, hesap_ad) if p) or "—"
                 kart_etiket = (
                     f"{hizmet.hizmet_kodu} — {hizmet.hizmet_adi}" if hizmet else etiket(fis.islem_turu)
@@ -380,6 +386,8 @@ class GelirFisiService:
                         "katki": tl,
                         "pb": pb,
                         "tl": tl,
+                        "sube_id": fis.sube_id,
+                        "gelir_turu": etiket(fis.islem_turu),
                         "ac": {
                             "modul": "gelir_fis",
                             "id": int(fis.id),
@@ -442,6 +450,7 @@ class GelirFisiService:
                     satirlar.append(
                         {
                             "kaynak": "gelir_fis_komisyon",
+                            "sube_id": fis.sube_id,
                             "kaynak_id": fis.id,
                             "satir_id": fis.id,
                             "belge_no": fis.belge_no,
@@ -470,6 +479,7 @@ class GelirFisiService:
                     satirlar.append(
                         {
                             "kaynak": "gelir_fis_kesinti",
+                            "sube_id": fis.sube_id,
                             "kaynak_id": fis.id,
                             "satir_id": fis.id,
                             "belge_no": fis.belge_no,

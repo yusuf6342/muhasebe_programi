@@ -458,6 +458,9 @@ class HizliSatisService:
         depo_adi = satis_deposu_adi(depo)
         talepler: dict[str, list[tuple[str, Decimal]]] = {}
         adlar: dict[str, str] = {}
+        konsinye: dict[str, Decimal] = {}
+        from database.konsinye_satis_service import firma_lotu_kosulu
+
         for ham in satirlar:
             if hasattr(ham, "stok_kodu"):
                 kod = (ham.stok_kodu or "").strip()
@@ -472,6 +475,10 @@ class HizliSatisService:
             if not kod or miktar <= 0:
                 continue
             talepler.setdefault(kod, []).append((birim, miktar))
+            tahsisler = (getattr(ham, "konsinye_tahsisleri", None) if hasattr(ham, "stok_kodu")
+                         else ham.get("konsinye_tahsisleri")) or []
+            for t in tahsisler:
+                konsinye[kod] = konsinye.get(kod, Decimal("0")) + Decimal(str(t.get("miktar") or 0))
             adlar[kod] = adi
 
         if not talepler:
@@ -504,12 +511,14 @@ class HizliSatisService:
                     if not birim_hatasi_atla:
                         hatalar.append(str(hata))
                     continue
+                istenen = max(Decimal("0"), istenen - konsinye.get(kod, Decimal("0")))
                 lotlar = list(
                     session.scalars(
                         select(StokLotu).where(
                             StokLotu.stok_id == stok.id,
                             StokLotu.depo_id == depo_row.id,
                             StokLotu.kalan_miktar > 0,
+                            firma_lotu_kosulu(),
                         )
                     ).all()
                 )
@@ -548,6 +557,7 @@ class HizliSatisService:
                         "referans_birim_fiyat": getattr(s, "referans_birim_fiyat", None),
                         "lot_no": (getattr(s, "lot_no", None) or "").strip() or None,
                         "lot_id": getattr(s, "lot_id", None),
+                        "konsinye_tahsisleri": list(getattr(s, "konsinye_tahsisleri", None) or []),
                     }
                 )
             else:
@@ -768,7 +778,7 @@ class HizliSatisService:
                 "aciklama": (aciklama or HIZLI_SATIS_ETIKET).strip() or HIZLI_SATIS_ETIKET,
                 "para_birimi": "TRY",
                 "kur": Decimal("1"),
-                "islem_saati": simdi_istanbul().strftime("%H:%M"),
+                "islem_saati": "OTOMATIK",
                 **HizliSatisService._brut_net_alanlari(satir_verileri, genel),
             }
 
@@ -833,6 +843,13 @@ class HizliSatisService:
         except OturumGerekli as exc:
             raise ValueError(str(exc)) from exc
         actor = current_actor()
+        from database import konsinye_satis_service as kss
+
+        kss.kayit_oncesi_sema(satir_verileri)
+        from database import satis_lot_service as sls
+
+        if sls.manuel_istek_mi(satir_verileri) or any(v.get("lot_id") for v in satir_verileri):
+            sls.sema_dene(True)
         with get_session() as session:
             cari = session.get(Cari, int(veriler["cari_id"]))
             if not cari or getattr(cari, "is_deleted", False) or not getattr(cari, "aktif", True):
@@ -846,11 +863,9 @@ class HizliSatisService:
             session.add(fatura)
             fatura.fatura_tarihi, fatura.vade_tarihi = tarih, vade
             fatura.vade_gunu = (vade - tarih).days
-            from database.islem_saati import simdi_istanbul
+            from database.islem_saati import belgeye_saat_yaz
 
-            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or simdi_istanbul().strftime(
-                "%H:%M"
-            )
+            belgeye_saat_yaz(session, fatura, tarih=tarih, veriler=veriler)
             fatura.cari_id = int(veriler["cari_id"])
             fatura.depo = veriler.get("depo") or VARSAYILAN_DEPO
             fatura.aciklama = veriler.get("aciklama") or None
@@ -901,6 +916,7 @@ class HizliSatisService:
                             veri.get("tahsilat_tarihi") or tarih,
                             veri.get("islem_saati"),
                             getattr(fatura, "islem_saati", None),
+                            session=session,
                         ),
                     )
                 )
@@ -930,23 +946,50 @@ class HizliSatisService:
             fatura.satis_baslangic = veriler.get("satis_baslangic") or actor["now"]
             fatura.satis_bitis = actor["now"]
             session.flush()
+            from database import kayit_kaynagi
+
+            kayit_kaynagi.damgala(session, kayit_kaynagi.SATIS, fatura, kanal="hizli_satis",
+                                  cihaz_adi=fatura.kasa_terminal)
             FonService.ek_bedel_kaydet(session, fatura, ek_bedel)
             session.flush()
 
             # —— Onay (aynı session) ——
-            for satir in fatura.satirlar:
+            tahsisler = {}
+            if any(v.get("konsinye_tahsisleri") for v in satir_verileri):
+                kss.satis_tahsislerini_yaz(session, fatura, list(zip(fatura.satirlar, satir_verileri)))
+                tahsisler = kss.satis_tahsisleri(session, fatura.id)
+                kss.kaynaklari_kilitle(session, tahsisler)
+            try:
+                lot_haritasi = sls.hizli_satis_hazirla(session, fatura, satir_verileri)
+            except sls.LotHatasi as hata:
+                raise ValueError(f"Fatura onaylanamadı.\n{hata}") from hata
+            for satir in sorted(fatura.satirlar, key=lambda x: 0 if int(x.id) in lot_haritasi else 1):
                 try:
                     carpan = SatisFaturasiService._satir_carpani_kesin(session, satir)
                     satir.birim_carpani = carpan
-                    stok_cikisi = StokService.fatura_cikisi(
-                        session,
-                        fatura.fatura_no,
-                        tarih,
-                        satir.urun_kodu.strip(),
-                        fatura.depo,
-                        (Decimal(str(satir.miktar)) * carpan).quantize(Decimal("0.000001")),
-                        satir.lot_no or "",
-                    )
+                    stok_miktar = (Decimal(str(satir.miktar)) * carpan).quantize(Decimal("0.000001"))
+                    lot_listesi = lot_haritasi.get(int(satir.id))
+                    ek = {}
+                    if lot_listesi:
+                        stok_miktar = sls.q(sls.q(satir.miktar) * carpan)
+                        ek = {"kesin_lotlar": sls.kesin_dagilim(lot_listesi)}
+                    if tahsisler.get(int(satir.id)):
+                        stok_cikisi = kss.satis_satirini_cikar(
+                            session, fatura, satir, tahsisler[int(satir.id)], stok_miktar, **ek
+                        )
+                    else:
+                        stok_cikisi = StokService.fatura_cikisi(
+                            session,
+                            fatura.fatura_no,
+                            tarih,
+                            satir.urun_kodu.strip(),
+                            fatura.depo,
+                            stok_miktar,
+                            satir.lot_no or "",
+                            **ek,
+                        )
+                    if lot_listesi:
+                        sls.cikisi_bagla(session, fatura, satir, lot_listesi, stok_cikisi, carpan)
                 except ValueError as hata:
                     mesaj = str(hata)
                     if "stok yetersiz" in mesaj.casefold() or "yetersiz" in mesaj.casefold():
@@ -1936,7 +1979,7 @@ class HizliSatisService:
                 if miktar <= 0:
                     raise ValueError(f"Miktar sıfır olamaz (sıra {i + 1}).")
 
-                session.add(
+                bekleyen_satir = (
                     HizliSatisBekleyenSatiri(
                         bekleyen_id=baslik.id,
                         sira=i,
@@ -1955,6 +1998,14 @@ class HizliSatisService:
                         referans_birim_fiyat=referans,
                     )
                 )
+                session.add(bekleyen_satir)
+                tahsisler = (satir.get("konsinye_tahsisleri") if isinstance(satir, dict)
+                             else getattr(satir, "konsinye_tahsisleri", None))
+                if tahsisler:
+                    from database.konsinye_satis_service import bekleyen_tahsisi_yaz
+
+                    session.flush()
+                    bekleyen_tahsisi_yaz(session, int(bekleyen_satir.id), tahsisler)
 
             session.flush()
             return {
@@ -2007,8 +2058,12 @@ class HizliSatisService:
                     f"Bu bekleyen kullanılamaz (durum: {baslik.durum})."
                 )
 
+            from database.konsinye_satis_service import bekleyen_tahsisleri_oku
+
+            tahsisler = bekleyen_tahsisleri_oku(session, [s.id for s in baslik.satirlar or []])
             satirlar = [
                 {
+                    "konsinye_tahsisleri": tahsisler.get(int(s.id), []),
                     "stok_id": int(s.stok_id),
                     "stok_kodu": s.stok_kodu,
                     "stok_adi": s.stok_adi,
@@ -2057,6 +2112,10 @@ class HizliSatisService:
             if baslik is None:
                 raise ValueError("Bekleyen sepet bulunamadı.")
             if fiziksel:
+                from database.konsinye_satis_service import bekleyen_tahsisi_yaz, bekleyen_tahsisleri_oku
+
+                for sid in bekleyen_tahsisleri_oku(session, [s.id for s in baslik.satirlar or []]):
+                    bekleyen_tahsisi_yaz(session, sid, [])
                 session.delete(baslik)
             else:
                 baslik.durum = DURUM_IPTAL
@@ -2166,6 +2225,7 @@ class HizliSatisService:
         gun: int = 1,
         limit: int = 50,
         sadece_bugun: bool = True,
+        zaman_sirali: bool = False,
     ) -> list[dict[str, Any]]:
         """Onaylı hızlı satış faturalarını listeler (İPTAL hariç)."""
         lim = max(1, min(int(limit or 50), 200))
@@ -2176,21 +2236,34 @@ class HizliSatisService:
             baslangic = bugun - timedelta(days=max(0, int(gun or 1) - 1))
 
         with get_session() as session:
-            kayitlar = session.scalars(
-                select(SatisFaturasi)
-                .where(
-                    SatisFaturasi.onaylandi.is_(True),
-                    SatisFaturasi.durum != "İPTAL",
-                    SatisFaturasi.fatura_tarihi >= baslangic,
-                )
-                .options(
-                    selectinload(SatisFaturasi.cari),
-                    selectinload(SatisFaturasi.satirlar),
-                    selectinload(SatisFaturasi.tahsilatlar),
-                )
-                .order_by(SatisFaturasi.id.desc())
-                .limit(lim * 3)  # etiket filtresi için tampon
-            ).all()
+            kosul = (
+                SatisFaturasi.onaylandi.is_(True),
+                SatisFaturasi.durum != "İPTAL",
+                SatisFaturasi.fatura_tarihi >= baslangic,
+            )
+            sorgu = select(SatisFaturasi).where(*kosul).options(
+                selectinload(SatisFaturasi.cari),
+                selectinload(SatisFaturasi.satirlar),
+                selectinload(SatisFaturasi.tahsilatlar),
+            )
+            if zaman_sirali:
+                from database.islem_siralama import zaman_sirala
+
+                adaylar = [
+                    r for r in session.execute(
+                        select(SatisFaturasi.id, SatisFaturasi.fatura_tarihi, SatisFaturasi.islem_saati,
+                               SatisFaturasi.aciklama, SatisFaturasi.is_deleted).where(*kosul)
+                    )
+                    if not r.is_deleted and _hizli_satis_mi(r.aciklama)
+                ]
+                idler = [r.id for r in zaman_sirala(
+                    adaylar, lambda r: r.fatura_tarihi, lambda r: r.islem_saati, lambda r: r.id)[:lim]]
+                harita = {f.id: f for f in session.scalars(sorgu.where(SatisFaturasi.id.in_(idler)))} if idler else {}
+                kayitlar = [harita[i] for i in idler if i in harita]
+            else:
+                kayitlar = session.scalars(
+                    sorgu.order_by(SatisFaturasi.id.desc()).limit(lim * 3)  # etiket filtresi için tampon
+                ).all()
 
             sonuc: list[dict[str, Any]] = []
             for f in kayitlar:
@@ -2620,13 +2693,7 @@ class HizliSatisService:
     @staticmethod
     def _fatura_saat_metni(fatura: SatisFaturasi) -> str:
         saat = (getattr(fatura, "islem_saati", None) or "").strip()
-        if saat:
-            return saat[:8]
-        for alan in ("satis_bitis", "approved_at", "olusturma_tarihi"):
-            dt = getattr(fatura, alan, None)
-            if isinstance(dt, datetime):
-                return dt.strftime("%H:%M:%S")
-        return ""
+        return saat[:8]
 
     @staticmethod
     def gun_sonu_faturalari(tarih: date | None = None) -> dict[str, Any]:

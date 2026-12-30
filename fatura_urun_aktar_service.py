@@ -361,7 +361,7 @@ def urunu_faturaya_aktar(
     from fatura_barkod_ui import _satiri_vurgula
 
     if getattr(dialog, "_fatura_kilitli", False):
-        raise ValueError("Onaylı faturada ürün eklemek için önce Onay Kaldır yapın.")
+        raise ValueError("Onaylı faturada ürün eklemek için önce «Düzelt» düğmesini kullanın.")
 
     depo = (sablon.get("depo") or "").strip()
     try:
@@ -386,6 +386,8 @@ def urunu_faturaya_aktar(
     hedef_idx = None
     if birlestir and konum is None:
         for i, mevcut in enumerate(dialog.satirlar):
+            if getattr(dialog, "_duzeltme_id", None) and mevcut.get("lot_satir_id"):
+                continue  # düzeltmede kayıtlı satıra kendiliğinden eklenmez
             if _satir_birlestirilebilir(mevcut, sablon, depo=depo):
                 hedef_idx = i
                 break

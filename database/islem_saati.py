@@ -6,10 +6,17 @@ Saniye yoksa saniye üretilmez.
 
 from __future__ import annotations
 
+import functools
+import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 OTOMATIK = object()
+# Formdan servise taşınabilen otomatik işaret: saat kayıt anında sunucudan alınır.
+OTOMATIK_METIN = "OTOMATIK"
+_AKTARIM: ContextVar[bool] = ContextVar("islem_saati_aktarim", default=False)
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 BILINMIYOR = "Saati bilinmiyor"
 ZAMAN_CELISKI = "Zaman kaynağı çelişkili / Kontrol gerekli"
@@ -46,15 +53,69 @@ class SaatHatasi(ValueError):
     pass
 
 
+def otomatik_mi(ham) -> bool:
+    return ham is OTOMATIK or (isinstance(ham, str) and ham.strip() == OTOMATIK_METIN)
+
+
+@contextmanager
+def aktarim_kapsami():
+    """Dış aktarım: kaynakta saat yoksa program kayıt anı işlem saati yapılmaz."""
+    jeton = _AKTARIM.set(True)
+    try:
+        yield
+    finally:
+        _AKTARIM.reset(jeton)
+
+
+def aktarim_mi(session=None) -> bool:
+    if _AKTARIM.get():
+        return True
+    return bool(session is not None and session.info.get("finans_aktarim"))
+
+
+def aktarim_islemi(fn):
+    @functools.wraps(fn)
+    def sar(*a, **kw):
+        with aktarim_kapsami():
+            return fn(*a, **kw)
+
+    return sar
+
+
+def saat_hassasiyeti(ham) -> str | None:
+    saat = saat_sec(ham)
+    if not saat:
+        return None
+    return "saniye" if len(saat) == 8 else "dakika"
+
+
+def saat_sira(ham) -> tuple[int, str]:
+    """Bilinen saatler önce; bilinmeyenler tutarlı biçimde sonda."""
+    saat = saat_sec(ham)
+    if not saat:
+        return (1, "")
+    return (0, saat if len(saat) == 8 else saat + ":00")
+
+
+def form_saati(gosterilen, otomatik, *, yeni: bool):
+    """Formdaki saat kullanıcı tarafından değiştirilmediyse otomatik işaret döner."""
+    metin = (gosterilen or "").strip()
+    if yeni and otomatik and metin == otomatik:
+        return OTOMATIK_METIN
+    return metin
+
+
 def saat_ayikla(ham) -> str | None:
     """HH:mm veya HH:mm:ss. Boş → None. Geçersiz → SaatHatasi."""
-    if ham is None or ham is OTOMATIK:
+    if ham is None or otomatik_mi(ham):
         return None
     if isinstance(ham, datetime):
         return ham.strftime("%H:%M:%S")
     metin = str(ham).strip()
     if not metin or metin in {"—", "-", "Saat bilgisi yok", BILINMIYOR}:
         return None
+    if not re.fullmatch(r"\d{1,2}:\d{1,2}(:\d{1,2})?", metin):
+        raise SaatHatasi("İşlem saati SS:dd veya SS:dd:ss olmalıdır.")
     for bicim, cikti in (("%H:%M:%S", "%H:%M:%S"), ("%H:%M", "%H:%M")):
         try:
             return datetime.strptime(metin, bicim).strftime(cikti)
@@ -113,12 +174,65 @@ def saat_sec(*adaylar) -> str | None:
     return None
 
 
-def yeni_olay_saati(tarih: date) -> str | None:
+def kayit_ani(session=None) -> datetime:
+    """İşlem içindeki merkezi kayıt anı. Aynı işlemdeki bağlı bacaklar aynı anı kullanır."""
+    if session is None:
+        return simdi_istanbul()
+    from database.finans_zaman_service import oturum_ani
+
+    return oturum_ani(session)
+
+
+def yeni_olay_saati(tarih: date, session=None) -> str | None:
     """Yeni gerçekleşen işlem: belge tarihi bugünse kayıt anı; geçmiş tarih boş kalır."""
+    if aktarim_mi(session):
+        return None
     _yaz, deger = kayit_saati_belirle(
-        tarih=tarih, girilen=OTOMATIK, simdi=simdi_istanbul(), guncelleme=False
+        tarih=tarih, girilen=OTOMATIK, simdi=kayit_ani(session), guncelleme=False
     )
     return deger
+
+
+def belge_saati_belirle(session, *, tarih: date, veriler: dict, mevcut=None, guncelleme: bool,
+                        bicim: str = "%H:%M") -> str | None:
+    """Fatura ve iade belgelerinin işlem saati.
+
+    Açıkça verilen saat korunur. Otomatik saat yalnız bugünkü yeni belgede kayıt anıdır.
+    Güncellemede boş veya otomatik değer kayıtlı saati değiştirmez.
+    """
+    girilen = veriler.get("islem_saati") if "islem_saati" in veriler else OTOMATIK
+    if girilen is None:
+        girilen = OTOMATIK
+    if otomatik_mi(girilen):
+        if guncelleme:
+            return mevcut
+        if aktarim_mi(session):
+            return None
+        an = kayit_ani(session)
+        return an.strftime(bicim) if tarih == an.date() else None
+    try:
+        deger = saat_ayikla(girilen)
+    except SaatHatasi as hata:
+        raise ValueError(str(hata)) from hata
+    if deger is None:
+        return mevcut if guncelleme else None
+    return deger
+
+
+def belgeye_saat_yaz(session, belge, *, tarih: date, veriler: dict, bicim: str = "%H:%M") -> None:
+    from database.finans_zaman_service import kaynak_belirle
+    from database.olay_zaman_service import OLAYLAR, kaynak_bildir
+
+    guncelleme = getattr(belge, "id", None) is not None
+    mevcut = getattr(belge, "islem_saati", None)
+    deger = belge_saati_belirle(session, tarih=tarih, veriler=veriler, mevcut=mevcut,
+                                guncelleme=guncelleme, bicim=bicim)
+    tablo = belge.__tablename__
+    no = getattr(belge, OLAYLAR[tablo][0], "") or ""
+    if not guncelleme:
+        kaynak_bildir(session, tablo, no, kaynak_belirle(veriler.get("islem_saati"), deger, tarih,
+                                                         kayit_ani(session)))
+    belge.islem_saati = deger
 
 
 def ortak_bacak_saati(saatler) -> str | None:
@@ -208,9 +322,11 @@ def kayit_saati_belirle(*, tarih: date, girilen, simdi: datetime, guncelleme: bo
     OTOMATIK: yeni kayıtta bugünün saati kayıt anında yazılır; geçmiş tarih boş kalır.
     Güncellemede OTOMATIK veya boş metin mevcut saate dokunmaz.
     """
-    if girilen is OTOMATIK:
+    if otomatik_mi(girilen):
         if guncelleme:
             return False, None
+        if _AKTARIM.get():
+            return True, None
         if tarih == simdi.date():
             return True, simdi.strftime("%H:%M:%S")
         return True, None

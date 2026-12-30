@@ -656,11 +656,13 @@ class GiderKartOdemeleriDialog(tk.Toplevel):
         self.yenile()
 
     def yenile(self) -> None:
-        secili = self.tablo.selection()
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(self.tablo)
         self.tablo.delete(*self.tablo.get_children())
         self._kayitlar = {}
         try:
-            kayitlar = gk.liste()
+            kayitlar = gk.liste(zaman_sirali=True)
         except Exception as hata:  # noqa: BLE001
             self.bilgi.configure(text=f"Liste alınamadı: {hata}", foreground="#b00020")
             return
@@ -672,8 +674,7 @@ class GiderKartOdemeleriDialog(tk.Toplevel):
                 _para(k["kart_toplami"]), _para(k["finansman_farki"]) if k["finansman_farki"] else "—",
                 k["taksit_sayisi"], _tarih(k["ilk_kesim"]), _para(k["iade_toplami"]) if k["iade_toplami"] else "—",
                 k["duzeltme_sayisi"] or "—", "İptal" if k["durum"] == "IPTAL" else "Açık"))
-        if secili and secili[0] in self._kayitlar:
-            self.tablo.selection_set(secili[0])
+        gorunum_ver(self.tablo, gorunum)
         self._secim()
 
     def _secili(self) -> dict | None:

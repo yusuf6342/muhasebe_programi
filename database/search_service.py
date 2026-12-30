@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -176,7 +175,7 @@ def calculate_relevance(
 
 def _blok_sql_kosullari_stok(blok: str):
     """Tek blok için parametreli OR alan koşulları."""
-    from database.models.stok import StokBarkod, StokKarti
+    from database.models.stok import StokBarkod, StokBirim, StokKarti
 
     alanlar = tr_herhangi_icerir(
         (
@@ -188,13 +187,114 @@ def _blok_sql_kosullari_stok(blok: str):
             StokKarti.birim,
             StokKarti.aciklama,
             StokKarti.model,
+            StokKarti.renk,
             StokKarti.raf_yeri,
         ),
         blok,
     )
-    # Ek barkod tablosu
     barkod_alt = select(StokBarkod.stok_id).where(tr_icerir(StokBarkod.barkod, blok))
-    return or_(alanlar, StokKarti.id.in_(barkod_alt))
+    birim_alt = select(StokBirim.stok_id).where(
+        StokBirim.birim_barkod.is_not(None), tr_icerir(StokBirim.birim_barkod, blok)
+    )
+    return or_(alanlar, StokKarti.id.in_(barkod_alt), StokKarti.id.in_(birim_alt))
+
+
+def stok_arama_kosullari(metin: str | None) -> list:
+    """Bütün blokların AND koşulları. Aktiflik kapsamını çağıran ekler."""
+    return [_blok_sql_kosullari_stok(b) for b in tokenize_query(metin)]
+
+
+def _ek_barkod_haritasi(session, idler) -> dict[int, list[str]]:
+    from database.models.stok import StokBarkod, StokBirim
+
+    harita: dict[int, list[str]] = {}
+    idler = list(idler)
+    for i in range(0, len(idler), 900):
+        parca = idler[i : i + 900]
+        for sid, kod in session.execute(
+            select(StokBarkod.stok_id, StokBarkod.barkod).where(StokBarkod.stok_id.in_(parca))
+        ).all():
+            harita.setdefault(int(sid), []).append(kod or "")
+        for sid, kod in session.execute(
+            select(StokBirim.stok_id, StokBirim.birim_barkod).where(
+                StokBirim.stok_id.in_(parca), StokBirim.birim_barkod.is_not(None)
+            )
+        ).all():
+            harita.setdefault(int(sid), []).append(kod or "")
+    return harita
+
+
+def _stoklu_idler(session, idler) -> set[int]:
+    from database.models.stok import StokLotu
+
+    sonuc: set[int] = set()
+    idler = list(idler)
+    for i in range(0, len(idler), 900):
+        sonuc.update(
+            int(x)
+            for x in session.scalars(
+                select(StokLotu.stok_id)
+                .where(StokLotu.stok_id.in_(idler[i : i + 900]), StokLotu.kalan_miktar > 0)
+                .distinct()
+            ).all()
+        )
+    return sonuc
+
+
+def stok_sirali_idler(session, kosullar, bloklar: list[str], *, tam_metin: str = "") -> list[int]:
+    """Koşullara uyan bütün kartları ilgi sırasıyla döndürür; limit uygulanmaz."""
+    from database.models.stok import StokKarti
+
+    satirlar = session.execute(
+        select(StokKarti.id, StokKarti.stok_kodu, StokKarti.stok_adi, StokKarti.barkod, StokKarti.aktif)
+        .where(*kosullar)
+    ).all()
+    if not satirlar:
+        return []
+    idler = [int(r[0]) for r in satirlar]
+    ek = _ek_barkod_haritasi(session, idler) if len(bloklar) == 1 else {}
+    stoklu = _stoklu_idler(session, idler)
+    tam = turkce_normalize((tam_metin or "").strip())
+    havuz = " ".join(normalize_text(b) for b in bloklar)
+    skorlu = []
+    for sid, kod, ad, barkod, aktif in satirlar:
+        sid = int(sid)
+        ek_b = ek.get(sid, [])
+        puan = calculate_relevance(
+            bloklar=bloklar,
+            kod=kod or "",
+            ad=ad or "",
+            barkod=barkod or "",
+            ek_barkodlar=ek_b,
+            havuz_norm=havuz,
+            aktif=bool(aktif),
+            stokta=sid in stoklu,
+        )
+        if tam and len(bloklar) > 1 and tam in (turkce_normalize(kod or ""), turkce_normalize(barkod or "")):
+            puan += 8_000
+        skorlu.append((-puan, (ad or "").casefold(), sid))
+    skorlu.sort()
+    return [sid for _, _, sid in skorlu]
+
+
+def stoklari_sirayla_yukle(session, idler: list[int]) -> list:
+    from database.models.stok import StokKarti
+
+    if not idler:
+        return []
+    kartlar = {}
+    for i in range(0, len(idler), 900):
+        for k in session.scalars(
+            select(StokKarti)
+            .where(StokKarti.id.in_(idler[i : i + 900]))
+            .options(
+                selectinload(StokKarti.fiyatlar),
+                selectinload(StokKarti.lotlar),
+                selectinload(StokKarti.barkodlar),
+            )
+        ).all():
+            kartlar[int(k.id)] = k
+    return [kartlar[i] for i in idler if i in kartlar]
 
 
 def _aktif_istenen(sadece_aktif: bool, aktif_durum: str | None) -> bool | None:
@@ -290,14 +390,21 @@ class SearchService:
         sadece_stokta: bool = False,
         depo_ad: str | None = None,
         barkod_tam_once: bool = True,
+        kapsam: str | None = None,
+        offset: int = 0,
+        ek_kosullar=(),
+        tam_eslesme_kisayolu: bool = True,
     ) -> dict[str, Any]:
         """Stok çoklu blok arama.
 
         Dönüş: {urunler: [StokKarti], bloklar: [...], toplam: int, barkod_tam: bool}
+        ``kapsam`` verilirse aktif/pasif/tumu uygulanır; verilmezse ``sadece_aktif`` geçerlidir.
         """
-        from database.models.stok import Depo, StokBarkod, StokKarti, StokLotu
+        from database.models.stok import Depo, StokBarkod, StokBirim, StokKarti, StokLotu
+        from database.stok_kapsam import AKTIF, TUMU, kapsam_kosullari
 
-        limit = max(1, min(int(limit or 80), 100))
+        limit = max(1, min(int(limit or 80), 500))
+        offset = max(0, int(offset or 0))
         ham = (arama or "").strip()
         bloklar = tokenize_query(ham)
         if not bloklar:
@@ -308,142 +415,67 @@ class SearchService:
                 "barkod_tam": False,
                 "mesaj": "En az 2 karakterli bir blok yazın." if ham else "",
             }
+        if kapsam is None:
+            kapsam = AKTIF if sadece_aktif else TUMU
 
         with _get_session() as session:
-            # 1) Tam barkod (tek blok / kesintisiz)
-            if barkod_tam_once and len(bloklar) == 1:
-                kod = bloklar[0]
-                tam = session.scalar(
-                    select(StokKarti)
-                    .where(
-                        StokKarti.barkod == kod,
-                        or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-                        *((StokKarti.aktif.is_(True),) if sadece_aktif else ()),
-                    )
-                    .options(
-                        selectinload(StokKarti.fiyatlar),
-                        selectinload(StokKarti.lotlar),
-                        selectinload(StokKarti.barkodlar),
-                    )
-                )
-                if tam is None:
-                    bid = session.scalar(
-                        select(StokBarkod.stok_id).where(StokBarkod.barkod == kod)
-                    )
-                    if bid:
-                        tam = session.scalar(
-                            select(StokKarti)
-                            .where(StokKarti.id == bid)
-                            .options(
-                                selectinload(StokKarti.fiyatlar),
-                                selectinload(StokKarti.lotlar),
-                                selectinload(StokKarti.barkodlar),
-                            )
-                        )
-                if tam is not None:
-                    return {
-                        "urunler": [tam],
-                        "bloklar": bloklar,
-                        "toplam": 1,
-                        "barkod_tam": True,
-                        "mesaj": "",
-                    }
-
-            # 2) Tam stok kodu (tek blok)
-            if len(bloklar) == 1:
-                kod = bloklar[0]
-                tam_kod = session.scalar(
-                    select(StokKarti)
-                    .where(
-                        StokKarti.stok_kodu == kod,
-                        or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-                        *((StokKarti.aktif.is_(True),) if sadece_aktif else ()),
-                    )
-                    .options(
-                        selectinload(StokKarti.fiyatlar),
-                        selectinload(StokKarti.lotlar),
-                        selectinload(StokKarti.barkodlar),
-                    )
-                )
-                if tam_kod is not None:
-                    return {
-                        "urunler": [tam_kod],
-                        "bloklar": bloklar,
-                        "toplam": 1,
-                        "barkod_tam": False,
-                        "mesaj": "",
-                    }
-
-            kosullar = [
-                or_(StokKarti.is_deleted.is_(False), StokKarti.is_deleted.is_(None)),
-            ]
-            if sadece_aktif:
-                kosullar.append(StokKarti.aktif.is_(True))
-            for blok in bloklar:
-                kosullar.append(_blok_sql_kosullari_stok(blok))
-
+            temel = [*kapsam_kosullari(kapsam), *ek_kosullar]
             if sadece_stokta:
                 stoklu = select(StokLotu.stok_id).where(StokLotu.kalan_miktar > 0)
                 if depo_ad:
                     depo = session.scalar(select(Depo).where(Depo.ad == depo_ad.strip()))
                     if depo is not None:
                         stoklu = stoklu.where(StokLotu.depo_id == depo.id)
-                kosullar.append(StokKarti.id.in_(stoklu.distinct()))
+                temel.append(StokKarti.id.in_(stoklu.distinct()))
 
-            # Adayları geniş çek, Python'da kesin filtre + skor
-            aday_limit = min(400, max(limit * 5, 100))
-            adaylar = list(
-                session.scalars(
-                    select(StokKarti)
-                    .where(*kosullar)
-                    .options(
-                        selectinload(StokKarti.fiyatlar),
-                        selectinload(StokKarti.lotlar),
-                        selectinload(StokKarti.barkodlar),
-                    )
-                    .order_by(StokKarti.stok_adi)
-                    .limit(aday_limit)
-                ).all()
-            )
-
-            skorlu: list[tuple[int, str, Any]] = []
-            for stok in adaylar:
-                havuz = _alan_havuzu_stok(stok)
-                if not kayit_bloklari_eslesir(havuz, bloklar):
-                    continue
-                ek_b = [
-                    (getattr(b, "barkod", None) or "")
-                    for b in (getattr(stok, "barkodlar", None) or [])
+            # Tam barkod / tam kod. Aynı değer bir kartın barkodu, başka kartın kodu ise
+            # iki kart da gösterilir; biri diğerini gizlemez.
+            if tam_eslesme_kisayolu and (len(bloklar) == 1 or not _WS_RE.search(ham)):
+                barkod_idleri: list[int] = []
+                if barkod_tam_once:
+                    barkod_idleri = [
+                        int(x)
+                        for x in session.scalars(
+                            select(StokKarti.id)
+                            .where(
+                                *temel,
+                                or_(
+                                    StokKarti.barkod == ham,
+                                    StokKarti.id.in_(select(StokBarkod.stok_id).where(StokBarkod.barkod == ham)),
+                                    StokKarti.id.in_(
+                                        select(StokBirim.stok_id).where(
+                                            StokBirim.birim_barkod == ham, StokBirim.aktif.is_(True)
+                                        )
+                                    ),
+                                ),
+                            )
+                            .order_by(StokKarti.id)
+                        ).all()
+                    ]
+                kod_idleri = [
+                    int(x)
+                    for x in session.scalars(
+                        select(StokKarti.id).where(*temel, StokKarti.stok_kodu == ham).order_by(StokKarti.id)
+                    ).all()
                 ]
-                stokta = None
-                if sadece_stokta:
-                    stokta = True
-                else:
-                    try:
-                        stokta = any(
-                            Decimal(str(getattr(l, "kalan_miktar", 0) or 0)) > 0
-                            for l in (getattr(stok, "lotlar", None) or [])
-                        )
-                    except Exception:
-                        stokta = None
-                puan = calculate_relevance(
-                    bloklar=bloklar,
-                    kod=stok.stok_kodu or "",
-                    ad=stok.stok_adi or "",
-                    barkod=stok.barkod or "",
-                    ek_barkodlar=ek_b,
-                    havuz_norm=havuz,
-                    aktif=bool(stok.aktif),
-                    stokta=stokta,
-                )
-                skorlu.append((puan, (stok.stok_adi or "").casefold(), stok))
+                tam_idler = list(dict.fromkeys(barkod_idleri + kod_idleri))
+                if tam_idler:
+                    return {
+                        "urunler": stoklari_sirayla_yukle(session, tam_idler[offset : offset + limit]),
+                        "bloklar": bloklar,
+                        "toplam": len(tam_idler),
+                        "barkod_tam": bool(barkod_idleri) and len(tam_idler) == 1,
+                        "tam_cakisma": len(tam_idler) > 1,
+                        "mesaj": "",
+                    }
 
-            skorlu.sort(key=lambda x: (-x[0], x[1]))
-            urunler = [s for _, _, s in skorlu[:limit]]
+            kosullar = [*temel, *(_blok_sql_kosullari_stok(b) for b in bloklar)]
+            sirali = stok_sirali_idler(session, kosullar, bloklar, tam_metin=ham)
+            urunler = stoklari_sirayla_yukle(session, sirali[offset : offset + limit])
             return {
                 "urunler": urunler,
                 "bloklar": bloklar,
-                "toplam": len(skorlu),
+                "toplam": len(sirali),
                 "barkod_tam": False,
                 "mesaj": ""
                 if urunler

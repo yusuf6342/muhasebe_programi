@@ -19,16 +19,15 @@ from database.tahsilat_saati import tahsilat_belgesi_mi
 
 
 def _hareket_saat_yazi(hareket) -> str:
-    from database.islem_saati import cari_olay_turu_mu, saat_metni
+    from database.islem_saati import saat_metni
 
     saat = hareket.get("islem_saati")
-    if tahsilat_belgesi_mi(hareket.get("belge_no"), hareket.get("tur")) or cari_olay_turu_mu(hareket.get("tur")):
-        return saat_metni(saat)
-    return saat_metni(saat, bilinmiyor=False)
+    return saat_metni(saat, bilinmiyor=bool(hareket.get("belge_no")))
 from database.stok_service import ALIŞ_FIYAT_ADLARI, SATIS_FIYAT_ADLARI, aktif_satis_fiyat_kodlari, satis_fiyat_gorunen_ad
 from database.turkce_normalize import turkce_normalize
 from ui_tablo_siralama import (
     dogal_belge_anahtar,
+    islem_siralamasi_degistir,
     liste_sirala,
     para_coz,
     siralama_yonu_degistir,
@@ -3002,6 +3001,7 @@ class CariDialog(tk.Toplevel):
             azalan=self._hareket_siralama_azalan,
             hizalar=self._hareket_kolon_hizalari,
             komut_fn=self._hareket_sutun_sirala,
+            zaman_kolonlari=("tarih", "saat"),
         )
         tablo.tag_configure("tek", background=BEYAZ)
         tablo.tag_configure("cift", background=STRIPE)
@@ -3163,7 +3163,7 @@ class CariDialog(tk.Toplevel):
         """Sütun başlığı tıklanınca görünüm sırasını değiştirir (DB değişmez)."""
         if kolon not in self._hareket_kolon_basliklari:
             return
-        self._hareket_siralama_kolon, self._hareket_siralama_azalan = siralama_yonu_degistir(
+        self._hareket_siralama_kolon, self._hareket_siralama_azalan = islem_siralamasi_degistir(
             self._hareket_siralama_kolon,
             self._hareket_siralama_azalan,
             kolon,
@@ -3219,9 +3219,12 @@ class CariDialog(tk.Toplevel):
         return (t, str(hareket.get("belge_no") or ""), hid_n)
 
     def _hareket_listeyi_sirala(self, satirlar: list) -> list:
+        from database.islem_siralama import kayitlari_sirala
+
         kolon = self._hareket_siralama_kolon
-        if not kolon or kolon not in self._hareket_kolon_basliklari:
-            return list(satirlar)
+        if not kolon or kolon not in self._hareket_kolon_basliklari or kolon in ("tarih", "saat"):
+            return kayitlari_sirala(satirlar, kimlik="hareket_id", kaynak="hareket_kaynak",
+                                    azalan=self._hareket_siralama_azalan if kolon in ("tarih", "saat") else True)
         return liste_sirala(
             satirlar,
             anahtar_fn=lambda h: self._hareket_siralama_anahtar(h, kolon),
@@ -3240,6 +3243,7 @@ class CariDialog(tk.Toplevel):
             azalan=self._hareket_siralama_azalan,
             hizalar=self._hareket_kolon_hizalari,
             komut_fn=self._hareket_sutun_sirala,
+            zaman_kolonlari=("tarih", "saat"),
         )
 
     # ─── Doldurma / dirty ─────────────────────────────────────────
@@ -4232,6 +4236,7 @@ class CariDialog(tk.Toplevel):
         ok, gosterilecek, _genel_set, gorunen, meta = self._hareket_filtreli_satirlar()
         if not ok:
             return
+        gosterilecek = self._hareket_listeyi_sirala(gosterilecek)
         try:
             from openpyxl import Workbook
         except ImportError:
@@ -4457,7 +4462,9 @@ class CariDialog(tk.Toplevel):
         secili_id = None
         secim = self.hareket_tablosu.selection()
         if secim:
-            secili_id = (self._hareket_iid_meta.get(secim[0]) or {}).get("hareket_id")
+            secili = self._hareket_iid_meta.get(secim[0]) or {}
+            if secili.get("hareket_id") is not None:
+                secili_id = (secili.get("hareket_kaynak"), secili.get("hareket_id"))
         try:
             kaydirma = self.hareket_tablosu.yview()[0]
         except tk.TclError:
@@ -4506,7 +4513,7 @@ class CariDialog(tk.Toplevel):
         self._hareket_son_gorunen = list(gorunen)
         if secili_id is not None:
             for iid, bilgi in self._hareket_iid_meta.items():
-                if bilgi.get("hareket_id") == secili_id:
+                if (bilgi.get("hareket_kaynak"), bilgi.get("hareket_id")) == secili_id:
                     self.hareket_tablosu.selection_set(iid)
                     self.hareket_tablosu.focus(iid)
                     break

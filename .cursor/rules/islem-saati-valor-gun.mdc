@@ -1,0 +1,28 @@
+---
+description: İşlem saati kaydı, İşlem Saati sütununun kapsamı ve Valör Gün kuralları
+alwaysApply: true
+---
+
+# İşlem Saati ve Valör Gün
+
+Dar kapsamlı, geri alınabilir değişiklikler yapılır; önce/sonra bakiye, kayıt sayısı ve kimlikler karşılaştırılır. Paylaşılan bileşen değişikliklerinde diğer çağıranları doğrula. Kullanıcı kolon profilleri ve açık belgeler korunur. Görünüm düzeltmeleri gereksiz şema/veri değişikliğine dönüşmez. Hatalı değişiklik dağıtılmaz; geri alma yeni mali kayıtları silmez.
+
+## Saat
+
+- İşlem saati, kayıt saati, güncelleme saati ve kaynak ayrı tutulur; bilinmeyen saat `null`/“Saati bilinmiyor”, gerçek 00:00 geçerlidir.
+- Her yeni mali yol merkezi kayıt anı + işlem saati + kaynak + hassasiyet yazar; aktarımda dış saat korunur, zorla üzerine yazılmaz.
+- Bağımsız olaylar ayrı saat; planlı/taksit vadeleri gerçekleşmiş saat almaz.
+- **İşlem Saati** yalnız tekil gerçek işlem/evrak/hareket listelerinde (varsayılan görünür, yapılandırılabilir). Özet tablolarda (likit, bakiye toplamları, K/Z, gelir tablosu, cari borç/alacak özetleri, stok özetleri) ve bunların CSV/Excel/PDF/çıktılarında yok; eski profiller özetlere saati geri getirmez.
+- Özetten açılan hareket ayrıntıları saati korur. Sütun kaldırmak veritabanındaki saati silmez.
+
+## Valör Gün
+
+- Müşteri/tedarikçi borç-alacak bakiye özetlerinde **Valör Gün** sütunu; cari kartındaki **Açık Valör Gün** ile aynı salt okunur ortak hesap (`database/cari_ortalama_valor_service` + `database/valor_gun_service`).
+- Günler toplam satırda toplanmaz (—); eksik/hesaplanamayan 0 sayılmaz; yön bakiye ile uyumlu; arama/sayfalama valörü bozmaz.
+- Görüntüleme kapama veya onarım üretmez.
+
+## Davranış
+
+- Görüntüleme mali sonucu değiştirmez; görüntüleme veya formdan vazgeçme kayıt üretmez.
+- Kayıt sonrası açık liste/özet otomatik yenilenir; bağlantı kopunca yeniden senkron.
+- Geçmiş bilinmeyen saatler tahmin edilmez.

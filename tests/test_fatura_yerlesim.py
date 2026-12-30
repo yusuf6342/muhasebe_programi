@@ -247,6 +247,8 @@ class FaturaYerlesimTest(unittest.TestCase):
 
         self._ac(satir_sayisi=12, tahsilat_sayisi=2, notu=UZUN_NOT)
         veriler, satirlar = self.dlg._fatura_kayit_verilerini_topla()
+        # Formun kendi numara rezervasyonuyla kaydet (gerçek Kaydet yolu gibi).
+        self.dlg._fatura_no_kontrol.hazirla(veriler)
         f = SatisFaturasiService.kaydet(veriler, satirlar, None)
         self._ac(fatura=SatisFaturasiService.getir(f.id))
         self.assertEqual(self.dlg._fatura_alt_ozet["not_alani"].get("1.0", "end-1c"), UZUN_NOT)

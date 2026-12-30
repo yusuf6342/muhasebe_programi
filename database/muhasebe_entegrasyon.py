@@ -65,6 +65,7 @@ KAYNAK_KREDI_ODEME = "banka_kredi_odeme"
 KAYNAK_NAKIT_AVANS_KULLANDIRIM = "nakit_avans_kullandirim"
 KAYNAK_NAKIT_AVANS_TAKSIT = "nakit_avans_taksit"
 KAYNAK_KUR_FARKI = "kur_farki"
+KAYNAK_SARF_TUKETIM = "sarf_tuketim"
 
 # Evrak türleri: muhasebeleştirme ayarı ve belge durumu bu anahtarlarla tutulur.
 # "kesinlesme": evrakın muhasebe etkisinin doğduğu gerçek işlem (programın bugünkü işleyişi).
@@ -210,6 +211,12 @@ EVRAKLAR: dict[str, dict] = {
         "kaynaklar": (KAYNAK_KUR_FARKI,),
         "kesinlesme": "Döviz sabit belgenin tahsilatı/ödemesi (kaynak kur ↔ ödeme kuru). Gelir: cari / kur farkı "
                       "geliri; gider: kur farkı gideri / cari (iptal: ters kayıt)",
+    },
+    "sarf_tuketim": {
+        "ad": "Sarf tüketim fişi",
+        "fn": "sarf_tuketim_fisi",
+        "kaynaklar": (KAYNAK_SARF_TUKETIM,),
+        "kesinlesme": "Onayla (iptal: ters kayıt). Gider hesabı / malzeme stok hesabı",
     },
 }
 
@@ -1229,6 +1236,36 @@ class MuhasebeEntegrasyonService:
             KAYNAK_GIDER_FISI, fis_id, neden or "Gider fişi iptal", session=session
         )
 
+    # ---- Sarf tüketim fişi ----
+
+    @staticmethod
+    def sarf_tuketim_fisi(fis_id: int, *, yeniden: bool = False, session=None) -> int | None:
+        from database.models.sarf_tuketim import DURUM_ONAYLI, SarfTuketimFisi
+        from database.sarf_tuketim_service import muhasebe_satirlari
+
+        H = MuhasebeEntegrasyonService
+        with oturum_kullan(session) as s:
+            fis = s.get(SarfTuketimFisi, int(fis_id))
+            if fis is None or fis.durum != DURUM_ONAYLI or decimal(fis.gider_tutari or 0) <= 0:
+                return None
+            return H._olustur(
+                kaynak_turu=KAYNAK_SARF_TUKETIM,
+                kaynak_id=fis_id,
+                fis_tarihi=fis.fis_tarihi,
+                fis_turu="Mahsup Fişi",
+                aciklama=f"Otomatik: Sarf tüketim fişi {fis.fis_no}",
+                belge_no=fis.fis_no,
+                satirlar=muhasebe_satirlari(s, fis),
+                yeniden=yeniden,
+                session=s,
+            )
+
+    @staticmethod
+    def sarf_tuketim_iptal(fis_id: int, neden: str = "", *, session=None) -> None:
+        MuhasebeEntegrasyonService.iptal_kaynak(
+            KAYNAK_SARF_TUKETIM, fis_id, neden or "Sarf tüketim fişi iptal", session=session
+        )
+
     # ---- Cari tahsilat / ödeme ----
 
     @staticmethod
@@ -1349,6 +1386,11 @@ class MuhasebeEntegrasyonService:
     @staticmethod
     def muhasebe_disi_neden(evrak: str, kaynak_id: int, *, session=None) -> str | None:
         """Ayar gereği fiş üretmeyen işlem (ör. kapatılmış çek/senet aşaması) ise nedeni."""
+        if evrak == "sarf_tuketim":
+            from database.sarf_tuketim_service import muhasebe_disi_nedeni
+
+            with oturum_kullan(session) as s:
+                return muhasebe_disi_nedeni(s, int(kaynak_id))
         if evrak not in PLANLAR:
             return None
         with oturum_kullan(session) as s:

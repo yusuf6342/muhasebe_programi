@@ -24,6 +24,8 @@ ALIS_LISTE_TANIMLARI: dict[str, tuple[tuple[str, str, int, bool], ...]] = {
         ("odeme", "Ödeme", 110, True),
         ("kalan", "Kalan", 110, True),
         ("durum", "Durum", 100, True),
+        ("teslim_durumu", "Teslim Durumu", 140, True),
+        ("fatura_durumu", "Fatura Durumu", 130, True),
     ),
     "alis_irsaliye_listesi": (
         ("no", "İrsaliye No", 140, True),

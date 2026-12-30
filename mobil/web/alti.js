@@ -163,13 +163,17 @@ async function yeniCari(tur, fn) {
   }
 }
 
-async function altiTaslak(tur, c, veri) {
+async function altiTaslakOlustur(tur, c, veri) {
   const t = {
     id: uid(), tur, alti: true, durum: "taslak", anahtar: uid(), nesil: S.nesil,
     kullanici: kullaniciKapsami(), firma_id: S.firma.id, firma_uid: S.firma.uid,
     donem_id: S.donem, cari: {id: c.id, unvan: c.unvan}, veri, olusturma: Date.now()
   };
   await taslakYaz(t);
+  return t;
+}
+async function altiTaslak(tur, c, veri) {
+  const t = await altiTaslakOlustur(tur, c, veri);
   await git("altiForm", {id: t.id});
   return t;
 }
@@ -184,6 +188,7 @@ async function altiBaslat(tur, c = null, ek = {}) {
   const z = simdiTR();
   if (tur === "tahsilat" || tur === "odeme") {
     const f = ek.fatura;
+    if (tur === "tahsilat" && f) return faturaTahsilati(f.id);
     return altiTaslak(tur, c, {
       cari_id: c.id, tarih: z.tarih, islem_saati: "", para_birimi: "TRY",
       aciklama: "", referans: "", mod: "fifo", secimler: {},
@@ -203,8 +208,153 @@ async function altiBaslat(tur, c = null, ek = {}) {
     tedarikci_fatura_no: "", tedarikci_fatura_tarihi: z.tarih,
     satirlar: [], odemeler: [], kaynak: null, kayit: "kesin"
   };
+  if (tur === "satis_fatura") veri.tahsilat_tercihi = varsayilanTercih();
   if (ek.kaynak) kaynakUygula(veri, ek.kaynak);
   return altiTaslak(tur, c, veri);
+}
+
+const TERCIHLER = {sonra_tahsilat: "Faturadan Sonra Tahsilat", acik_hesap: "Açık Hesap"};
+function tahsilatEngeli() {
+  if (!islemYetkili("tahsilat")) return "Tahsilat yetkiniz olmadığı için Faturadan Sonra Tahsilat kullanılamaz.";
+  if (!islemAcik("tahsilat")) return "Mobil tahsilat kaydı sunucuda kapalı olduğu için Faturadan Sonra Tahsilat kullanılamaz.";
+  return "";
+}
+function varsayilanTercih() {
+  return tahsilatEngeli() ? "" : "sonra_tahsilat";
+}
+function tercihSecimi(t, degisti) {
+  const v = t.veri, engel = tahsilatEngeli();
+  const kok = kart();
+  const cizT = () => {
+    kok.replaceChildren(el("div", {class: "tercih", role: "radiogroup", "aria-label": "Tahsilat tercihi"},
+      Object.entries(TERCIHLER).map(([k, ad]) => {
+        const r = el("input", {type: "radio", name: "tahsilat_tercihi", value: k,
+          checked: v.tahsilat_tercihi === k, disabled: k === "sonra_tahsilat" && !!engel,
+          onchange: () => { v.tahsilat_tercihi = k; cizT(); degisti(); }});
+        return el("label", {class: "check" + (v.tahsilat_tercihi === k ? " secili" : "")}, r, ad);
+      })),
+      engel ? el("div", {class: "uyari"}, engel + " Satışı Açık Hesap olarak kaydedebilirsiniz.") : "",
+      el("div", {class: "kucuk soluk"}, v.tahsilat_tercihi === "acik_hesap" ?
+        "Fatura kaydedilir; tahsilat makbuzu oluşturulmaz." :
+        v.tahsilat_tercihi === "sonra_tahsilat" ?
+          "Fatura kaydedildikten sonra tahsilat makbuzu formu açılır. Tahsilat yalnız makbuz kaydedilince oluşur." :
+          "Tahsilat tercihini seçin."));
+  };
+  cizT();
+  return kok;
+}
+
+async function faturaTahsilatTaslagi(fid) {
+  return (await taslakListesi()).find(t => t.alti && t.tur === "tahsilat" &&
+    Number(t.veri.fatura_id) === Number(fid) && t.durum !== "kaydedildi");
+}
+function faturaTahsilatVerisi(f) {
+  return {
+    cari_id: f.cari_id, tarih: simdiTR().tarih, islem_saati: "", para_birimi: "TRY",
+    aciklama: "", referans: "", mod: "secili", secimler: {},
+    odemeler: [{yontem: "nakit", hesap_id: "", tutar: ""}],
+    fatura_id: f.id, kaynak_kalemler: f.acik_kalemler || [], kaynak_no: f.belge_no,
+    kaynak_surum: f.surum, kaynak_pb: f.para_birimi, kaynak_acik: String(f.acik_tutar),
+    sube_id: f.sube_id || "", masraf: "", masraf_hizmet: ""
+  };
+}
+const tahsilatAciliyor = new Set();
+async function faturaTahsilati(fid) {
+  if (!islemYetkili("tahsilat")) throw new Error("Tahsilat yetkiniz yok.");
+  if (tahsilatAciliyor.has(fid)) return;
+  tahsilatAciliyor.add(fid);
+  const ekran = S.yigin[S.yigin.length - 1], kapsam = firmaKapsami();
+  try {
+    const mevcut = await faturaTahsilatTaslagi(fid);
+    if (kapsam !== firmaKapsami() || S.yigin[S.yigin.length - 1] !== ekran) return;
+    if (mevcut) return await git("altiForm", {id: mevcut.id});
+    const f = await api(`fatura/satis/${fid}`);
+    if (kapsam !== firmaKapsami() || S.yigin[S.yigin.length - 1] !== ekran) return;
+    if (!f.tahsilata_uygun || sabit(f.acik_tutar || "0", 2) <= 0n) {
+      bildir("Tahsilat gerekmiyor.");
+      return await ciz();
+    }
+    const t = await altiTaslakOlustur("tahsilat", {id: f.cari_id, unvan: f.cari}, faturaTahsilatVerisi(f));
+    if (kapsam !== firmaKapsami() || S.yigin[S.yigin.length - 1] !== ekran) return;
+    await git("altiForm", {id: t.id});
+  } finally { tahsilatAciliyor.delete(fid); }
+}
+
+async function satisSonrasiTahsilat(t, ekran) {
+  const r = t.sonuc;
+  if (t.tur !== "satis_fatura" || t.durum !== "kaydedildi" || t.yonlendirildi || !r) return false;
+  if (!r.id || !r.belge_no || r.tutar == null || r.tahsilat_tercihi !== "sonra_tahsilat") return false;
+  if (!r.onaylandi || !r.tahsilata_uygun || r.acik_tutar == null || sabit(r.acik_tutar, 2) <= 0n) return false;
+  if (!islemAcik("tahsilat")) return false;
+  const kapsam = firmaKapsami();
+  const f = await api(`fatura/satis/${r.id}`);
+  if (kapsam !== firmaKapsami() || S.yigin[S.yigin.length - 1] !== ekran) return true;
+  t.yonlendirildi = true;
+  await taslakYaz(t);
+  if (!f.tahsilata_uygun || f.tahsilat_tercihi !== "sonra_tahsilat" || sabit(f.acik_tutar || "0", 2) <= 0n) return false;
+  let m = await faturaTahsilatTaslagi(f.id);
+  if (!m) {
+    m = await altiTaslakOlustur("tahsilat", {id: f.cari_id, unvan: f.cari},
+      {...faturaTahsilatVerisi(f), satis_sonrasi: true});
+  }
+  t.tahsilat_taslagi = m.id;
+  await taslakYaz(t);
+  if (kapsam !== firmaKapsami() || S.yigin[S.yigin.length - 1] !== ekran) return true;
+  // Aynı sekmede ilerle; geri dönüş faturanın kendisine gider.
+  S.yigin[S.yigin.length - 1] = {tur: "fatura", alt: "satis", id: f.id};
+  await git("altiForm", {id: m.id});
+  return true;
+}
+
+async function satisSonucKarti(t) {
+  const r = t.sonuc;
+  const k = kart(bilgi("Tahsilat tercihi", TERCIHLER[r.tahsilat_tercihi]));
+  if (r.avans_mahsubu != null && sabit(r.avans_mahsubu, 2) > 0n)
+    k.append(bilgi("Mevcut avans mahsubu", para(r.avans_mahsubu)));
+  if (!r.onaylandi) {
+    k.append(el("div", {class: "kucuk soluk"}, "Fatura onay bekliyor. Tahsilat onaydan sonra faturadan alınabilir."));
+    return k;
+  }
+  if (r.acik_tutar != null) k.append(bilgi("Kayıt anındaki açık tutar", para(r.acik_tutar)));
+  if (r.tahsilat_tercihi === "acik_hesap") {
+    k.append(el("div", {class: "kucuk soluk"}, "Açık Hesap: tahsilat makbuzu oluşturulmadı."));
+  } else if (r.acik_tutar != null && sabit(r.acik_tutar, 2) <= 0n) {
+    k.append(el("strong", {}, "Tahsilat gerekmiyor"),
+      btn("Mevcut makbuzları gör", () => belgeAc("satis", r.id), "tam"));
+  } else if (r.belge_para_birimi && r.belge_para_birimi !== "TRY") {
+    k.append(el("div", {class: "uyari"}, "Mobil tahsilat makbuzu yalnız TRY faturalar için kullanılabilir."));
+  }
+  if (islemYetkili("tahsilat") && r.tahsilata_uygun)
+    k.append(btn("Tahsilat Al", () => faturaTahsilati(r.id), "koyu tam"));
+  return k;
+}
+
+async function tahsilatSonrasiFatura(r) {
+  let kalan = r.fatura_kalan, not = "";
+  try { kalan = (await api(`fatura/satis/${r.fatura_id}`)).acik_tutar; }
+  catch (_) { not = "Güncel kalan yenilenemedi; kayıt anındaki kalan gösteriliyor."; }
+  return kart(bilgi("Kaynak fatura", r.fatura_no), bilgi("Faturanın kalanı", para(kalan)),
+    not ? el("div", {class: "kucuk soluk"}, not) : null,
+    btn("Faturaya dön", () => belgeAc("satis", r.fatura_id), "tam"));
+}
+
+function taslakOzeti(t) {
+  const r = t.sonuc || {};
+  if (t.tur === "satis_fatura") {
+    const tercih = TERCIHLER[r.tahsilat_tercihi || t.veri.tahsilat_tercihi];
+    return el("div", {class: "kucuk soluk"}, [r.belge_no, tercih].filter(Boolean).join(" · "));
+  }
+  if (t.tur === "tahsilat" && t.veri.fatura_id)
+    return el("div", {class: "kucuk soluk"}, `Kaynak fatura ${t.veri.kaynak_no}` + (r.makbuz_no ? ` · ${r.makbuz_no}` : ""));
+  return null;
+}
+
+function kayitKaynagiKarti(k, giren = "Satışı Giren") {
+  return kart(el("h3", {}, "Kayıt bilgisi"),
+    bilgi(giren, k.kullanici), bilgi("Kayıt Kaynağı", k.kaynak), bilgi("Cihaz", k.cihaz),
+    k.kayit_zamani ? bilgi("Kayıt zamanı", tarihYaz(k.kayit_zamani)) : null,
+    k.son_duzenleyen ? bilgi("Son düzenleyen", k.son_duzenleyen) : null,
+    k.son_duzenleme ? bilgi("Son düzenleme", tarihYaz(k.son_duzenleme)) : null);
 }
 
 function kaynakUygula(v, k) {
@@ -305,6 +455,11 @@ async function altiDuzenle(tur, d) {
     kayit: d.durum === "TASLAK" || (tur === "satis_fatura" && !d.onaylandi) ? "onaya_gonder" : "kesin"
   };
   if (tur === "siparis") v.siparis_id = d.id; else v.belge_id = d.id;
+  if (d.duzeltme) {
+    v.duzeltme = true; v.kayit = "kesin"; v.kayitli_satirlar = satirlar.map(r => r.id);
+    v.tedarikci_fatura_no = d.tedarikci_fatura_no || "";
+    if (v.para_birimi !== "TRY" && d.kur) v.kur = String(d.kur);
+  }
   return altiTaslak(islem, {id: d.cari_id, unvan: d.cari}, v);
 }
 
@@ -393,6 +548,7 @@ function altiTicariVeri(t) {
       else if (r.hizmet_id) x.hizmet_id = r.hizmet_id;
       else x.stok_id = r.stok_id;
       if (r.id) x.id = r.id;
+      else if (v.duzeltme && r.satir_uid) x.satir_uid = r.satir_uid;
       if (r.kaynak_satir_id && tur !== "siparis") x.kaynak_satir_id = r.kaynak_satir_id;
       if (r.kdv_orani !== "" && r.kdv_orani != null) x.kdv_orani = ondalik(r.kdv_orani, "KDV");
       if (r.giris_turu && r.giris_turu !== "birim") {
@@ -424,13 +580,15 @@ function altiTicariVeri(t) {
     if (v.siparis_id) { d.siparis_id = v.siparis_id; d.surum = v.surum; }
   } else {
     if (v.belge_id) { d.belge_id = v.belge_id; d.surum = v.surum; }
+    if (v.duzeltme) d.silinen_satirlar = (v.kayitli_satirlar || []).filter(id => !v.satirlar.some(r => r.id === id));
     if (v.kaynak) d.kaynak = v.kaynak;
     if (v.islem_saati) d.islem_saati = v.islem_saati;
     if (tur === "alis_fatura") {
       d.tedarikci_fatura_no = (v.tedarikci_fatura_no || "").trim();
       if (v.tedarikci_fatura_tarihi) d.tedarikci_fatura_tarihi = v.tedarikci_fatura_tarihi;
     }
-    if (faturaMi(tur) && (v.odemeler || []).length) d.odemeler = v.odemeler.map(odemeVerisi);
+    if (tur === "alis_fatura" && (v.odemeler || []).length) d.odemeler = v.odemeler.map(odemeVerisi);
+    if (t.tur === "satis_fatura" && v.tahsilat_tercihi) d.tahsilat_tercihi = v.tahsilat_tercihi;
   }
   return d;
 }
@@ -514,6 +672,7 @@ async function altiTicariForm(kok, t, aktif) {
   if (!duzenleme) {
     const secC = async c => {
       if (v.kaynak && Number(v.cari_id) !== Number(c.id)) throw new Error("Cariyi değiştirmek için önce kaynak bağlantısını kaldırın.");
+      if (t.tur === "satis_fatura" && Number(v.cari_id) !== Number(c.id)) v.tahsilat_tercihi = varsayilanTercih();
       t.cari = {id: c.id, unvan: c.unvan}; v.cari_id = c.id;
       v.teslimat_adresi = [c.adres, c.ilce, c.il].filter(Boolean).join(", ");
       for (const r of v.satirlar) if (!r.manuel_fiyat) {
@@ -604,6 +763,7 @@ async function altiTicariForm(kok, t, aktif) {
       kdv_orani: girisMetni(p.kdv_orani), kdv_dahil: !!p.kdv_dahil,
       giris_turu: "birim", giris_tutari: "", aciklama: "", barkod: u.okunan_barkod || ""
     };
+    if (v.duzeltme) yeni.satir_uid = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
     const mevcut = v.satirlar.find(r =>
       (hizmet ? r.hizmet_id === yeni.hizmet_id : (!r.hizmet_id && r.stok_id === yeni.stok_id)) &&
       r.birim === yeni.birim && !r.kaynak_satir_id && !r.id &&
@@ -755,8 +915,18 @@ async function altiTicariForm(kok, t, aktif) {
   if (fatura) ek.append(alan("Gerçek işlem saati (isteğe bağlı)", bag("islem_saati", input(v.islem_saati || "", {type: "time", step: "1"}))));
   kok.append(el("h2", {}, "Teslimat ve açıklamalar"), ek);
 
-  if (fatura) {
-    const yon = alis ? "odeme" : "tahsilat";
+  if (tur === "satis_fatura") {
+    if (!duzenleme) {
+      if (v.tahsilat_tercihi === undefined) v.tahsilat_tercihi = varsayilanTercih();
+      if ((v.odemeler || []).length) {
+        v.odemeler = [];
+        kok.append(el("div", {class: "uyari"}, "Taslaktaki eski tahsilat satırları kaldırıldı. Tahsilat, fatura kaydından sonra makbuzla alınır."));
+        otomatikKaydet(t);
+      }
+      kok.append(el("h2", {}, "Tahsilat"), tercihSecimi(t, kaydet));
+    }
+  } else if (fatura && !v.duzeltme) {
+    const yon = "odeme";
     const odemeKok = el("div");
     kok.append(el("h2", {}, alis ? "Ödeme" : "Tahsilat"), odemeKok);
     if (yetki(yon)) {
@@ -775,6 +945,10 @@ async function altiTicariForm(kok, t, aktif) {
     v.kayit = kayit;
     await taslakYaz(t);
     const d = altiTicariVeri(t);
+    if (t.tur === "satis_fatura") {
+      if (!d.tahsilat_tercihi) throw new Error(tahsilatEngeli() ? tahsilatEngeli() + " Açık Hesap seçin." : "Tahsilat tercihini seçin.");
+      if (d.tahsilat_tercihi === "sonra_tahsilat" && tahsilatEngeli()) throw new Error(tahsilatEngeli());
+    }
     const r = (await post(`alti/${tur}/onizleme`, d, baglam(t))).veri;
     const pb = tur === "siparis" ? r.para_birimi : "TRY";
     const icerik = [
@@ -783,7 +957,7 @@ async function altiTicariForm(kok, t, aktif) {
         bilgi(fatura ? "Vade" : "Teslim tarihi", tarihYaz(r.termin_tarihi || d.termin_tarihi)),
         d.para_birimi !== "TRY" ? bilgi("Kur", miktar(r.kur)) : null,
         bilgi("Tedarikçi fatura no", d.tedarikci_fatura_no),
-        bilgi("Kayıt", kayit === "kesin" ? "Kesin kayıt" : "Onaya gönder")),
+        bilgi("Kayıt", v.duzeltme ? "Düzeltme (onay durumu ve ödemeler korunur)" : kayit === "kesin" ? "Kesin kayıt" : "Onaya gönder")),
       ...r.satirlar.map(x => kart(el("strong", {}, x.urun_adi),
         el("div", {class: "arasi"}, el("span", {}, `${miktar(x.miktar)} ${x.birim} × ${para(x.birim_fiyat, d.para_birimi)}`),
           el("strong", {}, para(x.toplam, pb))))),
@@ -792,7 +966,14 @@ async function altiTicariForm(kok, t, aktif) {
         `${x.urun}: fiyat değişti. ${para(x.eski_fiyat, d.para_birimi)} → ${para(x.yeni_fiyat, d.para_birimi)}`)),
       toplamlar(r.toplamlar, pb)
     ];
-    if (fatura) icerik.push(kart(bilgi(alis ? "Ödeme" : "Tahsilat", para(r.odeme_toplami || "0")),
+    if (t.tur === "satis_fatura") icerik.push(kart(
+      bilgi("Tahsilat tercihi", TERCIHLER[r.tahsilat_tercihi || d.tahsilat_tercihi]),
+      el("div", {class: "kucuk soluk"}, d.tahsilat_tercihi === "acik_hesap" ? "Tahsilat makbuzu oluşturulmayacak." :
+        kayit === "kesin" ? "Fatura kaydından sonra tahsilat makbuzu formu açılacak." :
+          "Onay bekleyen fatura için tahsilat formu açılmaz."),
+      r.mevcut_avans != null && sabit(r.mevcut_avans, 2) > 0n ? el("div", {class: "uyari"},
+        `Carinin ${para(r.mevcut_avans)} kayıtlı avansı var. Ortak onay kuralı bu avansı açık evraklara uygulayabilir.`) : null));
+    if (tur === "alis_fatura" && !v.duzeltme) icerik.push(kart(bilgi("Ödeme", para(r.odeme_toplami || "0")),
       bilgi("Açık kalacak", para(cozSabit(sabit(r.toplamlar.genel_toplam, 2) - sabit(r.odeme_toplami || "0", 2), 2)))));
     if (r.farklar && r.farklar.length) {
       icerik.push(btn("Güncel fiyatları taslağa uygula", async () => {
@@ -803,7 +984,10 @@ async function altiTicariForm(kok, t, aktif) {
         await taslakYaz(t); $("pencere").close(); await ciz();
       }, "ana tam"));
     } else {
-      icerik.push(btn(kayit === "kesin" ? "Onayla ve Kesin Kaydet" : "Onaya Gönder", async () => {
+      let gonderildi = false;
+      icerik.push(btn(v.duzeltme ? "Düzeltmeyi Kaydet" : kayit === "kesin" ? "Onayla ve Kesin Kaydet" : "Onaya Gönder", async () => {
+        if (gonderildi) return;
+        gonderildi = true;
         $("pencere").close();
         const onay = {...d, onay_toplam: String(r.toplamlar.genel_toplam)};
         if (d.para_birimi !== "TRY") onay.kur = String(r.kur);
@@ -816,7 +1000,8 @@ async function altiTicariForm(kok, t, aktif) {
   }
   const onayYetkisi = tur === "satis_fatura" ? yetki("satis_fatura_onay") :
     tur === "alis_fatura" ? yetki("alis_fatura_onay") : true;
-  kok.append(el("div", {class: "alti-menu"},
+  kok.append(v.duzeltme ? el("div", {class: "alti-menu"}, btn("Düzeltmeyi Kaydet", () => ozetGoster("kesin"), "ana tam"))
+    : el("div", {class: "alti-menu"},
     onayYetkisi ? btn("Kesin Kaydet", () => ozetGoster("kesin"), "ana tam") : null,
     btn("Onaya Gönder", () => ozetGoster("onaya_gonder"), "tam")));
   satirCiz(); onizle();
@@ -844,9 +1029,164 @@ function altiMakbuzVeri(t) {
   return d;
 }
 
+async function faturaTahsilatFormu(kok, t, aktif) {
+  const v = t.veri;
+  const vazgec = async () => {
+    await taslaklariBekle();
+    const g = await taslakAl(t.id);
+    if (kilitli(g)) throw new Error("Gönderilmiş tahsilatın sonucu önce sorgulanmalı.");
+    await Depo.sil(taslakAnahtari(t));
+    const mesaj = "Fatura kaydedildi, tahsilat yapılmadı";
+    const onceki = S.yigin[S.yigin.length - 2];
+    if (onceki && onceki.tur === "fatura" && onceki.alt === "satis" && Number(onceki.id) === Number(v.fatura_id)) {
+      onceki.mesaj = mesaj;
+      return geri();
+    }
+    S.yigin[S.yigin.length - 1] = {tur: "fatura", alt: "satis", id: v.fatura_id, mesaj};
+    await ciz();
+  };
+  kok.append(el("h1", {}, "Tahsilat Makbuzu"),
+    v.satis_sonrasi && !t.hata ? el("div", {class: "basari"}, `Fatura ${v.kaynak_no} kaydedildi. Tahsilat henüz yapılmadı.`) : "",
+    hataKutusu(t) || "",
+    el("div", {id: "taslakDurum", class: "kucuk soluk"}, "Yerel taslak — mali kayıt değildir."));
+  let hesap, acik, f;
+  try {
+    [hesap, acik, f] = await Promise.all([api("makbuz/tahsilat/hesaplar"),
+      api(`makbuz/tahsilat/cari/${v.cari_id}`), api(`fatura/satis/${v.fatura_id}`)]);
+  } catch (e) {
+    if (!aktif()) return;
+    kok.append(el("div", {class: "hata"}, "Fatura veya hesap bilgileri alınamadı. Tahsilat gönderilemez. " + e.message),
+      btn("Tekrar dene", () => ciz(), "tam"), btn("Vazgeç", vazgec, "tam"));
+    return;
+  }
+  if (!aktif()) return;
+  const kalemler = acik.kalemler.filter(k => (f.acik_kalemler || []).includes(k.hareket_id));
+  const acikTop = kalemler.reduce((a, k) => a + sabit(k.kalan, 2), 0n);
+  const sube = (S.ben.subeler || []).find(s => String(s.id) === String(f.sube_id));
+  kok.append(kart(
+    el("div", {class: "soluk"}, "Kaynak Fatura / Kapatılacak Evrak"),
+    el("h3", {}, "✓ " + f.belge_no),
+    bilgi("Cari", f.cari), bilgi("Firma", S.firma.ad), bilgi("Şube", sube ? sube.ad : null),
+    bilgi("Para birimi", f.para_birimi), bilgi("Fatura toplamı", para(f.tutar)),
+    bilgi("Güncel kalan", para(cozSabit(acikTop, 2)))));
+  const degisti = v.kaynak_surum && (v.kaynak_surum !== f.surum || Number(v.cari_id) !== Number(f.cari_id) ||
+    v.kaynak_pb !== f.para_birimi || sabit(v.kaynak_acik || "0", 2) !== acikTop);
+  if (!f.tahsilata_uygun || acikTop <= 0n) {
+    kok.append(el("div", {class: "uyari"}, "Faturanın tahsil edilebilir açık tutarı kalmadı."),
+      btn("Faturayı aç", () => belgeAc("satis", f.id), "ana tam"),
+      btn("Taslağı kapat", async () => {
+        await taslaklariBekle();
+        if (kilitli(await taslakAl(t.id))) throw new Error("Gönderilmiş tahsilatın sonucu önce sorgulanmalı.");
+        await Depo.sil(taslakAnahtari(t));
+        S.yigin[S.yigin.length - 1] = {tur: "fatura", alt: "satis", id: f.id};
+        await ciz();
+      }, "tam"));
+    return;
+  }
+  if (degisti) {
+    kok.append(el("div", {class: "hata"}, "Kaynak fatura veya kalan tutar bu taslak açıldıktan sonra değişti. Eski taslak kaydedilmez."),
+      btn("Güncel bilgilerle yeniden başla", async () => {
+        if (kilitli(await taslakAl(t.id))) throw new Error("Gönderilmiş tahsilatın sonucu önce sorgulanmalı.");
+        t.cari = {id: f.cari_id, unvan: f.cari};
+        t.veri = {...faturaTahsilatVerisi(f), satis_sonrasi: v.satis_sonrasi};
+        await taslakYaz(t); await ciz();
+      }, "ana tam"), btn("Vazgeç", vazgec, "tam"));
+    return;
+  }
+  Object.assign(v, {kaynak_surum: f.surum, kaynak_pb: f.para_birimi, kaynak_acik: cozSabit(acikTop, 2),
+    kaynak_kalemler: kalemler.map(k => k.hareket_id), kaynak_no: f.belge_no, mod: "secili", sube_id: f.sube_id || ""});
+  if (!v.kaynak_hazir) {
+    if (!v.odemeler[0].tutar) v.odemeler[0].tutar = girisMetni(cozSabit(acikTop, 2));
+    v.kaynak_hazir = true;
+    await taslakYaz(t);
+  }
+  const toplam = el("div", {class: "toplam"}), ozet = kart();
+  const fazla = el("input", {type: "checkbox", checked: !!v.fazla_avans,
+    onchange: () => { v.fazla_avans = fazla.checked; otomatikKaydet(t); }});
+  const fazlaAlan = el("label", {class: "check"}, fazla, "Fazla tutar avans olarak kaydedilsin");
+  const dagit = top => {
+    let kalan = top;
+    v.secimler = {};
+    for (const k of kalemler) {
+      const a = sabit(k.kalan, 2), p = kalan < a ? kalan : a;
+      if (p > 0n) v.secimler[k.hareket_id] = girisMetni(cozSabit(p, 2));
+      kalan -= p > 0n ? p : 0n;
+    }
+  };
+  const guncelle = () => {
+    try {
+      const top = odemeToplami(v.odemeler);
+      dagit(top);
+      toplam.replaceChildren(el("span", {}, "Makbuz toplamı"), el("strong", {class: "orta"}, para(cozSabit(top, 2))));
+      const sonra = top < acikTop ? acikTop - top : 0n;
+      ozet.replaceChildren(bilgi("Bu faturaya uygulanacak", para(cozSabit(top < acikTop ? top : acikTop, 2))),
+        bilgi("Kayıttan sonra kalan borç", para(cozSabit(sonra, 2))));
+      if (top > acikTop) ozet.append(el("div", {class: "uyari"}, `Tutar açık tutarı ${para(cozSabit(top - acikTop, 2))} aşıyor.`), fazlaAlan);
+      else { v.fazla_avans = false; fazla.checked = false; }
+    } catch (e) { ozet.replaceChildren(el("div", {class: "kucuk soluk"}, e.message)); }
+  };
+  const tarihK = input(v.tarih, {type: "date"});
+  const saat = bagla(t, "islem_saati", input(v.islem_saati || "", {type: "time", step: "1"}));
+  tarihK.addEventListener("change", () => {
+    v.tarih = tarihK.value;
+    if (v.tarih !== simdiTR().tarih) { v.islem_saati = ""; saat.value = ""; }
+    otomatikKaydet(t);
+  });
+  kok.append(el("h2", {}, "Tahsilat yöntemi ve hesap"),
+    odemeEditoru(t, "tahsilat", hesap.hesaplar, guncelle, 1), toplam, ozet,
+    kart(el("div", {class: "izgara"}, alan("Tahsilat tarihi", tarihK), alan("Tahsilat saati", saat)),
+      el("div", {class: "kucuk soluk"}, "Saat boşsa bugünkü tahsilat için sunucu saati kullanılır."),
+      alan("Açıklama", bagla(t, "aciklama", el("textarea", {}, v.aciklama || "")))));
+  const avanslar = acik.avanslar || [];
+  if (avanslar.length) kok.append(el("details", {class: "filtre"}, el("summary", {}, `Mevcut avanslar (${avanslar.length})`),
+    ...avanslar.map(a => kart(bilgi(a.belge_no, para(a.tutar)), bilgi("Tarih", tarihYaz(a.tarih)),
+      btn("Avansı evraka mahsup et", () => avansPenceresi(t, a, kalemler), "tam")))));
+  let mesgul = false;
+  kok.append(el("div", {class: "alti-menu"}, btn("Kaydet", async () => {
+    if (mesgul) return;
+    mesgul = true;
+    try {
+      const top = odemeToplami(v.odemeler);
+      dagit(top);
+      await taslakYaz(t);
+      if (top > acikTop && !v.fazla_avans) throw new Error("Tahsilat tutarı açık tutarı aşıyor. Tutarı düzeltin veya fazla tutarın avans olmasını seçin.");
+      const d = {...altiMakbuzVeri(t), fatura_surum: v.kaynak_surum, fatura_para_birimi: v.kaynak_pb,
+        fazla_avans: top > acikTop && !!v.fazla_avans};
+      const r = (await post("alti/tahsilat/onizleme", d, baglam(t))).veri;
+      for (const x of r.dagitim) {
+        const k = kalemler.find(y => Number(y.hareket_id) === Number(x.hareket_id));
+        if (!k || sabit(k.kalan, 2) !== sabit(x.acik, 2)) {
+          bildir("Faturanın kalan tutarı değişti. Güncel bilgiler gösteriliyor.");
+          return await ciz();
+        }
+      }
+      const onay = {...d, beklenen: r.beklenen};
+      if (r.pos) onay.pos_onay = {komisyon: String(r.pos.komisyon), valor_tarihi: r.pos.valor_tarihi};
+      let gonderildi = false;
+      pencereAc(el("h2", {}, "Tahsilat Makbuzu özeti"),
+        kart(bilgi("Cari", r.cari), bilgi("Kaynak fatura", v.kaynak_no), bilgi("Tutar", para(r.tutar)),
+          ...r.dagitim.map(x => bilgi(x.evrak_no, `${para(x.tutar)} · kalan ${para(x.kalan)}`)),
+          sabit(r.avans || "0", 2) > 0n ? bilgi("Avans", para(r.avans)) : null,
+          ...(r.poslar || []).map(posBilgi)),
+        !islemAcik("tahsilat") ? el("div", {class: "uyari"}, "Bu işlem türü sunucuda kayıt için kapalı. Taslağınız korunur.") : null,
+        btn("Onayla ve Kesin Kaydet", async () => {
+          if (gonderildi) return;
+          gonderildi = true;
+          $("pencere").close();
+          await gonder(t, onay);
+        }, "ana tam", {disabled: !islemAcik("tahsilat")}),
+        btn("Düzenlemeye dön", () => $("pencere").close(), "tam"));
+    } finally { mesgul = false; }
+  }, "ana tam"),
+  btn("Vazgeç", vazgec, "tam"),
+  btn("Taslak Kaydet", async () => { await taslakYaz(t); bildir("Taslak bu cihazda kaydedildi. Mali kayıt oluşturulmadı."); }, "tam")));
+  guncelle();
+}
+
 async function altiMakbuzForm(kok, t, aktif) {
   const v = t.veri, tur = t.tur;
   if (!islemYetkili(tur)) throw new Error("Bu işlem için yetkiniz yok.");
+  if (tur === "tahsilat" && v.fatura_id) return faturaTahsilatFormu(kok, t, aktif);
   kok.append(el("h1", {}, ALTI[tur].yeni), hataKutusu(t) || "",
     el("div", {id: "taslakDurum", class: "kucuk soluk"}, "Yerel taslak — mali kayıt değildir."));
   let hesap = {hesaplar: [], giderler: []}, acik = null, hata = null;
@@ -1109,7 +1449,14 @@ function altiFiltre(tur) {
     no.addEventListener("input", () => {
       f.belge_no = no.value; clearTimeout(tm); tm = setTimeout(yenile, 300);
     });
-    return el("div", {}, cari, el("div", {class: "izgara"}, alan("Evrak no", no), alan("Durum", durum)));
+    let kaynak = null;
+    if (tur === "satis_fatura") {
+      const k = input(f.kaynak || "", {type: "search", placeholder: "Kullanıcı, kaynak veya cihaz"});
+      let tk;
+      k.addEventListener("input", () => { f.kaynak = k.value; clearTimeout(tk); tk = setTimeout(yenile, 300); });
+      kaynak = alan("Satışı giren / kaynak", k);
+    }
+    return el("div", {}, cari, el("div", {class: "izgara"}, alan("Evrak no", no), alan("Durum", durum)), kaynak);
   };
 }
 
@@ -1179,11 +1526,37 @@ function altiFaturaEkleri(kok, f, alt) {
     bilgi("Sunucu kayıt zamanı", f.kayit_zamani ? tarihYaz(f.kayit_zamani) : null),
     bilgi("E-Fatura / e-Arşiv", f.e_belge ? f.e_belge.aciklama : null));
   for (const x of f.kaynaklar || []) k.append(btn(`Kaynak: ${x.belge_no}`, () => belgeAc(x.tur, x.id), "tam"));
-  for (const x of f.kapamalar || []) {
-    if (x.id) k.append(btn(`${x.makbuz_no || x.belge_no} · ${para(x.tutar)}`, () => belgeAc(x.tur, x.id), "tam"));
-    else k.append(bilgi(x.belge_no, para(x.tutar)));
+  if (alt === "satis" && f.tahsilat_makbuzlari) {
+    const durum = {acik: "Açık", kismi: "Kısmi", kapali: "Kapalı", onay_bekliyor: "Onay bekliyor", iptal: "İptal"}[f.odeme_durumu];
+    if (durum) k.prepend(bilgi("Ödeme durumu", durum));
+    if (f.tahsilat_tercihi) k.append(bilgi("Oluşturma tercihi", TERCIHLER[f.tahsilat_tercihi]));
+    kok.append(k, el("h2", {}, "Tahsilat Makbuzları"));
+    for (const m of f.tahsilat_makbuzlari) {
+      const ayri = sabit(m.tutar, 2) !== sabit(m.fatura_kapanan, 2);
+      kok.append(el("button", {type: "button", class: "kart", onclick: () => belgeAc("tahsilat", m.makbuz_id)},
+        el("div", {class: "arasi"}, el("h3", {}, m.makbuz_no), el("strong", {}, para(m.fatura_kapanan))),
+        bilgi("Tarih / saat", tarihYaz(m.tarih) + " " + (m.islem_saati || "Saati bilinmiyor")),
+        bilgi("Yöntem / hesap", [m.yontem, m.hesap].filter(Boolean).join(" · ")),
+        ayri ? bilgi("Makbuz toplamı", para(m.tutar)) : null,
+        ayri ? bilgi("Bu faturaya uygulanan", para(m.fatura_kapanan)) : null,
+        sabit(m.avans_mahsubu || "0", 2) > 0n ? bilgi("Avans mahsubu", para(m.avans_mahsubu)) : null,
+        ["IPTAL", "İPTAL"].includes(m.durum) ? bilgi("Durum", "İptal") : null,
+        bilgi("Tahsilatı giren", m.kullanici)));
+    }
+    if (!f.tahsilat_makbuzlari.length && !f.gizli_makbuz_sayisi)
+      kok.append(el("div", {class: "kucuk soluk"}, "Bu faturaya bağlı tahsilat makbuzu yok."));
+    if (f.gizli_makbuz_sayisi) kok.append(el("div", {class: "kucuk soluk"},
+      `${f.gizli_makbuz_sayisi} makbuz yetkiniz dışında olduğu için gösterilmiyor.`));
+    if ((f.diger_kapamalar || []).length) kok.append(kart(el("h3", {}, "Diğer kapamalar"),
+      ...f.diger_kapamalar.map(x => bilgi(x.belge_no, para(x.tutar)))));
+  } else {
+    for (const x of f.kapamalar || []) {
+      if (x.id) k.append(btn(`${x.makbuz_no || x.belge_no} · ${para(x.tutar)}`, () => belgeAc(x.tur, x.id), "tam"));
+      else k.append(bilgi(x.belge_no, para(x.tutar)));
+    }
+    kok.append(k);
   }
-  kok.append(k);
+  if (f.kayit_kaynagi) kok.append(kayitKaynagiKarti(f.kayit_kaynagi));
   if (alt === "alis" && islemYetkili("odeme") && f.acik_kalemler && f.acik_kalemler.length)
     kok.append(btn("Ödeme Yap", async () => altiBaslat("odeme", await api(`cari/${f.cari_id}`), {fatura: f}), "koyu tam"));
   if (f.duzenlenebilir && islemYetkili(tur) && "tutar" in f)

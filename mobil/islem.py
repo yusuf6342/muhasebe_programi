@@ -55,6 +55,9 @@ aktif = contextvars.ContextVar("mobil_islem", default=None)
 
 def gecis(engine) -> None:
     meta.create_all(engine, checkfirst=True)
+    from database.modul_sema import ek_tablolari_hazirla
+
+    ek_tablolari_hazirla(engine)
     with engine.begin() as c:
         if c.execute(select(meta_tablo.c.deger).where(meta_tablo.c.anahtar == "nesil")).first() is None:
             c.execute(insert(meta_tablo).values(anahtar="nesil", deger=uuid.uuid4().hex))
@@ -331,6 +334,10 @@ def calistir(engine, *, kullanici, firma, cihaz, tur, istek, hazirla, uygula, bi
     onceki = istek.get("onceki_anahtar")
     if onceki:
         anahtar_dogrula(onceki)
+        eski = bul(engine, kullanici, firma, tur, onceki)
+        if eski is not None and eski["durum"] != "reddedildi":
+            raise Hata(409, "onceki_islem",
+                       "Önceki gönderimin sonucu kesin olarak reddedilmedi. Önce o işlemin sonucunu sorgulayın.")
     try:
         with engine.begin() as c:
             r = c.execute(insert(islemler).values(

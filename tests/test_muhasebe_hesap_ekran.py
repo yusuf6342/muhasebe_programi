@@ -157,6 +157,11 @@ class FaturaVeFisListeleriEkranTest(_EkranTemel):
             p.tarih_bit.delete(0, "end")
             p.tarih_bit.insert(0, "31.12.2026")
             p.yenile()
+            # Liste arka planda yüklenir; beklenen satırlar gelene kadar olay döngüsü işletilir.
+            bitis = time.monotonic() + 25
+            while time.monotonic() < bitis and not all(p.tablo.exists(i) for i in beklenen):
+                self.root.update()
+                time.sleep(0.05)
             durumlar = {iid: p.tablo.set(iid, "muhasebe") for iid in p.tablo.get_children()}
             for iid, durum in beklenen.items():
                 self.assertEqual(durumlar.get(iid), durum, ad)
@@ -171,7 +176,9 @@ class FaturaVeFisListeleriEkranTest(_EkranTemel):
 
         # 3. Hizmet faturası
         gelir_gider_ui.hizmet_faturalari_sayfasi(self.app, "GIDER")
-        self.assertEqual(self._kolon()[str(g1)], BELGE_MUHASEBELESTIRILDI)
+        # Birleşik gider listesi satırı tür + kayıt kimliğiyle tutar.
+        self.assertEqual(self._kolon()[f"HIZMET_FATURA:{g1}"], BELGE_MUHASEBELESTIRILDI)
+        self.assertEqual(self._kolon()[f"GIDER_FISI:{gf}"], BELGE_MUHASEBELESTIRILDI)
         self._ekran("hizmet_faturasi_listesi")
         fisi_ac(self.root, "hizmet_faturasi", g1)
         self._fis_dogru("hizmet_faturasi", g1)
@@ -189,7 +196,8 @@ class FaturaVeFisListeleriEkranTest(_EkranTemel):
 
         sahte = self.app
         for ad in ("satis_iade_faturalari_goster", "iade_listesini_yenile", "alis_iade_faturalari_goster",
-                   "yeni_iade", "iade_ac", "iade_iptal", "_secili_iade_id"):
+                   "yeni_iade", "iade_ac", "iade_iptal", "_secili_iade_id",
+                   "iade_kalici_sil_listeden", "_iade_listeyi_goster"):
             setattr(sahte, ad, getattr(app_modul.MuhasebeApp, ad).__get__(sahte))
         sahte.satis_iade_faturalari_goster()
         # Kaynak satışı olmayan iadede ilk satış maliyeti tahmin edilmez
@@ -281,11 +289,19 @@ class FinansListeleriEkranTest(_EkranTemel):
         self.assertEqual(self._kolon()[kko["belge_no"]], BELGE_MUHASEBELESTIRILDI)
         self._ekran("sirket_karti_odeme_listesi")
 
-        # 13. POS tahsilatı
-        finans_ui.kredi_karti_pos_tahsilat_sayfasi_goster(self.app)
-        self.assertEqual(self._kolon()[pos["belge_no"]], BELGE_MUHASEBELESTIRILDI)
-        self._ekran("pos_tahsilat_listesi")
-        from muhasebe_durum_ui import fisi_ac
+        # 13. POS tahsilatı: eski giriş POS İşlemleri ekranına yönlenir (7f9f947).
+        # Ekran varsayılan olarak dünü gösterir; satır kimliği kayıt no, muhasebe kolonu yoktur.
+        from muhasebe_durum_ui import fisi_ac, toplu_durum
+
+        with patch("pos_islemleri_ui._kolon_ayarlari_kaydet", lambda _a: None):
+            finans_ui.kredi_karti_pos_tahsilat_sayfasi_goster(self.app)
+            _buton(self.app.icerik, "Temizle").invoke()
+            tablo = _agac(self.app.icerik)
+            iid = str(pos["kayit_id"])
+            self.assertEqual(tablo.set(iid, "belge"), pos["belge_no"])
+            self.assertEqual(tablo.set(iid, "brut"), "1.000,00")
+            self.assertEqual(toplu_durum("pos_tahsilat", [int(iid)])[int(iid)], BELGE_MUHASEBELESTIRILDI)
+            self._ekran("pos_tahsilat_listesi")
 
         fisi_ac(self.root, "pos_tahsilat", int(pos["kayit_id"]))
         self._fis_dogru("pos_tahsilat", int(pos["kayit_id"]))
@@ -409,7 +425,7 @@ class AyarVeKartEkranTest(_EkranTemel):
         self._ayar("otomatik")
         self._hesap_ac("100.01.0002", "Şube Kasası")
         d = finans_ui.HesapDialog(self.root, "KASA")
-        d.girdiler["hesap_adi"].insert(0, "Şube Kasa")
+        d.hesap_adi.insert(0, "Şube Kasa")
         self.assertIn("100.01.0002 — Şube Kasası", d.muhasebe_alani.cb["values"])
         self.assertFalse(any(v.startswith("102.") for v in d.muhasebe_alani.cb["values"]))
         d.muhasebe_alani.var.set("100.01.0002 — Şube Kasası")

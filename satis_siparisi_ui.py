@@ -108,9 +108,13 @@ def _iskonto_metni(s: dict[str, Any]) -> str:
     return " + ".join(dolu) or "—"
 
 
+from evrak_acilis import acilis_korumasi as _acilis_korumasi  # noqa: E402
+
+
 class SatisSiparisiKarti(tk.Toplevel):
     """Alınan sipariş kartı (yeni / aç / düzenle)."""
 
+    @_acilis_korumasi("Satış siparişi", "siparis")
     def __init__(self, parent, siparis=None, cari=None):
         super().__init__(parent)
         try:
@@ -1987,7 +1991,7 @@ class SatisSiparisiKarti(tk.Toplevel):
     def _stok_karti(self, kod: str):
         from database.stok_service import StokService
 
-        return next((s for s in StokService.stoklari_ara(kod) if (s.stok_kodu or "") == kod), None)
+        return StokService.stok_kodla_getir(kod, kapsam="aktif")
 
     def _satir_bagli_mi(self, s: dict[str, Any]) -> bool:
         return decimal(s.get("irsaliyelenen") or 0, "S") > 0 or decimal(s.get("faturalanan") or 0, "F") > 0
@@ -3040,6 +3044,10 @@ class SatisSiparisiKarti(tk.Toplevel):
                 kayitlar = SatisSiparisiService.listele() or []
             except Exception:
                 kayitlar = []
+            from database.islem_siralama import belgeleri_sirala
+
+            kayitlar = belgeleri_sirala([k for k in kayitlar if k.get("siparis") is not None],
+                                        "satis_siparisleri", lambda k: k["siparis"])
             for k in kayitlar:
                 sp = k.get("siparis")
                 if sp is None:

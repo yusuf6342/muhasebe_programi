@@ -30,6 +30,16 @@
   #define YedekOzeti ""
 #endif
 
+#ifndef ExeOzeti
+  #define ExeOzeti ""
+#endif
+#ifndef MobilDir
+  #define MobilDir ""
+#endif
+#ifndef MobilOzeti
+  #define MobilOzeti ""
+#endif
+
 #define AppName "Cin Muhasebe"
 #define AppExe "CinMuhasebe.exe"
 
@@ -74,6 +84,11 @@ Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 Source: "KURULUM_VE_ILK_GIRIS.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\scripts\veri_paketle.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\ilk_kurulum_veri_yukle.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "kurulum_yardimci.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+#if MobilDir != ""
+Source: "{#MobilDir}\mobil_paket.zip"; DestDir: "{tmp}"; Flags: dontcopy
+Source: "{#MobilDir}\guncelle.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+#endif
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Check: not IzoleDeneme
@@ -100,6 +115,11 @@ var
   MevcutKurulumKaynak: String;
   ProgramYedekDir: String;
   BaglantiYedekDosya: String;
+  MakineSayfasi: TInputOptionWizardPage;
+  TespitRol: String;
+  MobilSonuc: String;
+  KurulumBasladi: Boolean;
+  KurulumBitti: Boolean;
 
 function IzoleDeneme(): Boolean;
 begin
@@ -365,8 +385,11 @@ end;
 
 function ProgramDosyalariniYedekle(Kaynak: String; var Yedek: String): Boolean;
 begin
-  Yedek := ExpandConstant('{localappdata}') + '\CinMuhasebe\KURULUM_GERI_' +
-    GetDateTimeString('yyyymmdd_hhnnss', '-', ':');
+  if IzoleDeneme() then
+    Yedek := RemoveBackslashUnlessRoot(Kaynak) + '_GERI_' + GetDateTimeString('yyyymmdd_hhnnss', '-', ':')
+  else
+    Yedek := ExpandConstant('{localappdata}') + '\CinMuhasebe\KURULUM_GERI_' +
+      GetDateTimeString('yyyymmdd_hhnnss', '-', ':');
   Result := KlasorKopyala(Kaynak, Yedek);
   if Result then
   begin
@@ -432,9 +455,11 @@ begin
   try
     Shell := CreateOleObject('WScript.Shell');
     Lnk := Shell.CreateShortcut(Yol);
+    { Ayni EXE'yi acan kisayolun firma/terminal parametreleri korunur }
+    if CompareText(ExtractFileName(String(Lnk.TargetPath)), '{#AppExe}') <> 0 then
+      Lnk.Arguments := '';
     Lnk.TargetPath := Exe;
     Lnk.WorkingDirectory := Calisma;
-    Lnk.Arguments := '';
     Lnk.IconLocation := Exe + ',0';
     Lnk.Description := '{#AppName} {#AppVersion}';
     Lnk.Save;
@@ -569,10 +594,41 @@ begin
   end;
 end;
 
+function PowerShellYolu(): String;
+begin
+  Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+end;
+
+function YardimciParam(const Islem, AppDir: String): String;
+begin
+  Result := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
+    ExpandConstant('{tmp}\kurulum_yardimci.ps1') + '" -Islem ' + Islem +
+    ' -AppDir "' + RemoveBackslashUnlessRoot(AppDir) + '"';
+  if IzoleDeneme() then
+    Result := Result + ' -Izole';
+end;
+
+{ Mevcut mobil servis veya baglanti ayarindaki sunucu adresinden rol }
+function RolTespit(const AppDir: String): String;
+var
+  Kod: Integer;
+begin
+  Result := '';
+  ExtractTemporaryFile('kurulum_yardimci.ps1');
+  if not Exec(PowerShellYolu(), YardimciParam('Rol', AppDir), '', SW_HIDE, ewWaitUntilTerminated, Kod) then
+    Kod := -1;
+  if Kod = 10 then
+    Result := 'ana'
+  else if Kod = 11 then
+    Result := 't2';
+  Log('Rol tespiti: ' + Result + ' kod=' + IntToStr(Kod));
+end;
+
 procedure InitializeWizard();
 var
   Paket, Ozet: String;
 begin
+  MobilSonuc := 'uygulanmadi';
   GuncellemeModu := False;
   MevcutKurulumDir := '';
   MevcutKurulumKaynak := '';
@@ -611,7 +667,31 @@ begin
     GuncellemeSayfasi.SelectedValueIndex := 0;
   end;
 
-  RolSayfasi := CreateInputOptionPage(GuncellemeSayfasi.ID, 'Bu bilgisayarın rolü',
+  TespitRol := '';
+  if GuncellemeModu then
+    TespitRol := RolTespit(WizardForm.DirEdit.Text);
+  if TespitRol = 'ana' then
+    Ozet := 'Bu bilgisayar mevcut ayarlarından Ana Makine olarak tanındı.'
+  else if TespitRol = 't2' then
+    Ozet := 'Bu bilgisayar mevcut ayarlarından terminal (T2) olarak tanındı.'
+  else
+    Ozet := 'Bu bilgisayarın rolü otomatik belirlenemedi. Lütfen seçin.';
+  MakineSayfasi := CreateInputOptionPage(GuncellemeSayfasi.ID, 'Bu bilgisayarın rolü',
+    'Ana Makine veya T2', Ozet + #13#10#13#10 +
+    'Her iki seçimde de bu bilgisayarın kendi bağlantı ve kullanıcı ayarları korunur.', True, False);
+  MakineSayfasi.Add('Ana Makine — programı ve mevcut mobil servisi güncelle');
+  MakineSayfasi.Add('T2 — yalnız programı güncelle');
+  if CompareText(ExpandConstant('{param:ROL|}'), 'ana') = 0 then
+    MakineSayfasi.SelectedValueIndex := 0
+  else if (CompareText(ExpandConstant('{param:ROL|}'), 't2') = 0) or
+          (CompareText(ExpandConstant('{param:ROL|}'), 'terminal') = 0) then
+    MakineSayfasi.SelectedValueIndex := 1
+  else if TespitRol = 'ana' then
+    MakineSayfasi.SelectedValueIndex := 0
+  else if TespitRol = 't2' then
+    MakineSayfasi.SelectedValueIndex := 1;
+
+  RolSayfasi := CreateInputOptionPage(MakineSayfasi.ID, 'Bu bilgisayarın rolü',
     'Ana makine veya terminal',
     'Yerinde güncellemede bu adım atlanır; mevcut baglanti_ayari.json ve firma veritabanı korunur.' + #13#10 +
     'Ana makine: bu kurulum PostgreSQL kurmaz, ikinci bir sunucu başlatmaz ve firma veritabanını sıfırlamaz.' + #13#10 +
@@ -733,6 +813,8 @@ begin
   Result := False;
   if PageID = GuncellemeSayfasi.ID then
     Result := False
+  else if PageID = MakineSayfasi.ID then
+    Result := not GuncelleSecildi()
   else if PageID = RolSayfasi.ID then
     Result := GuncelleSecildi()
   else if PageID = SunucuSayfasi.ID then
@@ -767,6 +849,19 @@ begin
     end
     else if GuncellemeModu and (GuncellemeSayfasi.SelectedValueIndex = 1) then
       WizardForm.DirEdit.Text := ExpandConstant('{localappdata}\Programs\Cin Muhasebe');
+  end;
+  if (CurPageID = MakineSayfasi.ID) and not WizardSilent then
+  begin
+    if MakineSayfasi.SelectedValueIndex < 0 then
+    begin
+      MsgBox('Ana Makine veya T2 seçin.', mbError, MB_OK);
+      Result := False;
+    end
+    else if (MakineSayfasi.SelectedValueIndex = 0) and (TespitRol = 't2') then
+    begin
+      MsgBox('Bu bilgisayar başka bir bilgisayardaki veritabanına bağlanıyor. T2 seçin.', mbError, MB_OK);
+      Result := False;
+    end;
   end;
   if (CurPageID = PaketSayfasi.ID) and not FileExists(PaketSayfasi.Values[0]) then
   begin
@@ -907,11 +1002,60 @@ begin
   Result := 'Güncelleme yapılmadı: önce programdaki Yedek Al işlemiyle güncel yedek alın, sonra kurulumu yeniden çalıştırın.';
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function SurumSayisi(const S: String): Int64;
 var
-  Veri, Yol, AppDir, Mesaj: String;
+  K: String;
+  P, I: Integer;
+begin
+  Result := 0;
+  K := Trim(S);
+  for I := 1 to 3 do
+  begin
+    P := Pos('.', K);
+    if P = 0 then
+      P := Length(K) + 1;
+    Result := Result * 100000 + StrToIntDef(Copy(K, 1, P - 1), 0);
+    K := Copy(K, P + 1, Length(K));
+  end;
+end;
+
+function KuruluSurum(const AppDir: String): String;
+var
+  Satirlar: TArrayOfString;
+  I: Integer;
+  S: String;
 begin
   Result := '';
+  if not GetVersionNumbersString(AddBackslash(AppDir) + '{#AppExe}', Result) then
+    Result := '';
+  if LoadStringsFromFile(AddBackslash(AppDir) + 'KURULUM_SONUC.txt', Satirlar) then
+    for I := 0 to GetArrayLength(Satirlar) - 1 do
+    begin
+      S := Trim(Satirlar[I]);
+      if Copy(S, 1, 6) = 'surum=' then
+      begin
+        S := Copy(S, 7, Length(S));
+        if SurumSayisi(S) > SurumSayisi(Result) then
+          Result := S;
+      end;
+    end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Veri, Yol, AppDir, Mesaj, Kurulu: String;
+begin
+  Result := '';
+  if GuncelleSecildi() and (MakineSayfasi.SelectedValueIndex < 0) then
+  begin
+    Result := 'Makine rolü belirlenemedi. Kurulumu açıp Ana Makine veya T2 seçin.';
+    exit;
+  end;
+  if GuncelleSecildi() and (MakineSayfasi.SelectedValueIndex = 0) and (TespitRol = 't2') then
+  begin
+    Result := 'Bu bilgisayar başka bir bilgisayardaki veritabanına bağlanıyor; Ana Makine olarak güncellenemez.';
+    exit;
+  end;
   if not TerminalBaglantisiTamam(Mesaj) then
   begin
     Result := Mesaj;
@@ -939,6 +1083,13 @@ begin
 
   if ExeKlasoruMu(AppDir) then
   begin
+    Kurulu := KuruluSurum(AppDir);
+    Log('Kurulu surum: ' + Kurulu);
+    if SurumSayisi(Kurulu) > SurumSayisi('{#AppVersion}') then
+    begin
+      Result := 'Bu bilgisayarda daha yeni bir sürüm (' + Kurulu + ') kurulu. {#AppVersion} sürümüne düşürülmedi.';
+      exit;
+    end;
     Result := YedekDenetimi(AppDir);
     if Result <> '' then
       exit;
@@ -1063,45 +1214,157 @@ var
   Satirlar: TArrayOfString;
 begin
   ExeYol := ExpandConstant('{app}\{#AppExe}');
-  if not FileExists(ExeYol) then
+  Durum := '';
+  if FileExists(ExeYol) then
+    Durum := GetSHA256OfFile(ExeYol);
+  if IzoleDeneme() and (ExpandConstant('{param:HATA|0}') = '1') then
+    Durum := 'deneme';
+  if (Durum = '') or (('{#ExeOzeti}' <> '') and (CompareText(Durum, '{#ExeOzeti}') <> 0)) then
   begin
-    Log('Kurulum sonrasi EXE yok — geri yukleme deneniyor');
+    Log('Kurulum sonrasi EXE dogrulanamadi — geri yukleme deneniyor');
+    VeriYuklemeBasarisiz := True;
     if (ProgramYedekDir <> '') and ProgramDosyalariniGeriYukle(ExpandConstant('{app}'), ProgramYedekDir) then
     begin
       BaglantiyiGeriYaz(ExpandConstant('{app}'));
-      VeriYuklemeBasarisiz := True;
-      SuppressibleMsgBox('Kurulum tamamlanamadı; önceki program dosyaları geri yüklendi.' + #13#10 +
-        'Yedek: ' + ProgramYedekDir, mbError, MB_OK, IDOK);
-    end;
+      SuppressibleMsgBox('Program dosyaları doğrulanamadı; önceki program dosyaları geri yüklendi.' + #13#10 +
+        'Veritabanı değiştirilmedi. Yedek: ' + ProgramYedekDir, mbError, MB_OK, IDOK);
+    end
+    else
+      SuppressibleMsgBox('Program dosyaları doğrulanamadı. Kurulumu yeniden çalıştırın.' + #13#10 +
+        'Veritabanı değiştirilmedi. ' + ProgramYedekDir, mbError, MB_OK, IDOK);
     exit;
   end;
   BaglantiyiGeriYaz(ExpandConstant('{app}'));
   RolBaglantisiYaz();
-  SetArrayLength(Satirlar, 6);
+  SetArrayLength(Satirlar, 8);
   Satirlar[0] := 'surum={#AppVersion}';
   Satirlar[1] := 'exe=' + ExeYol;
   Satirlar[2] := 'guncelleme=' + IntToStr(Ord(GuncelleSecildi()));
   Satirlar[3] := 'kaynak=' + MevcutKurulumKaynak;
   if GuncelleSecildi() then
-    Satirlar[4] := 'rol=korundu'
+  begin
+    if MakineSayfasi.SelectedValueIndex = 0 then
+      Satirlar[4] := 'rol=ana'
+    else
+      Satirlar[4] := 'rol=t2';
+  end
   else if TerminalSecildi() then
     Satirlar[4] := 'rol=terminal'
   else
     Satirlar[4] := 'rol=ana';
   Satirlar[5] := 'zaman=' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':');
+  Satirlar[6] := 'exe_sha256=' + Durum;
+  Satirlar[7] := 'program_yedegi=' + ProgramYedekDir;
   SaveStringsToUTF8File(ExpandConstant('{app}\KURULUM_SONUC.txt'), Satirlar, False);
   Durum := 'Kurulum OK surum={#AppVersion} app=' + ExpandConstant('{app}');
   Log(Durum);
 end;
 
+procedure MobilGuncelle();
+var
+  Kod: Integer;
+  Param, SonucDosya, Metin: String;
+  Icerik: AnsiString;
+  Satirlar: TArrayOfString;
+begin
+  if ('{#MobilDir}' = '') or VeriYuklemeBasarisiz or not GuncelleSecildi() or
+     (MakineSayfasi.SelectedValueIndex <> 0) then
+    exit;
+  WizardForm.StatusLabel.Caption := 'Mobil servis güncelleniyor, birkaç dakika sürebilir...';
+  ExtractTemporaryFile('kurulum_yardimci.ps1');
+  ExtractTemporaryFile('guncelle.ps1');
+  ExtractTemporaryFile('mobil_paket.zip');
+  SonucDosya := ExpandConstant('{tmp}\mobil_sonuc.txt');
+  Param := YardimciParam('Mobil', ExpandConstant('{app}')) +
+    ' -Paket "' + ExpandConstant('{tmp}\mobil_paket.zip') + '" -SHA256 {#MobilOzeti} -Sonuc "' + SonucDosya + '"';
+  if IzoleDeneme() then
+  begin
+    if not Exec(PowerShellYolu(), Param, '', SW_HIDE, ewWaitUntilTerminated, Kod) then
+      Kod := -1;
+  end
+  else if not ShellExec('runas', PowerShellYolu(), Param, '', SW_HIDE, ewWaitUntilTerminated, Kod) then
+    Kod := -1;
+  Metin := '';
+  if LoadStringFromFile(SonucDosya, Icerik) then
+    Metin := Trim(Utf8Decode(Icerik));
+  if (Length(Metin) > 0) and (Ord(Metin[1]) = $FEFF) then
+    Delete(Metin, 1, 1);
+  if Kod = 20 then
+    MobilSonuc := 'guncel'
+  else if Kod = 21 then
+    MobilSonuc := 'servis_yok'
+  else
+  begin
+    MobilSonuc := 'hata';
+    if Metin = '' then
+      Metin := 'Windows yönetici izni verilmedi veya mobil güncelleme başlatılamadı.';
+  end;
+  Log('Mobil sonuc=' + MobilSonuc + ' ' + Metin);
+  SetArrayLength(Satirlar, 2);
+  Satirlar[0] := 'mobil=' + MobilSonuc;
+  Satirlar[1] := 'mobil_ayrinti=' + Metin;
+  SaveStringsToUTF8File(ExpandConstant('{app}\KURULUM_SONUC.txt'), Satirlar, True);
+  if MobilSonuc = 'hata' then
+    SuppressibleMsgBox('Masaüstü programı {#AppVersion} sürümüne güncellendi, ancak mobil servis güncellenemedi.' + #13#10#13#10 + Metin + #13#10#13#10 +
+      'Önceki mobil servis korunur. Kurulumu yeniden çalıştırarak tekrar deneyebilirsiniz.', mbError, MB_OK, IDOK)
+  else if MobilSonuc = 'servis_yok' then
+    SuppressibleMsgBox('Masaüstü programı güncellendi.' + #13#10 + Metin, mbInformation, MB_OK, IDOK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    KurulumBasladi := True;
   if CurStep = ssPostInstall then
   begin
     KonumDosyasiYaz;
     VeriPaketiYukle;
     KurulumSonrasiDogrula;
-    MasaustuKisayollariniGuncelle;
+    KurulumBitti := True;
+    if not VeriYuklemeBasarisiz then
+    begin
+      MasaustuKisayollariniGuncelle;
+      MobilGuncelle;
+    end;
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID <> wpFinished then
+    exit;
+  if VeriYuklemeBasarisiz and (ProgramYedekDir <> '') then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Güncelleme tamamlanamadı';
+    WizardForm.FinishedLabel.Caption := 'Program dosyaları doğrulanamadı. Kurulumu yeniden çalıştırın.';
+  end
+  else if MobilSonuc = 'hata' then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Program güncellendi, mobil servis güncellenemedi';
+    WizardForm.FinishedLabel.Caption := 'Mobil servis için kurulumu yeniden çalıştırın. Ayrıntı: ' +
+      ExpandConstant('{app}\KURULUM_SONUC.txt');
+  end
+  else if MobilSonuc = 'guncel' then
+    WizardForm.FinishedLabel.Caption := 'Cin Muhasebe {#AppVersion} ve mobil servis güncellendi. ' +
+      'Programı mevcut masaüstü kısayolundan açabilirsiniz.';
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  if VeriYuklemeBasarisiz then
+    Result := 30
+  else if MobilSonuc = 'hata' then
+    Result := 31;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if KurulumBasladi and not KurulumBitti and (ProgramYedekDir <> '') then
+  begin
+    Log('Kurulum yarida kaldi — program dosyalari geri yukleniyor');
+    ProgramDosyalariniGeriYukle(ExpandConstant('{app}'), ProgramYedekDir);
+    BaglantiyiGeriYaz(ExpandConstant('{app}'));
   end;
 end;
 

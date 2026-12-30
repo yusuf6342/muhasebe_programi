@@ -175,7 +175,7 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
             w = None
             try:
                 w = fn()
-                app.update()
+                _olaylari_isle(app)
                 hatalar = [m for m in mesajlar[once_m:] if m[0] == "showerror"]
                 hatalar += [("geri çağrı", "", g) for g in geri_cagri_hatalari[once_g:]]
                 acik = w is None or (isinstance(w, tk.Misc) and bool(w.winfo_exists()))
@@ -206,7 +206,7 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
                     except tk.TclError:
                         pass
                 try:
-                    app.update()
+                    _olaylari_isle(app)
                 except tk.TclError:
                     pass
 
@@ -218,7 +218,7 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
                 bitis = time.monotonic() + 30
                 ekran = None
                 while time.monotonic() < bitis:
-                    app.update()
+                    _olaylari_isle(app)
                     ekran = app._ekran_yoneticisi.getir(anahtar)
                     if (
                         not getattr(app, "_busy_pending", False)
@@ -273,6 +273,10 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
         _dene("Stok yatırım verimliliği (hesapla)", lambda: _stok_verimlilik(app))
         _dene("KDV raporu (hesapla)", lambda: _kdv_raporu(app))
         _dene("Rapor PDF çıktısı", lambda: _pdf_denetimi(app, rapor.parent))
+        _dene("Yeni modüller ve işlem sıralaması", _yeni_moduller)
+        _dene("Finans → Tahsilat Makbuzları", lambda: _makbuz_listesi(app, "TAHSILAT"))
+        _dene("Finans → Ödeme Makbuzları", lambda: _makbuz_listesi(app, "ODEME"))
+        _dene("Sarf tüketim fişleri", lambda: _sarf_listesi(app))
         if kayit_dene:
             if db.DB_DIR_KAYNAGI != "MUHASEBE_DB_DIR":
                 basarisiz += 1
@@ -280,6 +284,9 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
             else:
                 _dene("Satın alma talebi: kaydet → listeden yeniden aç", lambda: _talep_kayit_denetimi(app))
                 _dene("Masraf dağıtımı: kaydet → listeden yeniden aç", lambda: _masraf_kayit_denetimi(app))
+                _dene("Çoklu lot + faturadan makbuz → yeniden aç", lambda: _lot_makbuz_denetimi(app, satirlar))
+                _dene("Fatura düzeltme: listeden aç → satır ekle → yeniden aç",
+                      lambda: _duzeltme_denetimi(app, satirlar, mesajlar))
     except Exception:
         basarisiz += 1
         satirlar.append("HATA  Program açılışı")
@@ -304,12 +311,22 @@ def calistir(rapor_yolu: str | Path, bootstrap, *, kayit_dene: bool = False) -> 
     return 0 if basarisiz == 0 else 1
 
 
+def _olaylari_isle(app, sure: float = 1.0) -> None:
+    """Tk olaylarını süre sınırıyla işler; sürekli zamanlayıcılar ``update()`` çağrısını bekletebilir."""
+    import _tkinter
+    import time
+
+    bitis = time.monotonic() + sure
+    while time.monotonic() < bitis and app.dooneevent(_tkinter.ALL_EVENTS | _tkinter.DONT_WAIT):
+        pass
+
+
 def _bekle(app, kosul, sure: float = 20.0) -> bool:
     import time
 
     bitis = time.monotonic() + sure
     while time.monotonic() < bitis:
-        app.update()
+        _olaylari_isle(app)
         if not getattr(app, "_busy_pending", False) and kosul():
             return True
         time.sleep(0.05)
@@ -329,7 +346,7 @@ def _ekstre_denetimi(app, metod: str):
     from cari_usd_rapor_ui import GORUNUM_TL, GORUNUM_USD
 
     getattr(app, metod)()
-    app.update()
+    _olaylari_isle(app)
     degerler = list(app.ekstre_musteri.cget("values") or ())
     if not degerler:
         return None
@@ -340,10 +357,10 @@ def _ekstre_denetimi(app, metod: str):
     )
     app.ekstre_gorunum.set(GORUNUM_TL)
     dugme.invoke()
-    app.update()
+    _olaylari_isle(app)
     app.ekstre_gorunum.set(GORUNUM_USD)
     dugme.invoke()
-    app.update()
+    _olaylari_isle(app)
     if app._ekstre_usd is None or not app._ekstre_usd.winfo_ismapped():
         raise RuntimeError("USD karşılığı görünümü açılmadı")
     if not app._ekstre_usd.tablo.get_children():
@@ -419,7 +436,7 @@ def _rapor_menusu(app):
     from ana_panel_ui import raporlar_menusu_goster
 
     raporlar_menusu_goster(app)
-    app.update()
+    _olaylari_isle(app)
     return None
 
 
@@ -427,7 +444,7 @@ def _stok_raporlari(app):
     from stok_rapor_ui import stok_raporlari_menusu_goster
 
     stok_raporlari_menusu_goster(app)
-    app.update()
+    _olaylari_isle(app)
     return None
 
 
@@ -565,6 +582,251 @@ def _masraf_kayit_denetimi(app):
     ]:
         raise RuntimeError("yeniden açılan dağıtım kaydedilen bilgileri göstermiyor")
     return d2
+
+
+def _yeni_moduller():
+    import importlib
+    from datetime import date
+
+    from database.islem_siralama import kayitlari_sirala
+
+    for ad in ("alis_siparis_aktarim_ui", "evrak_acilis", "fatura_kaynak_ui", "islem_liste_sira_ui",
+               "konsinye_kaynak_ui", "rapor_izleyici_ui", "sarf_tuketim_cikti", "satis_lot_ui",
+               "stok_kapsam_ui", "fatura_duzeltme_ui", "database.fatura_duzeltme_service", "stok_kart_islem_ui", "ui_islem_saati", "valor_gun_ui",
+               "database.kar_zarar_izleme", "database.olay_zaman_service", "database.valor_gun_service"):
+        importlib.import_module(ad)
+    g = date(2026, 1, 5)
+    sira = kayitlari_sirala([{"id": 1, "tarih": g, "islem_saati": "09:00"},
+                             {"id": 2, "tarih": g, "islem_saati": "15:30"}])
+    if [k["id"] for k in sira] != [2, 1]:
+        raise RuntimeError("en yeni işlem üstte değil")
+
+
+def _makbuz_listesi(app, tur):
+    from makbuz_liste_ui import kasa_makbuzlari_sayfasi
+
+    e = kasa_makbuzlari_sayfasi(app, makbuz_turu=tur)
+    if not _bekle(app, lambda: str(e["ozet"].cget("text")) != "Yükleniyor…"):
+        raise RuntimeError("makbuz listesi yüklenmedi")
+    if "yüklenemedi" in str(e["ozet"].cget("text")):
+        raise RuntimeError(str(e["ozet"].cget("text")))
+
+
+def _sarf_listesi(app):
+    from sarf_tuketim_ui import sarf_listesi_goster
+
+    sarf_listesi_goster(app)
+    _olaylari_isle(app)
+
+
+def _lot_makbuz_denetimi(app, rapor: list):
+    import time
+    import uuid
+    from datetime import date
+    from decimal import Decimal as D
+
+    from sqlalchemy import select
+
+    from app import SatisFaturasiDialog
+    from database import kayit_kaynagi, ortak_makbuz_service as om, satis_lot_service as sls
+    from database.alis_faturasi_service import AlisFaturasiService
+    from database.database import get_session
+    from database.models.cari import Cari
+    from database.models.finans import FinansHesabi
+    from database.models.stok import StokKarti
+    from database.satis_faturasi_service import SatisFaturasiService
+
+    kod = "LOT" + uuid.uuid4().hex[:6].upper()
+    bugun = date.today()
+    with get_session() as s:
+        s.add(StokKarti(stok_kodu=kod, stok_adi="Lot Deneme", birim="Adet", aktif=True, is_deleted=False))
+        for ek, tur in (("T", "Tedarikçi"), ("M", "Müşteri")):
+            if s.scalar(select(Cari.id).where(Cari.cari_kodu == "LOT" + ek)) is None:
+                s.add(Cari(cari_kodu="LOT" + ek, unvan=f"Lot Deneme {tur}", cari_turu=tur, aktif=True))
+    with get_session() as s:
+        ted = s.scalar(select(Cari.id).where(Cari.cari_kodu == "LOTT"))
+        mus = s.scalar(select(Cari.id).where(Cari.cari_kodu == "LOTM"))
+        kasa = s.scalar(select(FinansHesabi.hesap_adi).where(FinansHesabi.hesap_turu == "KASA"))
+
+    def satir(m, f, **ek):
+        return {"urun_kodu": kod, "urun_adi": "Lot Deneme", "miktar": D(m), "birim": "Adet",
+                "birim_fiyat": D(f), "iskonto_orani": D(0), "kdv_orani": D(20), **ek}
+
+    bas = {"fatura_tarihi": bugun, "vade_tarihi": bugun, "depo": "ANA DEPO"}
+    for ad, fiyat in (("A", 40), ("B", 60)):
+        a = AlisFaturasiService.kaydet({**bas, "cari_id": ted, "odeme_tutari": D(0)},
+                                       [satir(10, fiyat, lot_no=f"{kod}{ad}")])
+        if not AlisFaturasiService.getir(a.id).onaylandi:
+            AlisFaturasiService.onayla(a.id)
+    lotlar = [x["lot_id"] for x in sls.secenekler(kod, "Adet", "ANA DEPO", bugun)["lotlar"]]
+    if len(lotlar) != 2:
+        raise RuntimeError(f"iki lot bekleniyordu: {lotlar}")
+    istenen = {lotlar[0]: D(3), lotlar[1]: D(4)}
+    f = SatisFaturasiService.kaydet({**bas, "cari_id": mus}, [satir(
+        7, 100, lot_secim=sls.MANUEL, lot_tahsisleri=[{"lot_id": k, "miktar": v} for k, v in istenen.items()])])
+    SatisFaturasiService.onayla(f.id)
+    f = SatisFaturasiService.getir(f.id)
+    gelen = {t["lot_id"]: t["miktar"] for t in sls.ozet_oku(f.id).get(f.satirlar[0].id, [])}
+    if gelen != istenen:
+        raise RuntimeError(f"lot dağılımı farklı: {gelen}")
+    if f.id not in kayit_kaynagi.satis_kaynaklari([f.id]):
+        raise RuntimeError("kayıt kaynağı okunamadı")
+    if kasa:
+        m = om.faturadan_kaydet("satis", f.id, tarih=bugun, tutar=D(100), odeme_sekli="NAKİT / KASA",
+                                hesap=kasa, istek_anahtari=uuid.uuid4().hex)
+        r = om.bul("makbuz", m.id)
+        if [x[1] for x in r["faturalar"]] != [f.id]:
+            raise RuntimeError("makbuz faturaya bağlanmadı")
+        om.kalici_sil(om.silme_ozeti(r))
+    t = time.monotonic()
+    d = SatisFaturasiDialog(app, fatura=SatisFaturasiService.getir(f.id))
+    _olaylari_isle(app)
+    rapor.append(f"      kayıtlı satış faturası açılışı {time.monotonic() - t:.2f} sn; makbuz={'var' if kasa else 'kasa yok'}")
+    return d
+
+
+def _duzeltme_denetimi(app, rapor: list, mesajlar: list):
+    import uuid
+    from datetime import date
+    from decimal import Decimal as D
+
+    from sqlalchemy import select
+
+    from alis_ui import AlisFaturasiDialog
+    from app import SatisFaturasiDialog
+    from database import kayit_kaynagi, satis_lot_service as sls
+    from database.alis_faturasi_service import AlisFaturasiService as A
+    from database.database import get_session
+    from database.models.cari import Cari, SatisHareketi
+    from database.models.finans import FinansHareketi, FinansHesabi
+    from database.models.stok import StokHareketi, StokKarti
+    from database.satis_faturasi_service import SatisFaturasiService as S
+    from fatura_urun_aktar_service import urun_seciminden_aktar
+
+    def kontrol(kosul, metin):
+        if not kosul:
+            raise RuntimeError(f"{metin} | son mesajlar: {mesajlar[-3:]}")
+
+    ek = uuid.uuid4().hex[:5].upper()
+    k1, k2 = f"R45{ek}", f"R35{ek}"
+    adlar = {k1: "CANEX 45 CM RAY", k2: "CANEX 35 CM RAY"}
+    bugun = date.today()
+    with get_session() as s:
+        for k, ad in adlar.items():
+            s.add(StokKarti(stok_kodu=k, stok_adi=ad, birim="Takım", aktif=True, is_deleted=False))
+        t = Cari(cari_kodu="DT" + ek, unvan=f"Düzeltme Tedarikçi {ek}", cari_turu="Tedarikçi", aktif=True)
+        m = Cari(cari_kodu="DM" + ek, unvan=f"Düzeltme Müşteri {ek}", cari_turu="Müşteri", aktif=True)
+        s.add_all([t, m])
+        s.flush()
+        ted, mus = t.id, m.id
+        kasa = s.scalar(select(FinansHesabi.hesap_adi).where(FinansHesabi.hesap_turu == "KASA"))
+        if not kasa:
+            kasa = "DENEME KASA"
+            s.add(FinansHesabi(hesap_adi=kasa, hesap_turu="KASA", aktif=True))
+
+    def satir(k, miktar, fiyat):
+        return {"urun_kodu": k, "urun_adi": adlar[k], "miktar": D(miktar), "birim": "Takım",
+                "birim_fiyat": D(fiyat), "iskonto_orani": D(0), "kdv_orani": D(0)}
+
+    def durum(no):
+        with get_session() as s:
+            h = [(x.id, x.lot_id, D(x.miktar)) for x in s.scalars(
+                select(StokHareketi).where(StokHareketi.belge_no == no).order_by(StokHareketi.id))]
+            c = [(abs(D(x.satis_tutari)), abs(D(x.kalan_acik_tutar))) for x in s.scalars(
+                select(SatisHareketi).where(SatisHareketi.belge_no == no))]
+            f = [(x.id, D(x.tutar)) for x in s.scalars(select(FinansHareketi).order_by(FinansHareketi.id))]
+        return h, c, f
+
+    def ac(sinif, fid, once=None):
+        d = sinif(app)
+        _olaylari_isle(app)
+        d._fatura_listesini_ac()
+        liste = d._bagli_fatura_liste_pencere
+        kontrol(_bekle(app, lambda: liste.tablo.exists(str(fid))), f"fatura {fid} listede yok")
+        if once:
+            once(liste)
+        liste.tablo.selection_set(str(fid))
+        # Yeni satış formu varsayılan müşteriyle açılabilir; boş formdan geçişi onayla.
+        d._fatura_form_kirli = False
+        d._fatura_kirli_mi = lambda: False
+        try:
+            liste.seciliyi_ac()
+        finally:
+            del d._fatura_kirli_mi
+        kontrol(_bekle(app, lambda: getattr(d.fatura, "id", None) == fid), "fatura listeden açılmadı")
+        _bekle(app, lambda: False, 0.6)
+        return d
+
+    bas = {"fatura_tarihi": bugun, "vade_tarihi": bugun, "depo": "ANA DEPO"}
+    a = A.kaydet({**bas, "cari_id": ted, "odeme_tutari": D(0)}, [satir(k1, 300, 240)])
+    if not A.getir(a.id).onaylandi:
+        A.onayla(a.id)
+    a = A.getir(a.id)
+    f = S.kaydet({**bas, "cari_id": mus}, [satir(k1, 100, 300)], tahsilat_verileri=[
+        {"tahsilat_tarihi": bugun, "tutar": D(30000), "odeme_sekli": "NAKİT / KASA", "hesap": kasa}])
+    S.onayla(f.id)
+    f = S.getir(f.id)
+    h0, c0, fin0 = durum(a.fatura_no)
+    s0, sc0, _ = durum(f.fatura_no)
+    kontrol(c0 == [(D(72000), D(72000))] and sc0 == [(D(30000), D(0))], f"başlangıç {c0} {sc0}")
+
+    d = ac(AlisFaturasiDialog, a.id)
+    kontrol(d._alis_kilitli() and d.duzelt_btn.winfo_manager(), "Düzelt düğmesi yok")
+    kontrol(d.duzelt() and not d._alis_kilitli(), "düzeltme kipi açılmadı")
+    i = d._alis_fatura_urun_ekle((k2, adlar[k2], "Takım"), None)
+    d.alis_fatura_hucre_uygula(i, "miktar", "36")
+    d.alis_fatura_hucre_uygula(i, "fiyat", "220")
+    d.alis_fatura_hucre_uygula(i, "kdv", "0")
+    kontrol(d.kaydet(), "alış düzeltmesi kaydedilemedi")
+    d.destroy()
+    h1, c1, fin1 = durum(a.fatura_no)
+    kontrol(c1 == [(D(79920), D(79920))], f"cari farkı {c1}")
+    kontrol(len(h1) == 2 and h1[:1] == h0 and h1[1][2] == 36, f"stok {h1}")
+    kontrol(durum(f.fatura_no)[0] == s0 and fin1 == fin0, "bağlı satış veya ödeme değişti")
+
+    d = ac(AlisFaturasiDialog, a.id)
+    kontrol(len(d.satirlar) == 2 and d.satirlar[0]["satir_id"] == a.satirlar[0].id, "satırlar korunmadı")
+    kontrol(D(d._alis_net_toplam) == D(79920), f"ekran toplamı {d._alis_net_toplam}")
+    surum = d.fatura.row_version
+    d.duzelt()
+    kontrol(d.kaydet(), "tekrar kayıt başarısız")
+    d.destroy()
+    g = A.getir(a.id)
+    kontrol(g.onaylandi and g.row_version == surum and durum(a.fatura_no) == (h1, c1, fin1),
+            "değişikliksiz kayıt veriyi değiştirdi")
+    rapor.append(f"      alış {a.fatura_no}: 72.000,00 → 79.920,00; cari farkı 7.920,00; "
+                 "yeniden açma ve değişikliksiz kayıt doğru")
+
+    kaynak = kayit_kaynagi.satis_kaynaklari([f.id])[f.id]
+
+    def sutunlar(liste):
+        gor = [liste.tablo.set(str(f.id), k) for k in ("satisi_giren", "kayit_kaynagi", "kayit_cihazi")]
+        kontrol(not kaynak["eski"] and gor == [kaynak["kullanici"], kaynak["kaynak"], kaynak["cihaz"]],
+                f"kaynak sütunları {gor} {kaynak}")
+        rapor.append("      Satışı Giren / Kayıt Kaynağı / Cihaz: " + " / ".join(gor))
+
+    d = ac(SatisFaturasiDialog, f.id, sutunlar)
+    kontrol(d.duzelt_btn.winfo_manager() and d.duzelt() and not d._fatura_kilitli, "satış düzeltmesi açılmadı")
+    lot = sls.secenekler(k1, "Takım", "ANA DEPO", bugun, duzeltme=(f.id, f.satirlar[0].id))["lotlar"]
+    kontrol(lot and lot[0]["kullanilabilir"] == 300, f"lot seçimi kendi çıkışını saymadı {lot}")
+    kontrol(d._duzeltmeyi_kaydet(bildirim=False), "satış değişikliksiz kayıt başarısız")
+    kontrol(S.getir(f.id).row_version == f.row_version, "değişikliksiz satış kaydı veriyi değiştirdi")
+    d.duzelt()
+    i = urun_seciminden_aktar(d, (k2, adlar[k2], "Takım", 36, 300, "", 0))
+    d.satirlar[i].update(miktar="2", birim_satis_fiyati="300", kdv_orani="0", fiyat_kdv_dahil=False)
+    d._satir_listesini_yenile()
+    d._toplamlari_guncelle()
+    kontrol(D(d._hesaplanan_genel) == D(30600), f"satış ekran toplamı {d._hesaplanan_genel}")
+    kontrol(d._duzeltmeyi_kaydet(bildirim=False), "satış düzeltmesi kaydedilemedi")
+    d.destroy()
+    s1, sc1, fin2 = durum(f.fatura_no)
+    g = S.getir(f.id)
+    kontrol(g.onaylandi and len(g.satirlar) == 2 and sc1 == [(D(30600), D(600))], f"satış farkı {sc1}")
+    kontrol(s1[:1] == s0 and len(s1) == 2 and fin2 == fin0 and len(g.tahsilatlar) == 1,
+            "satış stoğu veya tahsilat bozuldu")
+    rapor.append(f"      tahsil edilmiş satış {f.fatura_no}: 30.000,00 → 30.600,00; açık 600,00; "
+                 "tahsilat değişmedi")
+    return ac(SatisFaturasiDialog, f.id)
 
 
 def _stok_yukle(stok_id: int):

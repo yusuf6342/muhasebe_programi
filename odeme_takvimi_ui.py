@@ -161,6 +161,9 @@ class OdemeTakvimiSayfasi(tk.Frame):
 
     def yenile(self) -> None:
         secili = self._secili_anahtar()
+        from database.kmh_ay_sonu_plan_service import degisim_imzasi
+
+        self._kmh_imza = degisim_imzasi()
         try:
             self._veri = ots.hesapla(self._bugun_fn())
         except Exception as hata:  # noqa: BLE001
@@ -181,9 +184,26 @@ class OdemeTakvimiSayfasi(tk.Frame):
             imza = (degisim_sayaci(), ots.donem(self._bugun_fn())[0], self._firma())
             if imza != self._imza:
                 self.yenile()
+            else:
+                # Başka terminaldeki KMH hareketi yerel sayacı artırmaz
+                self._kmh_tur = getattr(self, "_kmh_tur", 0) + 1
+                if (self._kmh_tur % 10 == 0 and not getattr(self, "_kmh_sorgu", False)
+                        and self.winfo_ismapped()):
+                    from database.kmh_ay_sonu_plan_service import degisim_imzasi
+                    from ui_bg import arka_planda
+
+                    onceki = getattr(self, "_kmh_imza", ())
+                    self._kmh_sorgu = True
+                    arka_planda(self, degisim_imzasi, lambda y: self._kmh_imza_geldi(onceki, y),
+                                lambda _e: setattr(self, "_kmh_sorgu", False))
         except Exception:  # noqa: BLE001
             pass
         self._yoklama = self.after(YOKLAMA_MS, self._yokla)
+
+    def _kmh_imza_geldi(self, onceki, yeni) -> None:
+        self._kmh_sorgu = False
+        if yeni and yeni != onceki and onceki == getattr(self, "_kmh_imza", ()) and self.winfo_exists():
+            self.yenile()
 
     def destroy(self):
         if self._yoklama is not None:

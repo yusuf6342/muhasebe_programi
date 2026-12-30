@@ -94,6 +94,7 @@ TEMEL_ANAHTARLAR: dict[str, tuple[str, ...]] = {
     "nakit_avans_kullandirim": ("nakit_avans_borcu",),
     "nakit_avans_taksit": ("nakit_avans_borcu",),
     "kur_farki": (),
+    "sarf_tuketim": (),
 }
 
 KESINLESME_OLAYLARI = {t["fn"]: evrak for evrak, t in EVRAKLAR.items()}
@@ -114,6 +115,7 @@ IPTAL_OLAYLARI = {
     "nakit_avans_kullandirim_iptal": "nakit_avans_kullandirim",
     "nakit_avans_taksit_iptal": "nakit_avans_taksit",
     "kur_farki_iptal": "kur_farki",
+    "sarf_tuketim_iptal": "sarf_tuketim",
 }
 
 
@@ -653,6 +655,16 @@ class MuhasebelestirmeService:
         except _tablo_yok:
             pass
 
+        from sqlalchemy import inspect as _inspect
+
+        if _inspect(session.connection()).has_table("sarf_tuketim_fisleri"):
+            from database.models.sarf_tuketim import DURUM_ONAYLI, SarfTuketimFisi
+
+            ekle("sarf_tuketim",
+                 select(SarfTuketimFisi.id, SarfTuketimFisi.fis_no, SarfTuketimFisi.fis_tarihi, text("NULL"),
+                        SarfTuketimFisi.kullanim_yeri, SarfTuketimFisi.gider_tutari, text("'TRY'"))
+                 .where(SarfTuketimFisi.durum == DURUM_ONAYLI, SarfTuketimFisi.gider_tutari > 0))
+
         return sonuc
 
     @staticmethod
@@ -1140,6 +1152,15 @@ class MuhasebelestirmeService:
                 "iptal": (t.durum or "").upper() == "IPTAL" or not bool(t.aktif),
                 "kesin": (t.durum or "").upper() == "KARTA_ISLENDI",
             }
+        if evrak == "sarf_tuketim":
+            from database.models.sarf_tuketim import DURUM_IPTAL, DURUM_ONAYLI, SarfTuketimFisi
+
+            f = session.get(SarfTuketimFisi, kid)
+            if f is None:
+                return None
+            return {"no": f.fis_no, "tarih": f.fis_tarihi, "cari_id": None, "cari_adi": f.kullanim_yeri,
+                    "tutar": decimal(f.gider_tutari or 0), "para_birimi": "TRY",
+                    "iptal": f.durum == DURUM_IPTAL, "kesin": f.durum == DURUM_ONAYLI}
         raise ValueError(f"Desteklenmeyen evrak türü: {evrak}")
 
     # ================================================================ durum kaydı

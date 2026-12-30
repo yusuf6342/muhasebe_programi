@@ -32,6 +32,7 @@ STOKLAR_HUB_KARTLARI: tuple[tuple[str, str, str], ...] = (
     ("DEPOLAR", "Depo kartları ve depo bakiyeleri", "depo"),
     ("DEPO TRANSFERLERİ", "Kaynak depodan hedef depoya aktarım", "transfer"),
     ("STOK SAYIM FİŞLERİ", "Sayım fişleri listesi, yeni sayım, fark önizleme ve onay", "sayim"),
+    ("SARF TÜKETİM FİŞLERİ", "İşletmede kullanılan sarf malzemelerinin tüketim fişleri", "sarf_tuketim"),
     ("KONSİNYE TAKİBİ", "Verilen / alınan konsinye, satış bildirimi ve iade", "konsinye"),
     ("BARKOD / BİRİM", "Barkod basımı ve birim dönüştürücü", "barkod"),
     ("BİRİM DÖNÜŞTÜRÜCÜ", "Ürün seçip birim, fiyat ve barkod tanımları", "birim_donusturucu"),
@@ -205,6 +206,7 @@ def _hub_komutlar(app) -> dict[str, Callable]:
         "depo": lambda: depolar_goster(app),
         "transfer": app.depo_transfer_fisi_goster,
         "sayim": lambda: stok_sayim_goster(app),
+        "sarf_tuketim": lambda: __import__("sarf_tuketim_ui", fromlist=["sarf_listesi_goster"]).sarf_listesi_goster(app),
         "konsinye": lambda: __import__(
             "konsinye_ui", fromlist=["konsinye_takibi_goster"]
         ).konsinye_takibi_goster(app),

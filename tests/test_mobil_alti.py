@@ -333,8 +333,9 @@ def calistir(ayar_yolu):
 
     @test
     def birlesik_geri_alma_ve_tekrar():
-        for tur in ("satis_fatura", "alis_fatura"):
-            cid = cari("Tedarikçi" if tur == "alis_fatura" else "Müşteri")
+        # Satış faturası kaydı tahsilat oluşturmaz; birleşik ödeme yalnız alış faturasında kalır.
+        for tur in ("alis_fatura",):
+            cid = cari("Tedarikçi")
             v = belge(tur, cid, [satir(2, 100)], odemeler=[odeme("nakit", 50), odeme("havale", 70)])
             req = hazir(tur, v)
             once = durum()

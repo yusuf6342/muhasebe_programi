@@ -111,6 +111,11 @@ def kontrol(dialog) -> bool:
     """Toplam hesabından önce çağrılır. Eski hedef geçersizse temizler; temizlediyse True."""
     if getattr(dialog, "_uzlasma_kontrol_icinde", False):
         return False
+    if getattr(dialog, "_duzeltme_id", None) and not getattr(dialog, "_fatura_yukleniyor", False):
+        from fatura_duzeltme_ui import neti_koru
+
+        if neti_koru(dialog):
+            return False
     if getattr(dialog, "_fatura_yukleniyor", False):
         sifirla(dialog)
         return False

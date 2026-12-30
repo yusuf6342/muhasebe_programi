@@ -372,6 +372,8 @@ def banka_hareketleri_sayfasi_goster(app):
 
     def _siralama_tik(kolon):
         if kolon == "sira":
+            filtre_ui._siralama = durum.get("siralama")
+            filtre_ui.basliklari_guncelle()
             return
         durum["siralama"] = getattr(filtre_ui, "_siralama", None) or (kolon, False)
         _ciz()
@@ -386,6 +388,7 @@ def banka_hareketleri_sayfasi_goster(app):
         set_filtre=_set_filtre,
         yenile_cb=lambda: _ciz(),
         siralama_cb=_siralama_tik,
+        zaman_kolonlari=("tarih", "saat"),
         baslik_goster=True,
         secenekler={
             "yon": ["Giriş", "Çıkış", "Nötr"],
@@ -695,10 +698,11 @@ def banka_hareketleri_sayfasi_goster(app):
         if f_uygula:
             satirlar = [s for s in satirlar if kolon_filtre_uygun(s, f_uygula)]
         sk = durum.get("siralama")
-        if sk:
+        if sk and sk[0] != "sira":
             kolon, azalan = sk
-            if kolon != "sira":
-                satirlar = sirala_satirlar(satirlar, kolon, azalan=bool(azalan))
+            satirlar = sirala_satirlar(satirlar, kolon, azalan=bool(azalan))
+        else:
+            satirlar = sirala_satirlar(satirlar, "tarih", azalan=True)
         durum["filtreli"] = satirlar
 
         # Özet: tüm filtreli sonuç (yalnız sayfa değil)
@@ -770,6 +774,7 @@ def banka_hareketleri_sayfasi_goster(app):
         )
 
         onceki_sec = set(tablo.selection())
+        kaydir = tablo.yview()[0]
         for item in tablo.get_children():
             tablo.delete(item)
         bas_sira = sayfa * SAYFA_BOYUT
@@ -780,8 +785,10 @@ def banka_hareketleri_sayfasi_goster(app):
         for iid in onceki_sec:
             if iid in tablo.get_children():
                 tablo.selection_add(iid)
+        tablo.yview_moveto(kaydir)
         try:
-            filtre_ui.basliklari_guncelle(durum.get("siralama"))
+            filtre_ui._siralama = tuple(durum["siralama"]) if durum.get("siralama") else None
+            filtre_ui.basliklari_guncelle()
             filtre_ui.genislikleri_senkronla()
         except Exception:
             pass
@@ -789,10 +796,12 @@ def banka_hareketleri_sayfasi_goster(app):
     def _onceki_sayfa():
         durum["sayfa"] = max(0, int(durum.get("sayfa") or 0) - 1)
         _ciz()
+        tablo.yview_moveto(0)
 
     def _sonraki_sayfa():
         durum["sayfa"] = int(durum.get("sayfa") or 0) + 1
         _ciz()
+        tablo.yview_moveto(0)
 
     ttk.Button(sayfa_bar, text="‹ Önceki", command=_onceki_sayfa).pack(side="right", padx=4)
     ttk.Button(sayfa_bar, text="Sonraki ›", command=_sonraki_sayfa).pack(side="right")

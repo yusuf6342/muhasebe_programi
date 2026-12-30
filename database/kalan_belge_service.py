@@ -572,6 +572,7 @@ def kalan_siparisler(
                         "siparis_id": siparis.id,
                         "siparis_satiri_id": satir.id,
                         "siparis_tarihi": siparis.siparis_tarihi,
+                        "islem_saati": getattr(siparis, "siparis_saati", None),
                         "termin_tarihi": siparis.termin_tarihi,
                         "siparis_no": siparis.siparis_no,
                         "musteri_kodu": musteri_obj.cari_kodu if musteri_obj else "",

@@ -899,8 +899,33 @@ class BankaDekontService:
 
     @staticmethod
     def gelir_etkisi_tl(baslangic: date, bitis: date) -> Decimal:
+        return _q(sum((k["tl"] for k in BankaDekontService.gelir_kayitlari(baslangic, bitis)), SIFIR))
+
+    @staticmethod
+    def gelir_kayitlari(baslangic: date, bitis: date) -> list[dict[str, Any]]:
+        """Gelir hesabına bağlı dekontların işaretli gelir etkisi."""
         BankaDekontService.ensure_schema()
-        toplam = SIFIR
+        kayitlar: list[dict[str, Any]] = []
+
+        def _ekle(dekont, kart, tarih, tutar, aciklama):
+            tutar = _q(tutar)
+            kayitlar.append({
+                "tarih": tarih,
+                "evrak_turu": "Banka dekontu",
+                "belge_no": dekont.belge_no or "",
+                "cari_banka": "—",
+                "hesap": f"{kart.hizmet_kodu} — {kart.hizmet_adi}",
+                "aciklama": aciklama or "",
+                "belge_tutar": _q(dekont.tutar),
+                "katki": tutar,
+                "pb": (dekont.para_birimi or "TRY").upper(),
+                "tl": tutar,
+                "satir_id": int(dekont.id),
+                "sube_id": None,
+                "gelir_turu": "Banka dekontu geliri",
+                "ac": {"modul": "banka_dekont", "id": int(dekont.id), "belge_no": dekont.belge_no or ""},
+            })
+
         with get_session() as session:
             rows = session.execute(
                 select(BankaBorcAlacakDekont, HizmetKarti)
@@ -912,10 +937,11 @@ class BankaDekontService:
                     HizmetKarti.hizmet_turu == "GELIR",
                 )
             ).all()
-            for dekont, _kart in rows:
+            for dekont, kart in rows:
                 if dekont.mevcut_hareket_id:
                     continue
-                toplam += dekont.tl_karsiligi if dekont.tur == TUR_BORC else -dekont.tl_karsiligi
+                _ekle(dekont, kart, dekont.tarih,
+                      dekont.tl_karsiligi if dekont.tur == TUR_BORC else -dekont.tl_karsiligi, dekont.aciklama)
             iptaller = session.execute(
                 select(BankaBorcAlacakDekont, HizmetKarti)
                 .join(HizmetKarti, HizmetKarti.id == BankaBorcAlacakDekont.hizmet_id)
@@ -926,12 +952,14 @@ class BankaDekontService:
                     HizmetKarti.hizmet_turu == "GELIR",
                 )
             ).all()
-            for dekont, _kart in iptaller:
+            for dekont, kart in iptaller:
                 if dekont.mevcut_hareket_id:
                     continue
                 # Ters kayıt, özgün gelir etkisini iptal döneminde geri alır.
-                toplam += -dekont.tl_karsiligi if dekont.tur == TUR_BORC else dekont.tl_karsiligi
-        return _q(toplam)
+                _ekle(dekont, kart, dekont.iptal_tarihi,
+                      -dekont.tl_karsiligi if dekont.tur == TUR_BORC else dekont.tl_karsiligi,
+                      f"İptal: {dekont.aciklama}")
+        return kayitlar
 
     @staticmethod
     def gider_satirlari(baslangic: date, bitis: date, session) -> list[dict[str, Any]]:

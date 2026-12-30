@@ -6,7 +6,9 @@ import tkinter as tk
 from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
+from database.stok_kapsam import DURUM_BASLIGI, kapsam_etiketi
 from satis_tema import ACIK_BG, IKINCIL, LACIVERT, font, tk_buton, treeview_stil
+from stok_kapsam_ui import StokKapsamSecici
 from stoklar_ui import _liste_ust
 
 KOLONLAR = (
@@ -21,7 +23,7 @@ KOLONLAR = (
     ("giris", "Giriş", 90),
     ("cikis", "Çıkış", 90),
     ("kalan", "Kalan", 90),
-    ("durum", "Durum", 70),
+    ("durum", DURUM_BASLIGI, 95),
     ("deger", "Kayıtlı değer", 110),
     ("pb", "PB", 50),
     ("acilis", "Kart açılış", 100),
@@ -57,10 +59,9 @@ def stok_demirbas_raporu_goster(app) -> None:
     depo = ttk.Combobox(ust, state="readonly", width=18, values=depo_adlari)
     depo.set("Tümü")
     depo.pack(side="left", padx=(4, 10))
-    tk.Label(ust, text="Durum", bg=ACIK_BG).pack(side="left")
-    durum = ttk.Combobox(ust, state="readonly", width=10, values=("Tümü", "Aktif", "Pasif"))
-    durum.set("Tümü")
-    durum.pack(side="left", padx=(4, 10))
+    durum = StokKapsamSecici(ust, on_change=lambda _k: filtre_degisti())
+    durum.pack(side="left", padx=(0, 10))
+    app.stok_demirbas_kapsam_secici = durum
     sifir = tk.IntVar(value=1)
     tk.Checkbutton(
         ust, text="Sıfır miktarlı kartları göster", variable=sifir, bg=ACIK_BG
@@ -162,6 +163,16 @@ def stok_demirbas_raporu_goster(app) -> None:
             pass
         ozet_lbl.configure(text=_ozet(gorunen, ham))
 
+    def bosalt():
+        secili["anahtar"] = None
+        ham.clear()
+        tablo.delete(*tablo.get_children())
+        ozet_lbl.configure(text="")
+
+    def filtre_degisti():
+        bosalt()
+        yenile()
+
     def yenile():
         istek["n"] += 1
         bu = istek["n"]
@@ -169,12 +180,13 @@ def stok_demirbas_raporu_goster(app) -> None:
             veri = rapor_oku(
                 kapsam={"Demirbaş": "demirbas", "Ticari Stok": "ticari", "Tümü": "tumu"}[kapsam.get()],
                 depo=None if depo.get() in ("", "Tümü") else depo.get(),
-                durum={"Tümü": "tumu", "Aktif": "aktif", "Pasif": "pasif"}[durum.get()],
+                durum=durum.kapsam(),
                 sifir_goster=bool(sifir.get()),
                 arama=arama.get().strip(),
                 bakiye_tarihi=_tarih(tarih_e.get()),
             )
         except Exception as exc:
+            bosalt()
             not_lbl.configure(text=f"Rapor okunamadı: {exc}")
             return
         if bu != istek["n"] or not tablo.winfo_exists():
@@ -192,7 +204,7 @@ def stok_demirbas_raporu_goster(app) -> None:
     def temizle():
         kapsam.set("Demirbaş")
         depo.set("Tümü")
-        durum.set("Tümü")
+        durum.sifirla()
         sifir.set(1)
         arama.delete(0, "end")
         tarih_e.delete(0, "end")
@@ -201,7 +213,24 @@ def stok_demirbas_raporu_goster(app) -> None:
             sutun.temizle_hepsi()
         except Exception:
             pass
-        yenile()
+        filtre_degisti()
+
+    def kolon_ayarlari():
+        from stok_rapor_ui import _kolon_ayarlari
+
+        pencere = _kolon_ayarlari(app, tablo, basliklar)
+        eski = pencere.uygula
+
+        def uygula():
+            eski()
+            sutun.gorunurluk_ayarla(_gorunen_kolonlar(tablo, kolonlar))
+            ciz()
+
+        for w in pencere.winfo_children():
+            if isinstance(w, ttk.Button):
+                w.configure(command=uygula)
+        pencere.uygula = uygula
+        return pencere
 
     def kart_ac():
         r = secili_satir()
@@ -247,7 +276,7 @@ def stok_demirbas_raporu_goster(app) -> None:
         )
         if not yol:
             return
-        _excel(yol, gorunen)
+        _excel(yol, gorunen, kolonlar=_gorunen_kolonlar(tablo, kolonlar), kapsam=kapsam_etiketi(durum.kapsam()))
         messagebox.showinfo("Excel", yol, parent=app)
 
     for metin, komut in (
@@ -256,6 +285,7 @@ def stok_demirbas_raporu_goster(app) -> None:
         ("Kartı Aç", kart_ac),
         ("Hareketleri Aç", hareket_ac),
         ("Excel", excel),
+        ("Kolon Ayarları", kolon_ayarlari),
     ):
         tk_buton(alt, metin, komut, rol="ara").pack(side="left", padx=(0, 6))
 
@@ -278,12 +308,11 @@ def stok_demirbas_raporu_goster(app) -> None:
             pass
 
     izle.son = None
-    kapsam.bind("<<ComboboxSelected>>", lambda _e: yenile())
-    depo.bind("<<ComboboxSelected>>", lambda _e: yenile())
-    durum.bind("<<ComboboxSelected>>", lambda _e: yenile())
-    sifir.trace_add("write", lambda *_a: yenile())
-    arama.bind("<Return>", lambda _e: yenile())
-    tarih_e.bind("<Return>", lambda _e: yenile())
+    kapsam.bind("<<ComboboxSelected>>", lambda _e: filtre_degisti())
+    depo.bind("<<ComboboxSelected>>", lambda _e: filtre_degisti())
+    sifir.trace_add("write", lambda *_a: filtre_degisti())
+    arama.bind("<Return>", lambda _e: filtre_degisti())
+    tarih_e.bind("<Return>", lambda _e: filtre_degisti())
     tablo.bind("<Double-1>", lambda _e: kart_ac())
     yenile()
     izle()
@@ -350,26 +379,33 @@ def _ozet(gorunen: list[dict], ham: list[dict]) -> str:
     return " · ".join(parca)
 
 
-def _excel(yol: str, satirlar: list[dict]) -> None:
+def _gorunen_kolonlar(tablo, kolonlar) -> list[str]:
+    gorunen = tablo["displaycolumns"]
+    if gorunen in ("#all", ("#all",)):
+        return list(kolonlar)
+    return [k for k in kolonlar if k in set(gorunen)]
+
+
+def _excel(yol: str, satirlar: list[dict], kolonlar=None, kapsam: str | None = None) -> None:
     from openpyxl import Workbook
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Stok ve Demirbaş"
-    baslik = ["Kaynak kart id", *[b for _k, b, *_ in KOLONLAR]]
-    ws.append(baslik)
+    secili = [(k, b) for k, b, *_ in KOLONLAR if kolonlar is None or k in kolonlar]
+    bas = 1
+    if kapsam:
+        ws.append([f"Stok kapsamı: {kapsam}"])
+        bas = 2
+    ws.append(["Kaynak kart id", *[b for _k, b in secili]])
     for r in satirlar:
-        ws.append([
-            r["stok_id"], r["kod"], r["ad"], r["kart_turu"], r["sinif"], r["grup"], r["depo"],
-            r["birim"], r["devir"], r["giris"], r["cikis"], r["kalan"], r["durum"],
-            r["deger"], r["pb"] or None, r["acilis"],
-        ])
-    for hucre in ws.iter_rows(min_row=2, min_col=9, max_col=12):
-        for h in hucre:
-            h.number_format = "#,##0.0000"
-    for h in ws.iter_rows(min_row=2, min_col=14, max_col=14):
-        h[0].number_format = "#,##0.00"
-    for h in ws.iter_rows(min_row=2, min_col=16, max_col=16):
-        if isinstance(h[0].value, date):
-            h[0].number_format = "DD.MM.YYYY"
+        ws.append([r["stok_id"], *[(r[k] or None) if k == "pb" else r[k] for k, _b in secili]])
+    bicimler = {"devir": "#,##0.0000", "giris": "#,##0.0000", "cikis": "#,##0.0000", "kalan": "#,##0.0000",
+                "deger": "#,##0.00", "acilis": "DD.MM.YYYY"}
+    for i, (k, _b) in enumerate(secili, start=2):
+        if k not in bicimler:
+            continue
+        for (h,) in ws.iter_rows(min_row=bas + 1, min_col=i, max_col=i):
+            if k != "acilis" or isinstance(h.value, date):
+                h.number_format = bicimler[k]
     wb.save(yol)

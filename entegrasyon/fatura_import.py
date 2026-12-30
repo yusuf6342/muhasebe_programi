@@ -84,6 +84,10 @@ def _satirlari_hazirla(satirlar_ham: list, sonuc: ImportSonuc, hedef: str) -> li
     return satir_verileri
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def _tek_aktar(client, liste_satir: dict[str, Any], tur: str, sonuc: ImportSonuc) -> bool:
     ayar = TUR_AYAR[str(tur)]
     hedef = ayar["hedef"]
@@ -142,18 +146,21 @@ def _tek_aktar(client, liste_satir: dict[str, Any], tur: str, sonuc: ImportSonuc
             liste_satir.get("TBL_ONAY.a_adi") or ""
         ).casefold() == "onaysız"
         # Kaynaksız EVB-OTO stok girişi YOK — yetersiz stok gerçek giriş/açılış ile çözülür
-        fatura = SatisFaturasiService.kaydet(
-            {
-                "fatura_no": belge_no,
-                "fatura_tarihi": tarih,
-                "vade_tarihi": vade or tarih,
-                "cari_id": cari.id,
-                "depo": depo,
-                "aciklama": aciklama,
-                "tahsilat_tutari": 0,
-            },
-            satir_verileri,
-        )
+        from database.kayit_kaynagi import baglam as _kaynak_baglami
+
+        with _kaynak_baglami("aktarim"):
+            fatura = SatisFaturasiService.kaydet(
+                {
+                    "fatura_no": belge_no,
+                    "fatura_tarihi": tarih,
+                    "vade_tarihi": vade or tarih,
+                    "cari_id": cari.id,
+                    "depo": depo,
+                    "aciklama": aciklama,
+                    "tahsilat_tutari": 0,
+                },
+                satir_verileri,
+            )
         # kaydet stok/FIFO yazmaz; onaylı Evo belgesi → onayla (eksi stok engel değil, OTO yok)
         if not taslak_modu:
             fid = int(getattr(fatura, "id"))

@@ -74,3 +74,14 @@ class AlisSiparisiOdemesi(Base):
     aciklama: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     siparis: Mapped["AlisSiparisi"] = relationship("AlisSiparisi", back_populates="odemeler")
+
+class AlisAktarimIstegi(Base):
+    """Siparişten aktarım isteği; aynı isteğin tekrarı ikinci belge oluşturmaz."""
+
+    __tablename__ = "alis_aktarim_istekleri"
+
+    anahtar: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hedef_tur: Mapped[str] = mapped_column(String(20), nullable=False)
+    hedef_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    siparis_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    olusturma_tarihi: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)

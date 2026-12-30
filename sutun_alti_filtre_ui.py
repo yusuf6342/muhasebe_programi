@@ -147,7 +147,9 @@ class TreeviewSutunAltiFiltre:
         secenekler: Mapping[str, Sequence[str]] | None = None,
         siralama_cb: Callable[[str], None] | None = None,
         baslik_goster: bool = True,
+        zaman_kolonlari: Sequence[str] = (),
     ):
+        self.zaman_kolonlari = tuple(zaman_kolonlari)
         self.tablo = tablo
         self.kolonlar = list(kolonlar)
         self.kolon_tipleri = dict(kolon_tipleri or {})
@@ -245,7 +247,15 @@ class TreeviewSutunAltiFiltre:
         self.cerceve.after(120, self.genislikleri_senkronla)
 
     def _baslik_tik(self, kolon: str):
-        if self._siralama and self._siralama[0] == kolon:
+        if self.zaman_kolonlari:
+            from database.islem_siralama import sonraki_siralama
+
+            if kolon == "sec":
+                if self._siralama_cb:
+                    self._siralama_cb(kolon)
+                return
+            self._siralama = sonraki_siralama(self._siralama, kolon, self.zaman_kolonlari)
+        elif self._siralama and self._siralama[0] == kolon:
             self._siralama = (kolon, not self._siralama[1])
         else:
             self._siralama = (kolon, False)
@@ -261,7 +271,10 @@ class TreeviewSutunAltiFiltre:
             ad = self.basliklar.get(kolon, kolon)
             aktif = kolon in filtre
             ok = ""
-            if self._siralama and self._siralama[0] == kolon:
+            if self.zaman_kolonlari and (not self._siralama or self._siralama[0] in self.zaman_kolonlari):
+                if kolon in self.zaman_kolonlari:
+                    ok = " ↓" if not self._siralama or self._siralama[1] else " ↑"
+            elif self._siralama and self._siralama[0] == kolon:
                 ok = " ↑" if not self._siralama[1] else " ↓"
             metin = f"{ad}{ok}"
             if aktif:
@@ -328,10 +341,30 @@ class TreeviewSutunAltiFiltre:
                 pass
         self._sync_after = self.cerceve.after(60, self.genislikleri_senkronla)
 
+    def gorunurluk_ayarla(self, gorunen: Sequence[str]):
+        """Gizlenen sütunların başlık ve filtre hücrelerini kaldırır."""
+        self._gizli = {k for k in self.kolonlar if k not in set(gorunen)}
+        for i, kolon in enumerate(self.kolonlar):
+            parcalar = [self._hucre[kolon]["frame"]]
+            if kolon in self._baslik_lbl:
+                parcalar.append(self._baslik_lbl[kolon])
+            for p in parcalar:
+                if kolon in self._gizli:
+                    p.grid_remove()
+                else:
+                    p.grid()
+            if kolon in self._gizli:
+                self._ic.columnconfigure(i, minsize=0)
+                self.temizle_kolon(kolon, yenile=False)
+        self.genislikleri_senkronla()
+
     def genislikleri_senkronla(self):
         self._sync_after = None
         toplam = 0
+        gizli = getattr(self, "_gizli", ())
         for i, kolon in enumerate(self.kolonlar):
+            if kolon in gizli:
+                continue
             try:
                 w = int(self.tablo.column(kolon, "width") or 80)
             except tk.TclError:

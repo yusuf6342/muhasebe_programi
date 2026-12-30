@@ -36,11 +36,12 @@ ALANLAR = {
     "referans", "aciklama", "not", "teslimat_adresi", "teslim_sekli", "satirlar",
     "onay_toplam", "kaynak", "tedarikci_fatura_no", "tedarikci_fatura_tarihi",
     "gelis_tarihi", "kayit", "odemeler", "belge_id", "surum", "islem_saati",
+    "tahsilat_tercihi", "silinen_satirlar",
 }
 SATIR = {
     "id", "stok_id", "hizmet_id", "birim", "miktar", "birim_fiyat", "iskonto",
     "iskonto_2", "iskonto_3", "manuel_fiyat", "kdv_dahil", "kdv_orani",
-    "giris_turu", "giris_tutari", "kaynak_satir_id", "depo_id", "aciklama", "barkod",
+    "giris_turu", "giris_tutari", "kaynak_satir_id", "depo_id", "aciklama", "barkod", "satir_uid",
 }
 
 
@@ -412,16 +413,75 @@ def belge_surumu(b) -> str:
     })[:32]
 
 
+def _konsinye_tahsisi_var(b) -> bool:
+    from sqlalchemy.orm import object_session
+
+    from database.konsinye_satis_service import satis_tahsisleri, satis_tahsisleri_oku
+
+    from database import satis_lot_service as sls
+
+    s = object_session(b)
+    if s is not None:
+        return bool(satis_tahsisleri(s, b.id)) or sls.manuel_var(s, b.id)
+    lotlar = {}
+    return bool(satis_tahsisleri_oku(b.id, lotlar)) or any(l[0]["tur"] == sls.MANUEL for l in lotlar.values())
+
+
+def duzeltme_mi(tur, b) -> bool:
+    """Mali etkisi oluşmuş fatura ortak satır farkı servisiyle düzeltilir."""
+    if b is None or tur not in ("satis_fatura", "alis_fatura"):
+        return False
+    if getattr(b, "onaylandi", False):
+        return True
+    if tur == "alis_fatura":
+        from sqlalchemy.orm import object_session
+
+        from database.fatura_duzeltme_service import alis_uygun
+
+        s = object_session(b)
+        return s is not None and alis_uygun(s, b)
+    return False
+
+
 def duzenlenebilir(tur, b) -> bool:
     if (b.durum or "") in ("İPTAL", "IPTAL"):
         return False
     if tur == "alis_siparis":
         return not b.odemeler and not any(
             D(x.irsaliyelenen_miktar) > 0 or D(x.faturalanan_miktar) > 0 for x in b.satirlar)
+    if duzeltme_mi(tur, b):
+        return True
     if tur == "satis_fatura":
         return (not b.onaylandi and not b.tahsilatlar and not b.genel_islem_turu
-                and not any(getattr(x, "konsinye_teslim_satiri_id", None) for x in b.satirlar))
+                and not any(getattr(x, "konsinye_teslim_satiri_id", None) for x in b.satirlar)
+                and not _konsinye_tahsisi_var(b))
     return False
+
+
+def tahsilat_tercihi(tur, v):
+    """Yeni satış faturasının oluşturma tercihi. Fatura kaydı kendisi tahsilat oluşturmaz."""
+    from database.kayit_kaynagi import TERCIHLER
+
+    tercih = v.get("tahsilat_tercihi")
+    if tur != "satis_fatura":
+        if tercih is not None:
+            raise Hata(400, "gecersiz_alan", "Tahsilat tercihi yalnız satış faturasında kullanılır.")
+        return None
+    if v.get("odemeler"):
+        if tercih == "acik_hesap":
+            raise Hata(422, "acik_hesap_celiskisi",
+                       "Açık Hesap seçilen faturaya tahsilat satırı eklenemez. Tahsilat satırlarını kaldırın.")
+        raise Hata(422, "tahsilat_ayri",
+                   "Satış faturası kaydı tahsilat oluşturmaz. Tahsilatı fatura kaydından sonra açılan makbuzla kaydedin.")
+    if tercih is None:
+        return None
+    if v.get("belge_id"):
+        raise Hata(422, "tahsilat_tercihi", "Kayıtlı faturanın oluşturma tercihi değiştirilemez.")
+    if not isinstance(tercih, str) or tercih not in TERCIHLER:
+        raise Hata(422, "tahsilat_tercihi", "Tahsilat tercihi geçersiz.")
+    if tercih == "sonra_tahsilat" and not all(izin(y) for y in YAZMA["tahsilat"]):
+        raise Hata(403, "tahsilat_yetkisi", "Tahsilat yetkiniz yok. Satışı Açık Hesap olarak kaydedebilirsiniz.")
+    return tercih
 
 
 def hazirla(tur, v, ctx=None, *, onizleme=False):
@@ -434,6 +494,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
 
     yetki(tur)
     alanlar(v, ALANLAR)
+    tercih = tahsilat_tercihi(tur, v)
     alis = tur.startswith("alis")
     fatura = tur in ("satis_fatura", "alis_fatura")
     satirlar = v.get("satirlar")
@@ -448,7 +509,15 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
     if tur == "alis_siparis" and para != "TRY":
         raise Hata(422, "para_birimi", "Mevcut alış siparişi servisi TRY ile kayıt yapar.")
     gun = tarih(v.get("tarih") or bugun().isoformat())
-    kur = kur_al(para, gun)
+    kur = None
+    if fatura and v.get("belge_id") and para != "TRY":
+        with get_session() as s:
+            b0 = s.get(_model(tur), kimlik(v["belge_id"], "Belge"))
+            if b0 is not None and duzeltme_mi(tur, b0) and pb(b0.para_birimi) == para:
+                okuma.belge_kontrol(s, b0)
+                kur = {"para_birimi": para, "kur": D(b0.kur), "kur_tarihi": b0.kur_tarihi,
+                       "kur_kaynagi": b0.kur_kaynagi}
+    kur = kur or kur_al(para, gun)
     if v.get("kur") not in (None, ""):
         gelen_kur = sayi(v["kur"], "Kur", minimum=Decimal("0.000001"), olcek=6)
         if gelen_kur != D(kur["kur"]):
@@ -460,6 +529,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
             raise Hata(422, "cari", "Seçilen kart belge carisi olarak kullanılamaz.")
         depo = okuma.depo_getir(s, v.get("depo_id"))
         eski = None
+        duzeltme = False
         if v.get("belge_id"):
             eski = s.get(_model(tur), kimlik(v["belge_id"], "Belge"))
             okuma.belge_kontrol(s, eski)
@@ -467,13 +537,18 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 raise Hata(409, "duzenlenemez", "Bu belge mobilden düzenlenemez.")
             if v.get("surum") != belge_surumu(eski):
                 raise Hata(409, "surum_cakismasi", "Belge başka bir kullanıcı tarafından değiştirildi. Güncel belgeyi açın.")
+            duzeltme = duzeltme_mi(tur, eski)
             if tur == "satis_fatura":
                 gerekli("satis_fatura_onay")
+            elif duzeltme:
+                gerekli("alis_fatura_onay")
             if int(eski.cari_id) != int(cari.id):
                 raise Hata(422, "cari", "Kayıtlı belgenin carisi bu mobil düzeltmede değiştirilemez.")
         sube = yazma._sube(s, v, eski)
         if v.get("termin_tarihi"):
             termin = tarih(v["termin_tarihi"], "Vade / teslim tarihi")
+        elif duzeltme:
+            termin = max(gun, eski.vade_tarihi or gun)
         elif fatura:
             gun_sayisi = (cari.alis_vade_gunu if alis else cari.satis_vade_gunu) or 0
             termin = gun + timedelta(days=int(gun_sayisi))
@@ -485,7 +560,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
         kaynak = None
         kaynak_tur = None
         kaynak_satir = {}
-        if v.get("kaynak"):
+        if v.get("kaynak") and not duzeltme:
             if not fatura:
                 raise Hata(400, "gecersiz", "Kaynak belge yalnız faturada seçilebilir.")
             alanlar(v["kaynak"], {"tur", "id", "surum"})
@@ -507,7 +582,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 raise Hata(409, "kaynak_degisti", "Kaynak belge değişti. Kaynak belgeyi yeniden çağırın.")
             kaynak_satir = {int(x["id"]): x for x in kaynak["satirlar"]}
 
-        if eski is not None:
+        if eski is not None and not duzeltme:
             eski_kaynak = None
             if tur == "satis_fatura":
                 if eski.irsaliye_id:
@@ -520,8 +595,14 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
 
         sonuc, onizlenen, farklar, uyarilar = [], [], [], []
         kullanilan = {}
+        eski_satirlar = {int(x.id): x for x in eski.satirlar} if duzeltme else {}
         for i, r in enumerate(satirlar, 1):
             alanlar(r, SATIR)
+            kayitli = None
+            if duzeltme and r.get("id"):
+                kayitli = eski_satirlar.get(kimlik(r["id"], "Satır"))
+                if kayitli is None:
+                    raise Hata(422, "satir", f"Satır {i}: düzenlenen satır belgeye ait değil.")
             if r.get("depo_id") and kimlik(r["depo_id"], "Satır deposu") != depo.id:
                 raise Hata(422, "depo", f"Satır {i}: bu belgede bütün satırlar {depo.ad} deposunu kullanır. Farklı depo için ayrı belge oluşturun.")
             hizmet = None
@@ -530,16 +611,22 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 if not fatura or r.get("stok_id"):
                     raise Hata(422, "urun", f"Satır {i}: hizmet seçimi geçersiz.")
                 hizmet = s.get(HizmetKarti, kimlik(r["hizmet_id"], "Hizmet"))
-                if hizmet is None or not hizmet.aktif:
+                if hizmet is None or (not hizmet.aktif and not (kayitli is not None and kayitli.hizmet_id == hizmet.id)):
                     raise Hata(422, "urun", f"Satır {i}: hizmet bulunamadı veya pasif.")
                 kod, ad, ana = hizmet.hizmet_kodu, hizmet.hizmet_adi, hizmet.birim or "Adet"
             else:
                 st = s.get(StokKarti, kimlik(r.get("stok_id"), "Ürün"))
-                if st is None or st.is_deleted or not st.aktif:
+                if st is None or ((st.is_deleted or not st.aktif)
+                                  and not (kayitli is not None and kayitli.urun_kodu == st.stok_kodu)):
                     raise Hata(422, "urun", f"Satır {i}: ürün bulunamadı veya pasif.")
                 kod, ad, ana = st.stok_kodu, st.stok_adi, st.birim or "Adet"
             birim = metin(r.get("birim") or ana, "Birim", 30)
-            if st is not None:
+            ayni = kayitli is not None and kayitli.urun_kodu == kod and norm(kayitli.birim) == norm(birim)
+            if kayitli is not None and kayitli.urun_kodu == kod:
+                ad = kayitli.urun_adi or ad
+            if ayni:
+                carpan = D(kayitli.birim_carpani or 1)
+            elif st is not None:
                 carpan = D(StokService.birim_carpani_kesin(st, birim))
                 for b in st.birimler or []:
                     uygun = b.alis_kullanilabilir if alis else b.satis_kullanilabilir
@@ -552,7 +639,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
             miktar = sayi(r.get("miktar"), "Miktar", minimum=Decimal("0.0001"), olcek=4)
 
             onceki = None
-            kaynak_id = kimlik(r["kaynak_satir_id"], "Kaynak satır") if r.get("kaynak_satir_id") else None
+            kaynak_id = kimlik(r["kaynak_satir_id"], "Kaynak satır") if r.get("kaynak_satir_id") and not duzeltme else None
             if kaynak_id:
                 if kaynak is None or kaynak_id not in kaynak_satir:
                     raise Hata(422, "kaynak", f"Satır {i}: kaynak satır seçilen belgeye ait değil.")
@@ -573,12 +660,12 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                                f"{ad}: fatura miktarı kaynakta kalan miktarı aşıyor (kalan {format(izinli.normalize(), 'f')}).")
             elif eski is not None and r.get("id"):
                 ex = next((x for x in eski.satirlar if int(x.id) == kimlik(r["id"], "Satır")), None)
-                if ex is None or ex.urun_kodu != kod:
+                if ex is None or (ex.urun_kodu != kod and not duzeltme):
                     raise Hata(422, "satir", f"Satır {i}: düzenlenen satır belgeye ait değil.")
                 ef = _fiyat_al(ex)
                 if pb(getattr(eski, "para_birimi", None)) != "TRY":
                     ef = D(getattr(ex, "birim_fiyat_doviz", 0))
-                if norm(ex.birim) == norm(birim) and pb(getattr(eski, "para_birimi", None)) == para:
+                if ex.urun_kodu == kod and norm(ex.birim) == norm(birim) and pb(getattr(eski, "para_birimi", None)) == para:
                     onceki = {
                         "birim_fiyat": ef, "kdv_orani": D(ex.kdv_orani),
                         "kdv_dahil": bool(ex.fiyat_kdv_dahil), "iskonto": D(ex.iskonto_orani),
@@ -659,7 +746,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                     gelen = sayi(r["birim_fiyat"], "Birim fiyat", olcek=6)
                     if gelen != fiyat:
                         farklar.append({"satir": i, "urun": ad, "eski_fiyat": gelen, "yeni_fiyat": fiyat})
-            if fiyat is None or fiyat <= 0:
+            if fiyat is None or fiyat < 0 or (fiyat == 0 and not ayni):
                 raise Hata(422, "fiyat_yok", f"{ad}: geçerli bir fiyat girin.")
 
             veri = {
@@ -670,9 +757,17 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 "aciklama": metin(r.get("aciklama"), "Satır açıklaması", 500)
                 or (onceki.get("aciklama") if onceki else None),
             }
+            if duzeltme:
+                if kayitli is not None:
+                    veri["satir_id"] = int(kayitli.id)
+                elif r.get("satir_uid"):
+                    veri["satir_uid"] = metin(r["satir_uid"], "Satır kimliği", 64)
             if st is not None:
                 veri["barkod"] = metin(r.get("barkod"), "Barkod", 100) or st.barkod or None
-                if norm(st.kart_turu) == "hizmet" and fatura:
+                if kayitli is not None and kayitli.urun_kodu == kod:
+                    veri.pop("barkod")
+                    veri["hizmet_satiri"] = bool(kayitli.hizmet_satiri)
+                elif norm(st.kart_turu) == "hizmet" and fatura:
                     veri["hizmet_satiri"] = True
             if hizmet is not None:
                 veri.update(hizmet_id=hizmet.id, hizmet_satiri=True)
@@ -701,11 +796,33 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 "kdv": h["kdv"], "toplam": h["toplam"], "carpan": carpan,
             })
             if tur == "satis_fatura" and st is not None and not veri.get("hizmet_satiri") and not veri.get("irsaliye_satiri_id"):
-                mevcut = sum((D(l.kalan_miktar) for l in st.lotlar or [] if l.depo_id == depo.id), SIFIR)
+                mevcut = sum((D(l.kalan_miktar) for l in st.lotlar or [] if l.depo_id == depo.id
+                              and (getattr(l, "sahip_turu", None) or "BIZE").upper() != "TEDARIKCI"), SIFIR)
+                if ayni and eski.depo == depo.ad:
+                    mevcut += D(kayitli.miktar) * carpan
                 if miktar * carpan > mevcut:
                     uyarilar.append(f"{ad}: {depo.ad} deposunda mevcut {format(mevcut.normalize(), 'f')} {st.birim}.")
             sonuc.append(veri)
 
+        silinen = []
+        if duzeltme:
+            gelen = {x["satir_id"] for x in sonuc if x.get("satir_id")}
+            ham = v.get("silinen_satirlar")
+            if ham is None:
+                silinen = []
+            elif isinstance(ham, list):
+                silinen = [kimlik(x, "Silinen satır") for x in ham]
+            else:
+                raise Hata(400, "gecersiz", "Silinen satır listesi geçersiz.")
+            for sid, x in eski_satirlar.items():
+                if sid not in gelen and sid not in silinen:
+                    sonuc.append({"satir_id": sid, "urun_kodu": x.urun_kodu, "urun_adi": x.urun_adi,
+                                  "miktar": D(x.miktar), "birim": x.birim,
+                                  "birim_fiyat": D(x.birim_fiyat if para == "TRY" else x.birim_fiyat_doviz),
+                                  "iskonto_orani": D(x.iskonto_orani), "iskonto_orani_2": D(x.iskonto_orani_2),
+                                  "iskonto_orani_3": D(x.iskonto_orani_3), "kdv_orani": D(x.kdv_orani),
+                                  "fiyat_kdv_dahil": bool(x.fiyat_kdv_dahil),
+                                  **({"birim_fiyat_doviz": D(x.birim_fiyat_doviz)} if para != "TRY" else {})})
         tl_satirlar = []
         for x in sonuc:
             y = dict(x)
@@ -726,15 +843,28 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
             toplam = SatisFaturasiService.toplam(tl_satirlar)
         toplam = dict(toplam)
         toplam.setdefault("net", toplam["ara_toplam"] - toplam["iskonto"])
+        if duzeltme:
+            from database import fatura_duzeltme_service as fds
+
+            if tur == "satis_fatura":
+                toplam["genel_toplam"] = fds.satis_yeni_net(eski, toplam["genel_toplam"]) + sum(
+                    SatisFaturasiService.ek_fon_bedeli(eski), SIFIR)
+            elif D(eski.tl_genel_toplam):
+                toplam["genel_toplam"] = fds.k2(eski.tl_genel_toplam) + fds.k2(toplam["genel_toplam"]) - fds.k2(
+                    AlisFaturasiService.toplam(eski.satirlar)["genel_toplam"])
 
         ted_no = None
         if tur == "alis_fatura":
             ted_no = metin(v.get("tedarikci_fatura_no"), "Tedarikçi fatura numarası", 80)
-            if not ted_no:
+            if duzeltme and not ted_no:
+                ted_no = eski.tedarikci_fatura_no or ""
+            if not ted_no and not duzeltme:
                 raise Hata(422, "tedarikci_fatura_no", "Tedarikçinin fatura numarasını girin.")
             from database.alis_faturasi_service import AlisFaturasiService
 
-            mevcut = AlisFaturasiService.mukerrer_tedarikci_faturasi(s, cari.id, ted_no, None, None)
+            mevcut = None if duzeltme and ted_no == (eski.tedarikci_fatura_no or "") else \
+                AlisFaturasiService.mukerrer_tedarikci_faturasi(
+                    s, cari.id, ted_no, int(eski.id) if duzeltme else None, None)
             if mevcut is not None:
                 raise Hata(409, "mukerrer", f"Bu tedarikçinin {ted_no} numaralı faturası zaten kayıtlı ({mevcut.fatura_no}).")
         elif v.get("tedarikci_fatura_no"):
@@ -748,6 +878,8 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 raise Hata(403, "yetkisiz", "Alış faturası onaylama yetkiniz yok. Faturayı onaya gönderebilirsiniz.")
 
         odemeler = v.get("odemeler") or []
+        if odemeler and duzeltme:
+            raise Hata(422, "odeme", "Fatura düzeltmesi ödeme oluşturmaz. Ödemeyi ayrı makbuzla kaydedin.")
         if odemeler:
             if not fatura:
                 raise Hata(422, "odeme", "Sipariş kaydı ödeme veya tahsilat oluşturmaz.")
@@ -808,6 +940,16 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
                 veriler["hareket_yaz"] = kayit == "kesin"
         if eski is not None:
             veriler["row_version"] = int(eski.row_version or 1)
+        if duzeltme:
+            veriler["silinen_satirlar"] = silinen
+            veriler.pop("hareket_yaz", None)
+            if "aciklama" not in v and not aciklama:
+                veriler.pop("aciklama")
+            if tur == "satis_fatura":
+                if v.get("teslimat_adresi"):
+                    veriler["_adres_degisti"] = True
+                else:
+                    veriler.pop("adres_metni", None)
 
         on = {
             "cari": cari.unvan, "depo": depo.ad, **kur, "toplamlar": toplam,
@@ -815,6 +957,9 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
             "uyarilar": uyarilar, "termin_tarihi": termin,
             "odeme_toplami": sum((x["tutar"] for x in odeme_verisi["satirlar"]), SIFIR) if odeme_verisi else SIFIR,
         }
+        if tur == "satis_fatura":
+            on["tahsilat_tercihi"] = tercih
+            on["mevcut_avans"] = _mevcut_avans(s, cari) if eski is None else SIFIR
         eski_id = int(eski.id) if eski is not None else None
         eski_durum = eski.durum if eski is not None else None
 
@@ -829,7 +974,35 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
     return {
         "tur": tur, "veriler": veriler, "satirlar": sonuc, "kayit": kayit,
         "odeme": odeme_verisi, "belge_id": eski_id, "surum": v.get("surum"),
-        "eski_durum": eski_durum, "toplam": D(toplam["genel_toplam"]), "saat": saat,
+        "duzeltme": duzeltme, "eski_durum": eski_durum, "toplam": D(toplam["genel_toplam"]), "saat": saat, "saat_acik": bool(v.get("islem_saati")),
+        "tahsilat_tercihi": tercih,
+    }
+
+
+def _mevcut_avans(s, cari):
+    """Ortak onay kuralıyla uygulanabilecek kayıtlı avans; yalnız bilgi amaçlıdır."""
+    from database.acik_kalem_service import AcikKalemService
+
+    if not (izin("finans") or izin("tahsilat")) or AcikKalemService.ortak_pesin_perakende_cari_mi(s, cari.id):
+        return SIFIR
+    return sum((-D(a.kalan_acik_tutar) for a in AcikKalemService.acik_kalemler(s, cari.id, yon="AVANS", para_birimi="TRY")
+                if not AcikKalemService._siparis_avansi_mi(s, a.belge_no)), SIFIR)
+
+
+def satis_sonucu(s, f) -> dict:
+    from database import fatura_makbuz_listesi, kayit_kaynagi
+
+    kaynak = kayit_kaynagi.oku(s, kayit_kaynagi.SATIS, f)
+    liste = fatura_makbuz_listesi.oku(s, f)
+    kalan = liste["kalan"]
+    if kalan is None and f.onaylandi and D(liste["toplam"]) == 0:
+        kalan = SIFIR
+    return {
+        "cari_id": f.cari_id, "sube_id": f.sube_id, "belge_para_birimi": pb(f.para_birimi),
+        "tahsilat_tercihi": kaynak["tahsilat_tercihi"], "acik_tutar": kalan,
+        "avans_mahsubu": liste["avans_mahsubu"],
+        "tahsilata_uygun": bool(f.onaylandi and (f.durum or "") not in ("İPTAL", "IPTAL")
+                                and pb(f.para_birimi) == "TRY" and kalan is not None and kalan > 0),
     }
 
 
@@ -862,14 +1035,17 @@ def uygula(h, ctx):
             AlisSiparisiService.kesinlestir(fid)
     else:
         servis = SatisFaturasiService if tur == "satis_fatura" else AlisFaturasiService
-        b = servis.kaydet(dict(h["veriler"]), [dict(x) for x in h["satirlar"]], bid)
+        veriler = dict(h["veriler"])
+        if h.get("duzeltme"):
+            if not h.get("saat_acik"):
+                veriler.pop("islem_saati", None)
+            veriler["_guncelleme_kimligi"] = str((ctx or {}).get("servis_anahtari") or "")[:60] or None
+        elif not h.get("saat_acik"):
+            veriler["islem_saati"] = "OTOMATIK"
+        b = servis.kaydet(veriler, [dict(x) for x in h["satirlar"]], bid)
         fid = int(b.id)
-        if h["kayit"] == "kesin":
+        if h["kayit"] == "kesin" and not h.get("duzeltme"):
             servis.onayla(fid)
-        with get_session() as s:
-            f = s.get(_model(tur), fid)
-            if h["saat"] is None:
-                f.islem_saati = None
 
     makbuzlar = []
     if h["odeme"]:
@@ -892,7 +1068,7 @@ def uygula(h, ctx):
                 "satirlar": [dict(x) for x in h["odeme"]["satirlar"]],
                 "kapatma_dagitimi": [{"hareket_id": hid, "tutar": toplam}],
                 "kapatma_fazla": "AVANS", "istek_anahtari": ctx["servis_anahtari"] + "-P",
-                "islem_saati": h["saat"] or "",
+                "islem_saati": (h["saat"] or "") if h.get("saat_acik") else "OTOMATIK",
             }
         if tur == "alis_fatura":
             veri["mobil_tedarikci_odemesi"] = True
@@ -923,11 +1099,21 @@ def uygula(h, ctx):
             # Ek fon bedeli önizlemede görünmediyse kullanıcı onayı olmadan kesinleştirme.
             raise Hata(409, "fiyat_degisti", "Kesin belge toplamı onaylanan toplamdan farklı. Kayıt yapılmadı.",
                        {"onaylanan": h["toplam"], "hesaplanan": D(tutar)})
-        return {
+        r = {
             "id": fid, "tur": tur, "belge_no": no, "tutar": D(tutar), "para_birimi": "TRY",
             "belge_durumu": f.durum, "onaylandi": bool(getattr(f, "onaylandi", False)),
             "makbuzlar": makbuzlar, "surum": belge_surumu(f),
         }
+        if tur == "satis_fatura":
+            r.update(satis_sonucu(s, f))
+            if not bid:
+                from database import kayit_kaynagi
+
+                k = kayit_kaynagi.oku(s, kayit_kaynagi.SATIS, f)
+                if k["kanal"] != "mobil" or k["kullanici_id"] != ctx["kullanici"] \
+                        or r["tahsilat_tercihi"] != h.get("tahsilat_tercihi"):
+                    raise ValueError("Satış faturasının kayıt kaynağı doğrulanamadı. Kayıt yapılmadı.")
+        return r
 
 
 def onayla(tur, v, ctx):

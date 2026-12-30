@@ -26,13 +26,14 @@ def toplam_brut_kar_hesapla(
     banka_faiz=0,
     faaliyet=0,
     finansman=0,
+    diger_gelir=0,
 ) -> dict[str, Decimal]:
     """Ürün brüt kârı + doğrulanmış hizmet katkısı + satış kârında olmayan banka geliri.
 
     Hizmet ürün brütüne dahil değildir. Banka geliri bu toplamdan sonra tekrar eklenmez.
     """
     hizmet = _q(hizmet_katki)
-    banka = _q(banka_faiz)
+    banka = _q(_q(banka_faiz) + _q(diger_gelir))
     toplam = _q(_q(brut_kar) + hizmet + banka)
     o = _q(faaliyet)
     f = _q(finansman)
@@ -176,6 +177,14 @@ def _gider_kaydi(s: dict) -> dict[str, Any]:
     elif kaynak in ("gelir_fis_komisyon", "gelir_fis_kesinti"):
         modul = "gelir_fis"
         tur = "Gelir fişi (gider etkisi)"
+    elif kaynak == "banka_dekont":
+        modul, tur = "banka_dekont", "Banka dekontu"
+    elif kaynak == "sarf_tuketim":
+        modul, tur = "sarf_tuketim", "Sarf tüketim fişi"
+    elif kaynak == "kur_farki":
+        modul, tur = "", "Kur farkı"
+    elif kaynak == "hesap_hareketi":
+        modul, tur = "", "Gider hesabı hareketi"
     else:
         modul = "gider_fis"
         tur = "Gider fişi"
@@ -205,7 +214,7 @@ def _gider_kaydi(s: dict) -> dict[str, Any]:
             "id": int(s["kaynak_id"]),
             "belge_no": s.get("belge_no") or "",
             "satir_id": s.get("satir_id"),
-        },
+        } if modul else None,
     }
 
 
@@ -302,7 +311,7 @@ def _kar_katki_kayitlari(
         else:
             katki = _q(s.net_satis)
         kanal = s.kanal or ""
-        if "Hizmet" in kanal:
+        if getattr(s, "hizmet_faturasi", False):
             modul = "hizmet_fatura"
         elif s.belge_turu == "IADE":
             modul = "satis_iade"
@@ -342,13 +351,18 @@ def belge_detay(
     maliyet_yontemi: str = "FIFO",
 ) -> dict[str, Any]:
     """Tıklanan gelir/gider kaleminin evrakları. Boşsa sahte sıfır fiş eklemez."""
-    from database.gelir_fisi_service import GelirFisiService
+    from database.database import get_session
+    from database.gelir_gider_kaynak import (
+        _aktarim_dagit, bagimsiz_hareketler, banka_gelir_kayitlari, maliyet_aktarimlari,
+    )
     from database.gider_rapor_service import GiderRaporService
-    from database.masraf_dagitim_service import MasrafDagitimService
 
     satirlar: list[dict[str, Any]] = []
     if kaynak == "banka_faiz_geliri":
-        satirlar = GelirFisiService.faiz_geliri_kayitlari(baslangic, bitis)
+        satirlar = banka_gelir_kayitlari(baslangic, bitis)
+    elif kaynak == "diger_gelir":
+        with get_session() as session:
+            satirlar = bagimsiz_hareketler(session, baslangic, bitis)["gelir"]
     elif kaynak in ("hizmet_gelir", "hizmet_maliyet", "net_satis", "smm"):
         satirlar = _kar_katki_kayitlari(baslangic, bitis, kaynak, maliyet_yontemi)
     elif kaynak == "masraf_dagitimi":
@@ -362,10 +376,9 @@ def belge_detay(
     ):
         ham = GiderRaporService.kaynak_satirlari(baslangic, bitis)
         satirlar = [_gider_kaydi(s) for s in ham if gider_kaynaga_uyar(s, kaynak)]
-        if kaynak in ("O", "E"):
-            raw_o = _q(sum((s["net"] for s in ham if (s.get("sonuc_yeri") or "O") != "F"), _SIFIR))
-            aktarilan = _q(MasrafDagitimService.maliyete_aktarilan_toplam(baslangic, bitis))
-            dusulecek = aktarilan if raw_o >= aktarilan else raw_o
+        if kaynak in ("O", "F", "E"):
+            paylar = _aktarim_dagit(maliyet_aktarimlari(baslangic, bitis), ham)
+            dusulecek = _q(sum((p["pay"] for p in paylar if kaynak == "E" or p["yer"] == kaynak), _SIFIR))
             if dusulecek:
                 satirlar.append(
                     {

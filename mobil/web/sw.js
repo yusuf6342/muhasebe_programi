@@ -1,5 +1,5 @@
 "use strict";
-const ONBELLEK = "cin-mobil-kabuk-1.1.0";
+const ONBELLEK = "cin-mobil-kabuk-1.2.0";
 const DOSYALAR = ["/", "/index.html", "/style.css", "/depo.js", "/app.js", "/formlar.js", "/alti.js",
   "/baslat.js", "/zxing.min.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/logo.png"];
 self.addEventListener("install", e => {

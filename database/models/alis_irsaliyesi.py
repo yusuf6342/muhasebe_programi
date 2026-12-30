@@ -65,6 +65,8 @@ class AlisIrsaliyesiSatiri(Base):
     birim: Mapped[str] = mapped_column(String(20), nullable=False)
     birim_fiyat: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     iskonto_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
+    iskonto_orani_2: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
+    iskonto_orani_3: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     kdv_orani: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=20)
     fiyat_kdv_dahil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     faturalanan_miktar: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)

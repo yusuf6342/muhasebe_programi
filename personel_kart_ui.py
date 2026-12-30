@@ -497,7 +497,9 @@ class PersonelKartDialog(tk.Toplevel):
         for i in self.hesap_tree.get_children():
             self.hesap_tree.delete(i)
         try:
-            for h in PersonelFinansService.hareketler(self.personel_id):
+            from database.islem_siralama import defter_sirala
+
+            for h in defter_sirala(PersonelFinansService.hareketler(self.personel_id)):
                 if h["iptal"]:
                     continue
                 self.hesap_tree.insert(

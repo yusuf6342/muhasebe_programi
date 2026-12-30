@@ -42,6 +42,10 @@ def _var_mi(hedef: str, no: str) -> bool:
         return session.scalar(select(AlisSiparisi.id).where(AlisSiparisi.siparis_no == no)) is not None
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def _tek_aktar(client, liste_satir: dict[str, Any], a_tur: str, sonuc: ImportSonuc) -> bool:
     ayar = TUR_AYAR[str(a_tur)]
     hedef = ayar["hedef"]

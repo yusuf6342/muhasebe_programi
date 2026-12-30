@@ -14,6 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from database.database import get_session
 from database.hizli_satis_service import depo_bul
+from database.konsinye_satis_service import firma_lotu_kosulu
 from database.models.stok import Depo, StokHareketi, StokKarti, StokLotu
 from database.stok_service import BirimDonusumHatasi, StokService
 
@@ -111,7 +112,7 @@ def depo_pozitif_lot_toplamlari(
             .outerjoin(
                 StokLotu,
                 (StokLotu.stok_id == StokKarti.id)
-                & (StokLotu.depo_id == depo_row.id),
+                & (StokLotu.depo_id == depo_row.id) & firma_lotu_kosulu(),
             )
             .where(StokKarti.stok_kodu.in_(kodlar))
             .group_by(StokKarti.stok_kodu)
@@ -238,7 +239,7 @@ def yetersiz_satir_indeksleri(
                     .outerjoin(
                         StokLotu,
                         (StokLotu.stok_id == StokKarti.id)
-                        & (StokLotu.depo_id == depo_row.id),
+                        & (StokLotu.depo_id == depo_row.id) & firma_lotu_kosulu(),
                     )
                     .where(StokKarti.stok_kodu.in_(sorted(kodlar)))
                     .group_by(StokKarti.stok_kodu)
@@ -261,6 +262,12 @@ def yetersiz_satir_indeksleri(
                 if not kod or miktar <= 0:
                     continue
                 talep = _temel_talep(ham, kartlar.get(kod))
+                if talep is not None:
+                    al = ham.get if isinstance(ham, dict) else (lambda k, v=None, h=ham: getattr(h, k, v))
+                    if al("konsinye_teslim_satiri_id", None):
+                        talep = Decimal("0")
+                    for t in al("konsinye_tahsisleri", None) or []:
+                        talep = max(Decimal("0"), talep - _d(t.get("miktar")))
                 satir_talep.append((i, kod, talep))
                 if talep is None:
                     continue

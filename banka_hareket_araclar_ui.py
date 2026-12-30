@@ -253,6 +253,7 @@ def hareket_tablosuna_filtre_bagla(
     kolon_tipleri: Mapping[str, str] | None = None,
     haric_kolonlar: Sequence[str] | None = None,
     varsayilan_siralama: tuple[str, bool] | None = None,
+    zaman_kolonlari: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Treeview: sol tık sıralama, sağ tık operatörlü kolon filtresi.
 
@@ -278,6 +279,12 @@ def hareket_tablosuna_filtre_bagla(
         return (str(siralama["kolon"]), bool(siralama["azalan"]))
 
     def _sirala_tik(kolon: str) -> None:
+        if zaman_kolonlari:
+            from database.islem_siralama import sonraki_siralama
+
+            siralama["kolon"], siralama["azalan"] = sonraki_siralama(_siralama_tup(), kolon, zaman_kolonlari)
+            yenile_cb()
+            return
         if siralama.get("kolon") == kolon:
             siralama["azalan"] = not bool(siralama.get("azalan"))
         else:
@@ -304,12 +311,44 @@ def hareket_tablosuna_filtre_bagla(
         sag_tik_filtre=True,
     )
 
+    def _zaman_sirasi(liste: list, azalan: bool) -> list:
+        import re
+
+        from database.islem_siralama import zaman_sirala
+
+        t_i = kolonlar.index(zaman_kolonlari[0])
+        s_i = kolonlar.index(zaman_kolonlari[1]) if len(zaman_kolonlari) > 1 else None
+
+        def hucre(s, i):
+            if i is None:
+                return None
+            raw = s.get("raw") if isinstance(s, Mapping) else None
+            kaynak = raw if raw is not None else _satir_degerleri(s)
+            return kaynak[i] if i < len(kaynak) else None
+
+        def kimlik(s):
+            if not isinstance(s, Mapping):
+                return ("", None)
+            iid = s.get("iid")
+            if iid is None:
+                return ("h", s.get("id"))
+            m = re.fullmatch(r"([A-Za-z_]*)(\d+)", str(iid))
+            return (m.group(1), int(m.group(2))) if m else (str(iid), None)
+
+        return zaman_sirala(liste, lambda s: hucre(s, t_i), lambda s: hucre(s, s_i),
+                            lambda s: kimlik(s)[1], kaynak=lambda s: kimlik(s)[0], azalan=azalan)
+
     def filtrele(satirlar: Iterable) -> list:
         liste = [
             s for s in satirlar
             if (not filtre) or satir_kolon_filtre_uygun(_satir_degerleri(s), kolonlar, filtre)
         ]
         kolon = siralama.get("kolon")
+        if zaman_kolonlari:
+            zamanli = not kolon or kolon in zaman_kolonlari
+            liste = _zaman_sirasi(liste, bool(siralama.get("azalan")) if kolon and zamanli else True)
+            if zamanli:
+                return liste
         if not kolon or kolon not in kolonlar:
             return liste
         idx = kolonlar.index(kolon)
@@ -334,6 +373,27 @@ def hareket_tablosuna_filtre_bagla(
             return (_ham_sirala_anahtar(deger, tip), kid)
 
         liste.sort(key=anahtar, reverse=azalan)
+        if not zaman_kolonlari and tip == "tarih" and "saat" in kolonlar and "bakiye" not in kolonlar:
+            from database.islem_saati import saat_sira
+
+            sidx = kolonlar.index("saat")
+            gruplar: list[list] = []
+            onceki = object()
+            for s in liste:
+                g = anahtar(s)[0]
+                if not gruplar or g != onceki:
+                    gruplar.append([])
+                    onceki = g
+                gruplar[-1].append(s)
+            liste = []
+            for grup in gruplar:
+                def _saat(s):
+                    vals = _satir_degerleri(s)
+                    return saat_sira(vals[sidx] if sidx < len(vals) else None)
+
+                bilinen = sorted((s for s in grup if _saat(s)[0] == 0), key=lambda s: (_saat(s), anahtar(s)[1]),
+                                 reverse=azalan)
+                liste.extend(bilinen + [s for s in grup if _saat(s)[0] != 0])
         return liste
 
     def temizle_hepsi() -> None:
@@ -366,6 +426,11 @@ def hareket_tablosuna_filtre_bagla(
              else _satir_degerleri(s))
             for s in secili
         ]
+        gorunen = list(tablo["displaycolumns"] or ())
+        if "saat" in kolonlar and len(sutunlar) == len(kolonlar) and gorunen and gorunen != ["#all"]:
+            sira = [kolonlar.index(k) for k in gorunen if k in kolonlar]
+            sutunlar = [sutunlar[i] for i in sira]
+            satirlar = [[r[i] if i < len(r) else "" for i in sira] for r in satirlar]
         meta = list(meta_satirlari or [])
         meta.append(("Satır sayısı", len(satirlar)))
         if filtreli:
@@ -387,7 +452,15 @@ def hareket_tablosuna_filtre_bagla(
         )
 
     def guncelle_basliklar() -> None:
-        api["guncelle_basliklar"](_siralama_tup())
+        tup = _siralama_tup()
+        api["guncelle_basliklar"](tup)
+        if zaman_kolonlari and (tup is None or tup[0] in zaman_kolonlari):
+            from liste_filtre_ui import baslik_filtre_metni
+
+            azalan = True if tup is None else tup[1]
+            for k in zaman_kolonlari:
+                tablo.heading(k, text=baslik_filtre_metni(
+                    basliklar.get(k, k), filtre_aktif=k in filtre, siralama=(k, azalan), kolon=k))
 
     return {
         "filtre": filtre,

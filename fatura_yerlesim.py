@@ -96,7 +96,8 @@ def arac_cubugu_sigdir_kur(dialog) -> None:
     if cubuk is None or sag is None or getattr(dialog, "_arac_sigdir", None):
         return
     try:
-        cubuk.update_idletasks()
+        if not cubuk.winfo_exists():
+            return
     except tk.TclError:
         return
     # Kalıcı sıra: bir kez yakala (pack_forget sonrası slaves boşalmasın)
@@ -196,7 +197,8 @@ def arac_cubugu_sigdir_kur(dialog) -> None:
             dialog._arac_sigdir_ertelendi = True
             return
         try:
-            cubuk.update_idletasks()
+            if _e is None:
+                cubuk.update_idletasks()
             W = cubuk.winfo_width()
             H = int(dialog.winfo_height())
         except tk.TclError:
@@ -284,9 +286,10 @@ def arac_cubugu_sigdir_kur(dialog) -> None:
         anahtar = (
             tuple(tuple(str(w) for w in satir) for satir in bolunmus),
             musteri_gizle,
-            uygun,
         )
-        if durum["anahtar"] == anahtar:
+        if durum["anahtar"] == anahtar and all(
+            w.winfo_manager() == "pack" for w in aktif_sira
+        ):
             return
         durum["anahtar"] = anahtar
         if musteri is not None:
@@ -318,12 +321,24 @@ def arac_cubugu_sigdir_kur(dialog) -> None:
                 _paketle(fr, widgets)
 
     def _uygula_guvenli(e=None):
+        # İç içe update_idletasks aynı yerleşimi yeniden başlatmasın
+        if durum.get("calisiyor"):
+            durum["tekrar"] = True
+            return
+        durum["calisiyor"] = True
         try:
-            _uygula(e)
+            for _ in range(3):
+                durum["tekrar"] = False
+                _uygula(e)
+                if not durum["tekrar"]:
+                    break
         except Exception:
             pass
+        finally:
+            durum["calisiyor"] = False
 
     cubuk.bind("<Configure>", _uygula_guvenli, add="+")
+    durum["uygula"] = _uygula_guvenli
     # Tek idle geçişi; açılışta _fatura_yukleniyor bitince ayrıca tetiklenir
     dialog.after_idle(_uygula_guvenli)
 
@@ -594,13 +609,28 @@ def detay_kur(dialog) -> dict | None:
         kutu.pack(in_=sag_govde, fill="both", expand=True)
         kutu.lift()
 
+    from fatura_kaynak_ui import KaynakSekmesi, makbuzlari_ac
+
+    makbuzlar_btn = not_buyut_dugmesi(kart, lambda: makbuzlari_ac(dialog))
+    makbuzlar_btn.configure(text="Tahsilat Makbuzları")
+    tab_kaynak = KaynakSekmesi(nb, dialog, ftema.BEYAZ)
+    nb.add(tab_kaynak, text="Kayıt Bilgisi")
+
     def _sekme_degisti(_e=None):
         try:
+            if nb.select() == str(tab_kaynak):
+                tab_kaynak.yenile()
+        except tk.TclError:
+            pass
+        try:
             if nb.index(nb.select()) == 0:
+                makbuzlar_btn.place_forget()
                 buyut.place(in_=nb, relx=1.0, x=-2, y=1, anchor="ne")
                 buyut.lift()
             else:
                 buyut.place_forget()
+                makbuzlar_btn.place(in_=nb, relx=1.0, x=-2, y=1, anchor="ne")
+                makbuzlar_btn.lift()
         except tk.TclError:
             pass
 
@@ -639,7 +669,8 @@ def detay_kur(dialog) -> dict | None:
 
     dialog._fatura_detay = {
         "nb": nb, "tab_not": tab_not, "tab_tahsilat": tab_tah, "ozet": ozet,
-        "ozet_etiketleri": etiketler, "not_buyut": buyut, "kart": kart,
+        "ozet_etiketleri": etiketler, "not_buyut": buyut, "kart": kart, "tab_kaynak": tab_kaynak,
+        "tahsilat_makbuzlari": makbuzlar_btn,
     }
     return {
         "dis": None, "kart": kart, "not_alani": not_w, "degerler": degerler,
@@ -693,7 +724,11 @@ def iade_detay_uygula(dialog) -> None:
         return
     try:
         detay["nb"].hide(detay["tab_tahsilat"])
+        if detay.get("tab_kaynak") is not None:
+            detay["nb"].hide(detay["tab_kaynak"])
         detay["nb"].select(detay["tab_not"])
+        if detay.get("tahsilat_makbuzlari") is not None:
+            detay["tahsilat_makbuzlari"].place_forget()
         detay["ozet"].pack_forget()
     except tk.TclError:
         pass
@@ -744,11 +779,14 @@ def govdeyi_sabitle(dialog) -> None:
         return
     dialog._govde_sabit = True
 
+    son = [None]
+
     def _boyut(_e=None):
         try:
             w, h = canvas.winfo_width(), canvas.winfo_height()
-            if w < 2 or h < 2:
+            if w < 2 or h < 2 or son[0] == (w, h):
                 return
+            son[0] = (w, h)
             canvas.itemconfigure(pid, width=w, height=h)
             canvas.configure(scrollregion=(0, 0, w, h))
             canvas.yview_moveto(0)
@@ -1099,15 +1137,37 @@ def ust_panel_genislik_kur(dialog) -> None:
                 pass
 
     ust.bind("<Configure>", _uygula, add="+")
-    _uygula()
+    tahmin = _tahmini_genislik(dialog)
+    if tahmin and ust.winfo_width() < 40:
+        from types import SimpleNamespace
+
+        _uygula(SimpleNamespace(width=tahmin))
+    else:
+        _uygula()
+
+
+def _tahmini_genislik(dialog) -> int:
+    """İlk yerleşimden önce üst bölüm genişliği; boyut kararları tek turda uygulanır."""
+    try:
+        w = int(dialog.winfo_width())
+    except tk.TclError:
+        return 0
+    return w - 30 if w > 200 else 0
 
 
 def yerlesimi_tamamla(dialog) -> None:
     """Açılış sonunda bir kez: gövdeyi sabitle, sırala, üst çubuğu sığdır."""
     govdeyi_sabitle(dialog)
     icerigi_yerlestir(dialog)
+    tahmin = _tahmini_genislik(dialog)
+    duyarli = getattr(dialog, "_fatura_ust_responsive", None)
+    if tahmin and callable(duyarli):
+        from types import SimpleNamespace
+
+        duyarli(SimpleNamespace(width=tahmin))
     ust_panel_genislik_kur(dialog)
     sikilik_kur(dialog)
+    _detay_yuksekligi(dialog)
     arac_cubugu_sigdir_kur(dialog)
     if not getattr(dialog, "_detay_yukseklik_bagli", False):
         dialog._detay_yukseklik_bagli = True

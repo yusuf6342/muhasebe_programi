@@ -139,6 +139,95 @@ def satirlara_saat_ekle(session, satirlar, *, belge_alan="belge_no") -> None:
         satir["islem_saati"] = mevcut or saatler.get(no)
 
 
+def hareketlere_saat_ekle(session, satirlar, *, id_alan="id") -> None:
+    """Finans hareketi satırlarına hareket kimliğiyle kayıtlı işlem saatini ekler."""
+    from database.finans_zaman_service import hareket_zamanlari
+    from database.models.finans import FinansHareketi
+
+    satirlar = list(satirlar)
+    satirlara_saat_ekle(session, satirlar)
+    hedefler = [
+        s for s in satirlar
+        if s.get(id_alan) is not None and s.get("kaynak_tur", "finans_hareketi") == "finans_hareketi"
+    ]
+    if not hedefler:
+        return
+    ids = sorted({int(s[id_alan]) for s in hedefler})
+    hareketler = []
+    for i in range(0, len(ids), 800):
+        hareketler.extend(session.execute(
+            select(FinansHareketi.id, FinansHareketi.belge_no, FinansHareketi.hareket_turu,
+                   FinansHareketi.tarih).where(FinansHareketi.id.in_(ids[i:i + 800]))
+        ).all())
+    zamanlar = hareket_zamanlari(session, hareketler)
+    for s in hedefler:
+        z = zamanlar.get(int(s[id_alan])) or {}
+        s["islem_saati"] = saat_sec(s.get("islem_saati")) or z.get("islem_saati")
+        s["zaman_bilgisi"] = {**z, "islem_saati": s["islem_saati"]}
+
+
+def kart_hareketlerine_saat_ekle(session, satirlar) -> None:
+    """Kart hareketlerine asıl işlem günündeki saati ekler. Plan satırları saatsiz kalır."""
+    from database.finans_zaman_service import hareket_zamanlari
+    from database.models.cari import CariIslem
+    from database.models.finans import FinansHareketi, KasaMakbuzu, KrediKartiOdeme
+    from database.olay_zaman_service import _KART_BAG, kart_ana_belgesi, olay_zamanlari
+
+    satirlar = [s for s in satirlar if s.get("islem_tarihi")]
+    if not satirlar:
+        return
+    odeme_ids = sorted({int(s["odeme_id"]) for s in satirlar if s.get("odeme_id")})
+    odemeler = []
+    for i in range(0, len(odeme_ids), 800):
+        odemeler.extend(session.scalars(
+            select(KrediKartiOdeme).where(KrediKartiOdeme.id.in_(odeme_ids[i:i + 800]))).all())
+    odeme_no = {int(o.id): (o.belge_no or "").strip() for o in odemeler}
+    kokler = {}
+    for s in satirlar:
+        kok = odeme_no.get(int(s["odeme_id"])) if s.get("odeme_id") else None
+        kokler[id(s)] = kok or kart_ana_belgesi(s.get("belge_no") or "")
+    ust = {}
+    for kok in set(kokler.values()):
+        m = _KART_BAG.match(kok)
+        if m:
+            ust[kok] = m.group(1)
+    nolar = sorted({n for n in (*kokler.values(), *ust.values()) if n})
+    kartlar, makbuzlar, cariler = [], [], []
+    for i in range(0, len(nolar), 800):
+        p = nolar[i:i + 800]
+        kartlar.extend(session.scalars(select(KrediKartiOdeme).where(KrediKartiOdeme.belge_no.in_(p))).all())
+        makbuzlar.extend(session.scalars(select(KasaMakbuzu).where(KasaMakbuzu.belge_no.in_(p))).all())
+        cariler.extend(session.scalars(select(CariIslem).where(
+            CariIslem.belge_no.in_(p), CariIslem.islem_saati.is_not(None))).all())
+    izler: dict[tuple, dict] = {}
+    for tablo, kayitlar in (("cari_islemleri", cariler), ("kredi_karti_odemeleri", kartlar),
+                            ("kasa_makbuzlari", makbuzlar)):
+        zaman = olay_zamanlari(session, tablo, kayitlar)
+        for k in kayitlar:
+            anahtar = ((k.belge_no or "").strip(), k.tarih)
+            z = zaman[int(k.id)]
+            onceki = izler.get(anahtar)
+            if onceki and onceki.get("islem_saati") and not z.get("islem_saati"):
+                z = {**z, "islem_saati": onceki["islem_saati"]}
+            izler[anahtar] = z
+    fh_ids = sorted({int(s["id"]) for s in satirlar if s.get("id")})
+    hareketler = []
+    for i in range(0, len(fh_ids), 800):
+        hareketler.extend(session.execute(
+            select(FinansHareketi.id, FinansHareketi.belge_no, FinansHareketi.hareket_turu,
+                   FinansHareketi.tarih).where(FinansHareketi.id.in_(fh_ids[i:i + 800]))).all())
+    fh = hareket_zamanlari(session, hareketler)
+    for s in satirlar:
+        kok, gun = kokler[id(s)], s["islem_tarihi"]
+        z = izler.get((ust.get(kok, kok), gun)) or izler.get((kok, gun))
+        h = fh.get(int(s["id"])) if s.get("id") and s.get("tarih") == gun else None
+        if h and (not z or not z.get("islem_saati")):
+            z = {**h, "kayit_zamani": h.get("kayit_zamani") or (z or {}).get("kayit_zamani")}
+        z = z or {}
+        s["islem_saati"] = z.get("islem_saati")
+        s["zaman_bilgisi"] = dict(z)
+
+
 def saat_yaz(ham) -> str | None:
     try:
         return saat_ayikla(ham)

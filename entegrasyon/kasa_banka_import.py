@@ -231,6 +231,10 @@ def _finans_cari_satir(liste_satir: dict, ana: dict) -> tuple[dict, dict]:
     return liste2, ana2
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def _tek_kasa(client, liste_satir: dict[str, Any], sonuc: ImportSonuc) -> bool:
     aid = _temiz(liste_satir.get("G.a_id") or liste_satir.get("a_id"))
     if not aid:
@@ -302,10 +306,13 @@ def _tek_kasa(client, liste_satir: dict[str, Any], sonuc: ImportSonuc) -> bool:
         }
         if fatura_id is not None:
             payload["fatura_id"] = fatura_id
-        if yon:
-            FinansService.kasa_tahsilat_makbuzu_kaydet(payload)
-        else:
-            FinansService.kasa_odeme_makbuzu_kaydet(payload)
+        from database.kayit_kaynagi import baglam as _kaynak_baglami
+
+        with _kaynak_baglami("aktarim"):
+            if yon:
+                FinansService.kasa_tahsilat_makbuzu_kaydet(payload)
+            else:
+                FinansService.kasa_odeme_makbuzu_kaydet(payload)
     else:
         with get_session() as session:
             from database.models.finans import FinansHareketi as FH
@@ -414,6 +421,7 @@ def _banka_hesap_id_esle(
     return _varsayilan_banka_hesap_id()
 
 
+@aktarim_islemi
 def _tek_banka(client, liste_satir: dict[str, Any], sonuc: ImportSonuc) -> bool:
     aid = _temiz(liste_satir.get("G.a_id") or liste_satir.get("a_id"))
     if not aid:

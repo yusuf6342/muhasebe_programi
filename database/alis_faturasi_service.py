@@ -115,35 +115,46 @@ class MukerrerTedarikciFaturaHatasi(ValueError):
 from database.fatura_no_service import kayit_korumasi as _fatura_no_kayit_korumasi
 
 class AlisFaturasiService:
+    _sema_hazir_bag = None
+
     @staticmethod
     def _schema_hazirla() -> None:
-        """Alış satır şeması (konsinye kolonu vb.) — eksik ALTER sessiz uygulanır."""
+        """Alış satır şeması (konsinye kolonu vb.) — eksik ALTER sessiz uygulanır.
+
+        Başarıyla tamamlanan denetim aynı PostgreSQL bağlantısında tekrarlanmaz.
+        """
+        from database.database import engine
+
+        if engine is not None and AlisFaturasiService._sema_hazir_bag is engine:
+            return
+        tamam = True
         try:
             from database.fiyat_esas_service import semayi_hazirla
 
             semayi_hazirla()
         except Exception:
-            pass
+            tamam = False
         try:
             from database.konsinye_service import KonsinyeService
 
             KonsinyeService.ensure_schema()
         except Exception:
-            pass
+            tamam = False
         try:
             from database.database import alis_irsaliye_schemasini_guncelle
 
             alis_irsaliye_schemasini_guncelle()
         except Exception:
-            pass
+            tamam = False
         try:
             from database.alis_fatura_kimlik import indeks_dene, sistem_indeks_dene
-            from database.database import engine
 
             indeks_dene(engine)
             sistem_indeks_dene(engine, "alis_faturalari")
         except Exception:
-            pass
+            tamam = False
+        if tamam and engine is not None and engine.dialect.name == "postgresql":
+            AlisFaturasiService._sema_hazir_bag = engine
 
     @staticmethod
     def mukerrer_tedarikci_faturasi(
@@ -212,6 +223,9 @@ class AlisFaturasiService:
                 kayitlar.append({
                     "tarih": satir.fatura.fatura_tarihi if satir.fatura else None,
                     "belge_no": satir.fatura.fatura_no if satir.fatura else "",
+                    "islem_saati": satir.fatura.islem_saati if satir.fatura else None,
+                    "fatura_id": satir.fatura.id if satir.fatura else None,
+                    "satir_id": satir.id,
                     "tedarikci": f"{cari.cari_kodu} - {cari.unvan}" if cari else "",
                     "miktar": Decimal(str(satir.miktar or 0)),
                     "birim": satir.birim or "",
@@ -352,6 +366,9 @@ class AlisFaturasiService:
                 talepler = SatinAlmaTalepService.tedarikci_talepleri(int(cari_id))
             except Exception:  # noqa: BLE001
                 talepler = []
+            from database.alis_siparis_aktarim_service import teslim_kullanimlari
+
+            kullanim = teslim_kullanimlari(session, [x for s in siparisler for x in s.satirlar])
             return {
                 "siparis": [
                     {
@@ -362,7 +379,7 @@ class AlisFaturasiService:
                         "satir": len(s.satirlar),
                         "acik_satir": sum(
                             1 for x in s.satirlar
-                            if x.miktar > max(x.irsaliyelenen_miktar or 0, x.faturalanan_miktar or 0)
+                            if x.miktar > kullanim[int(x.id)]
                         ),
                         "durum": s.durum,
                     }
@@ -491,14 +508,18 @@ class AlisFaturasiService:
             with get_session() as _koruma:
                 sayim_cari_korumasi(_koruma, veriler.get("cari_id"), islem="alış faturası")
         beklenen_versiyon = veriler.get("row_version")
+        from database import konsinye_satis_service as kss
+
+        kss.kayit_oncesi_sema(satir_verileri)
         if fatura_id:
             from database.masraf_dagitim_service import MasrafDagitimService
 
-            MasrafDagitimService.kilit_kontrol(alis_fatura_id=int(fatura_id))
+            from database import fatura_duzeltme_service as fds
             from database.fatura_cari_tasima_service import kayit_oncesi
 
             with get_session() as _tasima:
                 _f = _tasima.get(AlisFaturasi, int(fatura_id))
+                kss.cari_degisikligi_denetle(_tasima, "ALIS", _f, veriler)
                 if (
                     _f is not None
                     and veriler.get("cari_id")
@@ -506,7 +527,7 @@ class AlisFaturasiService:
                 ):
                     from database.fatura_cari_tasima_service import yalniz_cari_degisti
 
-                    if yalniz_cari_degisti(_f, veriler, satir_verileri):
+                    if not getattr(_f, "onaylandi", False) and yalniz_cari_degisti(_f, veriler, satir_verileri):
                         if kayit_oncesi(_tasima, "alis_faturasi", _f, veriler, satir_verileri):
                             _tasinan_id = int(_f.id)
                         else:
@@ -517,16 +538,31 @@ class AlisFaturasiService:
                     _tasinan_id = None
             if _tasinan_id is not None:
                 return AlisFaturasiService.getir(_tasinan_id)
-            yalniz_aciklama_id = AlisFaturasiService._bagli_alis_duzenleme(
-                int(fatura_id), veriler, satir_verileri, beklenen_versiyon
-            )
-            if yalniz_aciklama_id is not None:
-                return AlisFaturasiService.getir(yalniz_aciklama_id)
+            duzeltilen = fds.alis_duzelt(int(fatura_id), veriler, satir_verileri)
+            if duzeltilen is not None:
+                return duzeltilen
+            MasrafDagitimService.kilit_kontrol(alis_fatura_id=int(fatura_id))
+        from database import alis_siparis_aktarim_service as akt
+
+        istek = None if fatura_id else veriler.get("aktarim_istegi")
+        if istek:
+            akt.sema_hazirla()
+        yeni_ss, yeni_iss = akt.satir_kaynaklari(satir_verileri)
         with get_session() as session:
+            eski_ss: set[int] = set()
+            eski_iss: set[int] = set()
+            eski_baslik = (None, None)
             if fatura_id:
                 fatura = session.get(AlisFaturasi, fatura_id)
                 if not fatura:
                     raise ValueError("Fatura bulunamadı.")
+                eski_ss, eski_iss = akt.satir_kaynaklari(fatura.satirlar)
+                eski_baslik = (fatura.siparis_id, fatura.irsaliye_id)
+                akt.kaynaklari_kilitle(session, eski_ss | yeni_ss, eski_iss | yeni_iss,
+                                       siparisler=[fatura.siparis_id, veriler.get("siparis_id")],
+                                       irsaliyeler=[fatura.irsaliye_id, veriler.get("irsaliye_id")])
+                if (eski_ss or eski_iss or any(eski_baslik)) and session.get_bind().dialect.name == "postgresql":
+                    session.refresh(fatura)
                 if fatura.durum == "İPTAL":
                     raise ValueError("İptal edilmiş fatura düzenlenemez.")
                 if getattr(fatura, "onaylandi", False):
@@ -554,6 +590,9 @@ class AlisFaturasiService:
                 fatura.satirlar.clear()
                 fatura.row_version = mevcut_v + 1
             else:
+                akt.kaynaklari_kilitle(session, yeni_ss, yeni_iss, siparisler=[veriler.get("siparis_id")],
+                                       irsaliyeler=[veriler.get("irsaliye_id")])
+                akt.istek_kontrol(session, istek)
                 from database.fatura_no_service import yeni_numara_hazirla
 
                 fatura = AlisFaturasi(
@@ -565,7 +604,9 @@ class AlisFaturasiService:
             fatura.vade_gunu = (vade - tarih).days
             gelis = veriler.get("gelis_tarihi")
             fatura.gelis_tarihi = gelis if isinstance(gelis, date) else None
-            fatura.islem_saati = (veriler.get("islem_saati") or "").strip() or datetime.now().strftime("%H:%M")
+            from database.islem_saati import belgeye_saat_yaz
+
+            belgeye_saat_yaz(session, fatura, tarih=tarih, veriler=veriler)
             for alan in ("cari_id", "siparis_id", "irsaliye_id", "depo", "odeme_sekli", "odeme_hesabi", "aciklama", "dokuman_yolu"):
                 setattr(fatura, alan, veriler.get(alan) or (("ANA DEPO" if alan == "depo" else None)))
             fatura.cari_id = int(veriler["cari_id"])
@@ -611,9 +652,12 @@ class AlisFaturasiService:
                     .where(StokKarti.stok_kodu == veri["urun_kodu"].strip())
                     .options(selectinload(StokKarti.birimler))
                 )
-                if kart is None:
+                if kart is None and (veri.get("hizmet_satiri") or veri.get("hizmet_id")):
+                    carpan = Decimal("1")
+                elif kart is None:
                     raise ValueError(f"{veri['urun_kodu'].strip()} kodlu ürünün stok kartı yok.")
-                carpan = StokService.birim_carpani_kesin(kart, veri.get("birim") or kart.birim or "Adet")
+                else:
+                    carpan = StokService.birim_carpani_kesin(kart, veri.get("birim") or kart.birim or "Adet")
                 birim_fiyat_doviz = decimal(
                     veri.get("birim_fiyat_doviz") or veri.get("birim_fiyat", 0),
                     "Birim fiyat",
@@ -639,28 +683,35 @@ class AlisFaturasiService:
                             f"{belge} birimiyle aynı olmalıdır ({kaynak_birim})."
                         )
                 if irs_id:
-                    from database.ortak_islem import kaynak_kilitle
-                    kaynak = kaynak_kilitle(session, AlisIrsaliyesiSatiri, int(irs_id))
+                    kaynak = session.get(AlisIrsaliyesiSatiri, int(irs_id))
                     if not kaynak or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                         raise ValueError("Fatura miktarı irsaliyenin kalan miktarından büyük olamaz.")
+                    akt.irsaliye_satiri_dogrula(session, kaynak, cari_id=fatura.cari_id, urun_kodu=veri["urun_kodu"],
+                                                yeni_bag=int(irs_id) not in eski_iss)
+                    if not fatura.irsaliye_id:
+                        fatura.irsaliye_id = kaynak.irsaliye_id
                     kaynak.faturalanan_miktar += miktar
                     kaynak.fatura_belge_baglantisi = fatura.fatura_no
                     if kaynak.siparis_satiri_id:
-                        from database.ortak_islem import kaynak_kilitle
-                        siparis_satiri = kaynak_kilitle(session, AlisSiparisiSatiri, kaynak.siparis_satiri_id)
+                        siparis_satiri = session.get(AlisSiparisiSatiri, kaynak.siparis_satiri_id)
                         if siparis_satiri:
+                            if not fatura.siparis_id:
+                                fatura.siparis_id = siparis_satiri.siparis_id
                             if miktar > siparis_satiri.miktar - siparis_satiri.faturalanan_miktar:
                                 raise ValueError("Fatura miktarı siparişin kalan miktarından büyük olamaz.")
                             siparis_satiri.faturalanan_miktar += miktar
                             siparis_satiri.fatura_belge_baglantisi = fatura.fatura_no
                         sip_id = kaynak.siparis_satiri_id
                 elif sip_id:
-                    from database.ortak_islem import kaynak_kilitle
-                    kaynak = kaynak_kilitle(session, AlisSiparisiSatiri, int(sip_id))
-                    if kaynak is not None and kaynak.siparis.durum == "TASLAK":
-                        raise ValueError("Taslak sipariş faturaya çevrilemez; önce siparişi kesinleştirin.")
+                    kaynak = session.get(AlisSiparisiSatiri, int(sip_id))
+                    if kaynak is not None:
+                        akt.siparis_satiri_dogrula(session, kaynak, cari_id=fatura.cari_id, urun_kodu=veri["urun_kodu"],
+                                                   yeni_bag=int(sip_id) not in eski_ss, hedef="faturaya")
                     if not kaynak or miktar > kaynak.miktar - kaynak.faturalanan_miktar:
                         raise ValueError("Fatura miktarı siparişin kalan miktarından büyük olamaz.")
+                    akt.teslim_siniri(session, kaynak, miktar, "fatura")
+                    if not fatura.siparis_id:
+                        fatura.siparis_id = kaynak.siparis_id
                     kaynak.faturalanan_miktar += miktar
                     kaynak.fatura_belge_baglantisi = fatura.fatura_no
 
@@ -818,6 +869,10 @@ class AlisFaturasiService:
                     raise ValueError("Fatura kaydedilemedi.") from hata
                 raise mukerrer_hata(mevcut) from hata
 
+            kss.fatura_baglarini_yaz(session, "ALIS", fatura)
+            akt.istek_yaz(session, istek, "fatura", fatura.id, fatura.siparis_id)
+            if eski_ss or eski_iss or any(eski_baslik):
+                AlisFaturasiService._kaynak_durumlari(session, eski_ss, eski_iss, *eski_baslik)
             if hareket_yaz:
                 from database.alis_irsaliye_stok_service import AlisIrsaliyeStokService
 
@@ -1376,6 +1431,9 @@ class AlisFaturasiService:
             )
             if hatalar:
                 raise ValueError("Fatura onaylanamadı:\n• " + "\n• ".join(hatalar))
+            from database.alis_siparis_aktarim_service import onay_kontrolu
+
+            onay_kontrolu(session, fatura)
             if not AlisFaturasiService._stok_etkisi_tamam_mi(session, fatura):
                 AlisFaturasiService._aktarim_stok_ve_mali_yaz(session, fatura)
             else:
@@ -1386,6 +1444,9 @@ class AlisFaturasiService:
                 from database.alis_stok_fiyat_service import fatura_alis_fiyatlarini_uygula
 
                 fatura_alis_fiyatlarini_uygula(session, fatura)
+            from database.konsinye_satis_service import fatura_baglarini_onayla
+
+            fatura_baglarini_onayla(session, "ALIS", fatura)
             fatura.onaylandi = True
             fatura.onay_tarihi = datetime.now()
             fatura.row_version = mevcut_v + 1
@@ -1428,6 +1489,9 @@ class AlisFaturasiService:
                 raise ValueError("İptal edilmiş faturanın onayı kaldırılamaz.")
             if not getattr(fatura, "onaylandi", False):
                 raise ValueError("Bu fatura zaten onaysız.")
+            from database.konsinye_satis_service import fatura_baglarini_taslaga_al
+
+            fatura_baglarini_taslaga_al(session, "ALIS", int(fatura.id))
             fatura.onaylandi = False
             fatura.onay_tarihi = None
             fatura.row_version = int(getattr(fatura, "row_version", 1) or 1) + 1
@@ -1466,6 +1530,13 @@ class AlisFaturasiService:
             )
             if not fatura:
                 raise ValueError("Fatura bulunamadı.")
+            from database.alis_siparis_aktarim_service import kaynaklari_kilitle, satir_kaynaklari
+
+            _ss, _iss = satir_kaynaklari(fatura.satirlar)
+            if _ss or _iss:
+                kaynaklari_kilitle(session, _ss, _iss)
+                if session.get_bind().dialect.name == "postgresql":
+                    session.refresh(fatura)
             if fatura.durum != "İPTAL":
                 bagli = StokService.giris_lotu_bagli_hareketleri(session, fatura.fatura_no)
                 if bagli:
@@ -1515,6 +1586,14 @@ class AlisFaturasiService:
 
     @staticmethod
     def _baglantilari_geri_al(session, satirlar):
+        satirlar = list(satirlar)
+        from database.alis_siparis_aktarim_service import kaynaklari_kilitle, satir_kaynaklari
+
+        kaynaklari_kilitle(session, *satir_kaynaklari(satirlar))
+        if any(getattr(s, "konsinye_teslim_satiri_id", None) for s in satirlar):
+            from database.konsinye_satis_service import fatura_baglarini_coz
+
+            fatura_baglarini_coz(session, "ALIS", int(satirlar[0].fatura_id))
         for satir in satirlar:
             if satir.irsaliye_satiri_id:
                 kaynak = session.get(AlisIrsaliyesiSatiri, satir.irsaliye_satiri_id)
@@ -1533,25 +1612,44 @@ class AlisFaturasiService:
 
     @staticmethod
     def _durumlari_guncelle(session, fatura):
+        from database.alis_siparis_aktarim_service import satir_kaynaklari
+
+        ss, iss = satir_kaynaklari(fatura.satirlar)
+        AlisFaturasiService._kaynak_durumlari(session, ss, iss, fatura.siparis_id, fatura.irsaliye_id)
+
+    @staticmethod
+    def _kaynak_durumlari(session, ss, iss, siparis_id=None, irsaliye_id=None):
         from database.alis_siparisi_service import AlisSiparisiService
 
-        siparis_id = fatura.siparis_id
-        if fatura.irsaliye_id:
+        siparisler = {int(siparis_id)} if siparis_id else set()
+        irsaliyeler = {int(irsaliye_id)} if irsaliye_id else set()
+        for i in iss:
+            s = session.get(AlisIrsaliyesiSatiri, int(i))
+            if s is not None:
+                irsaliyeler.add(int(s.irsaliye_id))
+                if s.siparis_satiri_id:
+                    ss = set(ss) | {int(s.siparis_satiri_id)}
+        for i in ss:
+            s = session.get(AlisSiparisiSatiri, int(i))
+            if s is not None:
+                siparisler.add(int(s.siparis_id))
+        for iid in sorted(irsaliyeler):
             belge = session.scalar(
                 select(AlisIrsaliyesi)
                 .options(selectinload(AlisIrsaliyesi.satirlar))
-                .where(AlisIrsaliyesi.id == fatura.irsaliye_id)
+                .where(AlisIrsaliyesi.id == iid)
             )
-            if belge:
+            if belge and belge.durum != "İPTAL":
                 kalan = [s.miktar - s.faturalanan_miktar for s in belge.satirlar]
                 belge.durum = (
                     "FATURALANDI" if kalan and all(x <= 0 for x in kalan)
                     else "KISMİ FATURALANDI" if any(s.faturalanan_miktar > 0 for s in belge.satirlar)
                     else "AÇIK"
                 )
-                if not siparis_id:
-                    siparis_id = belge.siparis_id
-        AlisSiparisiService.durumu_guncelle(session, siparis_id)
+                if belge.siparis_id:
+                    siparisler.add(int(belge.siparis_id))
+        for sid in sorted(siparisler):
+            AlisSiparisiService.durumu_guncelle(session, sid)
 
     @staticmethod
     def toplam(satirlar):

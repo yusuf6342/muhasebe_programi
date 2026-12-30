@@ -34,6 +34,7 @@ class KkCekimiService:
                 if fis.durum == "İPTAL":
                     continue
                 kayit = {
+                    "id": fis.id,
                     "belge_no": fis.belge_no,
                     "tarih": fis.tarih,
                     "islem_saati": saatler.get((fis.belge_no or "").strip()),
@@ -165,6 +166,9 @@ class KkCekimiService:
         mevcut.update(
             session.scalars(select(KkCekimi.belge_no).where(KkCekimi.belge_no.like(like))).all()
         )
+        from database.ortak_makbuz_service import rezerve_nolar
+
+        mevcut.update(rezerve_nolar(session, like))
         sira = 1
         for no in mevcut:
             try:
@@ -381,7 +385,7 @@ class KkCekimiService:
             from database.islem_saati import yeni_olay_saati, ortak_bacak_saati
 
             if korunan_saatler is None:
-                saat = yeni_olay_saati(tarih)
+                saat = yeni_olay_saati(tarih, session)
                 musteri_saat = tedarikci_saat = saat
             else:
                 from database.islem_saati import ZAMAN_CELISKI

@@ -111,7 +111,7 @@ class AlisMasrafService:
             return {"kesin": kesin, "inceleme": inceleme}
 
     @staticmethod
-    def fatura_liste_ozet() -> list[dict[str, Any]]:
+    def fatura_liste_ozet(*, zaman_sirali: bool = False) -> list[dict[str, Any]]:
         """Masraf eklenebilecek faturalar."""
         AlisMasrafService.schema_hazirla()
         with get_session() as session:
@@ -124,6 +124,16 @@ class AlisMasrafService:
                     .limit(200)
                 ).all()
             )
+            if zaman_sirali:
+                from database.islem_siralama import zaman_sirala
+
+                adaylar = session.execute(select(AlisFaturasi.id, AlisFaturasi.fatura_tarihi, AlisFaturasi.islem_saati)
+                                          .where(AlisFaturasi.durum != "İPTAL")).all()
+                idler = [r.id for r in zaman_sirala(adaylar, lambda r: r.fatura_tarihi, lambda r: r.islem_saati,
+                                                    lambda r: r.id)[:200]]
+                harita = {f.id: f for f in session.scalars(select(AlisFaturasi).options(selectinload(AlisFaturasi.cari))
+                                                           .where(AlisFaturasi.id.in_(idler)))} if idler else {}
+                faturalar = [harita[i] for i in idler if i in harita]
             sonuc = []
             for f in faturalar:
                 masraf_toplam = session.scalar(

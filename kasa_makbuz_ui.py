@@ -98,9 +98,46 @@ def _makbuz_liste_saati(makbuz) -> str:
     from database.islem_saati import BILINMIYOR, saat_sec
 
     if getattr(makbuz, "virman", False) or getattr(makbuz, "kk_cekimi", False):
-        return ""
+        from database.islem_saati import saat_metni
+
+        return saat_metni(getattr(makbuz, "_gosterilen_saat", None))
     saat = saat_sec(getattr(makbuz, "islem_saati", None)) or saat_sec(getattr(makbuz, "_gosterilen_saat", None))
     return saat or BILINMIYOR
+
+
+def _makbuz_kaynagi(m) -> str:
+    if getattr(m, "kk_cekimi", False):
+        return "kk_cekimleri"
+    if getattr(m, "virman", False):
+        return "cari_virman_makbuzlari"
+    return "kasa_makbuzlari"
+
+
+def makbuzlari_birlestir(kaynaklar, limit: int = 500) -> list:
+    """Kaynakları tek tarih/saat sırasında birleştirip sınırlar.
+
+    kaynaklar: [(yukle(gun=None), ...)] tarih azalan sınırlı okuyucular.
+    """
+    from database.database import get_session
+    from database.islem_saati import cari_belge_saatleri
+    from database.islem_siralama import sinir_gunuyle, zaman_sirala
+    from database.tahsilat_saati import belge_saatleri
+
+    makbuzlar = []
+    for yukle in kaynaklar:
+        makbuzlar.extend(sinir_gunuyle(yukle, limit, lambda m: m.tarih, lambda m: m.id))
+    with get_session() as s:
+        normal = [m for m in makbuzlar if _makbuz_kaynagi(m) == "kasa_makbuzlari"]
+        ozel = [m for m in makbuzlar if _makbuz_kaynagi(m) != "kasa_makbuzlari"]
+        saatler = belge_saatleri(s, [getattr(m, "belge_no", "") for m in normal])
+        ozel_saat = cari_belge_saatleri(s, [getattr(m, "belge_no", "") for m in ozel]) if ozel else {}
+    for m in normal:
+        m._gosterilen_saat = saatler.get((getattr(m, "belge_no", None) or "").strip())
+    for m in ozel:
+        m._gosterilen_saat = ozel_saat.get((getattr(m, "belge_no", None) or "").strip())
+    sirali = zaman_sirala(makbuzlar, lambda m: m.tarih, _makbuz_liste_saati, lambda m: m.id,
+                          kaynak=_makbuz_kaynagi)
+    return sirali[:limit] if limit else sirali
 
 
 def _tarih_oku(metin: str, alan: str = "Tarih") -> date:
@@ -1888,7 +1925,9 @@ class KasaMakbuzDialog(tk.Toplevel):
 
             if not saat_sec(getattr(self.makbuz, "islem_saati", None)):
                 return ""
-        return saat
+        from database.islem_saati import form_saati
+
+        return form_saati(saat, getattr(self, "_saat_otomatik", None), yeni=self.mod == "yeni")
 
     def _makbuz_saat_metni(self, makbuz) -> str:
         from database.islem_saati import saat_sec
@@ -1907,10 +1946,23 @@ class KasaMakbuzDialog(tk.Toplevel):
     def saat_tamamla(self):
         if self.virman or not self.makbuz_id:
             return
+        from tkinter import simpledialog
+
+        from database.access import AccessError
+
         saat = (self.saat_var.get() or "").strip()
+        if not saat:
+            messagebox.showerror(self._pencere_basligi(), "İşlem saatini yazın.", parent=self)
+            return
+        neden = simpledialog.askstring(self._pencere_basligi(), "Saat düzeltme gerekçesi:", parent=self)
+        if neden is None:
+            return
         try:
-            makbuz = FinansService.kasa_makbuz_saat_tamamla(self.makbuz_id, saat)
-        except (ValueError, PermissionError) as hata:
+            makbuz = FinansService.kasa_makbuz_saat_tamamla(
+                self.makbuz_id, saat, neden=neden,
+                beklenen=getattr(self.makbuz, "islem_saati", None), beklenen_kontrol=True,
+            )
+        except (ValueError, PermissionError, AccessError) as hata:
             messagebox.showerror(self._pencere_basligi(), str(hata), parent=self)
             return
         self._makbuzu_yukle(makbuz)
@@ -3368,6 +3420,13 @@ class KasaMakbuzDialog(tk.Toplevel):
 
 
 def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
+    """Ortak makbuz listesi (makbuzlar, eski ödemeler ve fatura içi ödemeler)."""
+    from makbuz_liste_ui import kasa_makbuzlari_sayfasi as _sayfa
+
+    return _sayfa(app, makbuz_turu=makbuz_turu, geri_fn=geri_fn)
+
+
+def _eski_kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
     """Makbuz listesi — arama, tarih/durum filtresi, görüntüle, yazdır, iptal (isteğe bağlı tür filtresi)."""
     from finans_ui import _finans_menu_isaretle, finans_menusu_goster
     from ui_bg import arka_planda
@@ -3495,35 +3554,21 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
         sekil = None if sekil_cb.get() == "Tümü" else sekil_cb.get()
 
         def is_():
-            makbuzlar = []
-            if sekil not in ozel_sekiller:
-                makbuzlar = list(
-                    FinansService.kasa_makbuz_listele(makbuz_turu=makbuz_turu, limit=500, odeme_sekli=sekil, **kriter)
-                )
-            ekler = []
-            if virman_dahil and sekil in (None, CARI_VIRMAN_SEKLI):
-                ekler += CariVirmanMakbuzService.listele(limit=500, **kriter)
-            if virman_dahil and sekil in (None, KK_ODEME_SEKLI):
-                ekler += KkCekimiService.makbuz_listesi(limit=500, **kriter)
-            if ekler:
-                makbuzlar += ekler
-                makbuzlar = makbuzlar[:500]
-            from database.database import get_session
-            from database.tahsilat_saati import belge_saatleri
+            def _kaynak(fn, **ek):
+                def yukle(gun):
+                    if gun is None:
+                        return fn(limit=500, **ek, **kriter)
+                    return fn(limit=1_000_000, **ek, **{**kriter, "baslangic": gun, "bitis": gun})
+                return yukle
 
-            with get_session() as s:
-                saatler = belge_saatleri(s, [getattr(m, "belge_no", "") for m in makbuzlar])
-            for m in makbuzlar:
-                m._gosterilen_saat = saatler.get((getattr(m, "belge_no", None) or "").strip())
-            makbuzlar.sort(
-                key=lambda m: (
-                    m.tarih or date.min,
-                    0 if getattr(m, "_gosterilen_saat", None) or getattr(m, "islem_saati", None) else 1,
-                    getattr(m, "_gosterilen_saat", None) or getattr(m, "islem_saati", None) or "",
-                    int(getattr(m, "id", 0) or 0),
-                ),
-                reverse=True,
-            )
+            kaynaklar = []
+            if sekil not in ozel_sekiller:
+                kaynaklar.append(_kaynak(FinansService.kasa_makbuz_listele, makbuz_turu=makbuz_turu, odeme_sekli=sekil))
+            if virman_dahil and sekil in (None, CARI_VIRMAN_SEKLI):
+                kaynaklar.append(_kaynak(CariVirmanMakbuzService.listele))
+            if virman_dahil and sekil in (None, KK_ODEME_SEKLI):
+                kaynaklar.append(_kaynak(KkCekimiService.makbuz_listesi))
+            makbuzlar = makbuzlari_birlestir(kaynaklar, 500)
             from muhasebe_durum_ui import toplu_durum
 
             makbuz_d = toplu_durum("kasa_makbuzu", [m.id for m in makbuzlar
@@ -3538,6 +3583,7 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
             if token != durum["token"] or not tablo.winfo_exists():
                 return
             secili = tablo.selection()
+            kaydir = tablo.yview()[0]
             tablo.delete(*tablo.get_children())
             toplam = Decimal("0")
             durum["turler"] = {}
@@ -3588,9 +3634,11 @@ def kasa_makbuzlari_sayfasi(app, makbuz_turu=None, geri_fn=None):
                     ),
                 )
             kalan = [i for i in secili if tablo.exists(i)]
+            tablo.yview_moveto(kaydir)
             if kalan:
                 tablo.selection_set(kalan)
-                tablo.see(kalan[0])
+                if kaydir > 0.0:
+                    tablo.see(kalan[0])
             ozet_lbl.configure(
                 text=f"{len(makbuzlar)} makbuz · Toplam (iptaller hariç): {_para(toplam)} · "
                 "Toplu çıktı için Ctrl veya Shift ile birden fazla makbuz seçin (Ctrl+A: tümü).",

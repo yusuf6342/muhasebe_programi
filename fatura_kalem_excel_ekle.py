@@ -160,7 +160,7 @@ def acik_faturaya_excel_kalem_ekle(dialog, yol: str | Path, *, yon: str = "SATIS
     if getattr(dialog, "_fatura_kilitli", False):
         messagebox.showwarning(
             "Kalem ekle",
-            "Onaylı faturada kalem eklemek için önce Onay Kaldır yapın.",
+            "Onaylı faturada kalem eklemek için önce «Düzelt» düğmesini kullanın.",
             parent=dialog,
         )
         return {"eklenen": 0, "atlanan": 0, "hata": "kilitli"}

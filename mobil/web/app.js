@@ -1,5 +1,5 @@
 "use strict";
-const SURUM = "1.1.0";
+const SURUM = "1.2.0";
 const $ = id => document.getElementById(id);
 const S = {
   profil: null, oturum: null, firma: null, donem: null, ben: null, key: null,
@@ -126,9 +126,39 @@ const kullaniciKapsami = () => S.profil && S.oturum ? `${S.profil.ortam_kimligi}
 const firmaKapsami = () => `${kullaniciKapsami()}|${S.firma ? S.firma.uid : ""}`;
 
 class ApiHata extends Error {
-  constructor(status, kod, mesaj, detay) {
+  constructor(status, kod, mesaj, detay, tur) {
     super(mesaj); this.status = status; this.kod = kod; this.detay = detay;
+    this.tur = tur || hataTuru(status, kod);
   }
+}
+function hataTuru(status, kod) {
+  if (status === 0 || kod === "baglanti") return "baglanti";
+  if (kod === "veritabani") return "veritabani";
+  if (kod === "bakim") return "bakim";
+  if (status >= 500) return "sunucu";
+  if (status === 401 || status === 403 || status === 429) return "dogrulama";
+  return "istek";
+}
+function hataMesaji(status, kod, mesaj) {
+  const tur = hataTuru(status, kod);
+  if (tur === "veritabani") return mesaj || "Veritabanı bağlantısı kesildi. Biraz sonra tekrar deneyin.";
+  if (tur === "sunucu") {
+    if (kod === "pdf" && mesaj) return mesaj;
+    if (!mesaj || kod === "sunucu") return `Sunucu hatası (HTTP ${status}). Ana makineye ulaşıldı ancak işlem tamamlanamadı.`;
+    return mesaj;
+  }
+  if (tur === "dogrulama") {
+    const m = mesaj || (status === 403 ? "Bu işlem için yetkiniz yok." : "Kullanıcı doğrulaması başarısız.");
+    if (kod === "giris_hatali" || !mesaj) return "Kullanıcı doğrulaması başarısız: " + m;
+    return m;
+  }
+  return mesaj || `İstek tamamlanamadı (HTTP ${status}).`;
+}
+function baglantiMesaji(zamanAsimi) {
+  if (navigator.onLine === false) return "Bağlantı kesintisi: cihazda internet bağlantısı yok.";
+  const vpn = S.profil && S.profil.vpn ? ` ${S.profil.vpn} bağlantısının açık olduğunu kontrol edin.` : "";
+  if (zamanAsimi) return "Bağlantı kesintisi: ana makine zamanında yanıt vermedi." + vpn;
+  return "Bağlantı kesintisi: ana makineye ulaşılamıyor." + vpn;
 }
 function durumYaz(d) {
   if (d) S.baglanti = d;
@@ -142,6 +172,7 @@ function durumYaz(d) {
 async function hamIstek(path, {method = "GET", body, headers = {}, ikili = false} = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 20000);
+  let yanit = null;
   try {
     const h = {"X-Istemci-Surum": SURUM, ...headers};
     if (body !== undefined) h["Content-Type"] = "application/json";
@@ -149,11 +180,13 @@ async function hamIstek(path, {method = "GET", body, headers = {}, ikili = false
       method, headers: h, body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store", credentials: "same-origin", signal: ctrl.signal
     });
+    yanit = r;
     if (!r.ok) {
       let j = {};
       try { j = await r.json(); } catch (_) {}
-      const e = j.hata || {};
-      throw new ApiHata(r.status, e.kod || "sunucu", e.mesaj || "Sunucuya erişilemedi.", e.detay);
+      const e = (j && j.hata) || {};
+      const kod = e.kod || (r.status >= 500 ? "sunucu" : r.status === 401 ? "oturum_gecersiz" : "istek");
+      throw new ApiHata(r.status, kod, hataMesaji(r.status, kod, e.mesaj), e.detay, e.tur);
     }
     if (ikili) {
       const blob = await r.blob();
@@ -164,12 +197,17 @@ async function hamIstek(path, {method = "GET", body, headers = {}, ikili = false
     return await r.json();
   } catch (e) {
     if (e instanceof ApiHata) {
-      if (e.kod === "bakim") durumYaz("Bakımda");
-      else if (e.status === 503) durumYaz("Servise erişilemiyor");
+      if (e.tur === "bakim") durumYaz("Bakımda");
+      else if (e.tur === "veritabani") durumYaz("Veritabanı bağlantısı yok");
+      else if (e.tur === "sunucu" && e.kod !== "pdf") durumYaz("Sunucu hatası");
       throw e;
     }
+    if (yanit && e instanceof SyntaxError) {
+      durumYaz("Sunucu hatası");
+      throw new ApiHata(502, "sunucu", "Sunucu hatası: ana makineden geçersiz yanıt alındı.");
+    }
     durumYaz("Çevrimdışı");
-    throw new ApiHata(0, "baglanti", "Ana makineye bağlanılamıyor.");
+    throw new ApiHata(0, "baglanti", baglantiMesaji(e && e.name === "AbortError"));
   } finally { clearTimeout(timer); }
 }
 
@@ -276,7 +314,7 @@ async function api(path, opts = {}) {
         }
         await Depo.sil(cacheKey);
       }
-      throw new ApiHata(e.status, e.kod, "Bağlantı yok ve bu ekran için cihazda kayıtlı veri bulunmuyor.");
+      throw new ApiHata(e.status, e.kod, e.message + " Bu ekran için cihazda kayıtlı veri bulunmuyor.", e.detay, e.tur);
     }
     throw e;
   }
@@ -776,7 +814,7 @@ function pdfDugmeleri(tur, id) {
 EKRAN.fatura = async (kok, v, aktif) => {
   const f = await api(`fatura/${v.alt}/${v.id}`);
   if (!aktif()) return;
-  kok.append(el("h1", {}, f.belge_no), kart(
+  kok.append(el("h1", {}, f.belge_no), v.mesaj ? el("div", {class: "uyari"}, v.mesaj) : "", kart(
     bilgi("Tür", v.alt === "satis" ? "Satış faturası" : "Alış faturası"),
     bilgi("Cari", f.cari), bilgi("Tarih", tarihYaz(f.tarih)), bilgi("Vade", tarihYaz(f.vade_tarihi)),
     bilgi("Tedarikçi fatura no", f.tedarikci_fatura_no), bilgi("Durum", f.durum), bilgi("Depo", f.depo),
@@ -791,11 +829,14 @@ EKRAN.fatura = async (kok, v, aktif) => {
   if (f.toplamlar) kok.append(toplamlar(f.toplamlar, "TRY"));
   kok.append(pdfDugmeleri(v.alt, f.id) || "");
   altiFaturaEkleri(kok, f, v.alt);
-  if (v.alt === "satis" && islemYetkili("tahsilat") && f.acik_kalemler && f.acik_kalemler.length) {
-    kok.append(btn("Tahsilat Al", async () => {
-      const c = await api(`cari/${f.cari_id}`);
-      await altiBaslat("tahsilat", c, {fatura: f});
-    }, "koyu tam"));
+  if (v.alt === "satis" && islemYetkili("tahsilat")) {
+    const bekleyen = await faturaTahsilatTaslagi(f.id);
+    if (!aktif()) return;
+    if (bekleyen) kok.append(btn(kilitli(bekleyen) ? "Bekleyen tahsilatın sonucunu aç" : "Tahsilat taslağına devam et",
+      () => git("altiForm", {id: bekleyen.id}), "koyu tam"));
+    else if (f.tahsilata_uygun) kok.append(btn("Tahsilat Al", () => faturaTahsilati(f.id), "koyu tam"));
+    else if (f.acik_kalemler && f.acik_kalemler.length)
+      kok.append(el("div", {class: "kucuk soluk"}, "Mobil tahsilat makbuzu yalnız TRY faturalar için kullanılabilir."));
   }
 };
 
@@ -926,6 +967,9 @@ EKRAN.tahsilatDetay = async (kok, v, aktif) => {
   kok.append(kart(el("h3", {}, "Kapatılan evraklar"),
     ...t.dagitim.map(d => bilgi(d.evrak_no, para(d.tutar))), bilgi("Avans", para(t.avans))));
   for (const m of t.masraflar || []) kok.append(kart(bilgi("Ayrı banka masrafı", para(m.tutar)), bilgi("Masraf belgesi", m.belge_no)));
+  if (t.kaynak_fatura) kok.append(btn(`Kaynak fatura: ${t.kaynak_fatura.belge_no}`,
+    () => belgeAc("satis", t.kaynak_fatura.id), "tam"));
+  if (t.kayit_kaynagi) kok.append(kayitKaynagiKarti(t.kayit_kaynagi, tur === "odeme" ? "Ödemeyi Giren" : "Tahsilatı Giren"));
   kok.append(pdfDugmeleri(tur, t.id) || "");
 };
 
@@ -1049,6 +1093,16 @@ EKRAN.hesap = async (kok, v, aktif) => {
   const cihazlar = await api("cihazlar" + qs({tumu: tum ? "1" : ""}));
   if (!aktif()) return;
   kok.append(el("h2", {}, "Cihazlar ve oturumlar"));
+  if (S.ben.istemci) {
+    const ad = input(S.ben.istemci.takma_ad || "", {maxlength: "60", placeholder: "Örn. Melih Telefon 1"});
+    kok.append(kart(bilgi("Bu cihazın adı", S.ben.istemci.ad), alan("Cihaz adı", ad),
+      el("div", {class: "kucuk soluk"}, "Bu ad yeni satış ve makbuz kayıtlarında görünür. Önceki kayıtlar değişmez."),
+      btn("Cihaz adını kaydet", async () => {
+        S.ben.istemci = (await post("istemci/ad", {ad: ad.value})).veri;
+        bildir("Cihaz adı kaydedildi.");
+        await ciz();
+      }, "ana tam")));
+  }
   for (const c of cihazlar.kayitlar.filter(x => !x.iptal)) {
     kok.append(kart(el("h3", {}, c.cihaz_ad + (c.bu_cihaz ? " (bu cihaz)" : "")),
       el("div", {class: "kucuk soluk"}, `Kullanıcı ${c.kullanici_id} · ${tarihYaz(c.olusturma)}`),

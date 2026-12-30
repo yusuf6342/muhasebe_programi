@@ -213,7 +213,7 @@ class GiderRaporService:
 
     # ----------------------------------------------------------- kaynak satırlar
     @staticmethod
-    def kaynak_satirlari(baslangic: date, bitis: date) -> list[dict[str, Any]]:
+    def kaynak_satirlari(baslangic: date, bitis: date, *, bagimsiz=None) -> list[dict[str, Any]]:
         """Onaylı dönem gider satırları (KDV hariç net). İade eksi gider."""
         if bitis < baslangic:
             raise ValueError("Bitiş, başlangıçtan önce olamaz.")
@@ -225,7 +225,9 @@ class GiderRaporService:
             faturalar = list(
                 session.scalars(
                     select(HizmetFaturasi)
-                    .where(HizmetFaturasi.durum != "İPTAL")
+                    .where(HizmetFaturasi.durum != "İPTAL",
+                           HizmetFaturasi.fatura_tarihi >= baslangic,
+                           HizmetFaturasi.fatura_tarihi <= bitis)
                     .options(
                         selectinload(HizmetFaturasi.satirlar),
                         selectinload(HizmetFaturasi.cari),
@@ -239,7 +241,8 @@ class GiderRaporService:
                 if s.hizmet_id
             }
             fisler = list(
-                session.scalars(select(GiderFisi).where(GiderFisi.durum != "IPTAL")).all()
+                session.scalars(select(GiderFisi).where(
+                    GiderFisi.durum != "IPTAL", GiderFisi.tarih >= baslangic, GiderFisi.tarih <= bitis)).all()
             )
             kart_ids |= {f.hizmet_id for f in fisler if f.hizmet_id}
             kartlar = {
@@ -327,6 +330,7 @@ class GiderRaporService:
                 satirlar.append(
                     {
                         "kaynak": "gider_fis",
+                        "sube_id": fis.sube_id,
                         "kaynak_id": fis.id,
                         "satir_id": fis.id,
                         "belge_no": fis.belge_no or f"GF-{fis.id}",
@@ -356,6 +360,11 @@ class GiderRaporService:
             from database.banka_dekont_service import BankaDekontService
 
             satirlar.extend(BankaDekontService.gider_satirlari(baslangic, bitis, session))
+            if bagimsiz is None:
+                from database.gelir_gider_kaynak import bagimsiz_hareketler
+
+                bagimsiz = bagimsiz_hareketler(session, baslangic, bitis)["gider"]
+            satirlar.extend(bagimsiz)
         return satirlar
 
     @staticmethod

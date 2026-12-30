@@ -41,7 +41,7 @@ class MuhasebelestirmeEnvanterTest(unittest.TestCase):
     def test_temel_anahtarlar_23_tur_tam(self):
         self.assertEqual(set(EVRAKLAR), set(TEMEL_ANAHTARLAR))
         ayar = MuhasebelestirmeService.ayarlar()
-        self.assertEqual(len(ayar["turler"]), 23)
+        self.assertEqual(len(ayar["turler"]), 24)
 
     def test_gm_kapali_envanter_kaybolmaz_fis_uretilmez(self):
         MuhasebelestirmeService.ayar_kaydet(gm_kullan=False, varsayilan="sonradan")

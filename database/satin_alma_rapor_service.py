@@ -495,24 +495,27 @@ def _taslak_siparis_miktarlari(session, kartlar: dict[str, Any]) -> dict[str, De
 
 def yeniden_siparis_onerisi(
     *, donem_gun: int = 90, hedef_gun: int = 30, musteri_siparisi_dus: bool = True,
-    arama: str = "", tedarik_gun: int = 0,
+    arama: str = "", tedarik_gun: int = 0, kapsam: str | None = "aktif",
 ) -> dict[str, Any]:
     """Azalan / tükenen ürünler için sipariş önerisi (otomatik sipariş oluşturmaz).
 
     hedef stok = max(minimum, günlük satış hızı × (hedef gün + tedarik süresi varsayımı))
     öneri = hedef − (satılabilir − [müşteri siparişleri]) − bekleyen alış − taslak sipariş
     """
+    from database.stok_kapsam import AKTIF, kart_durumu, kapsam_coz
     from database.stok_uyari_service import StokUyariService
 
+    kapsam = kapsam_coz(kapsam)
     donem_gun = max(1, int(donem_gun or 1))
     hedef_gun = max(0, int(hedef_gun or 0))
     tedarik_gun = max(0, int(tedarik_gun or 0))
     if StokUyariService.ilk_tarama_gerekli():
         StokUyariService.toplu_degerlendir()
-    veri = StokUyariService.listele({"donem_gun": donem_gun, "arama": arama or ""})
+    veri = StokUyariService.listele({"donem_gun": donem_gun, "arama": arama or "", "kapsam": kapsam})
     kaynak = veri.get("satirlar", []) if isinstance(veri, dict) else list(veri or [])
     with get_session() as session:
         kartlar = _kart_haritasi(session, {r["stok_kodu"] for r in kaynak})
+        durumlar = {kod: kart_durumu(k) for kod, k in kartlar.items()}
         taslaklar = _taslak_siparis_miktarlari(session, kartlar)
     satirlar = []
     for r in kaynak:
@@ -546,6 +549,7 @@ def yeniden_siparis_onerisi(
         satirlar.append({
             "ihtiyac_id": r.get("id"), "row_version": r.get("row_version"),
             "stok_kodu": kod, "stok_adi": r.get("stok_adi"), "depo": r.get("depo"),
+            "stok_id": r.get("stok_id"), "stok_durumu": durumlar.get(kod, "—"),
             "temel_birim": r.get("temel_birim"), "fiziksel": _d(r.get("fiziksel")),
             "rezerve": _d(r.get("rezerve")), "musteri_talebi": talep,
             "kullanilabilir": kullanilabilir, "minimum": minimum,
@@ -568,7 +572,10 @@ def yeniden_siparis_onerisi(
                        tedarik_notu, REZERVASYON_NOTU,
                        "Bekleyen alış: taslak ve iptal dışındaki siparişlerin faturalanmamış kalanı. "
                        "Taslak siparişteki miktar ayrıca düşülür; aynı öneri tekrar oluşmaz.",
-                       "Rapor sipariş oluşturmaz; seçilen satırlardan yetkiyle taslak alış siparişi hazırlanabilir."]}
+                       "Rapor sipariş oluşturmaz; seçilen satırlardan yetkiyle taslak alış siparişi hazırlanabilir."]
+                      + ([] if kapsam == AKTIF else [
+                          "Pasif kartların ihtiyacı yalnız bu rapor için hesaplanır; uyarı kaydı ve taslak sipariş "
+                          "oluşturulmaz."])}
 
 
 def taslak_siparis_olustur(satirlar: list[dict], *, termin: date | None = None) -> list[dict]:
@@ -577,6 +584,8 @@ def taslak_siparis_olustur(satirlar: list[dict], *, termin: date | None = None) 
 
     secimler = []
     for r in satirlar:
+        if r.get("stok_durumu") == "Pasif":
+            raise ValueError(f"{r.get('stok_kodu')}: pasif stok kartı için taslak sipariş hazırlanamaz.")
         if not r.get("ihtiyac_id") or not r.get("tedarikci_id"):
             raise ValueError(f"{r.get('stok_kodu')}: tedarikçi bilinmiyor; önce tedarikçi seçilmeli.")
         if _d(r.get("oneri")) <= 0:

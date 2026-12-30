@@ -218,6 +218,9 @@ def _stok_kartini_satira_yaz(
                 sablon[alan] = eski[alan]
 
     uzlasma_etkisini_kaldir(dialog, yalniz_referansli=True)
+    from fatura_duzeltme_ui import kimlik_tasi
+
+    kimlik_tasi(dialog, eski, sablon)
     dialog.satirlar[idx] = sablon
     if ham:
         _barkod_hedef_kaydet(dialog, ham, sablon)

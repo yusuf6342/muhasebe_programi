@@ -35,6 +35,17 @@ class KayitBilgisiDialog(tk.Toplevel):
                 ("Son Değiştiren", "degistiren"),
             ):
                 self.degerler[etiket] = self.bilgi[anahtar]
+            if not virman:
+                from database import kayit_kaynagi
+                from database.database import get_session
+                from database.models.finans import KasaMakbuzu
+
+                with get_session() as s:
+                    m = s.get(KasaMakbuzu, int(makbuz_id))
+                    if m is not None:
+                        k = kayit_kaynagi.oku(s, kayit_kaynagi.MAKBUZ, m)
+                        self.degerler["Kayıt Kaynağı"] = k["kaynak"]
+                        self.degerler["Cihaz"] = k["cihaz"]
         for r, (etiket, deger) in enumerate(self.degerler.items()):
             ttk.Label(govde, text=etiket, font=("Segoe UI", 10, "bold")).grid(row=r, column=0, sticky="w", pady=3)
             ttk.Label(govde, text=deger, font=("Segoe UI", 10)).grid(row=r, column=1, sticky="w", padx=(16, 0))

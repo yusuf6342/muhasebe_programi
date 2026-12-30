@@ -904,7 +904,7 @@ class CariService:
         return "Satış"
 
     @staticmethod
-    def _defter(session, cari_id: int) -> list[dict[str, Any]]:
+    def _defter(session, cari_id: int, yalniz_tutar: bool = False) -> list[dict[str, Any]]:
         from database.cari_bakiye_service import (
             _defterde_kapanan_toplamlari,
             _fatura_ici_ci_maskesi,
@@ -937,7 +937,7 @@ class CariService:
                 continue
             sh_aday.append(h)
 
-        tur_map = CariService._defter_belge_tur_haritasi(
+        tur_map = {} if yalniz_tutar else CariService._defter_belge_tur_haritasi(
             session, {(h.belge_no or "").strip() for h in sh_aday}
         )
         defterde = _defterde_kapanan_toplamlari(
@@ -971,7 +971,7 @@ class CariService:
             int(i.karsi_cari_id) for i in islemler if getattr(i, "karsi_cari_id", None)
         }
         karsi_map: dict[int, Cari] = {}
-        if karsi_idler:
+        if karsi_idler and not yalniz_tutar:
             for k in session.scalars(select(Cari).where(Cari.id.in_(karsi_idler))).all():
                 karsi_map[int(k.id)] = k
         for islem in islemler:
@@ -1012,6 +1012,9 @@ class CariService:
                 "hareket_id": int(islem.id),
                 "islem_saati": getattr(islem, "islem_saati", None),
             })
+        if yalniz_tutar:
+            # Toplam borç/alacak için saat, tür ve ayrıntı bilgisi gerekmez
+            return kayitlar
         from database.tahsilat_saati import belge_saatleri, tahsilat_belgesi_mi
         from database.islem_saati import cari_belge_saatleri, cari_olay_turu_mu
 
@@ -1028,6 +1031,9 @@ class CariService:
                 kayit["islem_saati"] = saatler.get((kayit.get("belge_no") or "").strip())
             elif cari_olay_turu_mu(kayit.get("tur")):
                 kayit["islem_saati"] = olay_saatleri.get((kayit.get("belge_no") or "").strip())
+        from database.olay_zaman_service import defter_saatlerini_ekle
+
+        defter_saatlerini_ekle(session, kayitlar)
         # Kronolojik çalışan bakiye → Kalan Bakiye kolonu
         kayitlar.sort(key=lambda item: (item["tarih"], item["belge_no"], item["tur"]))
         calisan = Decimal("0")
@@ -1153,8 +1159,12 @@ class CariService:
             from database.islem_saati import OTOMATIK
 
             saat = _FS._makbuz_saat_yaz(
-                tarih, OTOMATIK if islem_saati is None else islem_saati, None, guncelleme=False
+                tarih, OTOMATIK if islem_saati is None else islem_saati, None, guncelleme=False,
+                session=session,
             )
+            from database.finans_zaman_service import olay_kaydini_bildir
+
+            olay_kaydini_bildir(session, "cari_islemleri", belge_no, islem_saati, saat, tarih)
             islem = CariIslem(
                 cari_id=cari_id, tarih=tarih, islem_turu="Tahsilat", belge_no=belge_no,
                 aciklama=aciklama or odeme_sekli, borc=Decimal("0"), alacak=tutar, hesap_adi=hesap_adi,
@@ -1185,6 +1195,7 @@ class CariService:
         fazla: str = "FIFO",
         beklenen: dict | None = None,
         istek_anahtari: str | None = None,
+        islem_saati=None,
     ) -> CariIslem:
         tutar = CariService._tutar(tutar)
         if tutar <= 0:
@@ -1229,6 +1240,14 @@ class CariService:
                     aciklama=aciklama or odeme_sekli, borc=tutar, alacak=Decimal("0"), hesap_adi=hesap_adi,
                     istek_anahtari=anahtar,
                 )
+            from database.finans_zaman_service import olay_kaydini_bildir
+            from database.islem_saati import OTOMATIK
+
+            islem.islem_saati = FinansService._makbuz_saat_yaz(
+                tarih, OTOMATIK if islem_saati is None else islem_saati, None, guncelleme=False,
+                session=session,
+            )
+            olay_kaydini_bildir(session, "cari_islemleri", belge_no, islem_saati, islem.islem_saati, tarih)
             session.add(islem)
             FinansService.hareket_ekle(session, belge_no, tarih, tutar, "CARİ ÖDEME", hesap_adi, odeme_sekli)
             session.flush()
@@ -2227,12 +2246,12 @@ class CariService:
 
             CariService._alacak_uygula(session, kaynak_id, tutar, belgeno, tarih, kaynak_tur="VIRMAN")
             AcikKalemService.borc_etkisi(session, hedef_id, tutar, belge_no=belgeno, tarih=tarih)
-            from database.islem_saati import OTOMATIK, saat_ayikla, yeni_olay_saati
+            from database.islem_saati import otomatik_mi, saat_ayikla, yeni_olay_saati
 
             if islem_saati is None:
                 saat = None
-            elif islem_saati is OTOMATIK:
-                saat = yeni_olay_saati(tarih)
+            elif otomatik_mi(islem_saati):
+                saat = yeni_olay_saati(tarih, session)
             else:
                 saat = saat_ayikla(islem_saati)
             kaynak_islem = CariIslem(
@@ -2274,6 +2293,7 @@ class CariService:
                 kaynak = session.get(Cari, islem.cari_id)
                 hedef = session.get(Cari, islem.karsi_cari_id) if islem.karsi_cari_id else None
                 kayit = {
+                    "id": islem.id,
                     "belge_no": islem.belge_no,
                     "tarih": islem.tarih,
                     "islem_saati": saatler.get((islem.belge_no or "").strip()),
@@ -2778,6 +2798,8 @@ class CariService:
                 ay = fatura.fatura_tarihi.strftime("%Y-%m")
                 aylik[ay] = aylik.get(ay, Decimal("0")) + genel
                 satirlar.append({
+                    "id": fatura.id,
+                    "islem_saati": fatura.islem_saati,
                     "fatura_no": fatura.fatura_no,
                     "tarih": fatura.fatura_tarihi,
                     "musteri": unvan,
@@ -3660,6 +3682,7 @@ class CariService:
         defter: list[dict[str, Any]] | None = None,
         fifo_sonuc: tuple | None = None,
         rapor_tarihi: date | None = None,
+        vade_ortalamasi: bool = True,
     ) -> dict[str, Any]:
         """Cari hesap özeti.
 
@@ -3769,7 +3792,7 @@ class CariService:
         alacak_valor = bakiye_valor if bakiye < 0 else None
 
         vade_harita: dict[str, date] | None = None
-        if session is not None:
+        if session is not None and vade_ortalamasi:
             vade_harita = CariService._borc_vade_haritasi(
                 session, [h.belge_no for h in hareketler]
             )
@@ -3843,6 +3866,44 @@ class CariService:
             str(ci_borc),
             str(ci_alacak),
         )
+
+    @staticmethod
+    def evrak_ozet_metrikleri(cari_id: int) -> dict[str, Any] | None:
+        """Evrak üst panelindeki beş satır: kart özetiyle aynı defter ve FIFO hesabı.
+
+        Panelde gösterilmeyen risk, hareket ayrıntısı ve saat bilgileri okunmaz.
+        """
+        from sqlalchemy.orm import selectinload
+
+        referans = date.today()
+        with get_session() as session:
+            cari = session.scalar(
+                select(Cari).where(Cari.id == int(cari_id)).options(selectinload(Cari.satis_hareketleri))
+            )
+            if cari is None:
+                return None
+            defter = CariService._defter(session, cari.id, yalniz_tutar=True)
+            fifo_sonuc = CariService._fifo_valor_dilimleri(
+                session, cari.id, cari_turu=cari.cari_turu, referans=referans
+            )
+            ozet = CariService._ozet(
+                cari, session=session, defter=defter, fifo_sonuc=fifo_sonuc,
+                rapor_tarihi=referans, vade_ortalamasi=False,
+            )
+            odenen = ozet.get("odenen_ortalama_valor_gun")
+            acik = ozet.get("bakiye_ortalama_valor_gun")
+            acik = float(acik) if acik is not None else None
+            return {
+                "bakiye": Decimal(str(ozet.get("bakiye") or 0)),
+                "bakiye_durumu": ozet.get("bakiye_durumu") or "Kapalı",
+                "ortalama_valor_tarihi": ozet.get("ortalama_valor_tarihi"),
+                "ortalama_valor_sebep": ozet.get("ortalama_valor_sebep"),
+                "toplam_borc": ozet.get("toplam_borc", Decimal("0")),
+                "toplam_alacak": ozet.get("toplam_alacak", Decimal("0")),
+                "odenen_ortalama_valor_gun": float(odenen) if odenen is not None else None,
+                "bakiye_ortalama_valor_gun": acik,
+                "agirlikli_ortalama_gun": acik,
+            }
 
     @staticmethod
     def kart_ozet_metrikleri(

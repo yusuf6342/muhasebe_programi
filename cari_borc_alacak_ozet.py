@@ -208,6 +208,8 @@ class EvrakCariOzetPaneli:
         self.basliklar: dict[str, tk.Label] = {}
         self.cari_id: int | None = None
         self._bekleyen = None
+        self._nesil = 0
+        self._gosterilen = None
         # Diğer panellerdeki Entry ile uyumlu çerçeve iç boşluğu
         try:
             import fatura_tema as ftema
@@ -265,11 +267,20 @@ class EvrakCariOzetPaneli:
             except tk.TclError:
                 pass
 
-    def yenile(self, cari_id: int | None, *, hemen: bool = False) -> None:
+    def yenile(self, cari_id: int | None, *, hemen: bool = False, arka_plan: bool = False) -> None:
         """Cari değişince / kayıt / tahsilat sonrası; ardışık çağrılar tek sorguya iner."""
         self.cari_id = int(cari_id) if cari_id else None
-        if hemen:
-            self._yukle()
+        if hemen or arka_plan:
+            if self._bekleyen is not None:
+                try:
+                    self.kap.after_cancel(self._bekleyen)
+                except (tk.TclError, ValueError):
+                    pass
+                self._bekleyen = None
+            if hemen:
+                self._yukle()
+            else:
+                self._arka_planda_yukle()
             return
         if self._bekleyen is not None:
             return
@@ -278,20 +289,64 @@ class EvrakCariOzetPaneli:
         except tk.TclError:
             self._bekleyen = None
 
+    @staticmethod
+    def _oku(cari_id: int):
+        from database.cari_service import CariService
+
+        return CariService.evrak_ozet_metrikleri(cari_id)
+
+    def _durum_yaz(self, metin: str, renk: str = IKINCIL) -> None:
+        for lbl in self.degerler.values():
+            try:
+                lbl.configure(text=metin, fg=renk)
+            except tk.TclError:
+                pass
+
+    def _arka_planda_yukle(self) -> None:
+        """Evrak açılışını bekletmez; sonradan gelen yeni istek eskisini geçersiz kılar."""
+        self._nesil += 1
+        if not self.cari_id:
+            self._gosterilen = None
+            self.uygula(None)
+            return
+        from ui_bg import arka_planda
+
+        nesil, cid = self._nesil, self.cari_id
+        if self._gosterilen != cid:
+            self._gosterilen = None
+            self._durum_yaz("Yükleniyor…")
+
+        def _tamam(metrik):
+            if nesil == self._nesil and cid == self.cari_id:
+                self._gosterilen = cid
+                self.uygula(metrik)
+
+        def _hata(exc):
+            import logging
+
+            logging.getLogger(__name__).warning("Cari özeti okunamadı (cari=%s): %s", cid, exc)
+            if nesil == self._nesil and cid == self.cari_id:
+                self._gosterilen = None
+                self._durum_yaz("Alınamadı", UYARI)
+
+        arka_planda(self.kap, lambda: EvrakCariOzetPaneli._oku(cid), _tamam, _hata,
+                    timeout_s=60, on_timeout=lambda: _hata("zaman aşımı"))
+
     def _yukle(self) -> None:
         self._bekleyen = None
+        self._nesil += 1
         try:
             if not self.kap.winfo_exists():
                 return
         except tk.TclError:
             return
         if not self.cari_id:
+            self._gosterilen = None
             self.uygula(None)
             return
         try:
-            from database.cari_service import CariService
-
-            metrik = CariService.kart_ozet_metrikleri(self.cari_id)
+            metrik = self._oku(self.cari_id)
         except Exception:  # noqa: BLE001
             metrik = None
+        self._gosterilen = self.cari_id
         self.uygula(metrik)

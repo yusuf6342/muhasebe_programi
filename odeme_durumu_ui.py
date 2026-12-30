@@ -13,10 +13,12 @@ from database.odeme_durumu_service import (
     DURUM_GECIKMIS,
     DURUM_KISMI,
     DURUM_ODENDI,
+    DURUM_PLAN_GECTI,
     DURUM_PLANLANDI,
     DURUM_YAKLASIYOR,
     KAYNAK_CEK,
     KAYNAK_KK,
+    KAYNAK_KMH,
     KAYNAK_KREDI,
     OdemeDurumuService,
     ROL_BU_AY,
@@ -48,6 +50,7 @@ _DURUM_RENK = {
     DURUM_GECIKMIS: "#c0392b",
     DURUM_KISMI: "#d35400",
     DURUM_ODENDI: "#1e8449",
+    DURUM_PLAN_GECTI: "#8a5a00",
     "IPTAL": "#566573",
     "EKSIK_BILGI": "#8a5a00",
 }
@@ -59,6 +62,7 @@ _DURUM_ETIKET = {
     DURUM_GECIKMIS: "Gecikmiş",
     DURUM_KISMI: "Kısmen ödendi",
     DURUM_ODENDI: "Ödendi",
+    DURUM_PLAN_GECTI: "Plan tarihi geçti",
     "EKSIK_BILGI": "Eksik bilgi (son ödeme günü tanımsız)",
 }
 
@@ -184,7 +188,12 @@ def _kpi_serit(parent, rapor: dict):
         renk = "#c0392b" if "Gecik" in baslik else _NAVY
         tk.Label(
             kutu, text=_para(deger), bg=_PANEL, fg=renk, font=("Segoe UI", 10, "bold")
-        ).pack(anchor="w", padx=8, pady=(2, 8))
+        ).pack(anchor="w", padx=8, pady=(2, 0 if i == 0 else 8))
+        if i == 0:
+            tk.Label(
+                kutu, text=f"İçinde KMH: {_para(bu_ay.get('kmh_toplam'))}",
+                bg=_PANEL, fg="#445", font=("Segoe UI", 8),
+            ).pack(anchor="w", padx=8, pady=(0, 6))
 
 
 def _kredi_kaynagi(satir: dict):
@@ -330,6 +339,16 @@ def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb, se
 
     meta = tk.Frame(satir_frm, bg=bg)
     meta.pack(fill="x", padx=4, pady=(0, 4))
+    kmh = satir.get("source_type") == KAYNAK_KMH
+    if kmh and odenebilir:
+        # Dar ay kartında düğmeler kesilmesin diye önce sağa yerleşir
+        ttk.Button(
+            meta, text="Öde", width=5,
+            command=lambda s=satir: odeme_ac_cb({**s, "_eylem": "ode"}),
+        ).pack(side="right", padx=(4, 0))
+        ttk.Button(
+            meta, text="Aç", width=4, command=lambda s=satir: odeme_ac_cb(s),
+        ).pack(side="right", padx=(4, 0))
     tk.Label(
         meta,
         text=satir.get("kaynak_etiket") or "",
@@ -353,7 +372,7 @@ def _odeme_satiri(parent, satir: dict, *, bg: str, wrap_px: int, odeme_ac_cb, se
         tk.Frame(parent, bg=_CIZGI, height=1).pack(fill="x", padx=6, pady=0)
         secim.ekle(anahtar, kredi, satir_frm)
         return
-    if odenebilir:
+    if odenebilir and not kmh:
         buton = "Öde" if satir.get("source_type") == KAYNAK_KREDI else "Aç"
         ttk.Button(
             meta,
@@ -495,6 +514,7 @@ def _ay_karti(parent, ay_ozet: dict, *, odeme_ac_cb, sutun: int, secim=None):
         text=(
             f"KK {_para(ay_ozet.get('kredi_karti_toplam'))}  ·  "
             f"Kredi {_para(ay_ozet.get('kredi_taksit_toplam'))}  ·  "
+            f"KMH {_para(ay_ozet.get('kmh_toplam'))}\n"
             f"Tekrar {_para(ay_ozet.get('tekrar_eden_toplam'))}  ·  "
             f"Diğer {_para(ay_ozet.get('diger_toplam'))}"
         ),
@@ -569,6 +589,28 @@ def _ay_karti(parent, ay_ozet: dict, *, odeme_ac_cb, sutun: int, secim=None):
     return kart
 
 
+_YOKLAMA_MS = 15000
+
+
+def _degisim_imzasi() -> tuple:
+    """KMH, kredi ve kart ödemelerinin süreçler arası imzası; okunamazsa boş."""
+    try:
+        from database.giris_ozet_service import (
+            kk_ekstre_odeme_imzasi, kmh_degisim_imzasi, kredi_degisim_imzasi,
+        )
+
+        kmh = kmh_degisim_imzasi()
+        if not kmh:
+            return ()
+        try:
+            kk = tuple(kk_ekstre_odeme_imzasi())
+        except Exception:  # noqa: BLE001
+            kk = ()
+        return (kmh, kredi_degisim_imzasi(), kk)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
 def odeme_durumu_sayfasi_goster(app):
     if not (
         yetki_var("odeme_durumu_goruntuleme")
@@ -604,7 +646,7 @@ def odeme_durumu_sayfasi_goster(app):
         text=(
             f"Geçen ay + bu ay + gelecek 3 ay  |  Firma: {firma}  |  "
             f"Dönem: {donem}  |  Referans: {ref.strftime('%d.%m.%Y')}  |  "
-            "Kredi taksitinde Öde, diğer kayıtlarda Aç"
+            "Kredi taksitinde Öde, KMH planında Aç / Öde, diğer kayıtlarda Aç"
         ),
         wraplength=1100,
         justify="left",
@@ -626,9 +668,9 @@ def odeme_durumu_sayfasi_goster(app):
     ttk.Combobox(
         filtre,
         textvariable=kaynak_var,
-        values=("Tümü", "Banka kredisi", "Kredi kartı", "Çek / Senet"),
+        values=("Tümü", "Banka kredisi", "Kredi kartı", "Çek / Senet", "KMH ay sonu planı"),
         state="readonly",
-        width=14,
+        width=18,
     ).pack(side="left", padx=3)
     ttk.Label(filtre, text="Durum:").pack(side="left", padx=(8, 0))
     ttk.Combobox(
@@ -638,7 +680,7 @@ def odeme_durumu_sayfasi_goster(app):
         state="readonly",
         width=14,
     ).pack(side="left", padx=3)
-    ttk.Label(filtre, text="Banka:").pack(side="left", padx=(8, 0))
+    ttk.Label(filtre, text="Banka/Hesap:").pack(side="left", padx=(8, 0))
     ttk.Entry(filtre, textvariable=banka_var, width=12).pack(side="left", padx=3)
     ttk.Label(filtre, text="Tutar:").pack(side="left", padx=(8, 0))
     ttk.Entry(filtre, textvariable=min_tutar_var, width=8).pack(side="left", padx=2)
@@ -699,7 +741,9 @@ def odeme_durumu_sayfasi_goster(app):
             return {KAYNAK_KK}
         if sec == "Çek / Senet":
             return {KAYNAK_CEK}
-        return {KAYNAK_KREDI, KAYNAK_KK, KAYNAK_CEK}
+        if sec == "KMH ay sonu planı":
+            return {KAYNAK_KMH}
+        return {KAYNAK_KREDI, KAYNAK_KK, KAYNAK_CEK, KAYNAK_KMH}
 
     def _durum_set():
         m = {
@@ -722,6 +766,22 @@ def odeme_durumu_sayfasi_goster(app):
 
         if tip == KAYNAK_KREDI:
             islem_calistir(parent, "odeme", _kredi_kaynagi(satir), firma=cubuk.firma)
+            return
+
+        if tip == KAYNAK_KMH:
+            try:
+                hesap_id = int(satir["hesap_id"])
+                if satir.get("_eylem") == "ode":
+                    from kmh_odeme_ui import kmh_odeme_ac
+
+                    kmh_odeme_ac(parent, hesap_id, _yenile, oneri_tutar=satir.get("kalan"))
+                else:
+                    from banka_hareket_araclar_ui import hesap_ekstresi_dialog
+
+                    hesap_ekstresi_dialog(parent, hesap_id=hesap_id, hesap_turu="MEVDUAT_KMH",
+                                          bitis=satir.get("rapor_tarihi"))
+            except Exception as hata:
+                messagebox.showerror("KMH", str(hata), parent=parent)
             return
 
         if tip == KAYNAK_KK:
@@ -750,7 +810,15 @@ def odeme_durumu_sayfasi_goster(app):
 
         messagebox.showinfo("Ödeme", "Bu kaynak için ödeme ekranı tanımlı değil.")
 
-    def _yenile():
+    izleme = {"imza": None, "gun": ref, "sorgu": False, "surum": 0,
+              "firma": getattr(oturum, "company_id", None)}
+
+    def _yenile(sessiz=False):
+        if not ay_dis.winfo_exists():
+            return
+        izleme["surum"] += 1
+        izleme["imza"] = _degisim_imzasi()
+        izleme["gun"] = OdemeDurumuService.referans_tarih()
         kaydirmalar = [w._canvas.yview()[0] for w in ay_kap.winfo_children() if hasattr(w, "_canvas")]
         yatay = ay_canvas.xview()[0]
         secim.temizle()
@@ -783,10 +851,22 @@ def odeme_durumu_sayfasi_goster(app):
                 max_tutar=_parse_tutar(max_tutar_var.get()),
             )
         except Exception as hata:
-            messagebox.showerror("Hata", str(hata))
+            if sessiz:
+                izleme["imza"] = None
+                tk.Label(kpi_cerceve, text=f"Rapor yenilenemedi: {hata}. Yenile ile tekrar deneyin.",
+                         bg=_BG, fg="#c0392b").pack(fill="x")
+            else:
+                messagebox.showerror("Hata", str(hata))
             return
 
         _kpi_serit(kpi_cerceve, rapor)
+        for x in rapor.get("kmh_doviz") or []:
+            tk.Label(
+                kpi_cerceve,
+                text=(f"Döviz KMH borcu: {x.get('hesap_adi') or ''} {_para(x.get('acik_borc'))[:-3]} "
+                      f"{x.get('para_birimi')} (plan {_tarih(x.get('plan_tarihi'))}). TL toplamlarına eklenmez."),
+                bg=_BG, fg="#8a5a00", font=("Segoe UI", 8), wraplength=1100, justify="left",
+            ).pack(fill="x", pady=(0, 4))
         vadesiz = rapor.get("vadesiz_banka") or []
         if vadesiz:
             toplam_v = sum((Decimal(str(x.get("tutar") or 0)) for x in vadesiz), Decimal("0"))
@@ -913,6 +993,33 @@ def odeme_durumu_sayfasi_goster(app):
             gecmis_frm.pack_forget()
 
     _yenile()
+
+    def _imza_geldi(sonuc):
+        izleme["sorgu"] = False
+        surum, imza = sonuc
+        if surum == izleme["surum"] and imza and imza != izleme["imza"] and ay_dis.winfo_exists():
+            _yenile(sessiz=True)
+
+    def _yokla():
+        """Başka ekran veya terminaldeki ödeme/KMH değişikliğinde raporu yeniler."""
+        try:
+            if not ay_dis.winfo_exists() or getattr(oturum, "company_id", None) != izleme["firma"]:
+                return
+            if ay_dis.winfo_ismapped() and not izleme["sorgu"]:
+                if OdemeDurumuService.referans_tarih() != izleme["gun"]:
+                    _yenile(sessiz=True)
+                else:
+                    from ui_bg import arka_planda
+
+                    izleme["sorgu"] = True
+                    surum = izleme["surum"]
+                    arka_planda(ay_dis, lambda: (surum, _degisim_imzasi()), _imza_geldi,
+                                lambda _e: izleme.update(sorgu=False))
+            ay_dis.after(_YOKLAMA_MS, _yokla)
+        except tk.TclError:
+            pass
+
+    ay_dis.after(_YOKLAMA_MS, _yokla)
 
     def _kredi_olayi(olay):
         _yenile()

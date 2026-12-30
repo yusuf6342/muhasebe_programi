@@ -126,6 +126,10 @@ def damgala(session, makbuz, islem: str, *, eski: dict[str, str] | None = None,
         tarih=_istanbul(zaman).replace(tzinfo=None),
     ))
     session.flush()
+    if islem == "kaydet" and not virman:
+        from database import kayit_kaynagi
+
+        kayit_kaynagi.damgala(session, kayit_kaynagi.MAKBUZ, makbuz)
 
 
 def _zaman_metni(zaman: datetime | None) -> str:

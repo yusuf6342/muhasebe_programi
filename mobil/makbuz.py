@@ -22,7 +22,7 @@ ALANLAR = {
     "cari_id", "tarih", "islem_saati", "saat_kaynagi", "tutar", "para_birimi",
     "yontem", "hesap_id", "aciklama", "referans", "dagitim", "beklenen",
     "taksit_sayisi", "kart_tipi", "fatura_id", "sube_id", "pos_onay",
-    "odemeler", "avans", "masraf",
+    "odemeler", "avans", "masraf", "fatura_surum", "fatura_para_birimi", "fazla_avans",
 }
 
 
@@ -239,6 +239,9 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
         if ctx is not None:
             from database.models.cari import Cari, SatisHareketi
 
+            if v.get("fatura_id"):
+                fm = ticari._model("alis_fatura" if tur == "odeme" else "satis_fatura")
+                s.execute(select(fm.id).where(fm.id == kimlik(v["fatura_id"], "Fatura")).with_for_update())
             s.execute(select(Cari.id).where(Cari.id == cid).with_for_update())
             s.execute(select(SatisHareketi.id).where(SatisHareketi.cari_id == cid)
                       .order_by(SatisHareketi.id).with_for_update()).all()
@@ -254,12 +257,26 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
             raise Hata(400, "gecersiz", "Avans bilgisi geçersiz.")
         if yalniz_avans and secim:
             raise Hata(422, "dagitim", "Avans işleminde kapatılacak evrak seçilemez.")
+        kaynak_fatura = None
+        fazla_avans = v.get("fazla_avans", False)
+        if not isinstance(fazla_avans, bool):
+            raise Hata(400, "gecersiz", "Fazla tutar seçimi geçersiz.")
         if v.get("fatura_id"):
             m = ticari._model("alis_fatura" if tur == "odeme" else "satis_fatura")
-            f = s.get(m, kimlik(v["fatura_id"], "Fatura"))
+            fid = kimlik(v["fatura_id"], "Fatura")
+            f = s.get(m, fid)
             okuma.belge_kontrol(s, f)
             if int(f.cari_id) != cid:
                 raise Hata(422, "cari", "Fatura seçilen cariye ait değil.")
+            if tur == "tahsilat":
+                gerekli("satis")
+                if not f.onaylandi or (f.durum or "") in ("İPTAL", "IPTAL"):
+                    raise Hata(409, "fatura_uygun_degil", "Kaynak fatura tahsilata uygun değil.")
+                if pb(f.para_birimi) != "TRY" or pb(v.get("fatura_para_birimi") or f.para_birimi) != pb(f.para_birimi):
+                    raise Hata(422, "para_birimi", "Kaynak faturanın para birimi bu makbuzla uyumlu değil.")
+                if v.get("fatura_surum") not in (None, "") and v["fatura_surum"] != ticari.belge_surumu(f):
+                    raise Hata(409, "surum_cakismasi", "Kaynak fatura değişti. Güncel faturayı açıp tahsilatı yeniden başlatın.")
+                kaynak_fatura = {"id": int(f.id), "no": f.fatura_no}
             bagli = {int(x["hareket_id"]) for x in uygun if x["evrak_no"] == f.fatura_no}
             if not bagli:
                 raise Hata(409, "acik_kalem_degisti", "Faturanın açık tutarı kalmamış.")
@@ -286,6 +303,15 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
             dagitim[hid] = pay
         if sum(dagitim.values(), SIFIR) > tutar:
             raise Hata(422, "dagitim", "Evraklara dağıtılan toplam makbuz tutarını aşıyor.")
+        if kaynak_fatura is not None:
+            dagitilan = sum(dagitim.values(), SIFIR)
+            acik_toplam = sum((D(harita[h]["kalan"]) for h in bagli), SIFIR)
+            if tutar > dagitilan:
+                if dagitilan < acik_toplam:
+                    raise Hata(422, "dagitim", "Kaynak faturanın açık tutarı varken tahsilatın kalanı avansa ayrılamaz.")
+                if not fazla_avans:
+                    raise Hata(422, "fazla_tutar",
+                               "Tahsilat tutarı kaynak faturanın açık tutarını aşıyor. Tutarı düzeltin veya fazla tutarın avans olmasını açıkça seçin.")
 
         if dagitim:
             uygulanan = dict(dagitim)
@@ -365,7 +391,7 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
         aciklama = (aciklama + " | " if aciklama else "") + "Referans: " + ref
     veri = {
         "tarih": gun, "cari_id": cid, "sube_id": sube, "makbuz_no_otomatik": True,
-        "aciklama": aciklama, "satirlar": servis, "islem_saati": saat or "",
+        "aciklama": aciklama, "satirlar": servis, "islem_saati": saat if v.get("islem_saati") else "OTOMATIK",
     }
     if dagitim:
         veri["kapatma_dagitimi"] = [{"hareket_id": h, "tutar": t} for h, t in dagitim.items()]
@@ -380,7 +406,8 @@ def hazirla(tur, v, ctx=None, *, onizleme=False):
         veri["mobil_tedarikci_odemesi"] = True
     if ctx is not None:
         veri["istek_anahtari"] = ctx["servis_anahtari"]
-    return {"tur": tur, "veri": veri, "dagitim": uygulanan, "masraf": masraf, "poslar": poslar}
+    return {"tur": tur, "veri": veri, "dagitim": uygulanan, "masraf": masraf, "poslar": poslar,
+            "kaynak_fatura": kaynak_fatura}
 
 
 def servise_yaz(tur, veri):
@@ -445,6 +472,23 @@ def uygula(h, ctx):
         for a, b in zip(r["poslar"], h["poslar"]):
             if D(a["komisyon"]) != b["komisyon"] or a["valor_tarihi"] != b["valor_tarihi"]:
                 raise Hata(409, "pos_degisti", "POS komisyonu veya valör tarihi değişti. Kayıt yapılmadı.")
+        from database import kayit_kaynagi
+
+        k = kayit_kaynagi.oku(s, kayit_kaynagi.MAKBUZ, mm)
+        if k["kanal"] != "mobil" or k["kullanici_id"] != ctx["kullanici"]:
+            raise ValueError("Makbuzun kayıt kaynağı doğrulanamadı. Kayıt yapılmadı.")
+        kf = h.get("kaynak_fatura")
+        if kf:
+            from database.models.finans import SatisFaturaMakbuzBagi
+            from database.models.satis_faturasi import SatisFaturasi
+            from database import fatura_makbuz_listesi
+
+            s.add(SatisFaturaMakbuzBagi(makbuz_id=int(mm.id), fatura_id=kf["id"], fatura_no=kf["no"],
+                                        fatura_kapanan=r["kapanan"]))
+            s.flush()
+            f = s.get(SatisFaturasi, kf["id"])
+            r.update(fatura_id=kf["id"], fatura_no=kf["no"],
+                     fatura_kalan=fatura_makbuz_listesi.oku(s, f)["kalan"])
     if h["masraf"]:
         masraf = dict(h["masraf"])
         masraf["aciklama"] = f"Banka masrafı — {r['belge_no']}"

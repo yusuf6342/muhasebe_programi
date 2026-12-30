@@ -22,12 +22,16 @@ from database.session_manager import oturum
 _LOG = logging.getLogger("invoice_scan_message")
 
 
+_SEMA_HAZIR_BAG = None
+
+
 def schema_hazirla() -> None:
+    global _SEMA_HAZIR_BAG
     from sqlalchemy import inspect, text
 
     from database.database import engine
 
-    if engine is None:
+    if engine is None or _SEMA_HAZIR_BAG is engine:
         return
     InvoiceScanMessage.__table__.create(engine, checkfirst=True)
     insp = inspect(engine)
@@ -49,6 +53,7 @@ def schema_hazirla() -> None:
                     'ADD COLUMN "resolved_stok_adi" VARCHAR(300)'
                 )
             )
+    _SEMA_HAZIR_BAG = engine
 
 
 def _company_id() -> int:

@@ -142,6 +142,9 @@ class KonsinyeService:
                     "Konsinye şema: %s.%s eklenemedi", tablo, kritik
                 )
                 return
+        from database.konsinye_satis_service import sema_gecisi
+
+        sema_gecisi(eng)
         KonsinyeService._schema_hazir_engine_id = eid
         KonsinyeService._schema_hazir = True
         if eklendi:
@@ -210,6 +213,8 @@ class KonsinyeService:
         aciklama: str | None = None,
         teslim_id: int | None = None,
         onayla: bool = False,
+        para_birimi: str = "TRY",
+        kur: Decimal | str | float = 1,
     ) -> dict[str, Any]:
         """Taslak kaydet; onayla=True ise stok hareketi üretir (cari borç yok)."""
         KonsinyeService.ensure_schema()
@@ -226,6 +231,8 @@ class KonsinyeService:
             kaynak_depo = session.get(Depo, int(depo_id))
             if kaynak_depo is None:
                 raise ValueError("Depo bulunamadı.")
+            if yon == YON_ALINAN and KonsinyeService.sanal_depo_mu(kaynak_depo.ad):
+                raise ValueError("Alınan konsinye fiziksel bir depoya alınmalıdır.")
 
             if teslim_id:
                 teslim = session.get(KonsinyeTeslim, int(teslim_id))
@@ -251,6 +258,9 @@ class KonsinyeService:
             teslim.cari_id = int(cari_id)
             teslim.depo_id = int(depo_id)
             teslim.aciklama = (aciklama or "").strip() or None
+            pb = (para_birimi or "TRY").strip().upper()
+            teslim.para_birimi = "TRY" if pb == "TL" else pb
+            teslim.kur = Decimal("1") if teslim.para_birimi == "TRY" else decimal(kur, "Kur", Decimal("0.000001"))
 
             for s in satirlar:
                 stok = session.scalar(
@@ -278,6 +288,15 @@ class KonsinyeService:
                         bildirilen_miktar=Decimal("0"),
                         faturalanan_miktar=Decimal("0"),
                         iade_miktar=Decimal("0"),
+                        kdv_orani=decimal(
+                            s.get("kdv_orani") if s.get("kdv_orani") not in (None, "")
+                            else (stok.kdv_orani if stok.kdv_orani is not None else 20),
+                            "KDV", Decimal("0"),
+                        ),
+                        iskonto_orani=decimal(s.get("iskonto_orani") or 0, "İskonto", Decimal("0")),
+                        iskonto_orani_2=decimal(s.get("iskonto_orani_2") or 0, "İskonto 2", Decimal("0")),
+                        iskonto_orani_3=decimal(s.get("iskonto_orani_3") or 0, "İskonto 3", Decimal("0")),
+                        fiyat_kdv_dahil=bool(s.get("fiyat_kdv_dahil")),
                     )
                 )
             session.flush()
@@ -328,17 +347,18 @@ class KonsinyeService:
                     satir.fifo_birim_maliyet = (toplam_maliyet / miktar).quantize(Decimal("0.0001"))
             else:
                 # Tedarikçi malı fiziksel mağazaya — firma mülkiyeti/borcu yok
+                temel_maliyet = KonsinyeService.temel_anlasma_maliyeti(session, satir, teslim)
                 KonsinyeService._hedefe_giris(
                     session,
                     teslim,
                     satir,
                     kaynak,
                     miktar,
-                    birim_maliyet=Decimal(str(satir.birim_fiyat or 0)),
+                    birim_maliyet=temel_maliyet,
                     sahip_turu=SAHIP_TEDARIKCI,
                     sahip_cari_id=int(teslim.cari_id),
                 )
-                satir.fifo_birim_maliyet = Decimal(str(satir.birim_fiyat or 0))
+                satir.fifo_birim_maliyet = temel_maliyet
 
         teslim.durum = DURUM_ONAYLI
         teslim.onay_tarihi = datetime.now()
@@ -576,7 +596,9 @@ class KonsinyeService:
         KonsinyeService.ensure_schema()
         miktar_d = decimal(miktar, "İade miktarı", Decimal("0.0001"))
         with get_session() as session:
-            satir = session.get(KonsinyeTeslimSatiri, int(teslim_satiri_id))
+            from database.ortak_islem import kaynak_kilitle
+
+            satir = kaynak_kilitle(session, KonsinyeTeslimSatiri, int(teslim_satiri_id))
             if satir is None:
                 raise ValueError("Teslim satırı bulunamadı.")
             teslim = session.get(KonsinyeTeslim, satir.teslim_id)
@@ -672,6 +694,52 @@ class KonsinyeService:
             return KonsinyeService._satir_ozet(satir)
 
     @staticmethod
+    def satir_carpani(session, satir: KonsinyeTeslimSatiri) -> Decimal:
+        """Teslim birimi → temel birim. Karttaki kesin oran kayıtlı yuvarlanmış oranla uyumluysa o kullanılır."""
+        kayitli = Decimal(str(satir.birim_carpani or 1))
+        if kayitli <= 0:
+            kayitli = Decimal("1")
+        stok = session.get(StokKarti, int(satir.stok_id))
+        if stok is None:
+            return kayitli
+        try:
+            kesin = Decimal(str(StokService.birim_carpani_kesin(stok, satir.birim)))
+        except ValueError:
+            return kayitli
+        if abs(kesin - kayitli) <= Decimal("0.000001"):
+            return kesin
+        return kayitli
+
+    @staticmethod
+    def satir_kdv(session, satir: KonsinyeTeslimSatiri) -> Decimal:
+        if getattr(satir, "kdv_orani", None) is not None:
+            return Decimal(str(satir.kdv_orani))
+        stok = session.get(StokKarti, int(satir.stok_id))
+        oran = getattr(stok, "kdv_orani", None) if stok is not None else None
+        return Decimal(str(oran)) if oran is not None else Decimal("20")
+
+    @staticmethod
+    def temel_anlasma_maliyeti(session, satir: KonsinyeTeslimSatiri, teslim: KonsinyeTeslim | None = None) -> Decimal:
+        """Anlaşma fiyatından temel birim TL maliyeti (KDV hariç, iskonto sonrası)."""
+        from database.fiyat_esas_service import haric_birim_fiyat
+        from database.iskonto_hesap_service import iskonto_carpani
+
+        teslim = teslim or session.get(KonsinyeTeslim, satir.teslim_id)
+        fiyat = Decimal(str(satir.birim_fiyat or 0))
+        pb = (getattr(teslim, "para_birimi", None) or "TRY").upper()
+        if pb not in ("TRY", "TL"):
+            fiyat = fiyat * Decimal(str(getattr(teslim, "kur", None) or 1))
+        haric = Decimal(str(haric_birim_fiyat(
+            fiyat, KonsinyeService.satir_kdv(session, satir), bool(getattr(satir, "fiyat_kdv_dahil", False))
+        ) or 0))
+        net = haric * iskonto_carpani(
+            getattr(satir, "iskonto_orani", 0) or 0,
+            getattr(satir, "iskonto_orani_2", 0) or 0,
+            getattr(satir, "iskonto_orani_3", 0) or 0,
+        )
+        return (net / KonsinyeService.satir_carpani(session, satir)).quantize(Decimal("0.0001"))
+
+    @staticmethod
     def kesin_al(
         *,
         teslim_satiri_id: int,
@@ -681,92 +749,138 @@ class KonsinyeService:
     ) -> dict[str, Any]:
         """ALINAN: sahiplik değişir; fiziksel toplam aynı kalır (ÇIKIŞ+GİRİŞ çift). Cari borç yok."""
         KonsinyeService.ensure_schema()
-        miktar_d = decimal(miktar, "Kesin alım miktarı", Decimal("0.0001"))
         with get_session() as session:
-            satir = session.get(KonsinyeTeslimSatiri, int(teslim_satiri_id))
-            if satir is None:
-                raise ValueError("Teslim satırı bulunamadı.")
-            teslim = session.get(KonsinyeTeslim, satir.teslim_id)
-            if teslim is None or teslim.durum != DURUM_ONAYLI:
-                raise ValueError("Yalnız onaylı teslimde kesin alım yapılır.")
-            if teslim.yon != YON_ALINAN:
-                raise ValueError("Kesin alım yalnız alınan konsinyede.")
-            kalan = Decimal(str(satir.kalan_miktar or 0))
-            if miktar_d > kalan:
-                raise ValueError(f"Kesin alım kalanı aşıyor (kalan: {kalan}).")
-            maliyet = decimal(
-                birim_maliyet
-                if birim_maliyet is not None
-                else (satir.fifo_birim_maliyet or satir.birim_fiyat),
-                "Birim maliyet",
-                Decimal("0.0001"),
-            )
-            hedef = session.get(Depo, teslim.depo_id)
-            if hedef is None:
-                raise ValueError("Depo bulunamadı.")
-            # Tedarikçi lotundan çıkış (hareket kaydı zorunlu — rapor 130 olmasın)
-            proxy_cikis = type(
-                "S",
-                (),
-                {
-                    "stok_id": satir.stok_id,
-                    "stok_adi": satir.stok_adi,
-                    "lot_no": satir.lot_no,
-                    "id": satir.id,
-                },
-            )()
-            KonsinyeService._kaynaktan_cikis(
+            sonuc = KonsinyeService._kesin_al(
                 session,
-                teslim,
-                proxy_cikis,
-                hedef,
-                miktar_d,
-                sadece_firma=False,
-                sahip_turu=SAHIP_TEDARIKCI,
-                belge_no=f"{teslim.belge_no}-KA",
-                tarih=date.today(),
+                teslim_satiri_id=teslim_satiri_id,
+                miktar=miktar,
+                birim_maliyet=birim_maliyet,
+                aciklama=aciklama,
             )
-            # Aynı depoda firma mülkiyetli lot
-            proxy = type(
-                "S",
-                (),
-                {
-                    "stok_id": satir.stok_id,
-                    "birim_fiyat": maliyet,
-                    "fifo_birim_maliyet": maliyet,
-                    "lot_no": f"KA-{teslim.belge_no}-{satir.id}",
-                    "id": satir.id,
-                    "lot_id": None,
-                },
-            )()
-            KonsinyeService._hedefe_giris(
-                session,
-                teslim,
-                proxy,
-                hedef,
-                miktar_d,
-                birim_maliyet=maliyet,
-                sahip_turu=SAHIP_BIZE,
-                sahip_cari_id=None,
-                belge_no=f"{teslim.belge_no}-KA",
-                tarih=date.today(),
-            )
-            satir.kalan_miktar = kalan - miktar_d
-            satir.bildirilen_miktar = Decimal(str(satir.bildirilen_miktar or 0)) + miktar_d
-            session.add(
-                KonsinyeHareket(
-                    teslim_satiri_id=satir.id,
-                    hareket_turu=H_KESIN_AL,
-                    miktar=miktar_d,
-                    gercek_tarih=date.today(),
-                    aciklama=(aciklama or "Kesin alım").strip(),
-                    olusturan=_kullanici(),
-                    islem_anahtari=f"KA:{satir.id}:{miktar_d}:{date.today().isoformat()}",
-                )
-            )
-            session.flush()
-            KonsinyeService._teslim_durum_guncelle(session, teslim)
-            return KonsinyeService._satir_ozet(satir)
+            return KonsinyeService._satir_ozet(sonuc["satir"])
+
+    @staticmethod
+    def _kesin_al(
+        session,
+        *,
+        teslim_satiri_id: int,
+        miktar: Decimal | str | float,
+        birim_maliyet: Decimal | str | float | None = None,
+        aciklama: str | None = None,
+        kaynak_lot_id: int | None = None,
+        firma_lot_no: str | None = None,
+        belge_no: str | None = None,
+        tarih: date | None = None,
+        islem_anahtari: str | None = None,
+        belge_id: int | None = None,
+        fatura_satir_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Kesin alımın ortak gövdesi; çağıranın oturumunda çalışır, commit etmez."""
+        from database.ortak_islem import kaynak_kilitle
+
+        miktar_d = decimal(miktar, "Kesin alım miktarı", Decimal("0.0001"))
+        satir = kaynak_kilitle(session, KonsinyeTeslimSatiri, int(teslim_satiri_id))
+        if satir is None:
+            raise ValueError("Teslim satırı bulunamadı.")
+        teslim = session.get(KonsinyeTeslim, satir.teslim_id)
+        if teslim is None or teslim.durum != DURUM_ONAYLI:
+            raise ValueError("Yalnız onaylı teslimde kesin alım yapılır.")
+        if teslim.yon != YON_ALINAN:
+            raise ValueError("Kesin alım yalnız alınan konsinyede.")
+        kalan = Decimal(str(satir.kalan_miktar or 0))
+        if miktar_d > kalan:
+            raise ValueError(f"Kesin alım kalanı aşıyor (kalan: {kalan}).")
+        maliyet = decimal(
+            birim_maliyet
+            if birim_maliyet is not None
+            else KonsinyeService.temel_anlasma_maliyeti(session, satir, teslim),
+            "Birim maliyet",
+            Decimal("0.0001"),
+        )
+        hedef = session.get(Depo, teslim.depo_id)
+        if hedef is None:
+            raise ValueError("Depo bulunamadı.")
+        lot_id = kaynak_lot_id or satir.lot_id
+        kaynak_lot = kaynak_kilitle(session, StokLotu, int(lot_id)) if lot_id else None
+        if kaynak_lot is not None:
+            if (
+                int(kaynak_lot.stok_id) != int(satir.stok_id)
+                or int(kaynak_lot.depo_id) != int(hedef.id)
+                or (kaynak_lot.sahip_turu or "").upper() != SAHIP_TEDARIKCI
+                or int(kaynak_lot.sahip_cari_id or 0) != int(teslim.cari_id)
+                or (kaynak_lot.kaynak_konsinye_satir_id not in (None, satir.id))
+            ):
+                raise ValueError(f"{satir.stok_kodu}: seçilen konsinye lotu bu teslim satırına ait değil.")
+        elif kaynak_lot_id:
+            raise ValueError("Seçilen konsinye lotu bulunamadı.")
+        bno = belge_no or f"{teslim.belge_no}-KA"
+        gun = tarih or date.today()
+        # Tedarikçi lotundan çıkış (hareket kaydı zorunlu — rapor 130 olmasın)
+        proxy_cikis = type(
+            "S",
+            (),
+            {
+                "stok_id": satir.stok_id,
+                "stok_adi": satir.stok_adi,
+                "lot_no": kaynak_lot.lot_no if kaynak_lot is not None else satir.lot_no,
+                "id": satir.id,
+            },
+        )()
+        KonsinyeService._kaynaktan_cikis(
+            session,
+            teslim,
+            proxy_cikis,
+            hedef,
+            miktar_d,
+            sadece_firma=False,
+            sahip_turu=SAHIP_TEDARIKCI,
+            belge_no=bno,
+            tarih=gun,
+        )
+        # Aynı depoda firma mülkiyetli lot
+        proxy = type(
+            "S",
+            (),
+            {
+                "stok_id": satir.stok_id,
+                "birim_fiyat": maliyet,
+                "fifo_birim_maliyet": maliyet,
+                "lot_no": firma_lot_no or f"KA-{teslim.belge_no}-{satir.id}",
+                "id": satir.id,
+                "lot_id": None,
+            },
+        )()
+        firma_lot = KonsinyeService._hedefe_giris(
+            session,
+            teslim,
+            proxy,
+            hedef,
+            miktar_d,
+            birim_maliyet=maliyet,
+            sahip_turu=SAHIP_BIZE,
+            sahip_cari_id=None,
+            belge_no=bno,
+            tarih=gun,
+        )
+        satir.kalan_miktar = kalan - miktar_d
+        satir.bildirilen_miktar = Decimal(str(satir.bildirilen_miktar or 0)) + miktar_d
+        hareket = KonsinyeHareket(
+            teslim_satiri_id=satir.id,
+            hareket_turu=H_KESIN_AL,
+            miktar=miktar_d,
+            gercek_tarih=gun,
+            belge_no=bno[:40] if belge_id else None,
+            belge_id=belge_id,
+            fatura_satir_id=fatura_satir_id,
+            aciklama=(aciklama or "Kesin alım").strip()[:300],
+            olusturan=_kullanici(),
+            islem_anahtari=islem_anahtari or f"KA:{satir.id}:{miktar_d}:{gun.isoformat()}",
+        )
+        session.add(hareket)
+        session.flush()
+        KonsinyeService._teslim_durum_guncelle(session, teslim)
+        return {"satir": satir, "teslim": teslim, "firma_lot": firma_lot, "hareket": hareket,
+                "maliyet": maliyet, "kaynak_lot": kaynak_lot}
 
     @staticmethod
     def _gercek_fatura_dogrula(
@@ -829,7 +943,7 @@ class KonsinyeService:
                 miktar=miktar_d,
             )
             # Cari uyumu
-            fatura_cari = getattr(fatura, "musteri_id", None) or getattr(fatura, "tedarikci_id", None)
+            fatura_cari = getattr(fatura, "cari_id", None)
             if fatura_cari and int(fatura_cari) != int(teslim.cari_id):
                 raise ValueError("Fatura carisi konsinye carisiyle uyuşmuyor.")
             anahtar = f"FB:{satir.id}:{fatura_turu}:{int(belge_id)}:{fatura_satir_id or 0}:{miktar_d}"
@@ -887,6 +1001,8 @@ class KonsinyeService:
             for s in teslim.satirlar
         ):
             teslim.durum = DURUM_KAPALI
+        elif teslim.durum == DURUM_KAPALI:
+            teslim.durum = DURUM_ONAYLI
 
     @staticmethod
     def listele(
@@ -943,6 +1059,12 @@ class KonsinyeService:
             "stok_kodu": s.stok_kodu,
             "stok_adi": s.stok_adi,
             "birim": s.birim,
+            "birim_carpani": Decimal(str(s.birim_carpani or 1)),
+            "kdv_orani": s.kdv_orani,
+            "iskonto_orani": Decimal(str(s.iskonto_orani or 0)),
+            "iskonto_orani_2": Decimal(str(s.iskonto_orani_2 or 0)),
+            "iskonto_orani_3": Decimal(str(s.iskonto_orani_3 or 0)),
+            "fiyat_kdv_dahil": bool(s.fiyat_kdv_dahil),
             "miktar": Decimal(str(s.miktar)),
             "temel_miktar": Decimal(str(s.temel_miktar)),
             "birim_fiyat": Decimal(str(s.birim_fiyat or 0)),
@@ -977,6 +1099,8 @@ class KonsinyeService:
             "depo_id": t.depo_id,
             "depo": depo.ad if depo else "",
             "aciklama": t.aciklama,
+            "para_birimi": (t.para_birimi or "TRY").upper(),
+            "kur": Decimal(str(t.kur or 1)),
             "satirlar": satirlar,
             "satir_sayisi": len(satirlar),
             "kalan_toplam": sum((s["kalan_miktar"] for s in satirlar), Decimal("0")),
@@ -1058,87 +1182,93 @@ class KonsinyeService:
                 if s["fatura_bekleyen"] > 0:
                     sonuc.append({**s, "teslim_id": t["id"], "belge_no": t["belge_no"],
                                   "cari_id": t["cari_id"], "cari_unvan": t["cari_unvan"],
-                                  "yon": t["yon"], "belge_tarihi": t["belge_tarihi"]})
+                                  "yon": t["yon"], "belge_tarihi": t["belge_tarihi"],
+                                  "depo": t["depo"], "depo_id": t["depo_id"],
+                                  "para_birimi": t["para_birimi"], "kur": t["kur"]})
         return sonuc
 
     @staticmethod
     def satis_faturasi_satirlari_hazirla(satir_idler_miktar: list[tuple[int, Decimal]]) -> dict[str, Any]:
         """Verilen konsinye → satış faturası için cari + satır verisi (UI/servis ortak)."""
-        if not satir_idler_miktar:
-            raise ValueError("Faturalanacak satır seçin.")
-        with get_session() as session:
-            satirlar_out = []
-            cari_id = None
-            for sid, miktar in satir_idler_miktar:
-                miktar_d = decimal(miktar, "Miktar", Decimal("0.0001"))
-                satir = session.get(KonsinyeTeslimSatiri, int(sid))
-                if satir is None:
-                    raise ValueError(f"Konsinye satırı yok: {sid}")
-                teslim = session.get(KonsinyeTeslim, satir.teslim_id)
-                if teslim is None or teslim.yon != YON_VERILEN:
-                    raise ValueError("Yalnız verilen konsinye satışı faturalanır.")
-                if cari_id is None:
-                    cari_id = int(teslim.cari_id)
-                elif int(teslim.cari_id) != cari_id:
-                    raise ValueError("Farklı cariler tek faturada birleştirilemez.")
-                ozet = KonsinyeService._satir_ozet(satir, yon=teslim.yon)
-                if miktar_d > ozet["fatura_bekleyen"]:
-                    raise ValueError(
-                        f"{satir.stok_kodu}: bekleyen {ozet['fatura_bekleyen']}, istenen {miktar_d}"
-                    )
-                satirlar_out.append(
-                    {
-                        "stok_id": satir.stok_id,
-                        "urun_kodu": satir.stok_kodu,
-                        "urun_adi": satir.stok_adi,
-                        "birim": satir.birim,
-                        "miktar": miktar_d,
-                        "birim_fiyat": Decimal(str(satir.birim_fiyat or 0)),
-                        "kdv_orani": Decimal("20"),
-                        "konsinye_teslim_satiri_id": int(satir.id),
-                        "konsinye_stok_cikisi_yapildi": True,
-                    }
-                )
-            return {"cari_id": cari_id, "satirlar": satirlar_out, "yon": YON_VERILEN}
+        return KonsinyeService._fatura_hazirla(satir_idler_miktar, YON_VERILEN)
 
     @staticmethod
     def alis_faturasi_satirlari_hazirla(satir_idler_miktar: list[tuple[int, Decimal]]) -> dict[str, Any]:
         """Alınan konsinye kesin alım → alış faturası satırları."""
+        return KonsinyeService._fatura_hazirla(satir_idler_miktar, YON_ALINAN)
+
+    @staticmethod
+    def _fatura_hazirla(satir_idler_miktar, yon: str) -> dict[str, Any]:
+        """Temel birimdeki bekleyen miktarı teslimin kendi birimine ve fiyatına çevirir. Kayıt yazmaz."""
+        KonsinyeService.ensure_schema()
         if not satir_idler_miktar:
             raise ValueError("Faturalanacak satır seçin.")
         with get_session() as session:
             satirlar_out = []
-            cari_id = None
+            baslik = None
+            gorulen: set[int] = set()
             for sid, miktar in satir_idler_miktar:
+                if int(sid) in gorulen:
+                    raise ValueError("Aynı konsinye satırı iki kez seçilemez.")
+                gorulen.add(int(sid))
                 miktar_d = decimal(miktar, "Miktar", Decimal("0.0001"))
                 satir = session.get(KonsinyeTeslimSatiri, int(sid))
                 if satir is None:
                     raise ValueError(f"Konsinye satırı yok: {sid}")
                 teslim = session.get(KonsinyeTeslim, satir.teslim_id)
-                if teslim is None or teslim.yon != YON_ALINAN:
-                    raise ValueError("Yalnız alınan konsinye alış faturalanır.")
-                if cari_id is None:
-                    cari_id = int(teslim.cari_id)
-                elif int(teslim.cari_id) != cari_id:
+                if teslim is None or teslim.yon != yon:
+                    raise ValueError(
+                        "Yalnız verilen konsinye satışı faturalanır." if yon == YON_VERILEN
+                        else "Yalnız alınan konsinye alış faturalanır."
+                    )
+                if teslim.durum not in (DURUM_ONAYLI, DURUM_KAPALI):
+                    raise ValueError("Yalnız onaylı konsinye belgesi faturalanır.")
+                pb = (teslim.para_birimi or "TRY").upper()
+                anahtar = (int(teslim.cari_id), pb, int(teslim.depo_id))
+                if baslik is None:
+                    baslik = anahtar
+                    kur = Decimal(str(teslim.kur or 1))
+                elif anahtar[0] != baslik[0]:
                     raise ValueError("Farklı cariler tek faturada birleştirilemez.")
+                elif anahtar[1] != baslik[1]:
+                    raise ValueError("Farklı para birimli konsinye belgeleri tek faturada birleştirilemez.")
+                elif anahtar[2] != baslik[2]:
+                    raise ValueError("Farklı depolardaki konsinye belgeleri tek faturada birleştirilemez.")
                 ozet = KonsinyeService._satir_ozet(satir, yon=teslim.yon)
                 if miktar_d > ozet["fatura_bekleyen"]:
                     raise ValueError(
                         f"{satir.stok_kodu}: bekleyen {ozet['fatura_bekleyen']}, istenen {miktar_d}"
                     )
-                satirlar_out.append(
-                    {
-                        "stok_id": satir.stok_id,
-                        "urun_kodu": satir.stok_kodu,
-                        "urun_adi": satir.stok_adi,
-                        "birim": satir.birim,
-                        "miktar": miktar_d,
-                        "birim_fiyat": Decimal(
-                            str(satir.fifo_birim_maliyet or satir.birim_fiyat or 0)
-                        ),
-                        "kdv_orani": Decimal("20"),
-                        "konsinye_teslim_satiri_id": int(satir.id),
-                        "konsinye_stok_girisi_yapildi": True,
-                    }
-                )
-            return {"cari_id": cari_id, "satirlar": satirlar_out, "yon": YON_ALINAN}
+                carpan = KonsinyeService.satir_carpani(session, satir)
+                belge_miktar = (miktar_d / carpan).quantize(Decimal("0.0001"))
+                fiyat = Decimal(str(satir.birim_fiyat or 0))
+                stok = session.get(StokKarti, int(satir.stok_id))
+                veri = {
+                    "stok_id": satir.stok_id,
+                    "urun_kodu": satir.stok_kodu,
+                    "urun_adi": satir.stok_adi,
+                    "barkod": (getattr(stok, "barkod", None) or "") if stok is not None else "",
+                    "birim": satir.birim,
+                    "miktar": belge_miktar,
+                    "temel_miktar": miktar_d,
+                    "birim_fiyat": fiyat,
+                    "kdv_orani": KonsinyeService.satir_kdv(session, satir),
+                    "iskonto_orani": ozet["iskonto_orani"],
+                    "iskonto_orani_2": ozet["iskonto_orani_2"],
+                    "iskonto_orani_3": ozet["iskonto_orani_3"],
+                    "fiyat_kdv_dahil": ozet["fiyat_kdv_dahil"],
+                    "aciklama": f"Konsinye {teslim.belge_no}",
+                    "konsinye_teslim_satiri_id": int(satir.id),
+                    "konsinye_belge_no": teslim.belge_no,
+                }
+                if yon == YON_VERILEN:
+                    veri["konsinye_stok_cikisi_yapildi"] = True
+                    veri["birim_satis_fiyati"] = fiyat * kur if pb != "TRY" else fiyat
+                else:
+                    veri["konsinye_stok_girisi_yapildi"] = True
+                    veri["birim_alis_fiyati"] = fiyat
+                    veri["lot_girisi"] = "Konsinye kesin alım"
+                satirlar_out.append(veri)
+            depo = session.get(Depo, baslik[2])
+            return {"cari_id": baslik[0], "satirlar": satirlar_out, "yon": yon,
+                    "para_birimi": baslik[1], "kur": kur, "depo": depo.ad if depo else "ANA DEPO"}

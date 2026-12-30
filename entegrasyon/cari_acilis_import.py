@@ -150,6 +150,10 @@ def onizle_satirlari(satirlar: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sonuc
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def aktar_satirlari(
     satirlar: list[dict[str, Any]],
     *,

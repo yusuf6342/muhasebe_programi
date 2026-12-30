@@ -666,6 +666,7 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
         set_filtre=_set_filtre,
         yenile_cb=lambda: _doldur(),
         siralama_cb=_siralama_tik,
+        zaman_kolonlari=("tarih",),
         baslik_goster=True,
         secenekler={
             "pb": ["TL", "USD", "EUR"],
@@ -708,8 +709,12 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
         )
 
     def _sirala(satirlar: list[dict]) -> list[dict]:
+        from database.islem_siralama import kayitlari_sirala, zaman_yonu
+
         sk = state.get("siralama")
-        if not sk:
+        yon = zaman_yonu(sk)
+        satirlar = kayitlari_sirala(satirlar, azalan=yon is not False)
+        if yon is not None:
             return satirlar
         kolon, reverse = sk
         def key(s):
@@ -784,12 +789,20 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
     def _doldur():
         from muhasebe_durum_ui import toplu_durum
 
+        from database.islem_siralama import kayitlari_sirala, olay_saatleri
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(tablo)
         onceki_isaret = set(liste_secim.isaretli)
         for item in tablo.get_children():
             tablo.delete(item)
         state["satir_meta"].clear()
         if not state["ham"]:
-            state["ham"] = gider_fisi_liste_satirlari(limit=8000)
+            ham = gider_fisi_liste_satirlari(limit=8000, sinir_gunu=True)
+            saatler = olay_saatleri("gider_fisleri", [s["id"] for s in ham])
+            for s in ham:
+                s["islem_saati"] = saatler.get(int(s["id"]))
+            state["ham"] = kayitlari_sirala(ham)[:8000]
         muhasebe = toplu_durum("gider_fisi", [int(s["id"]) for s in state["ham"]])
         for s in state["ham"]:
             s["_muhasebe"] = muhasebe.get(int(s["id"]), "")
@@ -815,6 +828,7 @@ def gider_fisleri_sayfasi(app, geri_fn=None):
             state["satir_meta"][iid] = s
             pb_toplam[s.get("para_birimi") or "TL"] += Decimal(str(s.get("tutar") or 0))
         liste_secim.yenile_sonrasi_koru(onceki_isaret)
+        gorunum_ver(tablo, gorunum)
 
         # Combobox seçenekleri (gerçek değerler)
         pb_set = sorted({(s.get("para_birimi") or "TL") for s in state["ham"]})

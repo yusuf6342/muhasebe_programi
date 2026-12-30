@@ -9,7 +9,9 @@ from tkinter import messagebox, ttk
 
 from database.cari_service import CariService
 from database.rapor_service import MALIYET_YONTEMLERI_RAPOR, RaporService
+from database.stok_kapsam import DURUM_BASLIGI, DURUM_KOLONU, GUNCEL_DURUM_NOTU, kapsam_etiketi
 from database.stok_service import CIKIS_HAREKETLERI, GIRIS_HAREKETLERI, StokService
+from stok_kapsam_ui import StokKapsamSecici
 from ui_takvim import takvim_butonu
 
 
@@ -218,6 +220,58 @@ def _rapor_ust(app, baslik):
     return ust
 
 
+def _kapsam_seridi(app, on_change, temizle, kolon_ayari):
+    serit = ttk.Frame(app.icerik)
+    serit.pack(fill="x", pady=4)
+    secici = StokKapsamSecici(serit, on_change=on_change)
+    secici.pack(side="left")
+    ttk.Button(serit, text="Filtreleri Temizle", command=temizle).pack(side="left", padx=(12, 4))
+    ttk.Button(serit, text="Kolon Ayarları", command=kolon_ayari).pack(side="left", padx=4)
+    app.stok_rapor_kapsam_secici = secici
+    return secici
+
+
+def _kolon_ayarlari(app, tablo, basliklar: dict[str, str]):
+    pencere = tk.Toplevel(app)
+    pencere.title("Kolon Ayarları")
+    pencere.transient(app)
+    kolonlar = list(tablo["columns"])
+    gorunen = tablo["displaycolumns"]
+    gorunen = set(kolonlar) if gorunen in ("#all", ("#all",)) else set(gorunen)
+    degiskenler = {}
+    for k in kolonlar:
+        var = tk.BooleanVar(pencere, value=k in gorunen)
+        degiskenler[k] = var
+        ttk.Checkbutton(pencere, text=basliklar.get(k, k), variable=var).pack(anchor="w", padx=10, pady=1)
+
+    def uygula():
+        secili = [k for k in kolonlar if degiskenler[k].get()] or kolonlar
+        tablo.configure(displaycolumns=secili)
+        pencere.destroy()
+
+    ttk.Button(pencere, text="Uygula", command=uygula).pack(pady=8)
+    pencere.degiskenler, pencere.uygula = degiskenler, uygula
+    return pencere
+
+
+def _kapsam_ozeti(secici) -> list[str]:
+    return [kapsam_etiketi(secici.kapsam()), GUNCEL_DURUM_NOTU]
+
+
+def _tabloyu_bosalt(tablo, ozet, son: dict, anahtar: str = "rapor"):
+    ozet._rapor_jetonu = object()
+    son[anahtar] = None
+    tablo._liste_filtre_durum["ham"] = []
+    tablo._liste_filtre_durum["filtre"].clear()
+    tablo.delete(*tablo.get_children())
+    ozet.configure(text="")
+
+
+def _tarih_yaz(entry, gun):
+    entry.delete(0, "end")
+    entry.insert(0, _tarih(gun))
+
+
 def rapor_envanter(app):
     from stok_raporlari_ui import degerleme_goster
 
@@ -288,13 +342,15 @@ def rapor_kar_zarar(app):
             tedarikci.set("(Tümü)")
 
     def _filtre_seceneklerini_yukle():
+        kapsam = kapsam_secici.kapsam()
+
         def _yukle():
             musteriler = CariService.listele(cari_turu="Müşteri", hizli=True)
-            stoklar = StokService.stoklari_ara(limit=400)
+            stoklar = StokService.stok_secim_listesi(kapsam=kapsam)
             return musteriler, stoklar
 
         def _ok(paket):
-            if not app.winfo_exists():
+            if not app.winfo_exists() or not stok.winfo_exists() or kapsam != kapsam_secici.kapsam():
                 return
             musteriler, stoklar = paket
             cari_map.clear()
@@ -305,8 +361,8 @@ def rapor_kar_zarar(app):
             cari["values"] = list(cari_map)
             stok_kod_map.clear()
             stok_kod_map["(Tümü)"] = None
-            stok_kod_map.update({f"{s.stok_kodu} - {s.stok_adi}": s.stok_kodu for s in stoklar})
-            stok["values"] = ["(Tümü)"] + [f"{s.stok_kodu} - {s.stok_adi}" for s in stoklar]
+            stok_kod_map.update({f"{kod} - {ad}": kod for _i, kod, ad in stoklar})
+            stok["values"] = list(stok_kod_map)
             _filtre_listelerini_yenile()
 
         from ui_bg import arka_planda
@@ -315,20 +371,47 @@ def rapor_kar_zarar(app):
 
     stok.bind("<<ComboboxSelected>>", _filtre_listelerini_yenile)
     stok.bind("<FocusOut>", _filtre_listelerini_yenile)
-    _filtre_seceneklerini_yukle()
 
     ttk.Label(filtre2, text="Maliyet:").pack(side="left", padx=(8, 2))
     maliyet = ttk.Combobox(filtre2, values=MALIYET_YONTEMLERI_RAPOR, state="readonly", width=22)
     maliyet.set("FIFO")
     maliyet.pack(side="left")
 
+    kolonlar = ("fatura", "tarih", "cari", "urun", "adi", DURUM_KOLONU, "lot", "miktar", "net", "maliyet", "kar",
+                "marj")
+    basliklar = ("Fatura", "Tarih", "Cari", "Kod", "Ad", DURUM_BASLIGI, "Lot", "Miktar", "Net Satış", "Maliyet",
+                 "Kâr", "Marj %")
+
+    def _kapsam_degisti(_k=None):
+        _tabloyu_bosalt(tablo, ozet, _son_rapor)
+        if stok.get() in stok_kod_map:
+            stok.set("(Tümü)")
+        stok_kod_map.clear()
+        stok_kod_map["(Tümü)"] = None
+        stok["values"] = ["(Tümü)"]
+        _filtre_seceneklerini_yukle()
+        getir()
+
+    def _temizle():
+        _tarih_yaz(baslangic, date.today().replace(day=1))
+        _tarih_yaz(bitis, date.today())
+        for kutu in (cari, stok, lot, tedarikci):
+            kutu.set("(Tümü)")
+        maliyet.set("FIFO")
+        kapsam_secici.sifirla()
+        _kapsam_degisti()
+
+    kapsam_secici = _kapsam_seridi(
+        app, _kapsam_degisti, _temizle, lambda: _kolon_ayarlari(app, tablo, dict(zip(kolonlar, basliklar))))
+    _filtre_seceneklerini_yukle()
+
     ozet = ttk.Label(app.icerik, text="Filtreleyip raporu getirin.")
     ozet.pack(anchor="w", pady=4)
     tablo = _tablo(
         app.icerik,
-        ("fatura", "tarih", "cari", "urun", "adi", "lot", "miktar", "net", "maliyet", "kar", "marj"),
-        ("Fatura", "Tarih", "Cari", "Kod", "Ad", "Lot", "Miktar", "Net Satış", "Maliyet", "Kâr", "Marj %"),
-        (100, 85, 140, 80, 140, 90, 70, 95, 95, 90, 70),
+        kolonlar,
+        basliklar,
+        (100, 85, 140, 80, 140, 85, 90, 70, 95, 95, 90, 70),
         filtre_parent=app,
     )
     _son_rapor = {"rapor": None}
@@ -343,15 +426,17 @@ def rapor_kar_zarar(app):
             lambda s: (
                 s["fatura_no"], _tarih(s["tarih"]),
                 f"{s['cari_kodu']} - {s['cari_unvan']}"[:28],
-                s["urun_kodu"], s["urun_adi"][:24], s["lot"][:18],
+                s["urun_kodu"], s["urun_adi"][:24], s.get("stok_durumu", "—"), s["lot"][:18],
                 s["miktar"], _para(s["net_satis"]), _para(s["toplam_maliyet"]),
-                _para(s["kar"]), f"{s['marj']:.1f}",
+                "—" if s["kar"] is None else _para(s["kar"]),
+                "—" if s["marj"] is None else f"{s['marj']:.1f}",
             ),
             ozet_lbl=ozet,
             ozet_ekstra=[
                 rapor["maliyet_yontemi"],
                 f"Satış: {_para(rapor['toplam_satis'])}",
                 f"Kâr: {_para(rapor['toplam_kar'])}",
+                *_kapsam_ozeti(kapsam_secici),
             ],
         )
 
@@ -378,7 +463,7 @@ def rapor_kar_zarar(app):
         lot_v = _secim_veya_bos(lot)
         ted_v = _secim_veya_bos(tedarikci)
         maliyet_adi = maliyet.get()
-        ozet.configure(text="Rapor hesaplanıyor…")
+        kapsam = kapsam_secici.kapsam()
 
         def _yukle():
             return RaporService.stok_kar_zarar(
@@ -389,25 +474,18 @@ def rapor_kar_zarar(app):
                 lot=lot_v,
                 tedarikci=ted_v,
                 maliyet_yontemi=maliyet_adi,
+                kapsam=kapsam,
             )
 
         def _ok(rapor):
-            if not app.winfo_exists():
-                return
             tablo._liste_filtre_durum["filtre"].clear()  # type: ignore[attr-defined]
             _son_rapor["rapor"] = rapor
             _kar_goster_filtre()
 
-        def _err(exc):
-            if app.winfo_exists():
-                ozet.configure(text="Rapor alınamadı.")
-                messagebox.showerror("Stok kâr/zarar", str(exc), parent=app)
+        arka_plan_rapor(app, ozet, buton, _yukle, _ok, "Stok kâr/zarar")
 
-        from ui_bg import arka_planda
-
-        arka_planda(app, _yukle, on_ok=_ok, on_err=_err)
-
-    ttk.Button(filtre2, text="Raporu Getir", command=getir).pack(side="left", padx=10)
+    buton = ttk.Button(filtre2, text="Raporu Getir", command=getir)
+    buton.pack(side="left", padx=10)
     getir()
 
 
@@ -469,13 +547,35 @@ def rapor_hareket(app):
     lot = ttk.Entry(filtre2, width=10)
     lot.pack(side="left")
 
+    kolonlar = ("tarih", "tur", "belge", "kod", "ad", DURUM_KOLONU, "depo", "lot", "yon", "miktar", "maliyet",
+                "tutar")
+    basliklar = ("Tarih", "Hareket", "Belge", "Kod", "Ad", DURUM_BASLIGI, "Depo", "Lot", "+/−", "Miktar",
+                 "Br. Maliyet", "Tutar")
+
+    def _kapsam_degisti(_k=None):
+        _tabloyu_bosalt(tablo, ozet, _son_hareket)
+        getir()
+
+    def _temizle():
+        _tarih_yaz(baslangic, date.today().replace(day=1))
+        _tarih_yaz(bitis, date.today())
+        for giris in (stok, belge, lot):
+            giris.delete(0, "end")
+        depo.set("(Tümü)")
+        tur.set("(Tümü)")
+        kapsam_secici.sifirla()
+        _kapsam_degisti()
+
+    kapsam_secici = _kapsam_seridi(
+        app, _kapsam_degisti, _temizle, lambda: _kolon_ayarlari(app, tablo, dict(zip(kolonlar, basliklar))))
+
     ozet = ttk.Label(app.icerik, text="")
     ozet.pack(anchor="w", pady=4)
     tablo = _tablo(
         app.icerik,
-        ("tarih", "tur", "belge", "kod", "ad", "depo", "lot", "yon", "miktar", "maliyet", "tutar"),
-        ("Tarih", "Hareket", "Belge", "Kod", "Ad", "Depo", "Lot", "+/−", "Miktar", "Br. Maliyet", "Tutar"),
-        (85, 110, 100, 80, 150, 90, 90, 40, 70, 95, 95),
+        kolonlar,
+        basliklar,
+        (85, 110, 100, 80, 150, 85, 90, 90, 40, 70, 95, 95),
         filtre_parent=app,
     )
     _son_hareket = {"rapor": None}
@@ -489,10 +589,11 @@ def rapor_hareket(app):
             rapor["satirlar"],
             lambda s: (
                 _tarih(s["tarih"]), s["hareket_turu"], s["belge_no"],
-                s["stok_kodu"], s["stok_adi"][:22], s["depo"], s["lot_no"],
+                s["stok_kodu"], s["stok_adi"][:22], s.get("stok_durumu", "—"), s["depo"], s["lot_no"],
                 s["yon"], s["miktar"], _para(s["birim_maliyet"]), _para(s["tutar"]),
             ),
             ozet_lbl=ozet,
+            ozet_ekstra=_kapsam_ozeti(kapsam_secici),
         )
 
     tablo._liste_filtre_durum["yenile"] = _hareket_goster_filtre  # type: ignore[attr-defined]
@@ -512,6 +613,7 @@ def rapor_hareket(app):
             hareket_turu=None if tur.get() == "(Tümü)" else tur.get(),
             belge_no=belge.get().strip() or None,
             lot=lot.get().strip() or None,
+            kapsam=kapsam_secici.kapsam(),
         )
 
         def goster(rapor):

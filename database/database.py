@@ -1068,6 +1068,8 @@ def alis_irsaliye_schemasini_guncelle(hedef_engine=None) -> None:
             "stok_girildi": "BOOLEAN DEFAULT FALSE NOT NULL",
             "lot_girisi": "VARCHAR(100)",
             "maliyet_kesin": "BOOLEAN DEFAULT FALSE NOT NULL",
+            "iskonto_orani_2": "NUMERIC(7, 2) DEFAULT 0 NOT NULL",
+            "iskonto_orani_3": "NUMERIC(7, 2) DEFAULT 0 NOT NULL",
         },
     )
     eksik_kolonlari_ekle(
@@ -1136,6 +1138,22 @@ def cari_kart_schemasini_guncelle() -> None:
 
     kasa_makbuz_schemasini_guncelle(engine)
     kasa_banka_istek_schemasini_hazirla(engine)
+    try:
+        from database.kayit_kaynagi import schema_hazirla as _kaynak_sema
+
+        _kaynak_sema(engine)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("kayit kaynagi schema")
+    try:
+        from database.satis_lot_service import schema_hazirla as _lot_sema
+
+        _lot_sema(engine)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("satis lot schema")
     banka_dekont_schemasini_hazirla(engine)
     try:
         from database.fatura_kart_odeme_service import schema_hazirla as _kk_fatura_sema

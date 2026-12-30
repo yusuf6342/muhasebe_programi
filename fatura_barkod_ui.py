@@ -155,6 +155,8 @@ def _barkod_satir_indeksi(dialog, barkod: str) -> int | None:
         for i, s in enumerate(satirlar):
             if (s.get("satir_uid") or "") != uid:
                 continue
+            if s.get("lot_tahsisleri") or (getattr(dialog, "_duzeltme_id", None) and s.get("lot_satir_id")):
+                break
             sb = barkod_temizle(s.get("barkod") or s.get("ham_barkod") or "")
             if sb == kod:
                 return i
@@ -162,7 +164,9 @@ def _barkod_satir_indeksi(dialog, barkod: str) -> int | None:
             break
         harita.pop(kod, None)
     for i, s in enumerate(satirlar):
-        if s.get("siparis_satiri_id") or s.get("irsaliye_satiri_id"):
+        if getattr(dialog, "_duzeltme_id", None) and s.get("lot_satir_id"):
+            continue
+        if s.get("siparis_satiri_id") or s.get("irsaliye_satiri_id") or s.get("konsinye_teslim_satiri_id") or s.get("konsinye_tahsisleri") or s.get("lot_tahsisleri"):
             continue
         sb = barkod_temizle(s.get("barkod") or s.get("ham_barkod") or "")
         if sb == kod:
@@ -207,7 +211,9 @@ def _miktar_artir(dialog, idx: int, *, miktar_ekle: Decimal = Decimal("1")) -> i
 
 def _satir_birlestirilebilir(mevcut: dict, yeni: dict, *, depo: str) -> bool:
     """Aynı stok/birim/fiyat/iskonto/KDV/depo/PB — özel satırlar birleşmez."""
-    if mevcut.get("siparis_satiri_id") or mevcut.get("irsaliye_satiri_id"):
+    if (mevcut.get("siparis_satiri_id") or mevcut.get("irsaliye_satiri_id")
+            or mevcut.get("konsinye_teslim_satiri_id") or mevcut.get("konsinye_tahsisleri")
+            or mevcut.get("lot_tahsisleri") or yeni.get("lot_tahsisleri")):
         return False
     # Çözülmemiş satırlar yalnız aynı barkodla (_barkod_satir_indeksi) birleşir
     if satir_cozulmemis_mi(mevcut) or satir_cozulmemis_mi(yeni):
@@ -480,7 +486,7 @@ def fatura_barkod_isle(dialog, ham_barkod: str | None = None) -> str:
     if getattr(dialog, "_fatura_kilitli", False):
         messagebox.showwarning(
             "Barkod",
-            "Onaylı / iptal faturada barkod okutulamaz. Önce Onay Kaldır yapın.",
+            "Onaylı / iptal faturada barkod okutulamaz. Onaylı faturada önce «Düzelt» düğmesini kullanın.",
             parent=dialog,
         )
         return "break"
@@ -950,6 +956,24 @@ def _satira_uygula(
     ek_temel = temel_miktar(miktar_ekle, birim_satir, sablon["urun_kodu"])
 
     hedef_idx = None
+    if kayit.get("lot_barkod") and dialog.__class__.__name__ == "SatisFaturasiDialog":
+        import satis_lot_ui
+
+        lot_id = satis_lot_ui.barkod_lotu(dialog, kayit)
+        if lot_id is not None:
+            ayni = satis_lot_ui.barkod_hedefi(dialog, lot_id, sablon) if birlestir and konum is None else None
+            if ayni is not None:
+                sonuc = _miktar_artir(dialog, ayni, miktar_ekle=miktar_ekle)
+                if sonuc is not None:
+                    satis_lot_ui.barkod_artir(dialog.satirlar[ayni])
+                    dialog._satir_listesini_yenile()
+                return sonuc
+            try:
+                satis_lot_ui.barkod_bagla(dialog, sablon, kayit)
+            except ValueError as hata:
+                _durum_yaz(dialog, f"Lot barkodu eklenemedi: {hata}", hata=True)
+                return None
+            birlestir = False
     if birlestir and konum is None:
         aday = _barkod_satir_indeksi(dialog, okutulan_barkod or sablon["barkod"])
         if aday is not None:
@@ -1098,6 +1122,8 @@ def _urun_talep_toplami(dialog, urun_kodu: str, *, haric_idx: int | None = None)
     for i, s in enumerate(dialog.satirlar):
         if haric_idx is not None and i == haric_idx:
             continue
+        if getattr(dialog, "_duzeltme_id", None) and s.get("lot_satir_id"):
+            continue  # kayıtlı satırın stoğu zaten düşmüş
         if (s.get("urun_kodu") or "").strip() == urun_kodu:
             toplam += satir_temel_talep(s)
     return toplam

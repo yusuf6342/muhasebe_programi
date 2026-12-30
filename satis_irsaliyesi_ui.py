@@ -159,9 +159,13 @@ class _AkisCubugu(tk.Frame):
             kullanilan += w
 
 
+from evrak_acilis import acilis_korumasi as _acilis_korumasi  # noqa: E402
+
+
 class SatisIrsaliyesiDialog(tk.Toplevel):
     """Kurumsal satış irsaliyesi kartı (yeni / aç / düzenle)."""
 
+    @_acilis_korumasi("Satış irsaliyesi", "irsaliye")
     def __init__(self, parent, irsaliye=None, siparis=None, cari=None, satir_override=None):
         super().__init__(parent)
         try:

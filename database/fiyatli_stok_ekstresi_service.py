@@ -121,6 +121,7 @@ _CARI_YOK_TUR = {
     "SAYIM ÇIKIŞ",
     "PAKET GİRİŞ",
     "PAKET ÇIKIŞ",
+    "SARF TÜKETİM ÇIKIŞ",
 }
 
 _ETIKET = {
@@ -135,6 +136,7 @@ _ETIKET = {
     "İRSALİYE GİRİŞ": "Alış İrsaliyesi",
     "İRSALİYE İADE GİRİŞ": "İrsaliye İade",
     "ALIŞ İADE ÇIKIŞ": "Alış İadesi",
+    "SARF TÜKETİM ÇIKIŞ": "Sarf Tüketim",
 }
 
 
@@ -741,7 +743,7 @@ class FiyatliStokEkstreService:
                         uyarilar.append(
                             f"{bn}: Net çıkış fiyatı için kaynak belge satırı bulunamadı."
                         )
-                    elif tur in ("SAYIM ÇIKIŞ", "ÇIKIŞ", "TRANSFER ÇIKIŞ", "PAKET ÇIKIŞ"):
+                    elif tur in ("SAYIM ÇIKIŞ", "ÇIKIŞ", "TRANSFER ÇIKIŞ", "PAKET ÇIKIŞ", "SARF TÜKETİM ÇIKIŞ"):
                         # Satış fiyatı uydurma yok; FIFO maliyeti ayrı kolonda
                         fiyat_yok = True
                     if uncovered > 0:
@@ -872,6 +874,7 @@ class FiyatliStokEkstreService:
                 "stok_id": int(stok.id),
                 "stok_kodu": stok.stok_kodu,
                 "stok_adi": stok.stok_adi,
+                "stok_durumu": _kart_durumu(stok),
                 "ana_birim": ana_birim,
                 "gosterim_birimi": gosterim,
                 "baslangic": baslangic,
@@ -950,6 +953,8 @@ class FiyatliStokEkstreService:
         ozet = sonuc.get("ozet") or {}
         ws.append(["Fiyatlı Stok Ekstresi"])
         ws.append([f"Stok: {sonuc.get('stok_kodu')} — {sonuc.get('stok_adi')}"])
+        if sonuc.get("stok_kapsami"):
+            ws.append([_kapsam_basligi(sonuc)])
         ws.append(
             [
                 f"Tarih: {sonuc.get('baslangic')} – {sonuc.get('bitis')} | Depo: {sonuc.get('depo')} | "
@@ -1006,6 +1011,9 @@ class FiyatliStokEkstreService:
             "Fiyat Kaynağı",
             "Uyarı",
         ]
+        durum_kolonu = bool(sonuc.get("stok_durumu_kolonu"))
+        if durum_kolonu:
+            basliklar.append("Stok Durumu")
         ws.append(basliklar)
         for cell in ws[ws.max_row]:
             cell.font = Font(bold=True)
@@ -1039,6 +1047,7 @@ class FiyatliStokEkstreService:
                     float(s.get("kur") or 1),
                     s.get("fiyat_kaynak") or "",
                     s.get("uyari") or "",
+                    *([_satir_durumu(sonuc, s)] if durum_kolonu else []),
                 ]
             )
         wb.save(yol)
@@ -1055,6 +1064,8 @@ class FiyatliStokEkstreService:
             with open(yol, "w", encoding="utf-8") as f:
                 f.write("Fiyatlı Stok Ekstresi\n")
                 f.write(f"{sonuc.get('stok_kodu')} {sonuc.get('stok_adi')}\n")
+                if sonuc.get("stok_kapsami"):
+                    f.write(_kapsam_basligi(sonuc) + "\n")
                 for s in sonuc.get("satirlar") or []:
                     f.write(
                         f"{s.get('tarih')}\t{s.get('hareket_turu')}\t{s.get('belge_no')}\t"
@@ -1081,6 +1092,8 @@ class FiyatliStokEkstreService:
                 styles["Normal"],
             )
         )
+        if sonuc.get("stok_kapsami"):
+            story.append(Paragraph(_kapsam_basligi(sonuc), styles["Normal"]))
         ozet = sonuc.get("ozet") or {}
         story.append(
             Paragraph(
@@ -1104,6 +1117,9 @@ class FiyatliStokEkstreService:
                 "FIFO Kalan",
             ]
         ]
+        durum_kolonu = bool(sonuc.get("stok_durumu_kolonu"))
+        if durum_kolonu:
+            data[0].append("Stok Durumu")
         for s in sonuc.get("satirlar") or []:
             t = s.get("tarih")
             net_g = s.get("net_giris_birim_fiyat", s.get("giris_birim_fiyat"))
@@ -1120,6 +1136,7 @@ class FiyatliStokEkstreService:
                     f"{net_c}" if net_c is not None else ("Fiyat yok" if s.get("fiyat_yok") and s.get("yon") == "cikis" else ""),
                     f"{s.get('kalan') or 0}",
                     f"{s.get('kalan_deger') or ''}",
+                    *([_satir_durumu(sonuc, s)] if durum_kolonu else []),
                 ]
             )
         tab = Table(data, repeatRows=1)
@@ -1137,3 +1154,22 @@ class FiyatliStokEkstreService:
         story.append(tab)
         doc.build(story)
         return yol
+
+
+def _kart_durumu(stok) -> str:
+    from database.stok_kapsam import kart_durumu
+
+    return kart_durumu(stok)
+
+
+def _kapsam_basligi(sonuc: dict) -> str:
+    from database.stok_kapsam import GUNCEL_DURUM_NOTU, kapsam_etiketi
+
+    metin = f"Stok kapsamı: {kapsam_etiketi(sonuc.get('stok_kapsami'))}"
+    return f"{metin} | {GUNCEL_DURUM_NOTU}" if sonuc.get("stok_durumu_kolonu") else metin
+
+
+def _satir_durumu(sonuc: dict, s: dict) -> str:
+    if s.get("yon") == "devri" or s.get("satir_turu") == "devri":
+        return "—"
+    return sonuc.get("stok_durumu") or "—"

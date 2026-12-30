@@ -425,7 +425,8 @@ def secimi_koruyarak(tablo: ttk.Treeview, doldur: Callable[[], None]) -> None:
         if kalan:
             tablo.selection_set(kalan)
             tablo.focus(kalan[0])
-            tablo.see(kalan[0])
+            if ilk_gorunen > 0.0:
+                tablo.see(kalan[0])
     except tk.TclError:
         pass
 
@@ -893,9 +894,12 @@ def eski_fatura_masraflari_goster(app) -> None:
         kaynak.current(0)
 
     def faturalari_yenile():
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver
+
+        gorunum = gorunum_al(fatura_tablo)
         for i in fatura_tablo.get_children():
             fatura_tablo.delete(i)
-        for r in AlisMasrafService.fatura_liste_ozet():
+        for r in AlisMasrafService.fatura_liste_ozet(zaman_sirali=True):
             fatura_tablo.insert(
                 "",
                 "end",
@@ -908,6 +912,7 @@ def eski_fatura_masraflari_goster(app) -> None:
                     _para(r["masraf_toplam"]),
                 ),
             )
+        gorunum_ver(fatura_tablo, gorunum)
 
     def masraflari_yenile(_e=None):
         for i in masraf_tablo.get_children():
@@ -1596,10 +1601,10 @@ class TedarikciFiyatDialog(tk.Toplevel):
             messagebox.showerror("Tedarikçi", "Tedarikçi seçin.", parent=self)
             return
         kod = self.kod.get().strip()
-        stoklar = self.StokService.stoklari_ara(kod)
-        stok = next((s for s in stoklar if s.stok_kodu == kod), None) or (
-            stoklar[0] if stoklar else None
-        )
+        stok = self.StokService.stok_kodla_getir(kod, kapsam="aktif")
+        if stok is None:
+            stoklar = self.StokService.stoklari_ara(kod, kapsam="aktif")
+            stok = stoklar[0] if stoklar else None
         if not stok:
             messagebox.showerror("Stok", "Stok bulunamadı.", parent=self)
             return
@@ -1629,11 +1634,12 @@ _TB_STRIPE = "#E8EEF4"  # açık mavi-gri
 _TB_HOVER = "#FFF4CC"  # hafif sarı
 _TB_STIL = "TedarikciBakiye.Treeview"
 
-_TB_KOLONLAR = ("kod", "unvan", "bakiye", "ort", "agirlikli", "geciken")
+_TB_KOLONLAR = ("kod", "unvan", "bakiye", "valor_gun", "ort", "agirlikli", "geciken")
 _TB_BASLIKLAR = {
     "kod": "Kod",
     "unvan": "Ünvan",
     "bakiye": "Bakiye",
+    "valor_gun": "Valör Gün",
     "ort": "Ort. Gün",
     "agirlikli": "Ağırlıklı Gün",
     "geciken": "Geciken Gün",
@@ -1643,11 +1649,12 @@ _TB_KOLON_AYAR = {
     "kod": (78, 56, False, "w"),
     "unvan": (360, 200, True, "w"),
     "bakiye": (160, 130, False, "e"),
+    "valor_gun": (130, 100, False, "e"),
     "ort": (100, 80, False, "e"),
     "agirlikli": (110, 90, False, "e"),
     "geciken": (110, 90, False, "e"),
 }
-_TB_SAYISAL = frozenset({"bakiye", "ort", "agirlikli", "geciken"})
+_TB_SAYISAL = frozenset({"bakiye", "valor_gun", "ort", "agirlikli", "geciken"})
 
 
 def _tb_valor_gun_goster(deger) -> str:
@@ -1748,14 +1755,22 @@ def tedarikci_bakiye_durum_goster(app) -> None:
         side="left"
     )
     ttk.Button(ust, text="← Raporlar", command=app.alis_raporlari_goster).pack(side="right")
+    ayrinti_btn = ttk.Button(ust, text="Valör Ayrıntısı")
+    ayrinti_btn.pack(side="right", padx=(0, 8))
+
+    from database.valor_gun_service import ACIKLAMA as _VALOR_ACIKLAMA, sirala as _valor_sirala
+    from valor_gun_ui import ValorGunIzleyici, valor_metni
 
     ham = list(RaporService.musteri_bakiye_durum(cari_turu="Tedarikçi"))
-    ttk.Label(
+    sayi_lbl = ttk.Label(
         app.icerik,
         text=f"{len(ham)} tedarikçi",
         font=font(11, root=app),
         foreground=IKINCIL,
-    ).pack(anchor="w", pady=(10, 4))
+    )
+    sayi_lbl.pack(anchor="w", pady=(10, 4))
+    ttk.Label(app.icerik, text=_VALOR_ACIKLAMA, foreground=IKINCIL, wraplength=1100,
+              justify="left").pack(anchor="w")
 
     cerceve = ttk.Frame(app.icerik)
     cerceve.pack(fill="both", expand=True, pady=(4, 0))
@@ -1792,6 +1807,10 @@ def tedarikci_bakiye_durum_goster(app) -> None:
             return (kayit.get("unvan") or "").lower()
         if kolon == "bakiye":
             return Decimal(str(kayit.get("bakiye") or 0))
+        if kolon == "valor_gun":
+            from database.valor_gun_service import sira_anahtari
+
+            return sira_anahtari(kayit.get("valor_gun"))
         if kolon == "ort":
             return Decimal(str(kayit.get("ortalama_gun") or 0))
         if kolon == "agirlikli":
@@ -1805,6 +1824,7 @@ def tedarikci_bakiye_durum_goster(app) -> None:
             kayit.get("cari_kodu") or "",
             kayit.get("unvan") or "",
             _tb_bakiye_goster(kayit.get("bakiye")),
+            valor_metni(kayit),
             _tb_gun_goster(kayit.get("ortalama_gun")),
             _tb_valor_gun_goster(kayit.get("agirlikli_ortalama_gun")),
             _tb_gun_goster(kayit.get("geciken_gun")),
@@ -1842,12 +1862,16 @@ def tedarikci_bakiye_durum_goster(app) -> None:
         kayitlar = list(durum["kayitlar"])
         kolon = durum["sira_kolon"]
         ters = durum["sira_ters"]
-        kayitlar.sort(key=lambda k: _sirala_anahtar(k, kolon), reverse=ters)
+        if kolon == "valor_gun":
+            kayitlar = _valor_sirala(kayitlar, lambda k: k.get("valor_gun"), azalan=ters)
+        else:
+            kayitlar.sort(key=lambda k: _sirala_anahtar(k, kolon), reverse=ters)
 
         hedef_iid = None
         for i, kayit in enumerate(kayitlar):
             tag = "cift" if i % 2 else "tek"
-            iid = tablo.insert("", "end", values=_degerler(kayit), tags=(tag,))
+            satir_iid = str(kayit.get("cari_id") or f"row-{i}")
+            iid = tablo.insert("", "end", iid=satir_iid, values=_degerler(kayit), tags=(tag,))
             kod = kayit.get("cari_kodu") or ""
             if secili and kod == secili:
                 hedef_iid = iid
@@ -1914,15 +1938,37 @@ def tedarikci_bakiye_durum_goster(app) -> None:
             vals = tablo.item(sec[0], "values")
             durum["secili_kod"] = vals[0] if vals else None
 
+    def _kayitlari_degistir(yeni_kayitlar):
+        durum["kayitlar"] = list(yeni_kayitlar)
+        try:
+            sayi_lbl.configure(text=f"{len(durum['kayitlar'])} tedarikçi")
+        except tk.TclError:
+            pass
+        _doldur()
+        izleyici.yukle(durum["kayitlar"])
+
+    izleyici = ValorGunIzleyici(
+        tablo,
+        yeniden_oku=lambda: list(RaporService.musteri_bakiye_durum(cari_turu="Tedarikçi")),
+        ciz=_doldur,
+        kayitlari_degistir=_kayitlari_degistir,
+    )
+    izleyici.satir_kaydi = lambda iid: next(
+        (k for k in durum["kayitlar"] if str(k.get("cari_id")) == str(iid)), None)
+    ayrinti_btn.configure(command=izleyici.ayrinti)
+
     _kolonlari_kur()
-    tablo.bind("<Motion>", _hover)
-    tablo.bind("<Leave>", _leave)
+    tablo.bind("<Motion>", _hover, add="+")
+    tablo.bind("<Leave>", _leave, add="+")
     tablo.bind("<<TreeviewSelect>>", _secim)
     tablo.bind("<Configure>", _yatay_gerekli_mi)
     cerceve.bind("<Configure>", _yatay_gerekli_mi)
 
     _doldur()
+    izleyici.yukle(durum["kayitlar"])
     app._tedarikci_bakiye_tablo = tablo
-    app._tedarikci_bakiye_yenile = _doldur
+    app._tedarikci_bakiye_yenile = lambda: _kayitlari_degistir(
+        list(RaporService.musteri_bakiye_durum(cari_turu="Tedarikçi")))
+    app._tedarikci_bakiye_valor = izleyici
     if hasattr(app, "nav_sayfa_isaretle"):
         app.nav_sayfa_isaretle(lambda: tedarikci_bakiye_durum_goster(app))

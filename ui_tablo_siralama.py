@@ -224,6 +224,14 @@ def siralama_yonu_degistir(onceki_kolon: str | None, onceki_azalan: bool, yeni_k
     return yeni_kolon, False
 
 
+def islem_siralamasi_degistir(onceki_kolon: str | None, onceki_azalan: bool, yeni_kolon: str,
+                              zaman_kolonlari=("tarih", "saat")) -> tuple[str, bool]:
+    from database.islem_siralama import sonraki_siralama
+
+    mevcut = (onceki_kolon, onceki_azalan) if onceki_kolon else None
+    return sonraki_siralama(mevcut, yeni_kolon, zaman_kolonlari)
+
+
 def treeview_basliklari_guncelle(
     tablo,
     kolonlar: Iterable[str],
@@ -233,12 +241,17 @@ def treeview_basliklari_guncelle(
     azalan: bool,
     hizalar: dict[str, str] | None = None,
     komut_fn: Callable[[str], None] | None = None,
+    zaman_kolonlari: Sequence[str] = (),
 ) -> None:
     """Sütun başlıklarına ▲/▼ uygular; isteğe bağlı tıklama komutu bağlar."""
     hizalar = hizalar or {}
+    zamanli = bool(zaman_kolonlari) and (not aktif_kolon or aktif_kolon in zaman_kolonlari)
     for kolon in kolonlar:
         ham = basliklar.get(kolon, kolon)
-        metin = baslik_sirali(ham, aktif=(kolon == aktif_kolon), azalan=azalan)
+        if zamanli:
+            metin = baslik_sirali(ham, aktif=(kolon in zaman_kolonlari), azalan=azalan if aktif_kolon else True)
+        else:
+            metin = baslik_sirali(ham, aktif=(kolon == aktif_kolon), azalan=azalan)
         kw: dict[str, Any] = {"text": metin}
         if kolon in hizalar:
             kw["anchor"] = hizalar[kolon]

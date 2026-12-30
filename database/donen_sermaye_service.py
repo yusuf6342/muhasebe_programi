@@ -263,14 +263,18 @@ def cari_ozet_satirlari(bakiyeler: list[tuple[str, Decimal]], arti_etiket: str, 
 # ----------------------------------------------------------------------------- finans hesapları
 def hesap_turu(h) -> str:
     """KASA | MEVDUAT | VADELI | KMH | POS | KREDI_KARTI | KREDILER."""
+    from database.kmh_ay_sonu_plan_service import kmh_nitelikli
+
     tur = (h.hesap_turu or "").upper()
     alt = (h.alt_hesap_turu or "").upper()
     if tur == "KASA":
         return "KASA"
     if alt == "POS" or (tur.startswith("KRED") and not alt):
         return "POS"
-    if alt in ("KREDI_KARTI", "KREDILER", "KMH"):
+    if alt in ("KREDI_KARTI", "KREDILER"):
         return alt
+    if kmh_nitelikli(h):
+        return "KMH"
     if alt.startswith("VADELI"):
         return "VADELI"
     return "MEVDUAT"
@@ -759,7 +763,7 @@ def _stok(b, yontem: str) -> tuple[dict, list[str], list[str]]:
         return {"satirlar": []}, [], ["Stok maliyetlerini görme yetkiniz olmadığından stok değeri hesaplanamadı; "
                                       "aktif toplamı stoksuz gösterilir."]
     try:
-        deg = sr.degerleme(tarih=b.d, yontem=yontem)
+        deg = sr.degerleme(tarih=b.d, yontem=yontem, kapsam="tumu")
     except PermissionError as hata:
         return {"satirlar": []}, [], [f"Stok değeri hesaplanamadı: {hata}"]
     gruplar = {int(g.id): {"kod": g.kod or "", "ad": g.ad or "", "parent_id": g.parent_id}

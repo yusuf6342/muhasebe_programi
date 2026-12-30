@@ -35,8 +35,10 @@ STOK_LISTE_KOLONLARI = (
     ("ana_grup", "Ana Grup", 120, False),
     ("tali_grup", "Tali Grup", 120, False),
     ("alt_grup", "Alt Grup", 120, False),
-    ("aktif", "Aktiflik", 80, False),
+    ("aktif", "Stok Durumu", 100, True),
 )
+# Eski profillerde "aktif" varsayılan olarak gizliydi; bu sürümden önceki kayıtlar kolonu bir kez açar.
+STOK_DURUMU_PROFIL_SURUMU = 1
 
 STOK_LISTE_SAG = frozenset({"alis", "satis1", "satis2", "satis3", "satis4", "miktar"})
 STOK_LISTE_ORTA = frozenset({"kdv", "birim", "aktif"})
@@ -121,6 +123,9 @@ def stok_liste_ayarlari_yukle() -> dict:
         except (TypeError, ValueError):
             w = genislik
         g = bool(gelen.get("gorunur", gorunur))
+        if anahtar == "aktif" and int(kayit.get("stok_durumu_surumu") or 0) < STOK_DURUMU_PROFIL_SURUMU:
+            g = True
+            w = max(w, genislik)
         if anahtar in STOK_LISTE_ZORUNLU:
             g = True
         if anahtar == "alis" and not maliyet_izinli():
@@ -164,6 +169,7 @@ def stok_liste_ayarlari_kaydet(ayarlar: dict) -> None:
                 "sira": sira,
                 "kolonlar": temiz_kol,
                 "profil": ayarlar.get("profil") or "Standart",
+                "stok_durumu_surumu": STOK_DURUMU_PROFIL_SURUMU,
             },
             ensure_ascii=False,
             indent=2,
@@ -247,7 +253,9 @@ def aktif_filtre_sayisi(filtre: dict | None) -> int:
             continue
         if deger is None or deger == "" or deger == [] or deger == ():
             continue
-        if anahtar in ("stok_durumu", "aktiflik") and str(deger).lower() in ("tumu", "tümü", ""):
+        if anahtar == "stok_durumu" and str(deger).lower() in ("tumu", "tümü", ""):
+            continue
+        if anahtar == "aktiflik" and str(deger).lower() in ("aktif", ""):
             continue
         if isinstance(deger, bool):
             continue
@@ -673,14 +681,10 @@ class StokFiltreDialog(tk.Toplevel):
         self.stok_durumu.grid(row=r, column=0, sticky="w", pady=(2, 8))
         r += 1
 
-        ttk.Label(ic, text="Aktiflik", font=("Segoe UI", 9, "bold")).grid(row=r, column=0, sticky="w")
-        r += 1
-        self.aktiflik = ttk.Combobox(
-            ic, values=("Aktif", "Pasif", "Tümü"), state="readonly", width=24
-        )
-        aktif_map = {"aktif": "Aktif", "pasif": "Pasif", "tumu": "Tümü"}
-        self.aktiflik.set(aktif_map.get(str(f.get("aktiflik") or "aktif").lower(), "Aktif"))
-        self.aktiflik.grid(row=r, column=0, sticky="w", pady=(2, 8))
+        from database.stok_kapsam import kapsam_coz
+
+        # Aktiflik kapsamı listenin üstündeki «Pasif stokları göster» seçiminden gelir.
+        self._aktiflik = kapsam_coz(f.get("aktiflik"))
 
         alt = ttk.Frame(self, padding=10)
         alt.pack(fill="x", side="bottom")
@@ -715,7 +719,6 @@ class StokFiltreDialog(tk.Toplevel):
             "Sıfır stok": "sifir",
             "Eksi stok": "eksi",
         }
-        aktif_rev = {"Aktif": "aktif", "Pasif": "pasif", "Tümü": "tumu"}
         filtre = {
             "metin": (self.metin.get() or "").strip(),
             "gruplar": self._lb_secimler(self.grup_lb),
@@ -741,7 +744,7 @@ class StokFiltreDialog(tk.Toplevel):
             "miktar_min": self._sayi_oku(self.miktar_min),
             "miktar_max": self._sayi_oku(self.miktar_max),
             "stok_durumu": durum_rev.get(self.stok_durumu.get(), "tumu"),
-            "aktiflik": aktif_rev.get(self.aktiflik.get(), "aktif"),
+            "aktiflik": self._aktiflik,
         }
         return filtre
 

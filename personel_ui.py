@@ -539,7 +539,9 @@ def _finans_form(app, *, mod: str):
                     f"Masraf alacağı: {oz['masraf_alacagi']:,.2f}  — {oz.get('aciklama')}"
                 )
             )
-            for h in PersonelFinansService.hareketler(pid):
+            from database.islem_siralama import defter_sirala
+
+            for h in defter_sirala(PersonelFinansService.hareketler(pid)):
                 tree.insert(
                     "", "end", iid=str(h["id"]),
                     values=(

@@ -74,7 +74,7 @@ YUZ = Decimal("100")
 _EK_ALANLAR = frozenset({
     "satir_id", "sube_id", "kanal", "ana_grup", "tali_grup", "alt_grup", "para_birimi", "kur",
     "kur_tarihi", "kur_kaynagi", "kaynak_belge_no", "kaynak_bagli",
-    "maliyet_bilinen_miktar", "maliyet_eksi_miktar", "maliyet_bilinen_toplam",
+    "maliyet_bilinen_miktar", "maliyet_eksi_miktar", "maliyet_bilinen_toplam", "hizmet_faturasi",
 })
 
 
@@ -198,6 +198,7 @@ class SatirAnaliz:
     maliyet_bilinen_miktar: Decimal | None = None
     maliyet_eksi_miktar: Decimal | None = None
     maliyet_bilinen_toplam: Decimal | None = None
+    hizmet_faturasi: bool = False  # belge_id hizmet_faturalari kaydıdır
 
 
 @dataclass
@@ -298,7 +299,26 @@ class SatisKarAnalizService:
         return True, f"kaynak {etiket} {bel} maliyet 0 (doğrulandı)"
 
     @staticmethod
-    def fifo_cikis_sinifla(session, *, belge_no: str, stok_id: int | None) -> dict[str, Any]:
+    def _fifo_cikislarini_yukle(session, belge_nolari) -> dict[tuple[str, int], list]:
+        """Dönem belgelerinin stok çıkışlarını toplu okur; satır başına sorguyu önler."""
+        nolar = sorted({n for n in belge_nolari if n})
+        harita: dict[tuple[str, int], list] = {}
+        for i in range(0, len(nolar), 800):
+            for h, lot in session.execute(
+                select(StokHareketi, StokLotu)
+                .outerjoin(StokLotu, StokLotu.id == StokHareketi.lot_id)
+                .where(
+                    StokHareketi.belge_no.in_(nolar[i:i + 800]),
+                    StokHareketi.hareket_turu.in_(("FATURA ÇIKIŞ", "İRSALİYE ÇIKIŞ")),
+                )
+            ).all():
+                if h.stok_id is not None:
+                    harita.setdefault((h.belge_no, int(h.stok_id)), []).append((h, lot))
+        return harita
+
+    @staticmethod
+    def fifo_cikis_sinifla(session, *, belge_no: str, stok_id: int | None,
+                           cikislar: dict | None = None) -> dict[str, Any]:
         """Belge stok çıkışlarından maliyet sınıfı (kart fiyatı kullanılmaz).
 
         Sıfır katman: kaynak giriş belgesi doğrulanmadan VERIFIED_ZERO verilmez.
@@ -316,15 +336,18 @@ class SatisKarAnalizService:
         }
         if not belge_no or stok_id is None:
             return bos
-        rows = session.execute(
-            select(StokHareketi, StokLotu)
-            .outerjoin(StokLotu, StokLotu.id == StokHareketi.lot_id)
-            .where(
-                StokHareketi.belge_no == belge_no,
-                StokHareketi.stok_id == int(stok_id),
-                StokHareketi.hareket_turu.in_(("FATURA ÇIKIŞ", "İRSALİYE ÇIKIŞ")),
-            )
-        ).all()
+        if cikislar is not None:
+            rows = cikislar.get((belge_no, int(stok_id)), [])
+        else:
+            rows = session.execute(
+                select(StokHareketi, StokLotu)
+                .outerjoin(StokLotu, StokLotu.id == StokHareketi.lot_id)
+                .where(
+                    StokHareketi.belge_no == belge_no,
+                    StokHareketi.stok_id == int(stok_id),
+                    StokHareketi.hareket_turu.in_(("FATURA ÇIKIŞ", "İRSALİYE ÇIKIŞ")),
+                )
+            ).all()
         if not rows:
             return bos
         bilinen = eksi = sifir_m = poz = SIFIR
@@ -624,6 +647,10 @@ class SatisKarAnalizService:
             if yalniz_hizmet:
                 fq = fq.where(SatisFaturasi.id.in_(hizmet_fatura_id))
             faturalar = list(session.scalars(fq).all())
+            fifo_cikislar = None
+            if motor is None and alan == "fifo_birim_maliyeti" and faturalar:
+                fifo_cikislar = SatisKarAnalizService._fifo_cikislarini_yukle(
+                    session, (f.fatura_no for f in faturalar))
 
             for fatura in faturalar:
                 if depo_f and depo_f not in turkce_normalize(fatura.depo or ""):
@@ -687,6 +714,7 @@ class SatisKarAnalizService:
                             session,
                             belge_no=fatura.fatura_no,
                             stok_id=int(stok.id) if stok is not None else None,
+                            cikislar=fifo_cikislar,
                         )
                         # Aynı ürün birden fazla satırdaysa çıkış miktarını satır payına böl
                         pay = SatisKarAnalizService._satir_stok_payi(fatura, satir, stok)
@@ -934,6 +962,7 @@ class SatisKarAnalizService:
                                 ek={
                                     "satir_id": int(hs.id) if hs.id else None,
                                     "kanal": "Hizmet Fatura",
+                                    "hizmet_faturasi": True,
                                     "hizmet_satiri": True,
                                     "maliyet_sinif": VERIFIED_ZERO,
                                     "ana_grup": "Hizmet",
@@ -1274,7 +1303,7 @@ class SatisKarAnalizService:
             "brut_kar": brut_kar_ozet,
             "kar_marji": _oran(brut_kar_ozet, marj_payda),
             "maliyetli_net": maliyetli_net_q,
-            "kar_eksik": maliyetli_net_q != _q2(net),
+            "kar_eksik": maliyetli_net_q != _q2(net) or bulunamayan_adet > 0,
             "maliyet_uzeri_kar": _oran(brut_kar_ozet, maliyet_q),
             "net_miktar": miktar,
             "belge_sayisi": len({(s.belge_turu, s.belge_id) for s in filtrelenmis}),

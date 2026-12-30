@@ -33,6 +33,27 @@ def eksik_kolonlari_ekle(engine, tablo: str, kolonlar: dict[str, str]) -> list[s
     return [ad for ad, _ in eksik]
 
 
+def ek_tablolari_hazirla(engine) -> list[str]:
+    """Ayrı MetaData'daki ek tabloları tam açılış geçişinden bağımsız, tek seferde ekler.
+
+    Mevcut tablolara ve mali kayıtlara dokunmaz. PostgreSQL'de eşzamanlı açılışlar kilitlenir.
+    """
+    from database import kayit_kaynagi, satis_lot_service
+
+    tablolar = [kayit_kaynagi.tablo, satis_lot_service.T, satis_lot_service.I, satis_lot_service.R]
+    mevcut = set(inspect(engine).get_table_names())
+    eksik = [t for t in tablolar if t.name not in mevcut]
+    if eksik:
+        with engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('cin_ek_sema'))"))
+            for t in eksik:
+                t.create(conn, checkfirst=True)
+    kayit_kaynagi.schema_hazirla(engine)
+    satis_lot_service.schema_hazirla(engine)
+    return [t.name for t in eksik]
+
+
 def surum_uygula(engine, modul: str, surum: int, gecis: Callable[[object], None]) -> bool:
     """Kayıtlı sürüm hedeften küçükse ``gecis(engine)`` çalışır ve sürüm yazılır.
 

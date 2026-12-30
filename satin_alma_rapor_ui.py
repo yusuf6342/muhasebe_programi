@@ -128,6 +128,25 @@ def _geri(app):
     return lambda: satin_alma_hub_goster(app)
 
 
+def _stok_durumu_kolonu(kolonlar: list[Kolon]) -> list[Kolon]:
+    """Ürün satırlı tablolara Stok Durumu ekler; eski «Kart» kolonunun yerini alır."""
+    from database.stok_kapsam import DURUM_BASLIGI, DURUM_KOLONU
+
+    kolonlar = list(kolonlar)
+    anahtarlar = [k.anahtar for k in kolonlar]
+    if DURUM_KOLONU in anahtarlar:
+        return kolonlar
+    yeni = Kolon(DURUM_KOLONU, DURUM_BASLIGI, 90)
+    if "pasif" in anahtarlar:
+        kolonlar[anahtarlar.index("pasif")] = yeni
+        return kolonlar
+    for aday in ("urun_adi", "stok_adi", "urun", "urun_kodu", "stok_kodu"):
+        if aday in anahtarlar:
+            kolonlar.insert(anahtarlar.index(aday) + 1, yeni)
+            break
+    return kolonlar
+
+
 class RaporEkrani:
     """Filtre şeridi + bir veya birden çok tablo + notlar + toplam + Excel/Yazdır."""
 
@@ -135,9 +154,15 @@ class RaporEkrani:
                  hesapla: Callable[[dict], dict], toplam_metni: Callable[[dict], str] | None = None,
                  ek_butonlar: list[tuple[str, Callable[["RaporEkrani"], None], str]] | None = None,
                  otomatik: bool = True, ust: Callable[[Any, str, str], tk.Misc] | None = None,
-                 hafiza: str | None = None):
+                 hafiza: str | None = None, stok_kapsami: bool = False):
         self.app = app
         self.baslik = baslik
+        self._stok_kapsami = stok_kapsami
+        self.stok_kapsam_secici = None
+        self._filtre_tanimlari = list(filtreler)
+        if stok_kapsami:
+            for t in tablolar:
+                t.kolonlar = _stok_durumu_kolonu(t.kolonlar)
         self.tablolar_tanim = tablolar
         self.hesapla = hesapla
         self.toplam_metni = toplam_metni
@@ -180,6 +205,15 @@ class RaporEkrani:
         for i, f in enumerate([f for f in filtreler if f.tur != "donemler"]):
             self._filtre_ekle(filtre_cerceve, f, i)
         self._hafiza_yukle()
+        if stok_kapsami:
+            from stok_kapsam_ui import StokKapsamSecici
+
+            kapsam_seridi = tk.Frame(self.kok, bg=ACIK_BG)
+            kapsam_seridi.pack(fill="x", padx=16, pady=(2, 2))
+            self.stok_kapsam_secici = StokKapsamSecici(kapsam_seridi, on_change=self._stok_kapsami_degisti)
+            self.stok_kapsam_secici.pack(side="left")
+            ttk.Button(kapsam_seridi, text="Filtreleri Temizle", command=self.filtreleri_temizle).pack(
+                side="left", padx=(12, 0))
 
         butonlar = tk.Frame(self.kok, bg=ACIK_BG)
         butonlar.pack(fill="x", padx=16, pady=(2, 4))
@@ -369,10 +403,51 @@ class RaporEkrani:
                         raise ValueError("Tarih GG.AA.YYYY biçiminde olmalı.") from hata
                 else:
                     sonuc[anahtar] = metin
+        if self.stok_kapsam_secici is not None:
+            sonuc["stok_kapsami"] = self.stok_kapsam_secici.kapsam()
         return sonuc
+
+    def _sonucu_bosalt(self) -> None:
+        self.durum._rapor_jetonu = object()
+        self.goster({})
+        self.toplam.configure(text="")
+        self.notlar.configure(text="")
+        self.durum.configure(text="")
+
+    def _stok_kapsami_degisti(self, _kapsam: str) -> None:
+        self._sonucu_bosalt()
+        self.raporla()
+
+    def filtreleri_temizle(self) -> None:
+        for f in self._filtre_tanimlari:
+            w = self.girdiler.get(f.anahtar)
+            if isinstance(w, tuple) and w and w[0] == "grup_agac":
+                self._grup_secim[f.anahtar] = set()
+                w[2].configure(text="(Tümü)")
+            elif isinstance(w, tk.BooleanVar):
+                w.set(bool(f.varsayilan))
+            elif isinstance(w, ttk.Combobox) and hasattr(w, "_secenekler"):
+                w.set(next((e for v, e in w._secenekler if v == f.varsayilan), w._secenekler[0][1]))
+            elif isinstance(w, ttk.Combobox):
+                w.set("(Tümü)")
+            elif isinstance(w, ttk.Spinbox):
+                w.set(str(f.varsayilan or 0))
+            elif isinstance(w, ttk.Entry):
+                w.delete(0, "end")
+                if f.varsayilan:
+                    w.insert(0, f.varsayilan.strftime("%d.%m.%Y") if f.tur == "tarih" else str(f.varsayilan))
+        self._kolon_filtre = {}
+        if self.stok_kapsam_secici is not None:
+            self.stok_kapsam_secici.sifirla()
+        self._sonucu_bosalt()
+        self.raporla()
 
     def filtre_ozeti(self) -> str:
         parcalar = []
+        if self.stok_kapsam_secici is not None:
+            from database.stok_kapsam import kapsam_etiketi
+
+            parcalar.append(f"Stok kapsamı: {kapsam_etiketi(self.stok_kapsam_secici.kapsam())}")
         for anahtar, w in self.girdiler.items():
             if isinstance(w, tk.BooleanVar):
                 if w.get():
@@ -408,8 +483,10 @@ class RaporEkrani:
         except Exception:  # noqa: BLE001
             return
         gizli = kayit.pop("_gizli_kolonlar", None)
+        durum_surumu = kayit.pop("_stok_durumu_surumu", None)
         if isinstance(gizli, dict):
             self._gizli = {str(t): set(map(str, v)) for t, v in gizli.items() if isinstance(v, list)}
+            self._eski_durum_profili(durum_surumu)
         for anahtar, deger in kayit.items():
             w = self.girdiler.get(anahtar)
             try:
@@ -449,12 +526,20 @@ class RaporEkrani:
                 continue
         if any(self._gizli.values()):
             kayit["_gizli_kolonlar"] = {t: sorted(v) for t, v in self._gizli.items() if v}
+            if self._stok_kapsami:
+                kayit["_stok_durumu_surumu"] = 1
         try:
             import json
 
             self._hafiza_yolu().write_text(json.dumps(kayit, ensure_ascii=False, default=str), encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
+
+    def _eski_durum_profili(self, surum) -> None:
+        if self._stok_kapsami and not surum:
+            for gizli in self._gizli.values():
+                gizli.discard("stok_durumu")
+                gizli.discard("pasif")
 
     def _gorunum_durumu(self) -> dict:
         """DOC5 kayıtlı görünüm: filtreler, kolon hunisi, gizlenenler, sıralama, genişlik."""
@@ -491,6 +576,7 @@ class RaporEkrani:
                 for t, f in self._kolon_filtre.items()
             },
             "gizli_kolonlar": {t: sorted(v) for t, v in self._gizli.items() if v},
+            **({"stok_durumu_surumu": 1} if self._stok_kapsami else {}),
             "siralama": {t: list(s) for t, s in self._sirala.items() if s and s[0]},
             "kolon_genislik": genislikler,
             "sol_sabit": dict(self._sol_sabit_aktif),
@@ -534,6 +620,7 @@ class RaporEkrani:
         gizli = durum.get("gizli_kolonlar") or {}
         if isinstance(gizli, dict):
             self._gizli = {str(t): set(map(str, v)) for t, v in gizli.items() if isinstance(v, list)}
+            self._eski_durum_profili(durum.get("stok_durumu_surumu"))
             for t in self.tablolar_tanim:
                 self.kolonlari_gizle(t.anahtar, self._gizli.get(t.anahtar, set()))
         for t, s in (durum.get("siralama") or {}).items():
@@ -821,7 +908,7 @@ class RaporEkrani:
         tablo = self.tablolar.get(anahtar)
         if t is None or tablo is None:
             return
-        t.kolonlar = list(kolonlar)
+        t.kolonlar = _stok_durumu_kolonu(kolonlar) if self._stok_kapsami else list(kolonlar)
         tablo.delete(*tablo.get_children())
         tablo.configure(columns=[k.anahtar for k in t.kolonlar],
                         displaycolumns=[k.anahtar for k in self.gorunen_kolonlar(t)])
@@ -1049,6 +1136,12 @@ class RaporEkrani:
 
     def goster(self, sonuc: dict) -> None:
         self.sonuc = sonuc or {}
+        if self._stok_kapsami and self.sonuc:
+            from database.stok_kapsam import GUNCEL_DURUM_NOTU
+
+            notlar = list(self.sonuc.get("notlar") or [])
+            if GUNCEL_DURUM_NOTU not in notlar:
+                self.sonuc = {**self.sonuc, "notlar": [*notlar, GUNCEL_DURUM_NOTU]}
         if self.sonuc.get("_baslik"):
             self.baslik = str(self.sonuc["_baslik"])
         toplam_satir = 0
@@ -1056,6 +1149,11 @@ class RaporEkrani:
             self.kolonlari_ayarla(t, kolonlar)
         for t in self.tablolar_tanim:
             satirlar = list(self.sonuc.get(t.anahtar) or [])
+            if self._stok_kapsami and any(k.anahtar == "stok_durumu" for k in t.kolonlar):
+                satirlar = [
+                    {**r, "stok_durumu": "—"} if r.get("_sabit") or not r.get("stok_durumu") else r
+                    for r in satirlar
+                ]
             self._ham_satirlar[t.anahtar] = satirlar
             # Rapor yenilenince kolon hunisini koru ama ham değişti
             gorunen = self._filtreli_satirlar(t)
@@ -1725,11 +1823,12 @@ def yeniden_siparis_onerisi_goster(app, **kw) -> RaporEkrani | None:
                 etiket=lambda r: "soluk" if r.get("veri_yetersiz") else ("uyari" if (r.get("oneri") or 0) > 0 else None))],
             hesapla=lambda f: srv.yeniden_siparis_onerisi(donem_gun=f["donem_gun"], hedef_gun=f["hedef_gun"],
                                                           musteri_siparisi_dus=f["musteri_siparisi_dus"],
-                                                          arama=f["arama"], tedarik_gun=f.get("tedarik_gun") or 0),
+                                                          arama=f["arama"], tedarik_gun=f.get("tedarik_gun") or 0,
+                                                          kapsam=f.get("stok_kapsami")),
             toplam_metni=lambda s: (f"Öneri olan ürün: {sum(1 for r in s.get('satirlar', []) if (r.get('oneri') or 0) > 0)}   "
                                     f"Veri yetersiz: {sum(1 for r in s.get('satirlar', []) if r.get('veri_yetersiz'))}"),
             ek_butonlar=[("Seçilenlerden Taslak Sipariş", _taslak_siparis, "yeni")],
-            **kw)
+            stok_kapsami=True, **kw)
     return _ekran(app, "Yeniden Sipariş Önerisi", kur)
 
 

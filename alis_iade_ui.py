@@ -399,9 +399,13 @@ def _birim_fiyat(deger) -> str:
 
 
 # ====================================================================== belge penceresi
+from evrak_acilis import acilis_korumasi as _acilis_korumasi  # noqa: E402
+
+
 class AlisIadeFaturasiPenceresi(tk.Toplevel):
     """Yeni (boş) veya mevcut alış iadesi. ``result`` kayıt yapıldıysa True olur."""
 
+    @_acilis_korumasi("Alış iade faturası", "iade_id", "iade")
     def __init__(self, parent, iade=None, kaynak_fatura=None, *, iade_id: int | None = None):
         super().__init__(parent)
         stil_uygula(root=self)
@@ -453,6 +457,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             b = tk_buton(self.btn_cubugu, metin, komut, rol=rol)
             b.pack(side="left", padx=(0, 6))
             self.butonlar[anahtar] = b
+        self.duzelt_btn = tk_buton(self.btn_cubugu, "Düzelt", self.duzelt, rol="ikincil")
         self.durum_yazi = tk.Label(self.btn_cubugu, text="", bg=ACIK_BG, fg=IKINCIL, font=font(9))
         self.durum_yazi.pack(side="right")
 
@@ -645,6 +650,27 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
     def _onayli(self) -> bool:
         return self.iade is not None and self.iade.durum in S.ONAYLI_DURUMLAR
 
+    def _duzeltmede(self) -> bool:
+        return self._onayli() and getattr(self, "_duzeltme_id", None) == self.iade.id
+
+    def _satir_kilitli(self) -> bool:
+        return self._iptal() or (self._onayli() and not self._duzeltmede())
+
+    def _duzeltilebilir(self) -> bool:
+        from database.fatura_duzeltme_service import iade_uygun
+
+        return self._onayli() and iade_uygun(self.iade, {}) and yetki_var("alis_duzenleme")
+
+    def duzelt(self):
+        """Onaylı iadeyi iptal etmeden fark düzeltmesine açar."""
+        import fatura_duzeltme_ui as fdu
+
+        if not self._duzeltilebilir() or not fdu.baslat(self, "alis_duzenleme", belge=self.iade):
+            return False
+        fdu.yukle(self, self.iade)
+        self._durum_uygula()
+        return True
+
     def _iptal(self) -> bool:
         return self.iade is not None and self.iade.durum == S.IPTAL
 
@@ -654,20 +680,28 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         rozet_guncelle(self.ust["rozet"], {"AÇIK": "ONAYLANDI", "KAPALI": "ONAYLANDI"}.get(durum, durum))
         self.ust["musteri"].configure(text=(self.tedarikci.get() or "")[:48])
         self.no_lbl.configure(text=self.iade.iade_no if self.iade is not None else "(kayıtta verilir)")
-        kilit = self._onayli() or self._iptal()
+        kilit = self._satir_kilitli()
         for w in (self.tarih, self.tedarikci, self.kur, self.kod_giris):
             w.configure(state="disabled" if kilit else "normal")
         for w in (self.depo, self.para_birimi, self.mahsup, self.sube):
             w.configure(state="disabled" if kilit else "readonly")
+        if self._duzeltmede():
+            for w in (self.tedarikci, self.kur, self.para_birimi, self.mahsup):
+                w.configure(state="disabled")
+        if self._duzeltilebilir() and not self._duzeltmede():
+            if not self.duzelt_btn.winfo_manager():
+                self.duzelt_btn.pack(side="left", padx=(0, 6), before=self.butonlar["onayla"])
+        elif self.duzelt_btn.winfo_manager():
+            self.duzelt_btn.pack_forget()
         for w in (self.iade_nedeni, self.aciklama):
             w.configure(state="disabled" if self._iptal() else "normal")
         for k in ("urun_ekle", "kaynak_alis", "satir_kaynak", "satir_sil"):
             self.butonlar[k].configure(state="disabled" if kilit else "normal")
-        self.butonlar["onayla"].configure(state="disabled" if kilit else "normal")
+        self.butonlar["onayla"].configure(state="disabled" if kilit or self._onayli() else "normal")
         self.butonlar["kaydet"].configure(state="disabled" if self._iptal() else "normal")
         self.butonlar["iptal"].configure(state="normal" if self.iade is not None and not self._iptal() else "disabled")
         self.butonlar["yazdir"].configure(state="normal" if self.iade is not None else "disabled")
-        self.butonlar["fis"].configure(state="normal" if self._onayli() or self._iptal() else "disabled")
+        self.butonlar["fis"].configure(state="normal" if self._satir_kilitli() else "disabled")
         if not yetki_var("alis_duzenleme", "yeni_kayit"):
             for k in ("kaydet", "onayla", "urun_ekle", "kaynak_alis", "satir_kaynak", "satir_sil"):
                 self.butonlar[k].configure(state="disabled")
@@ -676,6 +710,10 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         bilgi = {"TASLAK": "Taslak: stok, cari ve muhasebe etkisi yok. Onayla ile kesinleşir.",
                  "İPTAL": "İptal edilmiş belge (salt okunur).", }.get(durum, "Onaylı belge: yalnız açıklama/iade nedeni "
                                                                        "değiştirilebilir; düzeltme için iptal edin.")
+        if self._duzeltmede():
+            bilgi = "Düzeltme kipi: Kaydet yalnız farkı işler."
+        elif self._duzeltilebilir():
+            bilgi = "Onaylı belge: satır düzeltmek için «Düzelt»."
         self.durum_yazi.configure(text=bilgi + ("  •  Kaydedilmemiş değişiklik var" if self._kirli else ""))
         self.title(f"{BASLIK} — {self.iade.iade_no}" if self.iade is not None else BASLIK)
 
@@ -844,7 +882,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         t = S.toplam(self.satirlar) if self.satirlar else {k: SIFIR for k in ("ara_toplam", "iskonto", "kdv",
                                                                               "genel_toplam")}
         iade = getattr(self, "iade", None)
-        kdv_tl = getattr(iade, "kdv_tl_toplam", None) if iade is not None and (self._onayli() or self._iptal()) \
+        kdv_tl = getattr(iade, "kdv_tl_toplam", None) if iade is not None and (self._satir_kilitli()) \
             else None
         if kdv_tl is not None and self.satirlar:
             t = {**t, "genel_toplam": t["genel_toplam"] - t["kdv"] + _d(kdv_tl), "kdv": _d(kdv_tl)}
@@ -877,7 +915,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         yontem = getattr(iade, "kdv_kur_yontemi", None) if iade is not None else None
         if yontem:
             return f"KDV kuru: {adlar.get(yontem, yontem)}"
-        if iade is not None and (self._onayli() or self._iptal()):
+        if iade is not None and (self._satir_kilitli()):
             return "KDV kuru: yöntem seçilmeden onaylandı (iade kuru)"
         return "KDV kuru: onayda firma ayarından"
 
@@ -887,10 +925,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
 
     def _urun_bul(self, metin: str):
         """Kod / barkod / ad ile stok kartı; (kart, barkod, birim, miktar) döner."""
-        from sqlalchemy import or_, select
-
-        from database.database import get_session
-        from database.models.stok import StokKarti
+        from database.search_service import SearchService, tokenize_query
         from database.stok_service import StokService
 
         metin = (metin or "").strip()
@@ -905,10 +940,10 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         kart = self._kart(metin)
         if kart is not None:
             return kart, kart.barkod, None, Decimal("1")
-        with get_session() as s:
-            adaylar = s.scalars(select(StokKarti).where(
-                StokKarti.is_deleted.is_(False), or_(StokKarti.stok_kodu.ilike(f"%{metin}%"),
-                                                     StokKarti.stok_adi.ilike(f"%{metin}%"))).limit(50)).all()
+        if tokenize_query(metin):
+            adaylar = list(SearchService.search_stocks(metin, limit=50, kapsam="tumu").get("urunler") or [])
+        else:
+            adaylar = StokService.stok_kodu_onerileri(metin, limit=50, kapsam="tumu")
         if not adaylar:
             return None
         if len(adaylar) > 1:
@@ -920,7 +955,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         return kart, kart.barkod, None, Decimal("1")
 
     def urun_ekle(self, metin: str | None = None):
-        if self._onayli() or self._iptal():
+        if self._satir_kilitli():
             return
         cari = self._secili_cari()
         if cari is None:
@@ -957,7 +992,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
 
     def _kisa_urun_oner(self, metin: str):
         """Ürün bulunamadı: yetki varsa kısa yeni ürün paneli; iade kaynak kuralları sonra yine uygulanır."""
-        if self._onayli() or self._iptal() or not yetki_var("stok_duzenleme", "yeni_kayit"):
+        if self._satir_kilitli() or not yetki_var("stok_duzenleme", "yeni_kayit"):
             messagebox.showwarning("Ürün", f"'{metin}' ile eşleşen stok kartı yok.", parent=self)
             return None
         if not messagebox.askyesno(
@@ -987,10 +1022,15 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="Geçmiş Alış Fiyatları…",
                          command=lambda: satirdan_fiyat_gecmisi(self, self.satirlar, idx, self.tablo))
-        kilit = self._onayli() or self._iptal()
+        kilit = self._satir_kilitli()
         menu.add_command(label="Satır Kaynağı", command=self.satir_kaynagi_sec,
                          state="disabled" if kilit else "normal")
         menu.add_command(label="Kaynağı Aç", command=self.kaynagi_ac)
+        if self.iade is not None:
+            from fatura_duzeltme_ui import notlari_goster
+
+            menu.add_command(label="İnceleme Notları / Düzeltme Geçmişi",
+                             command=lambda: notlari_goster(self, "alis_iade", self.iade))
         menu.add_separator()
         menu.add_command(label="Satır Sil", command=self.satir_sil, state="disabled" if kilit else "normal")
         try:
@@ -1048,7 +1088,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
     def satir_kaynagi_sec(self):
         i = self._secili_index()
         cari = self._secili_cari()
-        if i is None or cari is None or self._onayli():
+        if i is None or cari is None or (self._onayli() and not self._duzeltmede()):
             return
         s = self.satirlar[i]
         yeni = self._kaynak_belirle(s, cari, mevcut_miktar_temel=self._temel(s))
@@ -1081,7 +1121,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             self.tedarikci.set(anahtar)
             self._onceki_cari_id = int(fatura.cari.id)
             self._bakiye_guncelle()
-        if fatura.depo and fatura.depo in self.depolar:
+        if fatura.depo and fatura.depo in self.depolar and not self._duzeltmede():
             self.depo.set(fatura.depo)
         adaylar: dict[int, dict] = {}
         eklenen, atlanan = [], []
@@ -1104,7 +1144,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
 
     def satir_duzenle(self):
         i = self._secili_index()
-        if i is None or self._onayli() or self._iptal():
+        if i is None or self._satir_kilitli():
             return
         s = self.satirlar[i]
         d = SatirDuzenleDialog(self, s, self._birimler(s["urun_kodu"]))
@@ -1117,7 +1157,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         if yeni_temel is None:
             messagebox.showwarning("Birim", f"{s['urun_kodu']} için '{s['birim']}' biriminin çarpanı tanımlı değil; "
                                             "stok kartında birimi tanımlayın.", parent=self)
-        if eski_temel != yeni_temel:
+        if eski_temel != yeni_temel and not (self._duzeltmede() and s.get("_id")):
             if s.get("kaynaklar"):
                 s.pop("kaynaklar", None)
             if s.get("kaynak_durumu") in (DEVIR, KAYNAKSIZ, BASKA_TEDARIKCI):
@@ -1129,7 +1169,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
 
     def satir_sil(self):
         i = self._secili_index()
-        if i is None or self._onayli() or self._iptal():
+        if i is None or self._satir_kilitli():
             return
         del self.satirlar[i]
         self._satirlari_ciz()
@@ -1271,7 +1311,7 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
                 "kaynak_gerekce": s.kaynak_gerekce, "kaynak_lot_id": s.kaynak_lot_id,
                 "kaynak_onay_imza": s.kaynak_onay_imza, "kaynak_onaylayan": s.kaynak_onaylayan,
                 "kaynak_onay_tarihi": s.kaynak_onay_tarihi,
-                "stok_maliyet": _d(s.stok_maliyet_toplam) if self._onayli() or self._iptal() else None,
+                "stok_maliyet": _d(s.stok_maliyet_toplam) if self._satir_kilitli() else None,
                 "kaynak_etiket": (s.onceki_fatura_no if s.kaynak_fatura_satiri_id else None),
             }
             if len(planlar) > 1:
@@ -1369,16 +1409,37 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
         if not self.satirlar:
             messagebox.showwarning("Kaydet", "En az bir iade satırı ekleyin.", parent=self)
             return False
+        import fatura_duzeltme_ui as fdu
+
+        duzeltme = self._duzeltmede()
         try:
-            iade = S.kaydet(self._veriler(), self._satir_verileri(), self.iade.id if self.iade is not None else None)
+            veriler, satirlar = self._veriler(), self._satir_verileri()
+            if duzeltme:
+                for s, v in zip(self.satirlar, satirlar):
+                    v["satir_id"], v["satir_uid"] = s.get("_id"), s.get("satir_uid")
+                    v.setdefault("kaynak_fatura_satiri_id", None)
+                fdu.kimlikler(self, self.iade, veriler, satirlar, self.satirlar)
+                fdu.istek_ekle(self, veriler, satirlar)
+            iade = fdu.guvenli(veriler, S.getir, lambda: S.kaydet(
+                veriler, satirlar, self.iade.id if self.iade is not None else None))
         except IadeDegisti as hata:
             messagebox.showerror("Kaydet", str(hata), parent=self)
             return False
+        except KaynakTercihiGerekli as hata:
+            if duzeltme and hata.satirlar and self._tercihleri_sor(hata.satirlar):
+                return self.kaydet(sessiz=sessiz)
+            messagebox.showerror("Kaydet", str(hata), parent=self)
+            return False
         except (ValueError, AccessError) as hata:
+            fdu.hata_satiri(self, hata)
             birim_hatasi_goster(self, hata) or messagebox.showerror("Kaydet", str(hata), parent=self)
             return False
         self.iade = S.getir(iade.id)
         self.result = True
+        if duzeltme:
+            fdu.bitir(self)
+            for w in (self.tarih, self.kur):
+                w.configure(state="normal")
         self._yukleniyor = True
         try:
             self._doldur()
@@ -1386,12 +1447,17 @@ class AlisIadeFaturasiPenceresi(tk.Toplevel):
             self._yukleniyor = False
         self._kirli = False
         self._durum_uygula()
-        if not sessiz:
+        if duzeltme:
+            g = fdu.son_gecmis("alis_iade", self.iade.id, veriler.get("row_version"))
+            self.uyari_lbl.configure(text=f"{self.iade.iade_no}: " + (
+                f"düzeltme kaydedildi ({g['once']['toplam']} → {g['sonra']['toplam']})."
+                if g else "değişiklik yok."))
+        elif not sessiz:
             self.uyari_lbl.configure(text=f"{self.iade.iade_no} taslak olarak kaydedildi. Stok/cari etkisi yok.")
         return True
 
     def onayla(self):
-        if self._onayli() or self._iptal():
+        if self._satir_kilitli():
             return
         if (self._kirli or self.iade is None) and not self.kaydet(sessiz=True):
             return
@@ -1683,6 +1749,8 @@ class AlisIadeListesiCerceve(tk.Frame):
             get_filtre=lambda: self._sutun_filtre_dict,
             set_filtre=self._alis_iade_set_filtre,
             yenile_cb=lambda: self._sutun_filtre_uygula(),
+            siralama_cb=lambda _k: self._sutun_filtre_uygula(),
+            zaman_kolonlari=("tarih",),
             baslik_goster=True,
         )
         self._sutun_filtre.grid(row=0, column=0, sticky="ew")
@@ -1742,10 +1810,15 @@ class AlisIadeListesiCerceve(tk.Frame):
         kolonlar = [k for k, *_ in self.KOLONLAR]
         filtre = self._sutun_filtre_dict or {}
         secim = getattr(self, "_secim", None)
+        from islem_liste_sira_ui import gorunum_al, gorunum_ver, satir_sirala
+
         onceki_isaret = set(getattr(secim, "isaretli", set()) or ())
+        gorunum = gorunum_al(self.tablo)
         self.tablo.delete(*self.tablo.get_children())
         sira = 0
-        for satir in getattr(self, "_liste_ham", []):
+        sf = self._sutun_filtre
+        for satir in satir_sirala(getattr(self, "_liste_ham", []), kolonlar, sf._siralama,
+                                  tipler=sf.kolon_tipleri, zaman_kolonlari=("tarih",)):
             if filtre and not satir_kolon_filtre_uygun(satir["values"], kolonlar, filtre):
                 continue
             iid = str(satir["id"])
@@ -1759,6 +1832,7 @@ class AlisIadeListesiCerceve(tk.Frame):
             sira += 1
         if secim is not None:
             secim.yenile_sonrasi_koru(onceki_isaret)
+        gorunum_ver(self.tablo, gorunum)
         try:
             self._sutun_filtre.basliklari_guncelle()
         except Exception:
@@ -1790,7 +1864,16 @@ class AlisIadeListesiCerceve(tk.Frame):
         except ValueError as hata:
             messagebox.showerror("Filtre", str(hata), parent=self)
             return
-        kayitlar = S.listele(f, limit=self._limit)
+        from database.islem_siralama import olay_saatleri, sinirli_liste
+
+        def _yukle(gun):
+            if gun is None:
+                return S.listele(f, limit=self._limit)
+            return S.listele({**f, "tarih_bas": gun, "tarih_bit": gun})
+
+        kayitlar, saatler = sinirli_liste(
+            _yukle, self._limit, lambda k: k["iade"].iade_tarihi, lambda k: int(k["iade"].id),
+            lambda ids: olay_saatleri("alis_iade_faturalari", ids))
         from muhasebe_durum_ui import toplu_durum
 
         muhasebe = toplu_durum("alis_iade", [k["iade"].id for k in kayitlar])
@@ -1801,6 +1884,8 @@ class AlisIadeListesiCerceve(tk.Frame):
             ham.append(
                 {
                     "id": i.id,
+                    "tarih": i.iade_tarihi,
+                    "saat": saatler.get(int(i.id)),
                     "tags": tag,
                     "values": (
                         f"{i.iade_tarihi:%d.%m.%Y}",
@@ -1837,7 +1922,16 @@ class AlisIadeListesiCerceve(tk.Frame):
         return int(s[0]) if s else None
 
     def _ac(self, iade_id=None):
-        p = AlisIadeFaturasiPenceresi(self.winfo_toplevel(), iade_id=iade_id)
+        ust = self.winfo_toplevel()
+        if iade_id is None:
+            p = AlisIadeFaturasiPenceresi(ust, iade_id=iade_id)
+        else:
+            from evrak_acilis import evrak_yukle_ac
+
+            p = evrak_yukle_ac(ust, "Alış iade faturası", iade_id, lambda i: i,
+                               lambda i: AlisIadeFaturasiPenceresi(ust, iade_id=i))
+            if p is None:
+                return None
         p.bind("<Destroy>", lambda e: self.yenile() if e.widget is p and self.winfo_exists() else None, add="+")
         return p
 
@@ -1926,7 +2020,12 @@ class BagliIadelerDialog(tk.Toplevel):
         _ekrana_sigdir(self, 900, 520)
         tk.Label(self, text=f"BAĞLI İADELER  {fatura_no}", bg=LACIVERT, fg=BEYAZ, font=font(12, "bold"),
                  anchor="w", padx=12, pady=6).pack(fill="x")
-        self.iadeler = S.kaynaktan_iadeler(self.alis_fatura_id)
+        from database.islem_siralama import olay_saatleri, zaman_sirala
+
+        iadeler = S.kaynaktan_iadeler(self.alis_fatura_id)
+        saatler = olay_saatleri("alis_iade_faturalari", [r["id"] for r in iadeler])
+        self.iadeler = zaman_sirala(iadeler, lambda r: r.get("tarih"), lambda r: saatler.get(int(r["id"])),
+                                    lambda r: r["id"])
         self.ozet = S.kaynak_iade_ozeti(self.alis_fatura_id)
         ust = ttk.Frame(self, padding=(10, 8, 10, 0))
         ust.pack(fill="both", expand=True)

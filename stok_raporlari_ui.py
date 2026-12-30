@@ -130,11 +130,11 @@ def stok_durumu_goster(app, **kw) -> RaporEkrani | None:
                     Kolon("bekleyen_satis_urun", "Bekleyen Satışlı Ürün", 125, "gun"),
                     Kolon("deger", "Stok Değeri (FIFO)", 120, "para")]),
             ],
-            hesapla=lambda f: srv.stok_durumu(depo=f.get("depo") or None, arama=f.get("arama") or "",
+            hesapla=lambda f: srv.stok_durumu(kapsam=f.get("stok_kapsami"), depo=f.get("depo") or None, arama=f.get("arama") or "",
                                               grup_id=f.get("grup_id") or None, sifir_dahil=f.get("sifir_dahil")),
             toplam_metni=lambda s: (f"Depo satırı: {len(s.get('satirlar', []))}   Ürün: {len(s.get('urunler', []))}   "
                                     f"Negatif: {sum(1 for r in s.get('satirlar', []) if (r.get('mevcut') or 0) < 0)}"),
-            ust=_ust, hafiza="stok_durumu", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_durumu", **kw)
     return _ekran(app, "Stok Durumu", kur)
 
 
@@ -181,13 +181,13 @@ def degerleme_goster(app, sekme: str | None = None, **kw) -> RaporEkrani | None:
                     Kolon("durum", "Durum", 230), Kolon("maliyet_kaynagi", "Açıklama", 280)],
                     cift_tik=lambda r: urun_ekstresi_ac(app, r), etiket=_durum_etiketi),
             ],
-            hesapla=lambda f: srv.degerleme(tarih=f.get("tarih"), yontem=f.get("yontem") or srv.FIFO,
+            hesapla=lambda f: srv.degerleme(kapsam=f.get("stok_kapsami"), tarih=f.get("tarih"), yontem=f.get("yontem") or srv.FIFO,
                                             depo=f.get("depo") or None, arama=f.get("arama") or "",
                                             grup_id=f.get("grup_id") or None, satis_fiyati=f.get("satis_fiyati")),
             toplam_metni=lambda s: (
                 f"Toplam maliyet: {bicimle(s.get('toplam_maliyet'), 'para') or '— (yetki yok)'} TL   "
                 f"Eksik maliyetli satır: {s.get('eksik_satir', 0)}   Negatif stok satırı: {s.get('negatif_satir', 0)}"),
-            ust=_ust, hafiza="stok_degerleme", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_degerleme", **kw)
         if sekme and ekran.defter is not None:
             anahtarlar = [t.anahtar for t in ekran.tablolar_tanim]
             if sekme in anahtarlar:
@@ -226,10 +226,10 @@ def kritik_tukenen_goster(app, **kw) -> RaporEkrani | None:
                     Kolon("gun", "Stoksuz Gün", 80, "gun"), Kolon("durum", "Durum", 140),
                     Kolon("son_satis", "Son Satış", 85, "tarih")], cift_tik=lambda r: urun_ekstresi_ac(app, r)),
             ],
-            hesapla=lambda f: srv.kritik_tukenen(donem_gun=f.get("donem_gun") or 90, depo=f.get("depo") or None,
+            hesapla=lambda f: srv.kritik_tukenen(kapsam=f.get("stok_kapsami"), donem_gun=f.get("donem_gun") or 90, depo=f.get("depo") or None,
                                                  arama=f.get("arama") or "", grup_id=f.get("grup_id") or None),
             toplam_metni=lambda s: "   ".join(f"{k}: {v}" for k, v in sorted((s.get("sayac") or {}).items())),
-            ust=_ust, hafiza="stok_kritik", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_kritik", **kw)
     return _ekran(app, "Kritik ve Tükenen Stok", kur)
 
 
@@ -264,14 +264,14 @@ def yavas_satilmayan_goster(app, **kw) -> RaporEkrani | None:
                 cift_tik=lambda r: urun_ekstresi_ac(app, r),
                 etiket=lambda r: "soluk" if r.get("tur") == "yeni" else ("uyari" if r.get("tur") == "hic_satilmayan"
                                                                         else None))],
-            hesapla=lambda f: srv.yavas_satilmayan(bas=f["bas"] or date.today() - timedelta(days=364),
+            hesapla=lambda f: srv.yavas_satilmayan(kapsam=f.get("stok_kapsami"), bas=f["bas"] or date.today() - timedelta(days=364),
                                                    bit=f["bit"] or date.today(), esik_gun=f.get("esik_gun") or 0,
                                                    yeni_gun=f.get("yeni_gun") or 0, tur=f.get("tur") or "tumu",
                                                    depo=f.get("depo") or None, arama=f.get("arama") or "",
                                                    grup_id=f.get("grup_id") or None),
             toplam_metni=lambda s: (f"Ürün: {len(s.get('satirlar', []))}   Bekleyen maliyet değeri: "
                                     f"{bicimle(s.get('toplam_deger'), 'para') or '— (yetki yok)'} TL"),
-            ust=_ust, hafiza="stok_yavas", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_yavas", **kw)
     return _ekran(app, "Yavaş / Satılmayan Stok", kur)
 
 
@@ -299,10 +299,10 @@ def yaslandirma_goster(app, **kw) -> RaporEkrani | None:
                 *kovalar, Kolon("devir_miktar", "Devir (geçmişi bilinmiyor) Miktar", 175, "miktar"),
                 Kolon("devir_deger", "Devir Değer", 100, "para"), Kolon("aciklama", "Açıklama", 260)],
                 cift_tik=lambda r: urun_ekstresi_ac(app, r))],
-            hesapla=lambda f: srv.yaslandirma(tarih=f.get("tarih"), depo=f.get("depo") or None,
+            hesapla=lambda f: srv.yaslandirma(kapsam=f.get("stok_kapsami"), tarih=f.get("tarih"), depo=f.get("depo") or None,
                                               arama=f.get("arama") or "", grup_id=f.get("grup_id") or None),
             toplam_metni=lambda s: f"Ürün: {sum(1 for r in s.get('satirlar', []) if not r.get('_sabit'))}",
-            ust=_ust, hafiza="stok_yaslandirma", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_yaslandirma", **kw)
     return _ekran(app, "Stok Yaşlandırma", kur)
 
 
@@ -331,12 +331,12 @@ def devir_yeterlilik_goster(app, **kw) -> RaporEkrani | None:
                 Kolon("stokta_kalma_gun", "Stokta Kalma (gün)", 110, "gun1"), Kolon("aciklama", "Açıklama", 300)],
                 cift_tik=lambda r: urun_ekstresi_ac(app, r),
                 etiket=lambda r: "soluk" if str(r.get("aciklama", "")).startswith("Veri yetersiz") else None)],
-            hesapla=lambda f: srv.devir_yeterlilik(bas=f["bas"] or date(date.today().year, 1, 1),
+            hesapla=lambda f: srv.devir_yeterlilik(kapsam=f.get("stok_kapsami"), bas=f["bas"] or date(date.today().year, 1, 1),
                                                    bit=f["bit"] or date.today(), depo=f.get("depo") or None,
                                                    arama=f.get("arama") or "", grup_id=f.get("grup_id") or None),
             toplam_metni=lambda s: (f"Ürün: {len(s.get('satirlar', []))}   Dönem günü: {s.get('gun', '')}   "
                                     "Ortalama stok: günlük kapanış ortalaması"),
-            ust=_ust, hafiza="stok_devir", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_devir", **kw)
     return _ekran(app, "Stok Devir Hızı", kur)
 
 
@@ -411,7 +411,7 @@ def yatirim_verimliligi_goster(app, **kw) -> RaporEkrani | None:
     def hesapla(f):
         filtre_cache.clear()
         filtre_cache.update(f)
-        rapor = srv.yatirim_verimliligi(
+        rapor = srv.yatirim_verimliligi(kapsam=f.get("stok_kapsami"), 
             bas=f["bas"] or date(date.today().year, 1, 1), bit=f["bit"] or date.today(),
             yontem=f.get("yontem") or srv.FIFO, depo=f.get("depo") or None, arama=f.get("arama") or "",
             ana_grup_id=f.get("ana_grup_id") or None, tali_grup_id=f.get("tali_grup_id") or None,
@@ -518,7 +518,7 @@ def yatirim_verimliligi_goster(app, **kw) -> RaporEkrani | None:
             hesapla=hesapla, toplam_metni=toplam,
             ek_butonlar=[("Stok Kartı", kart, "duzenle"), ("Satış Satırları", satis_satirlari, "duzenle"),
                          ("Stok Hareketleri", stok_hareketleri, "duzenle")],
-            ust=_ust, hafiza="stok_yatirim_verimliligi", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_yatirim_verimliligi", **kw)
     return _ekran(app, "Stok Yatırım Verimliliği", kur)
 
 
@@ -547,11 +547,11 @@ def sayim_farklari_goster(app, **kw) -> RaporEkrani | None:
                 Kolon("sonraki", "Sonraki Hareketler", 220), Kolon("neden", "Fark Nedeni / Not", 260)],
                 cift_tik=lambda r: urun_ekstresi_ac(app, r),
                 etiket=lambda r: "uyari" if r.get("bagli_evrak") == "Düzeltme hareketi yok" else None)],
-            hesapla=lambda f: srv.sayim_farklari(bas=f.get("bas"), bit=f.get("bit"), depo=f.get("depo") or None,
+            hesapla=lambda f: srv.sayim_farklari(kapsam=f.get("stok_kapsami"), bas=f.get("bas"), bit=f.get("bit"), depo=f.get("depo") or None,
                                                  arama=f.get("arama") or "", sadece_farkli=f.get("sadece_farkli")),
             toplam_metni=lambda s: (f"Fazla maliyet: {bicimle(s.get('fazla_tutar'), 'para') or '—'} TL   "
                                     f"Eksik maliyet: {bicimle(s.get('eksik_tutar'), 'para') or '—'} TL"),
-            ust=_ust, hafiza="stok_sayim_fark", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_sayim_fark", **kw)
     return _ekran(app, "Sayım Farkları", kur)
 
 
@@ -566,7 +566,7 @@ def sayim_ozeti_goster(app, bas=None, bit=None, depo_adi: str | None = None, man
 
     def kur():
         def hesapla(f):
-            return srv.ozet(bas=f.get("bas"), bit=f.get("bit"), depo_adi=f.get("depo") or None,
+            return srv.ozet(kapsam=f.get("stok_kapsami"), bas=f.get("bas"), bit=f.get("bit"), depo_adi=f.get("depo") or None,
                             manuel=f.get("manuel") or "hepsi")
 
         def _fis_ac(r):
@@ -659,7 +659,7 @@ def sayim_ozeti_goster(app, bas=None, bit=None, depo_adi: str | None = None, man
             hesapla=hesapla, toplam_metni=toplam,
             ek_butonlar=[("Manuel İşlendi", _manuel_isle, "duzenle"), ("İşareti Kaldır", _isaret_kaldir, "ara"),
                          ("Fişi Aç", _fis_ac_buton, "ara")],
-            ust=_ust, **kw)
+            ust=_ust, stok_kapsami=True, **kw)
         ekran_ref[0] = ekran
         return ekran
     return _ekran(app, "Biriken Sayım Farkları Özeti", kur)
@@ -688,12 +688,12 @@ def transfer_takibi_goster(app, **kw) -> RaporEkrani | None:
                 Kolon("yoldaki", "Yoldaki", 70, "miktar"), Kolon("bekleme_gun", "Bekleme (gün)", 85, "gun"),
                 Kolon("durum", "Durum", 190), Kolon("aciklama", "Açıklama", 200)],
                 cift_tik=lambda r: urun_ekstresi_ac(app, r), etiket=_durum_etiketi)],
-            hesapla=lambda f: srv.transfer_takibi(bas=f.get("bas"), bit=f.get("bit"), depo=f.get("depo") or None,
+            hesapla=lambda f: srv.transfer_takibi(kapsam=f.get("stok_kapsami"), bas=f.get("bas"), bit=f.get("bit"), depo=f.get("depo") or None,
                                                   arama=f.get("arama") or ""),
             toplam_metni=lambda s: (f"Satır: {len(s.get('satirlar', []))}   Yolda: "
                                     f"{sum(1 for r in s.get('satirlar', []) if (r.get('yoldaki') or 0) > 0)}   "
                                     f"Uyumsuz/iptal: {sum(1 for r in s.get('satirlar', []) if r.get('durum') != 'Tamamlandı')}"),
-            ust=_ust, hafiza="stok_transfer", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_transfer", **kw)
     return _ekran(app, "Depo Transfer Takibi", kur)
 
 
@@ -722,7 +722,7 @@ def tutarlilik_kontrolu_goster(app, **kw) -> RaporEkrani | None:
                         "soluk" if r.get("onem") == "Düşük" else None)),
                 Tablo("ozet", "Özet", [Kolon("hata_turu", "Hata Türü", 260), Kolon("adet", "Adet", 70, "gun")]),
             ],
-            hesapla=lambda f: srv.tutarlilik_kontrolu(onem=f.get("onem") or None, hata_turu=f.get("hata_turu") or None),
+            hesapla=lambda f: srv.tutarlilik_kontrolu(kapsam=f.get("stok_kapsami"), onem=f.get("onem") or None, hata_turu=f.get("hata_turu") or None),
             toplam_metni=lambda s: f"Bulgu: {len(s.get('satirlar', []))}",
-            ust=_ust, hafiza="stok_tutarlilik", **kw)
+            ust=_ust, stok_kapsami=True, hafiza="stok_tutarlilik", **kw)
     return _ekran(app, "Stok Tutarlılık Kontrolü", kur)

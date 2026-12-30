@@ -375,6 +375,10 @@ def mevcut_cari_islemlerden_fatura_senkron(
     return sonuc
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def _tek_kayit(
     client,
     liste_satir: dict[str, Any],

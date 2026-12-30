@@ -27,6 +27,7 @@ from sqlalchemy.orm import sessionmaker
 from database import database as db
 from database.session_manager import oturum
 from mobil import MIN_ISTEMCI, SURUM, API_SURUM, islem, okuma, pdf, yazma
+from mobil.baglanti import hata_turu, havuzu_yenile, motoru_dayanikli_yap, veritabani_hatasi_mi
 from mobil.ortak import (
     Hata, YETKILER, alanlar, bugun, gerekli, izin, json_metin, kapsam, kimlik,
     metin, simdi,
@@ -88,6 +89,7 @@ class Uygulama:
         self.yazma = bool(ayar.get("yazma", False))
         self.durum_dir = Path(ayar["durum_klasoru"])
         self.durum_dir.mkdir(parents=True, exist_ok=True)
+        motoru_dayanikli_yap(sistem_engine)
         self.sistem = sistem_engine
         self.Sistem = sessionmaker(bind=sistem_engine, autoflush=False, expire_on_commit=False)
         db.system_engine = sistem_engine
@@ -109,6 +111,10 @@ class Uygulama:
               iptal INTEGER DEFAULT 0, olusturma TEXT, son_kullanim TEXT, izin_izi TEXT);
             CREATE TABLE IF NOT EXISTS eski_yenilemeler(iz TEXT PRIMARY KEY, oturum_id TEXT);
             CREATE TABLE IF NOT EXISTS engelli_cihazlar(cihaz_id TEXT PRIMARY KEY, zaman TEXT);
+            CREATE TABLE IF NOT EXISTS istemciler(
+              no INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+              cihaz_id TEXT UNIQUE NOT NULL, takma_ad TEXT, kayit TEXT NOT NULL,
+              kaydeden_id INTEGER, guncelleyen_id INTEGER, guncelleme TEXT);
             CREATE TABLE IF NOT EXISTS denemeler(anahtar TEXT, zaman REAL);
             CREATE TABLE IF NOT EXISTS eslestirme(iz TEXT PRIMARY KEY, son REAL);
             CREATE TABLE IF NOT EXISTS mfa(kullanici_id INTEGER PRIMARY KEY, gizli TEXT, son_adim INTEGER);
@@ -269,12 +275,40 @@ class Uygulama:
                      t + ERISIM_SURESI, t + YENILEME_SURESI, _h(u.parola_hash), int(mfa_var),
                      simdi().isoformat(), simdi().isoformat()),
                 )
+                self._istemci_kaydi(c, cihaz, u.id)
             self.denetle({"kullanici_id": u.id, "cihaz_id": cihaz}, None, "giris", "basarili")
             return {
                 "erisim": erisim, "yenileme": yenileme, "sure": ERISIM_SURESI,
                 "kullanici": {"id": u.id, "ad": u.ad_soyad, "kullanici_adi": u.kullanici_adi},
                 "firmalar": firmalar, "profil": self.profil(),
             }
+
+    @staticmethod
+    def _istemci_kaydi(c, cihaz, kullanici_id):
+        r = c.execute("SELECT * FROM istemciler WHERE cihaz_id=?", (cihaz,)).fetchone()
+        if r is None:
+            c.execute("INSERT OR IGNORE INTO istemciler(id,cihaz_id,kayit,kaydeden_id) VALUES(?,?,?,?)",
+                      (uuid.uuid4().hex, cihaz, simdi().isoformat(), kullanici_id))
+            r = c.execute("SELECT * FROM istemciler WHERE cihaz_id=?", (cihaz,)).fetchone()
+        return dict(r)
+
+    def istemci(self, o) -> dict:
+        """Oturuma bağlı kayıtlı istemci; istek gövdesinden alınmaz."""
+        with self._db() as c:
+            r = self._istemci_kaydi(c, o["cihaz_id"], o["kullanici_id"])
+        return {"id": r["id"], "ad": r["takma_ad"] or f'Mobil İstemci {r["no"]}',
+                "takma_ad": r["takma_ad"] or "", "kayit": r["kayit"]}
+
+    def kaynak_baglami(self, o, f, tahsilat_tercihi=None):
+        from database import kayit_kaynagi
+
+        try:
+            i = self.istemci(o)
+        except sqlite3.Error:
+            LOG.error("Mobil istemci kaydı okunamadı.")
+            i = {"id": None, "ad": None}
+        return kayit_kaynagi.baglam("mobil", cihaz_id=i["id"], cihaz_adi=i["ad"],
+                                    tahsilat_tercihi=tahsilat_tercihi, firma_id=f["id"])
 
     def _gecerli_kullanici(self, o):
         from database.system.bootstrap import kullanici_izinlerini_yukle
@@ -340,6 +374,7 @@ class Uygulama:
             eng = self.firma_engine_ac(f)
             if eng is None:
                 raise Hata(503, "veritabani", "Firma veritabanı açılamadı.")
+            motoru_dayanikli_yap(eng)
             self.motorlar[fid] = eng
         if self.aktif_firma != fid or db.company_db.engine is not eng:
             fabrika = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
@@ -423,6 +458,7 @@ class Uygulama:
                         veritabani = True
                     except Exception:
                         veritabani = False
+                        havuzu_yenile(self.sistem)
                     return 200, {
                         "api": "calisiyor", "veritabani": veritabani, "surum": SURUM,
                         "bakim": (self.durum_dir / "bakim").exists(),
@@ -467,22 +503,27 @@ class Uygulama:
             except Hata as exc:
                 if o:
                     self.denetle(o, fid, f"{method} {path}", exc.kod)
-                return exc.durum, {"hata": {"kod": exc.kod, "mesaj": exc.mesaj, "detay": exc.detay}}
+                return exc.durum, {"hata": {"kod": exc.kod, "mesaj": exc.mesaj, "detay": exc.detay,
+                                            "tur": hata_turu(exc.durum, exc.kod)}}
             except PermissionError:
-                return 403, {"hata": {"kod": "yetkisiz", "mesaj": "Bu işlem için yetkiniz yok."}}
+                return 403, {"hata": {"kod": "yetkisiz", "mesaj": "Bu işlem için yetkiniz yok.",
+                                      "tur": "dogrulama"}}
             except ValueError as exc:
-                return 422, {"hata": {"kod": "dogrulama", "mesaj": str(exc)}}
+                return 422, {"hata": {"kod": "dogrulama", "mesaj": str(exc), "tur": "istek"}}
             except Exception as exc:
-                from sqlalchemy.exc import OperationalError, InterfaceError
-
                 self.son_hata = {"zaman": simdi().isoformat(), "tur": type(exc).__name__}
                 LOG.error("Mobil API hatası %s %s: %s", method, path.split("?")[0], type(exc).__name__)
                 if self.test:
                     import traceback
                     LOG.error("%s", traceback.format_exc())
-                if isinstance(exc, (OperationalError, InterfaceError)):
-                    return 503, {"hata": {"kod": "veritabani", "mesaj": "Veritabanına şu anda erişilemiyor."}}
-                return 500, {"hata": {"kod": "sunucu", "mesaj": "Sunucu işlemi tamamlayamadı."}}
+                if veritabani_hatasi_mi(exc):
+                    havuzu_yenile(self.sistem)
+                    for motor in list(self.motorlar.values()):
+                        havuzu_yenile(motor)
+                    return 503, {"hata": {"kod": "veritabani", "tur": "veritabani",
+                                          "mesaj": "Veritabanı bağlantısı kesildi. Ana makinedeki veritabanına şu anda erişilemiyor."}}
+                return 500, {"hata": {"kod": "sunucu", "tur": "sunucu",
+                                      "mesaj": "Sunucu hatası: işlem tamamlanamadı."}}
             finally:
                 if token is not None:
                     kapsam.reset(token)
@@ -523,6 +564,7 @@ class Uygulama:
                     "depolar": okuma.depolar() if (izin("stok") or izin("satis")) else [],
                     "subeler": subeler, "teslim_sekilleri": list(yazma.TESLIM_SEKILLERI),
                     "bugun": bugun(), "profil": self.profil(),
+                    "istemci": {k: v for k, v in self.istemci(o).items() if k != "id"},
                 }
             sabit = {
                 "ozet": okuma.ozet, "stok": okuma.stok_liste, "barkod": okuma.barkod,
@@ -552,9 +594,11 @@ class Uygulama:
                     else:
                         rows = c.execute("SELECT * FROM oturumlar WHERE kullanici_id=? ORDER BY olusturma DESC LIMIT 100",
                                          (u["id"],)).fetchall()
+                    adlar = {x["cihaz_id"]: x["takma_ad"] or f'Mobil İstemci {x["no"]}'
+                             for x in c.execute("SELECT cihaz_id, takma_ad, no FROM istemciler")}
                 return {"kayitlar": [
                     {"id": r["id"], "kullanici_id": r["kullanici_id"], "cihaz_id": r["cihaz_id"],
-                     "cihaz_ad": r["cihaz_ad"], "olusturma": r["olusturma"],
+                     "cihaz_ad": adlar.get(r["cihaz_id"]) or r["cihaz_ad"], "olusturma": r["olusturma"],
                      "son_kullanim": r["son_kullanim"], "iptal": bool(r["iptal"]),
                      "bu_cihaz": r["id"] == o["id"]} for r in rows]}
             if yol == "yonetim/durum":
@@ -612,9 +656,27 @@ class Uygulama:
             if m:
                 fn = {"stok": okuma.stok_detay, "cari": okuma.cari_detay, "siparis": okuma.siparis_detay,
                       "finans": okuma.finans_detay, "tahsilat": okuma.tahsilat_detay}[m[1]]
+                if m[1] == "tahsilat":
+                    return alti.makbuz_detay(int(m[2]), q, "tahsilat")
                 return fn(int(m[2]), q)
 
         if method == "POST":
+            if yol == "istemci/ad":
+                alanlar(body, {"ad"})
+                ad = " ".join(metin(body.get("ad"), "Cihaz adı", 60).split())
+                if len(ad) < 2:
+                    raise Hata(422, "gecersiz", "Cihaz adı en az 2 karakter olmalıdır.")
+                with self._db() as c:
+                    r = self._istemci_kaydi(c, o["cihaz_id"], o["kullanici_id"])
+                    cakisan = c.execute("SELECT takma_ad FROM istemciler WHERE id<>? AND takma_ad IS NOT NULL",
+                                        (r["id"],)).fetchall()
+                    from mobil.ortak import norm
+                    if any(norm(x[0]) == norm(ad) for x in cakisan):
+                        raise Hata(409, "cihaz_adi", "Bu cihaz adı başka bir istemcide kullanılıyor.")
+                    c.execute("UPDATE istemciler SET takma_ad=?, guncelleyen_id=?, guncelleme=? WHERE id=?",
+                              (ad, u["id"], simdi().isoformat(), r["id"]))
+                self.denetle(o, f["id"], "istemci_ad", "basarili")
+                return {k: v for k, v in self.istemci(o).items() if k != "id"}
             m = re.fullmatch(r"cihazlar/([a-f0-9]{32})/iptal", yol)
             if m:
                 alanlar(body, {"engelle"})
@@ -655,8 +717,10 @@ class Uygulama:
                     hazirla, uygula = yazma.tahsilat_hazirla, yazma.tahsilat_uygula
                 else:
                     hazirla, uygula = yazma.siparis_hazirla, yazma.siparis_uygula
-                sonuc = islem.calistir(eng, kullanici=u["id"], firma=f["id"], cihaz=o["cihaz_id"],
-                                       tur=tur, istek=body, hazirla=hazirla, uygula=uygula)
+                alti.kaynak_semasi(eng)
+                with self.kaynak_baglami(o, f):
+                    sonuc = islem.calistir(eng, kullanici=u["id"], firma=f["id"], cihaz=o["cihaz_id"],
+                                           tur=tur, istek=body, hazirla=hazirla, uygula=uygula)
                 self.revizyonlar.pop(("rev", f["id"]), None)
                 self.denetle(o, f["id"], tur, sonuc.get("durum"))
                 return sonuc
@@ -814,7 +878,14 @@ class Istek(BaseHTTPRequestHandler):
                 if isinstance(sonuc, Ikili):
                     self._gonder(durum, sonuc.veri, sonuc.tur, sonuc.ad)
                 else:
-                    self._gonder(durum, json_metin(sonuc).encode("utf-8"))
+                    try:
+                        govde = json_metin(sonuc).encode("utf-8")
+                    except Exception as exc:
+                        LOG.error("Mobil yanıt hazırlanamadı: %s", type(exc).__name__)
+                        durum = 500
+                        govde = json_metin({"hata": {"kod": "sunucu", "tur": "sunucu",
+                                                     "mesaj": "Sunucu hatası: yanıt hazırlanamadı."}}).encode("utf-8")
+                    self._gonder(durum, govde)
                 return
             if method != "GET":
                 self._gonder(405, b"")

@@ -492,7 +492,7 @@ class CariAramaAlani:
             self.entry.update_idletasks()
             x = self.entry.winfo_rootx()
             y = self.entry.winfo_rooty() + self.entry.winfo_height()
-            genislik = max(self.entry.winfo_width(), 720 if self.bakiye_goster else 560)
+            genislik = max(self.entry.winfo_width(), getattr(self, "POPUP_GENISLIK", 0) or (720 if self.bakiye_goster else 560))
             self.popup.update_idletasks()
             yukseklik = self.popup.winfo_reqheight()
             ekran_h = self.entry.winfo_screenheight()

@@ -33,7 +33,7 @@ def _tarih_oku(entry, *, zorunlu: bool = True) -> date | None:
     return datetime.strptime(metin, "%d.%m.%Y").date()
 
 
-def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None):
+def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None, maliyet_yontemi=None):
     from ozet_tablolar_ui import _ozet_tablolar_menu_isaretle, ozet_tablolar_menusu_goster
 
     app._icerigi_temizle()
@@ -134,16 +134,13 @@ def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None):
     ttk.Label(filtre2, text="Kısayol:").pack(side="left")
 
     def _kisayol(mod: str):
-        t = date.today()
-        if mod == "bu_ay":
-            b, e = date(t.year, t.month, 1), t
-        elif mod == "onceki_ay":
-            ilk = date(t.year, t.month, 1) - timedelta(days=1)
-            b, e = date(ilk.year, ilk.month, 1), ilk
-        elif mod == "yilbasi":
-            b, e = date(t.year, 1, 1), t
-        else:
+        from database.islem_saati import bugun_istanbul
+        from database.rapor_donem import donem_hesap_araligi
+
+        anahtar = {"bu_ay": "bu_ay", "onceki_ay": "gecen_ay", "yilbasi": "bu_yil"}.get(mod)
+        if anahtar is None:
             return
+        b, e = donem_hesap_araligi(anahtar, bugun_istanbul())
         baslangic.delete(0, "end")
         baslangic.insert(0, b.strftime("%d.%m.%Y"))
         bitis.delete(0, "end")
@@ -169,7 +166,7 @@ def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None):
 
     ttk.Label(filtre2, text="Stok maliyet:").pack(side="left", padx=(12, 0))
     yontem = ttk.Combobox(filtre2, values=list(MALIYET_YONTEMLERI_RAPOR), state="readonly", width=28)
-    yontem.set("FIFO")
+    yontem.set(maliyet_yontemi if maliyet_yontemi in MALIYET_YONTEMLERI_RAPOR else "FIFO")
     yontem.pack(side="left", padx=6)
 
     ttk.Label(filtre2, text="Kalem ara:").pack(side="left", padx=(12, 0))
@@ -403,8 +400,9 @@ def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None):
             pass
         app.after(15000, _surum_kontrol)
 
-    def _kapanis(_e=None):
-        durum["kapali"] = True
+    def _kapanis(e=None):
+        if e is None or e.widget in (app, tablo):
+            durum["kapali"] = True
 
     def _satir_meta(iid):
         return (getattr(tablo, "_gt_meta", None) or {}).get(iid) or {}
@@ -451,6 +449,9 @@ def gelir_tablosu_sayfasi_goster(app, *, baslangic=None, bitis=None):
     app.bind("<Destroy>", _kapanis, add="+")
     _sutun_gorunum()
     doldur()
+    from rapor_izleyici_ui import rapor_izle
+
+    rapor_izle(tablo, _focus_yenile)
     app.after(15000, _surum_kontrol)
 
     if hasattr(app, "nav_sayfa_isaretle"):
@@ -663,6 +664,11 @@ def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapo
                         return
                     dlg = SatisFaturasiDialog(pencere, fatura=fatura)
                     pencere.wait_window(dlg)
+                elif modul in ("satis_iade", "banka_dekont", "sarf_tuketim"):
+                    from kar_zarar_tablo_ui import kaynak_evrak_ac
+
+                    if not kaynak_evrak_ac(pencere, ac):
+                        return
                 else:
                     messagebox.showinfo("Evrak", "Bu evrak türü bu listeden açılmıyor.", parent=pencere)
                     return
@@ -761,7 +767,20 @@ def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapo
 
         from ui_bg import arka_planda
 
-        arka_planda(pencere, _is, on_ok=_ok, on_err=_err)
+        def _sirali_is():
+            mod, bir, iki = _is()
+            if bilgi.get("detay") == "bilesen":
+                return mod, bir, iki
+            from database.islem_siralama import kaynakli_sirala
+
+            def sirala(d):
+                if d is None:
+                    return d
+                return {**d, "satirlar": kaynakli_sirala(d.get("satirlar") or [], lambda s: s.get("ac"))}
+
+            return mod, sirala(bir), sirala(iki)
+
+        arka_planda(pencere, _sirali_is, on_ok=_ok, on_err=_err)
 
     def _anahtar(kayit):
         ac = kayit.get("ac") or {}
@@ -783,6 +802,10 @@ def _kalem_detay_goster(app, bilgi: dict, veri: dict, *, taraf: str, yenile_rapo
                 else:
                     birlesik[k] = {**s, "katki": Decimal("0"), "katki_b": s.get("katki") or 0}
             satirlar = list(birlesik.values())
+            if bilgi.get("detay") != "bilesen":
+                from database.islem_siralama import kaynakli_sirala
+
+                satirlar = kaynakli_sirala(satirlar, lambda s: s.get("ac"))
             uyari = " ".join(p for p in (bir.get("uyari"), iki.get("uyari")) if p)
             adet = len(satirlar)
             toplam = sum((Decimal(str(s.get("katki") or 0)) for s in satirlar), Decimal("0"))

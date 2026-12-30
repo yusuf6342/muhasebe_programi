@@ -18,9 +18,12 @@ from sqlalchemy import select
 from database.database import get_session
 from database.models.stok import Depo, StokHareketi, StokKarti
 from database.models.stok_sayim import DURUM_IPTAL, UYGULANMIS_DURUMLAR, StokSayimFisi
+from database.stok_kapsam import AKTIF, PASIF, kapsam_coz, kapsam_idleri, kapsam_kosullari, kart_durumu
 from database.stok_sayim_service import HAREKET_CIKIS, HAREKET_GIRIS, StokSayimService
 
 SIFIR = Decimal("0")
+# Bilanço ve muhasebe çağrıları kart durumundan bağımsız tam fiş tutarını kullanır.
+TAM_KAPSAM = object()
 MANUEL_HEPSI = "hepsi"
 MANUEL_ISLENMEMIS = "islenmemis"
 MANUEL_ISLENMIS = "islenmis"
@@ -54,6 +57,7 @@ def ozet(
     depo_adi: str | None = None,
     manuel: str = MANUEL_HEPSI,
     ayrinti: bool = True,
+    kapsam: Any = AKTIF,
 ) -> dict[str, Any]:
     """Seçilen kapsamdaki (tarih aralığı, depo) uygulanmış sayım fişlerinin birikmiş parasal özeti.
 
@@ -78,7 +82,19 @@ def ozet(
             q = q.where(Depo.ad == depo_adi)
         kayitlar = s.execute(q).all()
         uygulanan = [(f, d) for f, d in kayitlar if f.durum in UYGULANMIS_DURUMLAR]
-        ozet_map = StokSayimService._hareket_ozeti(s, [f.fis_no for f, _d in uygulanan])
+        nolar = [f.fis_no for f, _d in uygulanan]
+        if kapsam is TAM_KAPSAM:
+            ozet_map = StokSayimService._hareket_ozeti(s, nolar)
+        else:
+            kapsam = kapsam_coz(kapsam)
+            ozet_map = StokSayimService._hareket_ozeti(s, nolar, StokHareketi.stok_id.in_(kapsam_idleri(kapsam)))
+            tam_map = StokSayimService._hareket_ozeti(s, nolar)
+            # Hareketi olup kapsamda ürünü kalmayan fiş listelenmez; hareketsiz fiş varsayılan görünümde kalır.
+            uygulanan = [
+                (f, d) for f, d in uygulanan
+                if (ozet_map.get(f.fis_no) or {}).get("hareket_sayisi")
+                or (kapsam != PASIF and not (tam_map.get(f.fis_no) or {}).get("hareket_sayisi"))
+            ]
         for f, depo in uygulanan:
             o = ozet_map.get(f.fis_no) or {"giris": SIFIR, "cikis": SIFIR, "eksik": 0}
             giris, cikis = _q2(o["giris"]), _q2(o["cikis"])
@@ -124,7 +140,7 @@ def ozet(
                              "bu özette yok — muhasebe kaydınızı düzeltin.",
                 })
         if ayrinti and sonuc["fisler"]:
-            sonuc["satirlar"] = _satir_ayrintisi(s, sonuc["fisler"])
+            sonuc["satirlar"] = _satir_ayrintisi(s, sonuc["fisler"], kapsam)
     try:   # muhasebe durumu (kullanıcı onaylı 197/397); genel muhasebe yoksa boş
         from database.stok_sayim_muhasebe_service import durumlar as _muh_durumlar
 
@@ -153,7 +169,7 @@ def ozet(
     return sonuc
 
 
-def _satir_ayrintisi(s, fisler: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _satir_ayrintisi(s, fisler: list[dict[str, Any]], kapsam: Any = TAM_KAPSAM) -> list[dict[str, Any]]:
     """Fiş/ürün satırı ayrıntısı (hareketlerden): giriş tutarı, çıkış tutarı, net."""
     harita = {f["fis_no"]: f for f in fisler}
     satirlar: dict[tuple[str, int], dict[str, Any]] = {}
@@ -165,6 +181,7 @@ def _satir_ayrintisi(s, fisler: list[dict[str, Any]]) -> list[dict[str, Any]]:
             .where(
                 StokHareketi.belge_no.in_(nolar[i:i + 500]),
                 StokHareketi.hareket_turu.in_((HAREKET_GIRIS, HAREKET_CIKIS)),
+                *(() if kapsam is TAM_KAPSAM else kapsam_kosullari(kapsam)),
             )
             .order_by(StokHareketi.id)
         )
@@ -172,7 +189,7 @@ def _satir_ayrintisi(s, fisler: list[dict[str, Any]]) -> list[dict[str, Any]]:
             f = harita[h.belge_no]
             d = satirlar.setdefault((h.belge_no, int(h.stok_id)), {
                 "fis_id": f["fis_id"], "tarih": f["tarih"], "fis_no": h.belge_no, "depo": f["depo"],
-                "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi, "birim": k.birim or "Adet", "stok_id": int(k.id),
+                "urun_kodu": k.stok_kodu, "urun_adi": k.stok_adi, "birim": k.birim or "Adet", "stok_id": int(k.id), "stok_durumu": kart_durumu(k),
                 "miktar": SIFIR, "giris_tutari": SIFIR, "cikis_tutari": SIFIR, "net_fark": SIFIR,
                 "manuel": f["manuel"], "eksik": False,
             })
@@ -201,7 +218,7 @@ def _satir_ayrintisi(s, fisler: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def bilanco_ozeti(bit: date | None = None) -> dict[str, Any]:
     """Özet Bilanço: aynı kaynaktan (firma geneli, ``bit`` tarihine kadar) net sayım farkı. Toplamlara EKLENMEZ."""
-    o = ozet(bit=bit, ayrinti=False)
+    o = ozet(bit=bit, ayrinti=False, kapsam=TAM_KAPSAM)
     try:   # kullanıcı onaylı muhasebe durumu (197/397); genel muhasebe yoksa yalnız stok özeti
         from database.stok_sayim_muhasebe_service import bilgi_kutusu
 

@@ -111,7 +111,7 @@ class FormNumarasi:
             cerceve = e.master
         self.cerceve = cerceve
         dugmeler = ttk.Frame(cerceve)
-        if cerceve is e.master:
+        if cerceve is e.master and e.winfo_manager() != "pack":
             info = e.grid_info()
             if self.tur == "alis" and info and int(info.get("row", -1)) == 0:
                 dugmeler.grid(row=0, column=2, columnspan=2, sticky="w")

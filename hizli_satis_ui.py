@@ -279,6 +279,30 @@ class HizliSatisStokArama(StokAramaAlani):
     """Kasada Enter en iyi eşleşmeyi sepete atsın diye ilk sonuç seçili gelir."""
 
     ILK_SONUC_SECILI = True
+    POPUP_GENISLIK = 820
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        from konsinye_kaynak_ui import DAGILIM_KOLONLARI
+
+        self.KOLONLAR = (("kod", "Stok Kodu", 110, False), ("ad", "Stok Adı", 280, True),
+                         ("birim", "Birim", 60, False),
+                         *((c, b, g, False) for c, b, g in DAGILIM_KOLONLARI))
+        self._depo = satis_deposu_adi()
+
+    def _sorgu(self, metin):
+        from konsinye_kaynak_ui import dagilim_hucreleri
+
+        kayitlar = super()._sorgu(metin)
+        d = dagilim_hucreleri([k.id for k in kayitlar], self._depo) if kayitlar else {}
+        for k in kayitlar:
+            k._kaynak_dagilimi = d.get(int(k.id)) or {}
+        return kayitlar
+
+    def _satir(self, kayit):
+        d = getattr(kayit, "_kaynak_dagilimi", {}) or {}
+        return super()._satir(kayit) + tuple(
+            d.get(c, "—") for c in ("kendi_stok", "alinan_konsinye", "toplam_fiziksel"))
 
 
 class HizliSatisPencere(tk.Toplevel):
@@ -743,6 +767,10 @@ class HizliSatisPencere(tk.Toplevel):
             ttk.Button(dugmeler, text=metin, width=3 if metin in ("−", "+") else None, command=cmd).pack(
                 side="left", padx=padx
             )
+        ttk.Button(dugmeler, text="Kaynak Seç", command=self._kaynak_sec).pack(side="left", padx=2)
+        self._kaynak_lbl = tk.Label(dugmeler, text="", bg=ACIK_GRI, fg=KOYU_GRI, font=("Segoe UI", 8), anchor="w")
+        self._kaynak_lbl.pack(side="left", padx=4, fill="x", expand=True)
+        self.sepet.bind("<<TreeviewSelect>>", lambda _e: self._kaynak_bilgisi(), add="+")
 
         self.ozet_lbl = tk.Label(
             sag,
@@ -1339,7 +1367,8 @@ class HizliSatisPencere(tk.Toplevel):
     def _manuel_arama_ac(self, _event=None):
         self._urun_arama.kapat()
         sorgu = self.arama_entry.get().strip()
-        UrunSecDialog(self, query=sorgu, on_select=self._urun_secildi)
+        UrunSecDialog(self, query=sorgu, on_select=self._urun_secildi,
+                      depo_ad=satis_deposu_adi(), kaynak_dagilimi=True)
         return "break"
 
     def _urun_arama_enter(self, event=None):
@@ -1388,7 +1417,8 @@ class HizliSatisPencere(tk.Toplevel):
         stok_id = 0
         mevcut = Decimal("0")
         # Tam kart bilgisi (id / güncel fiyat)
-        for s in StokService.stoklari_filtrele(kod=kod, ad="", limit=5):
+        kart = StokService.stok_kodla_getir(kod, kapsam="aktif")
+        for s in ([kart] if kart is not None else []):
             if (s.stok_kodu or "").strip() == kod:
                 stok_id = int(s.id)
                 ad = s.stok_adi or ad
@@ -1478,6 +1508,41 @@ class HizliSatisPencere(tk.Toplevel):
             # Barkod okuyucu Enter'ı miktar hücresini hemen onaylamasın
             self.after(90, lambda i=idx: self._miktar_hucre_ac(i, barkod_koruma=True))
         return idx
+
+    @staticmethod
+    def _kaynak_metni(s) -> str:
+        from database.konsinye_satis_service import kaynak_etiketi
+
+        temel = (Decimal(str(s.miktar)) * Decimal(str(s.carpan or 1))).quantize(Decimal("0.0001"))
+        return kaynak_etiketi(getattr(s, "konsinye_tahsisleri", None), temel)
+
+    def _kaynak_bilgisi(self) -> None:
+        lbl = getattr(self, "_kaynak_lbl", None)
+        if lbl is None:
+            return
+        idx = self._secili_index()
+        if idx is None or idx >= len(self.sepet_model.satirlar):
+            lbl.configure(text="")
+            return
+        lbl.configure(text=self._kaynak_metni(self.sepet_model.satirlar[idx]))
+
+    def _kaynak_sec(self) -> None:
+        idx = self._secili_index()
+        if idx is None or idx >= len(self.sepet_model.satirlar):
+            messagebox.showinfo("Kaynak Seç", "Önce sepetten bir satır seçin.", parent=self)
+            return
+        from konsinye_kaynak_ui import kaynak_sec
+
+        s = self.sepet_model.satirlar[idx]
+        sonuc = kaynak_sec(
+            self, kod=s.stok_kodu, ad=s.stok_adi, birim=s.birim, miktar=s.miktar, depo=satis_deposu_adi(),
+            mevcut=s.konsinye_tahsisleri,
+            digerleri=[x.konsinye_tahsisleri for i, x in enumerate(self.sepet_model.satirlar) if i != idx],
+        )
+        if sonuc is None:
+            return
+        s.konsinye_tahsisleri = sonuc[0]
+        self._sepet_yenile(secili=idx)
 
     # —— Sepet UI ——
 
@@ -1736,6 +1801,8 @@ class HizliSatisPencere(tk.Toplevel):
             etiketlere_yetersiz_ekle = None  # type: ignore
         for i, s in enumerate(self.sepet_model.satirlar):
             tam_ad = (s.stok_adi or "").strip()
+            if getattr(s, "konsinye_tahsisleri", None):
+                tam_ad = f"[{self._kaynak_metni(s)}] {tam_ad}"
             self._sepet_ad_tam[str(i)] = tam_ad
             if etiketlere_yetersiz_ekle is not None and yetersiz is not None:
                 etiketler = etiketlere_yetersiz_ekle((), i in yetersiz)
@@ -1766,6 +1833,7 @@ class HizliSatisPencere(tk.Toplevel):
             self.sepet.focus(iid)
             self.sepet.see(iid)
         self._sepet_stok_secim_renk()
+        self._kaynak_bilgisi()
         toplam = self.sepet_model.toplamlar()
         self.ozet_lbl.configure(
             text=(
@@ -3101,7 +3169,7 @@ class HizliSatisPencere(tk.Toplevel):
 
         yeni = HizliSatisSepet()
         for s in satirlar:
-            yeni.ekle(
+            geri = yeni.ekle(
                 stok_id=int(s["stok_id"]),
                 stok_kodu=s.get("stok_kodu") or "",
                 stok_adi=s.get("stok_adi") or "",
@@ -3118,6 +3186,7 @@ class HizliSatisPencere(tk.Toplevel):
                 referans_birim_fiyat=s.get("referans_birim_fiyat"),
                 geri_yukleme=True,
             )
+            geri.konsinye_tahsisleri = list(s.get("konsinye_tahsisleri") or [])
         if yeni.duzeltme_aktif:
             yeni.hedef_toplam = yeni.toplamlar()["genel_toplam"]
 

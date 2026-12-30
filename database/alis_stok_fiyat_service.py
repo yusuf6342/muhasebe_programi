@@ -395,6 +395,7 @@ def fatura_alis_fiyatlarini_uygula(
     fatura: AlisFaturasi,
     *,
     zorla: bool = False,
+    yalniz_kodlar=None,
 ) -> list[dict[str, Any]]:
     """İşlenmiş faturanın satırlarından stok alış fiyatlarını güncelle."""
     schema_hazirla(session.get_bind())
@@ -413,7 +414,7 @@ def fatura_alis_fiyatlarini_uygula(
     son_satir: dict[str, AlisFaturasiSatiri] = {}
     for sat in sorted(fatura.satirlar or [], key=lambda s: int(s.id or 0)):
         kod = (sat.urun_kodu or "").strip()
-        if kod:
+        if kod and (yalniz_kodlar is None or kod in yalniz_kodlar):
             son_satir[kod] = sat
 
     kodlar = list(son_satir.keys())

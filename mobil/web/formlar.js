@@ -604,7 +604,9 @@ EKRAN.tahsilatForm = async (kok, view, aktif) => {
 
 function hataKutusu(t) {
   if (!t.hata) return null;
-  const d = el("div", {class: "hata"}, el("div", {}, t.hata.mesaj || "İşlem kaydedilemedi."));
+  const bagliTahsilat = t.tur === "tahsilat" && t.veri.fatura_id && t.durum === "hata";
+  const d = el("div", {class: "hata"}, bagliTahsilat ? el("strong", {}, "Fatura kaydedildi, tahsilat kaydedilemedi") : null,
+    el("div", {}, t.hata.mesaj || "İşlem kaydedilemedi."));
   const det = t.hata.detay;
   if (det && det.farklar) for (const f of det.farklar)
     d.append(el("div", {}, `${f.urun}: ${para(f.eski_fiyat)} → ${para(f.yeni_fiyat)}`));
@@ -658,6 +660,7 @@ async function ilkGonderim(t) {
 }
 
 async function gonder(t, veri) {
+  const ekran = S.yigin[S.yigin.length - 1];
   await kilitliCalis(t, async () => {
     const guncel = await taslakAl(t.id);
     if (kilitli(guncel)) throw new Error("Bu işlemin sonucu önce sorgulanmalı.");
@@ -683,18 +686,37 @@ async function gonder(t, veri) {
     await taslakYaz(t);
     t.durum = "dogrulaniyor";
     await taslakYaz(t);
+    if (t.tur === "tahsilat" && t.veri.fatura_id && S.yigin[S.yigin.length - 1] === ekran) {
+      ++S.seq;
+      $("app").replaceChildren(el("h1", {}, "Kaydediliyor / Sonucu doğrulanıyor"),
+        kart(bilgi("Kaynak fatura", t.veri.kaynak_no), bilgi("Tutar", para(t.gonderim.veri.tutar))));
+    }
     await ilkGonderim(t);
   });
+  await gonderimSonrasi(t, ekran);
+}
+
+async function gonderimSonrasi(t, ekran) {
+  // Geç gelen yanıt başka bir satış, firma veya kullanıcı ekranını değiştirmez.
+  if (!S.firma || !S.oturum || t.kullanici !== kullaniciKapsami() || t.firma_uid !== S.firma.uid) return;
+  if (S.yigin[S.yigin.length - 1] !== ekran) return;
   try {
+    if (await satisSonrasiTahsilat(t, ekran)) return;
+    if (S.yigin[S.yigin.length - 1] !== ekran) return;
     await ciz();
   } catch (e) {
     if (t.durum !== "kaydedildi") throw e;
     const no = t.sonuc && (t.sonuc.makbuz_no || t.sonuc.belge_no);
     bildir(`Kayıt tamamlandı${no ? " (" + no + ")" : ""}; çıktı/görünüm yenilenemedi.`);
+    if (S.yigin[S.yigin.length - 1] === ekran) {
+      if (t.tur === "tahsilat" && t.sonuc && t.sonuc.id) await belgeAc("tahsilat", t.sonuc.id);
+      else await ciz();
+    }
   }
 }
 
 async function sonucuSorgula(t, tekrar = false) {
+  const ekran = S.yigin[S.yigin.length - 1];
   await kilitliCalis(t, async () => {
     const guncel = await taslakAl(t.id);
     Object.assign(t, guncel);
@@ -718,12 +740,14 @@ async function sonucuSorgula(t, tekrar = false) {
       bildir(r.veri.mesaj || "İşlem sonucu henüz bilinmiyor.");
     }
   });
-  await ciz();
+  await gonderimSonrasi(t, ekran);
 }
 
 async function gonderimGorunumu(t) {
   const d = el("div");
-  d.append(el("h1", {}, DURUMLAR[t.durum] || t.durum));
+  const bagliTahsilat = t.tur === "tahsilat" && t.veri.fatura_id;
+  d.append(el("h1", {}, bagliTahsilat && ["bekliyor", "dogrulaniyor"].includes(t.durum) ?
+    "Kaydediliyor / Sonucu doğrulanıyor" : (DURUMLAR[t.durum] || t.durum)));
   if (t.durum === "kaydedildi") {
     const r = t.sonuc;
     const makbuz = r.tur === "tahsilat" || r.tur === "odeme";
@@ -733,6 +757,7 @@ async function gonderimGorunumu(t) {
         bilgi("Belge durumu", r.belge_durumu),
         makbuz && !r.mahsup ? bilgi("Kapatılan", para(r.kapanan)) : null,
         makbuz && !r.mahsup ? bilgi("Avans", para(r.avans)) : null,
+        makbuz && r.tarih ? bilgi("İşlem zamanı", tarihYaz(r.tarih) + " " + (r.islem_saati || "Saati bilinmiyor")) : null,
         ...(r.dagitim || []).map(x => bilgi(x.evrak_no, para(x.tutar))),
         ...(r.poslar && r.poslar.length ? r.poslar.map(posBilgi) : [posBilgi(r.pos)]),
         r.masraf ? bilgi("Ayrı banka masrafı", para(r.masraf.tutar)) : null,
@@ -741,10 +766,13 @@ async function gonderimGorunumu(t) {
         bilgi("Tutar", para(m.tutar)), pdfDugmeleri(m.tur, m.id) || "",
         btn("Makbuzu aç", () => belgeAc(m.tur, m.id), "tam"))),
       pdfDugmeleri(pdfTuru(r.tur), r.id) || "",
-      btn("Belgeyi aç", () => belgeAc(r.tur, r.id), "tam"));
+      btn(makbuz ? "Makbuzu görüntüle" : "Belgeyi aç", () => belgeAc(r.tur, r.id), "tam"));
+    if (t.tur === "satis_fatura") d.append(await satisSonucKarti(t));
+    if (bagliTahsilat && r.fatura_id) d.append(await tahsilatSonrasiFatura(r));
   } else {
     d.append(kart(bilgi("Cari", t.cari.unvan),
       bilgi("İşlem", islemAdi(t.tur)),
+      bagliTahsilat ? bilgi("Kaynak fatura", t.veri.kaynak_no) : null,
       t.gonderim && t.gonderim.veri.tutar ? bilgi("Tutar", para(t.gonderim.veri.tutar)) : null,
       bilgi("İşlem anahtarı", t.anahtar)),
       hataKutusu(t) || "");
@@ -770,6 +798,7 @@ EKRAN.taslaklar = async (kok, v, aktif) => {
       el("div", {class: "arasi"}, el("h3", {}, islemAdi(t.tur)),
         el("span", {class: "etiket"}, DURUMLAR[t.durum] || t.durum)),
       el("p", {}, t.cari.unvan),
+      taslakOzeti(t),
       el("div", {class: "kucuk soluk"}, tarihYaz(new Date(t.guncelleme).toISOString())),
       el("div", {class: "satir"},
         btn("Aç", () => git(taslakEkrani(t), {id: t.id})),

@@ -184,6 +184,15 @@ def baslatma_adimlari(progress) -> None:
     if yedek:
         print("Açılış geçişi öncesi doğrulanmış yedek:", yedek.yol)
 
+    # Ayrı MetaData tabloları sema_eksikleri ile görülmez; tam geçiş atlanınca da eklenir.
+    try:
+        from database.modul_sema import ek_tablolari_hazirla
+
+        asama(f"ek tablolar={ek_tablolari_hazirla(db.engine)}")
+    except Exception as e:
+        print("Ek tablo şema uyarısı:", e)
+        asama(f"ek tablolar hata={type(e).__name__}")
+
     # Tam geçiş atlanmış olsa bile kart türü/grup tabloları firma DB'de oluşsun
     try:
         from database.kart_turu_service import KartTuruService

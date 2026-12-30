@@ -167,6 +167,10 @@ def _acilis_satirlarini_topla(client, hareketler: list[dict], progress=None) -> 
     return by_bank
 
 
+from database.islem_saati import aktarim_islemi
+
+
+@aktarim_islemi
 def aktar_banka_acilis_api_den(
     *,
     creds=None,

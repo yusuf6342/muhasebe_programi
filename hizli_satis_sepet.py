@@ -62,6 +62,8 @@ class SepetSatiri:
     referans_birim_fiyat: Decimal | None = None
     # Fiyat listesinden seçilen fiyat türü (birim değişiminde aynı tür kullanılır)
     fiyat_adi: str | None = None
+    # Alınan konsinye kaynak payları (temel birim); boş → kendi malımız
+    konsinye_tahsisleri: list = field(default_factory=list)
 
     @property
     def referans_fiyat(self) -> Decimal:
@@ -183,7 +185,7 @@ class HizliSatisSepet:
             for satir in self.satirlar:
                 ayni_urun = satir.stok_kodu == kod and (satir.birim or "").strip() == birim_norm
                 ayni_lot = (satir.lot_id or None) == lot_id_n
-                if ayni_urun and ayni_lot:
+                if ayni_urun and ayni_lot and not satir.konsinye_tahsisleri:
                     satir.miktar = _d(satir.miktar) + miktar_d
                     if barkod:
                         satir.barkod = barkod
